@@ -2,12 +2,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ApiError } from "@/lib/api";
-import type { HostRequest, TerminalPage, TerminalStart } from "@/lib/host";
+import type { HostRequest, InstallLine, TerminalPage, TerminalStart } from "@/lib/host";
 
 export type Fault = "disabled" | "denied" | "limit" | "lost" | "overflow";
 export type Status =
   | { state: "opening" }
-  | { state: "live"; expires: number; retrying: boolean; skipped: number }
+  | { state: "live"; expires: number; retrying: boolean; skipped: number; reviewing: boolean }
   | { state: "ended"; exit?: number | null; fault?: Fault }
   | { state: "idle"; fault?: Fault };
 
@@ -29,7 +29,9 @@ function fault(err: unknown): Fault {
 }
 
 // Only the live transport owns a grant. Never put it in URLs, browser storage or React state.
-export function connect(node: HTMLElement, request: HostRequest, key: string, update: (s: Status) => void): Connection {
+export function connect(
+  node: HTMLElement, request: HostRequest, key: string, update: (s: Status) => void, initialLine?: InstallLine,
+): Connection {
   const term = new Terminal({
     cursorBlink: true, scrollback: 1500, fontSize: 14, lineHeight: 1.18,
     fontFamily: 'Menlo, Consolas, "Liberation Mono", monospace',
@@ -41,6 +43,8 @@ export function connect(node: HTMLElement, request: HostRequest, key: string, up
   // Remote output cannot set links, change the page title or interact with the clipboard.
   for (const id of [0, 2, 8, 52]) term.parser.registerOscHandler(id, () => true);
   term.open(node);
+  // Holding Enter while submitting the grant must not also confirm an install.
+  if (initialLine) term.attachCustomKeyEventHandler((e) => !(e.key === "Enter" && e.repeat));
   const abort = new AbortController();
   const headers = { "x-liftgate-terminal-key": key };
   const signal = () => AbortSignal.any([abort.signal, AbortSignal.timeout(22000)]);
@@ -52,9 +56,10 @@ export function connect(node: HTMLElement, request: HostRequest, key: string, up
   let sending = false;
   let scheduled: number | undefined;
   let disposed = false;
+  let reviewing = false;
   let frame = 0;
   const live = (retrying = false) => {
-    if (!abort.signal.aborted && session) update({ state: "live", expires: session.expires_at, retrying, skipped });
+    if (!abort.signal.aborted && session) update({ state: "live", expires: session.expires_at, retrying, skipped, reviewing });
   };
   const path = (suffix = "") => {
     if (!session) throw new Error("Terminal is not open");
@@ -124,6 +129,10 @@ export function connect(node: HTMLElement, request: HostRequest, key: string, up
   };
   const send = (data: string) => {
     if (!session || abort.signal.aborted) return;
+    if (reviewing && /[\r\n\x03\x04\x15]/.test(data)) {
+      reviewing = false;
+      live();
+    }
     if (input.length + data.length > 32768) return fail("overflow");
     input += data;
     schedule();
@@ -150,6 +159,7 @@ export function connect(node: HTMLElement, request: HostRequest, key: string, up
   const pump = async () => {
     let cursor = 0;
     let retries = 0;
+    let pending = initialLine;
     while (!abort.signal.aborted) {
       let page: TerminalPage;
       try {
@@ -157,7 +167,7 @@ export function connect(node: HTMLElement, request: HostRequest, key: string, up
       } catch (err) {
         if (abort.signal.aborted) return;
         if ((err instanceof ApiError && err.status < 500 && err.status !== 409) || ++retries > 3) throw err;
-        live(true);
+        if (!pending) live(true);
         await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** retries));
         continue;
       }
@@ -167,10 +177,23 @@ export function connect(node: HTMLElement, request: HostRequest, key: string, up
         // Reset partial control sequences at a gap before feeding more bytes.
         term.reset();
       }
-      if (retries || page.dropped_bytes) live();
+      if (!pending && (retries || page.dropped_bytes)) live();
       retries = 0;
       if (page.data) await new Promise<void>((done) => term.write(page.data, done));
       cursor = page.next;
+      if (pending && !page.end && !abort.signal.aborted) {
+        // Wait for the first prompt before typing. Never append Enter or repeat
+        // the write on a read retry, an ambiguous POST failure or a resize.
+        if (!page.data || page.dropped_bytes) return fail("lost");
+        const data = pending;
+        pending = undefined;
+        await request(path("/input"), { method: "POST", headers, body: { data }, signal: signal() });
+        if (abort.signal.aborted) return;
+        reviewing = true;
+        term.options.disableStdin = false;
+        term.focus();
+        live();
+      }
       if (page.end && !abort.signal.aborted) {
         halt();
         headers["x-liftgate-terminal-key"] = "";
@@ -188,9 +211,11 @@ export function connect(node: HTMLElement, request: HostRequest, key: string, up
     });
     if (abort.signal.aborted) return release();
     observer.observe(node);
-    term.options.disableStdin = false;
-    term.focus();
-    live();
+    if (!initialLine) {
+      term.options.disableStdin = false;
+      term.focus();
+      live();
+    }
     await pump();
   };
   void open().catch((err) => fail(fault(err)));

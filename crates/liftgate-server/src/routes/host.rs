@@ -99,6 +99,18 @@ fn terminal_root(config: &GatewayRuntimeConfig) -> Option<&StdPath> {
         .filter(|_| limits(config).terminal_sessions != 0)
 }
 
+/// Advertise the terminal entry point only on the dashboard that can open it.
+/// Actual PTY requests still need their own operator grant.
+pub(super) fn terminal_available(config: &GatewayRuntimeConfig, req: &Request) -> bool {
+    terminal_root(config).is_some()
+        && !req
+            .headers()
+            .contains_key(crate::provider_runtime::HEADER_LAUNCH)
+        && Caller::from_request(req).is_some_and(|caller| {
+            caller.active() && caller.device().is_none_or(VerifiedAccess::is_browser)
+        })
+}
+
 pub(super) fn router<S: Clone + Send + Sync + 'static>(config: &GatewayRuntimeConfig) -> Router<S> {
     let limits = limits(config);
     let terminals = terminal_root(config).map(|root| {

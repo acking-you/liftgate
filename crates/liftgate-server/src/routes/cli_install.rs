@@ -123,26 +123,29 @@ fn installs_here(local: Option<&axum::Extension<LocalDashboard>>, headers: &Head
 
 /// Whether `driver`'s CLI runs on this host, and how to install it when it does not
 /// (`GET /api/telemetry/providers/cli-setup?driver=`): the commands its publisher documents, which
-/// of them this host can run, the proxy an install goes through, and the current install.
+/// of them this host can run, and the managed install's proxy and job. A dashboard may
+/// offer a separate terminal grant to let the operator run a command manually.
 pub(super) async fn handle_cli_setup<B: AcpBackend>(
     State(state): State<AppState<B>>,
     local: Option<axum::Extension<LocalDashboard>>,
-    headers: HeaderMap,
-    uri: Uri,
+    req: Request,
 ) -> Response {
-    if !dashboard_origin_ok(&headers, state.config.api_key.is_some()) {
+    let headers = req.headers();
+    let uri = req.uri();
+    if !dashboard_origin_ok(headers, state.config.api_key.is_some()) {
         return forbidden_origin_response();
     }
-    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
+    if let Err(err) = check_auth_with_query(headers, uri, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let Some(driver) = parse_driver(query_param(&uri, "driver")) else {
+    let Some(driver) = parse_driver(query_param(uri, "driver")) else {
         return unknown_driver();
     };
     let Some(tool) = cli_tool(driver) else {
         return unknown_driver();
     };
-    let instance = instance_of(&state, query_param(&uri, "provider_id"), driver);
+    let terminal = host::terminal_available(&state.config, &req);
+    let instance = instance_of(&state, query_param(uri, "provider_id"), driver);
     let configured = instance.as_ref().and_then(|p| p.command.clone());
     let proxy = install_proxy(&state, instance.as_ref());
     // Read before looking: an install this shows as ended ended before the look, which the
@@ -179,22 +182,25 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
             }
         };
         // How to install it, only when it is not there.
-        let (off_path, plans) = if found.is_err() {
+        let (off_path, plans, terminal) = if found.is_err() {
             let off_path = match liftgate_cli_install::locate(tool) {
                 Located::OffPath(path) => Some(path),
                 Located::Ready(_) | Located::Missing => None,
             };
+            let environment = Host::detect();
+            let plans = liftgate_cli_install::install_plans(tool, &environment);
             (
                 off_path,
-                liftgate_cli_install::install_plans(tool, &Host::detect()),
+                plans,
+                terminal.then(|| environment.install_terminal()),
             )
         } else {
-            (None, Vec::new())
+            (None, Vec::new(), None)
         };
-        (found, host, off_path, plans)
+        (found, host, off_path, plans, terminal)
     })
     .await;
-    let Ok((found, host, off_path, plans)) = looked else {
+    let Ok((found, host, off_path, plans, terminal)) = looked else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let (path, pi_setup) = match found {
@@ -213,7 +219,8 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
             "host_path": host.as_deref().map(shown),
             "found_off_path": off_path.as_deref().map(shown),
             "plans": plans,
-            "can_install": installs_here(local.as_ref(), &headers),
+            "can_install": installs_here(local.as_ref(), headers),
+            "terminal": terminal,
             "proxy": proxy.view(),
             "job": job,
             "pi_setup": pi_setup,

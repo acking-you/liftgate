@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   RefreshCw,
   Sparkles,
+  SquareTerminal,
   Terminal,
   X,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { Button, Note, Pill } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { ApiError, errorMessage, isUnsupported } from "@/lib/api";
+import { installLine, type InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type {
@@ -47,12 +49,30 @@ const CLI_NAMES: Readonly<Record<CliTool, string>> = {
 /** How often a running install is read again. */
 const POLL_MS = 800;
 
-export function InstallCmdBox({ cmd }: { cmd: string }): React.JSX.Element {
+type OpenTerminal = (command: InstallLine) => void;
+
+function InstallCmdBox({ cmd, terminal, onTerminal, disabled, children }: {
+  cmd: string;
+  terminal?: CliSetupResponse["terminal"];
+  onTerminal?: OpenTerminal;
+  disabled: boolean;
+  children?: React.ReactNode;
+}): React.JSX.Element {
+  const { m } = useI18n();
+  const line = installLine(terminal, cmd);
   return (
-    <div className="flex min-w-0 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5">
-      <Terminal className="size-3.5 shrink-0 text-fg-4" aria-hidden="true" />
-      <code className="lg-num min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11.5px] text-fg">{cmd}</code>
-      <CopyButton value={cmd} />
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+      <div className="flex min-w-0 flex-[1_1_250px] items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5">
+        <Terminal className="size-3.5 shrink-0 text-fg-4" aria-hidden="true" />
+        <code className="lg-num min-w-0 flex-1 text-[11.5px] text-fg [overflow-wrap:anywhere]">{cmd}</code>
+        <CopyButton value={cmd} />
+      </div>
+      {onTerminal && line && (
+        <Button type="button" size="sm" onClick={() => onTerminal(line)} disabled={disabled}>
+          <SquareTerminal />{m.providers.addInstance.cliSetup.terminal}
+        </Button>
+      )}
+      {children}
     </div>
   );
 }
@@ -60,13 +80,15 @@ export function InstallCmdBox({ cmd }: { cmd: string }): React.JSX.Element {
 /**
  * Whether the CLI a driver runs is on the gateway host, and when it is not, how to install it:
  * the commands its publisher documents, an **Install** button for each the host can run (on the
- * gateway's own dashboard), and the install's progress. Renders nothing while the CLI is there.
+ * gateway's own dashboard), and an optional handoff to a separately authorized host terminal.
  */
 export function CliSetupCard({
   driver,
   providerId,
   onInstalled,
   onSwitchToOmp,
+  onTerminal,
+  returnedFromTerminal,
 }: {
   driver: ProviderDriverKind;
   providerId?: string;
@@ -74,6 +96,8 @@ export function CliSetupCard({
   onInstalled?: () => void;
   /** Pi on a Node.js too old for it: open the Oh My Pi sign-in instead. */
   onSwitchToOmp?: () => void;
+  onTerminal?: OpenTerminal;
+  returnedFromTerminal?: boolean;
 }): React.JSX.Element | null {
   const { client } = useGateway();
   const { m } = useI18n();
@@ -223,6 +247,7 @@ export function CliSetupCard({
   }, [client, jobId, t]);
 
   if (!setup || setup.driver !== driver) {
+    if (returnedFromTerminal && checking) return <div role="status" className="lg-hint">{t.stages.checking}…</div>;
     if (!loadError) return null;
     return (
       <Note tone="err" icon={<CircleAlert />}>
@@ -238,7 +263,11 @@ export function CliSetupCard({
   }
   // An install that ended before this card saw it run is not news here.
   const shown = job && (job.state === "running" || job.id === watched) ? job : null;
-  if (setup.installed && !shown) return null;
+  if (setup.installed && !shown) {
+    return returnedFromTerminal ? (
+      <div role="status"><Note tone="ok" icon={<CheckCircle2 />}>{t.detected(CLI_NAMES[setup.tool])}</Note></div>
+    ) : null;
+  }
 
   const piSetup = setup.pi_setup;
   const title =
@@ -249,11 +278,14 @@ export function CliSetupCard({
       : setup.tool === "omp"
         ? pi.ompMissingTitle
         : t.missingTitle(CLI_NAMES[setup.tool], setup.program);
-  const canInstall = setup.can_install && !running && !starting;
   const firstRunnable = setup.plans.findIndex((plan) => !plan.blocked);
   // Pi on a Node.js too old for it: its own commands follow the advice below, and every plan
   // would only say the same thing again.
   const piNeedsNode = setup.tool === "pi" && !!piSetup && !piSetup.node_runs_pi;
+  const terminal = client.host && onTerminal ? setup.terminal : null;
+  const actions = { terminal, onTerminal, disabled: running || starting };
+  const canPrefill = terminal && (piNeedsNode || setup.plans.some(({ command }) => installLine(terminal, command)));
+  const managed = setup.can_install && !piNeedsNode && firstRunnable >= 0;
   // An install that just ended off `PATH` says so itself.
   const offPathShown = shown?.state === "succeeded" && !shown.on_path;
   // The host has it now, but this instance still runs a command that is missing: known only
@@ -278,7 +310,9 @@ export function CliSetupCard({
               {pi.recheck}
             </Button>
           </div>
-          <p className="m-0">{t.intro}</p>
+          <p className="m-0">
+            {!canPrefill ? t.intro : !piNeedsNode && firstRunnable < 0 ? t.prerequisiteHint : t.terminalHint}
+          </p>
           {setup.configured_command && <p className="m-0 text-warn">{t.configuredMissing(setup.configured_command)}</p>}
           {setup.configured_command && setup.host_path && !hostOnlyShown && (
             <p className="m-0 text-warn">{t.hostHasIt(setup.host_path)}</p>
@@ -292,7 +326,7 @@ export function CliSetupCard({
                 <p className="m-0 font-medium text-fg">
                   {piSetup.omp_installed ? pi.recommendOmpInstalled : pi.recommendOmpInstall}
                 </p>
-                {!piSetup.omp_installed && <InstallCmdBox cmd={piSetup.omp_install_command} />}
+                {!piSetup.omp_installed && <InstallCmdBox cmd={piSetup.omp_install_command} {...actions} />}
                 {onSwitchToOmp && (
                   <div>
                     <Button type="button" size="sm" variant="primary" onClick={onSwitchToOmp}>
@@ -305,30 +339,31 @@ export function CliSetupCard({
               </div>
               <div className="flex flex-col gap-1.5">
                 <span className="text-[11.5px] text-fg-3">{pi.upgradeNodeAndInstallPi(piSetup.min_node_version)}</span>
-                <InstallCmdBox cmd={`${piSetup.node_upgrade_command} && ${piSetup.pi_install_command}`} />
+                <InstallCmdBox cmd={`${piSetup.node_upgrade_command} && ${piSetup.pi_install_command}`} {...actions} />
               </div>
             </>
           )}
 
           {setup.plans.length > 0 && !piNeedsNode && (
             <div className="flex flex-col gap-2">
-              {!setup.can_install && <span>{t.runOnHostOnly}</span>}
+              {!setup.can_install && !canPrefill && <span>{t.runOnHostOnly}</span>}
               {setup.plans.map((plan, index) => (
                 <PlanRow
                   key={plan.method}
                   plan={plan}
                   recommended={index === firstRunnable && setup.plans.length > 1}
                   onInstall={setup.can_install ? () => install(plan) : undefined}
-                  disabled={!canInstall}
+                  {...actions}
                 />
               ))}
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-fg-3">
-            <ProxyLine proxy={setup.proxy} />
-            {!setup.can_install && <span>{t.remoteHint}</span>}
-          </div>
+          {(managed || (!setup.can_install && !canPrefill)) && (
+            <div className="flex flex-wrap items-center gap-1 text-[11.5px] text-fg-3">
+              {managed ? <>{canPrefill && t.install}<ProxyLine proxy={setup.proxy} /></> : t.remoteHint}
+            </div>
+          )}
         </>
       )}
 
@@ -347,11 +382,15 @@ function PlanRow({
   plan,
   recommended,
   onInstall,
+  terminal,
+  onTerminal,
   disabled,
 }: {
   plan: CliInstallPlan;
   recommended: boolean;
   onInstall?: () => void;
+  terminal?: CliSetupResponse["terminal"];
+  onTerminal?: OpenTerminal;
   disabled: boolean;
 }): React.JSX.Element {
   const { m } = useI18n();
@@ -369,17 +408,14 @@ function PlanRow({
         {recommended && <Pill tone="accent">{t.recommended}</Pill>}
         {reason && <span className="text-[11.5px] text-fg-3">{reason}</span>}
       </div>
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <InstallCmdBox cmd={plan.command} />
-        </div>
+      <InstallCmdBox cmd={plan.command} terminal={terminal} onTerminal={onTerminal} disabled={disabled}>
         {onInstall && !blocked && (
           <Button type="button" size="sm" variant={recommended ? "primary" : undefined} disabled={disabled} onClick={onInstall}>
             <Download className="size-3.5" />
             {t.install}
           </Button>
         )}
-      </div>
+      </InstallCmdBox>
     </div>
   );
 }

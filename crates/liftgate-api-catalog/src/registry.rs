@@ -1367,7 +1367,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Providers,
             Read,
             "Whether a driver's CLI runs on the host",
-            "Where the gateway finds the CLI a driver runs (Codex, Grok Build, CodeBuddy Code, Pi, Oh My Pi), the install commands its publisher documents and which of them the host can run, the proxy an install goes through, and the current install.",
+            "Where the gateway finds the provider CLI (Codex, Grok Build, CodeBuddy Code, Pi, Oh My Pi), its installation commands and prerequisites, the managed install proxy and job. The optional terminal hint lets the dashboard offer an editable command. Opening a shell still requires a separate terminal grant.",
         ),
         &[
             query(

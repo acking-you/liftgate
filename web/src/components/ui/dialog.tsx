@@ -25,6 +25,7 @@ export function Modal({
   onOpenChange,
   title,
   description,
+  explicitClose,
   className,
   children,
 }: {
@@ -32,6 +33,8 @@ export function Modal({
   onOpenChange: (open: boolean) => void;
   title: React.ReactNode;
   description?: React.ReactNode;
+  /** Keep Escape available to an embedded terminal and avoid aborting a job on an outside click. */
+  explicitClose?: boolean;
   className?: string;
   children: React.ReactNode;
 }): React.JSX.Element {
@@ -42,6 +45,8 @@ export function Modal({
         <DialogPrimitive.Content
           className={cn("lg-dialog", className)}
           onOpenAutoFocus={focusPanel}
+          onEscapeKeyDown={explicitClose ? (event) => event.preventDefault() : undefined}
+          onPointerDownOutside={explicitClose ? (event) => event.preventDefault() : undefined}
           {...(description ? {} : { "aria-describedby": undefined })}
         >
           <div className="flex items-start justify-between gap-3">

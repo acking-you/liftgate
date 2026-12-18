@@ -1,17 +1,21 @@
 import { memo, useEffect, useRef, useState, type FormEvent } from "react";
-import { LockKeyhole, Minimize2, Maximize2, SquareTerminal, X } from "lucide-react";
+import { ArrowLeft, LockKeyhole, Minimize2, Maximize2, SquareTerminal, X } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
 import { Button, Card, Dot, Note } from "@/components/ui";
-import type { HostRequest } from "@/lib/host";
+import type { HostRequest, InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
 import type { Connection, Status } from "./terminal";
 
 const shortcuts = [
   ["Esc", "\x1b"], ["Tab", "\t"], ["↑", "\x1b[A"], ["↓", "\x1b[B"],
   ["←", "\x1b[D"], ["→", "\x1b[C"], ["Ctrl+C", "\x03"], ["Ctrl+D", "\x04"],
+  ["Enter", "\r"],
 ] as const;
 
-export const HostTerminal = memo(function HostTerminal({ request }: { request: HostRequest }) {
+export const HostTerminal = memo(function HostTerminal({ request, install }: {
+  request: HostRequest;
+  install?: { command: InstallLine; onBack: () => void };
+}) {
   const { m: { host: t } } = useI18n();
   const [status, setStatus] = useState<Status>({ state: "idle" });
   const [closing, setClosing] = useState(false);
@@ -20,6 +24,10 @@ export const HostTerminal = memo(function HostTerminal({ request }: { request: H
   const field = useRef<HTMLInputElement>(null);
   const link = useRef<Connection | undefined>(undefined);
   const generation = useRef(0);
+
+  useEffect(() => {
+    if (install && status.state === "idle") field.current?.focus();
+  }, [install?.command, status.state]);
 
   useEffect(() => {
     setStatus({ state: "idle" });
@@ -50,7 +58,7 @@ export const HostTerminal = memo(function HostTerminal({ request }: { request: H
       if (seq !== generation.current || !node.current) return;
       link.current = connect(node.current, request, key, (next) => {
         if (generation.current === seq) setStatus(next);
-      });
+      }, install?.command);
     } catch {
       if (seq === generation.current) setStatus({ state: "idle", fault: "lost" });
     }
@@ -60,7 +68,10 @@ export const HostTerminal = memo(function HostTerminal({ request }: { request: H
     setClosing(true);
     try {
       await link.current?.dispose();
-      if (seq === generation.current) setStatus({ state: "idle" });
+      if (seq === generation.current) {
+        if (install) install.onBack();
+        else setStatus({ state: "idle" });
+      }
     } catch {
       if (seq === generation.current) setStatus({ state: "idle", fault: "lost" });
     } finally {
@@ -77,23 +88,30 @@ export const HostTerminal = memo(function HostTerminal({ request }: { request: H
 
   return (
     <Card
-      title={<span className="flex items-center gap-2"><SquareTerminal size={17} />{t.terminal}</span>}
-      sub={hasScreen ? t.disconnect : t.account}
-      actions={hasScreen ? <>
+      title={<span className="flex items-center gap-2 [overflow-wrap:anywhere]"><SquareTerminal size={17} />{install ? window.location.host : t.terminal}</span>}
+      sub={active && status.reviewing ? t.review : hasScreen ? t.disconnect : t.account}
+      actions={<>
         {active && (
           <span className="flex items-center gap-2 text-xs text-fg-3">
             <Dot tone={status.retrying ? "warn" : "ok"} live />
             {status.retrying ? t.retrying : t.connected} · {t.expires(new Date(status.expires * 1000).toLocaleTimeString())}
           </span>
         )}
-        <Button size="sm" icon aria-label={t.resize} title={t.resize} onClick={() => enlarge(!large)}>{large ? <Minimize2 /> : <Maximize2 />}</Button>
-        <Button size="sm" disabled={closing} onClick={disconnect}>
-          <X />{closing ? t.closing : active ? t.close : t.clear}
-        </Button>
-      </> : <LockKeyhole size={16} className="text-fg-3" />}
+        {hasScreen && !install && (
+          <Button size="sm" icon aria-label={t.resize} title={t.resize} onClick={() => enlarge(!large)}>{large ? <Minimize2 /> : <Maximize2 />}</Button>
+        )}
+        {install || hasScreen ? (
+          <Button size="sm" disabled={closing} onClick={disconnect}>
+            {install ? <ArrowLeft /> : <X />}{closing ? t.closing : install ? t.backToInstance : active ? t.close : t.clear}
+          </Button>
+        ) : <LockKeyhole size={16} className="text-fg-3" />}
+      </>}
       bodyClassName="flex min-w-0 flex-col gap-3"
     >
       {fault && <div role="alert"><Note tone="warn">{t[fault]}</Note></div>}
+      {install && !hasScreen && (
+        <code className="lg-num rounded-lg bg-sunken px-3 py-2 text-[13px] text-fg [overflow-wrap:anywhere]">{install.command}</code>
+      )}
       {status.state === "ended" && !fault && (
         <div role="status" className="text-xs text-fg-2">{status.exit == null ? t.ended : t.exited(status.exit)}</div>
       )}

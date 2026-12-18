@@ -45,6 +45,20 @@ the endpoint's live catalog and resets built-in providers. The **Routing** view 
 recent request reached and which rule chose it. `lg top` shows the default
 provider and optimization mode in its header.
 
+## Install a missing provider CLI
+
+When adding or signing in to an instance, choose **Open in terminal** beside a
+command for Grok Build, Codex, CodeBuddy Code, Pi or Oh My Pi. Enter a
+[temporary terminal grant](remote.md#host-monitor-and-terminal) from
+`lg terminal grant` on the gateway. Liftgate fills in the command in a fresh
+shell under its service account. Review or edit it and press **Enter** to
+start. The terminal uses its own environment. The managed installer's proxy
+settings and progress display apply only to the local **One-click install** button.
+
+Wait for the command to finish, then select **Back and recheck**. Liftgate
+closes the shell, checks the CLI again and keeps your instance form open.
+You can also copy the command if the terminal is unavailable.
+
 ## Add a second Antigravity login
 
 ![The Antigravity instances of the Providers page, agy-2 answering a request (demo data).](assets/provider-instance-flow.png)

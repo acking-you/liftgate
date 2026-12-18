@@ -1,3 +1,21 @@
+import type { CliSetupResponse } from "@/types/telemetry";
+
+/** Only a reviewed, printable line from the installer catalog can seed a fresh PTY.
+ * In particular, a line break, key binding or escape sequence could execute input. */
+export type InstallLine = string & { readonly __installLine: unique symbol };
+
+export function installLine(shell: CliSetupResponse["terminal"], command: string): InstallLine | undefined {
+  if (shell !== "posix" && shell !== "cmd" && shell !== "pwsh" && shell !== "powershell") return;
+  if (typeof command !== "string" || command.length > 1024 || !command.trim() || /[^ -~]/.test(command)) return;
+  if (command.startsWith("irm ")) {
+    // The Windows terminal runs cmd.exe. Keep its pipe inside the PowerShell argument.
+    if (shell !== "pwsh" && shell !== "powershell") return;
+    if (!/^irm https:\/\/[a-zA-Z0-9./_-]+\.ps1 \| iex$/.test(command)) return;
+    return `${shell}.exe -NoProfile -Command "${command}"` as InstallLine;
+  }
+  return command as InstallLine;
+}
+
 export type HostRequest = <T>(path: string, init?: {
   method?: "POST" | "DELETE";
   headers?: Record<string, string>;
