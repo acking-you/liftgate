@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_codex_models::{Effort, Model, choices};
 
 /// OpenAI & Anthropic `/v1/models` list envelope with pagination & capability metadata.
 #[derive(Clone, Debug, Serialize)]
@@ -67,7 +68,10 @@ pub struct CodexModelCatalogEntry {
     pub slug: String,
     pub display_name: String,
     pub description: String,
-    pub default_reasoning_level: &'static str,
+    /// Compatibility link for launchers receiving a historical suffixed id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liftgate_family: Option<String>,
+    pub default_reasoning_level: Option<&'static str>,
     pub supported_reasoning_levels: Vec<CodexReasoningPreset>,
     pub shell_type: &'static str,
     pub visibility: &'static str,
@@ -175,9 +179,8 @@ pub struct CodexCatalogModel {
     pub via: String,
     /// Shown in the picker. A hidden entry still describes a model a session may run on.
     pub listed: bool,
-    /// The provider takes the effort as a request field, so every level applies; otherwise
-    /// the levels are the model's `-low` / `-medium` / `-high` / `-xhigh` variants.
-    pub effort_field: bool,
+    /// How the provider represents a reasoning level on the wire.
+    pub effort: Effort,
     /// Picker position, before the built-in order (equal keys keep it).
     pub order: u32,
     /// The instance of a `model@instance` entry: its effort, its place in the built-in order
@@ -193,7 +196,7 @@ impl CodexCatalogModel {
             limits,
             via,
             listed: true,
-            effort_field: false,
+            effort: Effort::Variants,
             order: 0,
             instance: None,
         }
@@ -258,15 +261,22 @@ pub fn build_codex_model_catalog_with_limits(
     }
 
     ordered.sort_by_key(|(order, tier, idx, ..)| (*order, *tier, *idx));
-    // Hidden entries are models too: their effort variants count like the listed ones.
-    let ids: Vec<&str> = ordered.iter().map(|(_, _, _, id, ..)| *id).collect();
-
-    let models = ordered
+    let entries: Vec<_> = ordered
         .iter()
+        .map(|(_, _, _, id, name, meta)| Model {
+            id,
+            name,
+            listed: meta.listed,
+            effort: meta.effort,
+            instance: meta.instance.as_deref(),
+        })
+        .collect();
+    let models = choices(&entries, default_model)
+        .into_iter()
         .enumerate()
-        .map(|(rank, (_, _, _, slug, display_name, meta))| {
-            let slug = *slug;
-            let lower = meta.model_of(slug).to_ascii_lowercase();
+        .filter_map(|(rank, choice)| {
+            let (_, _, _, _, _, meta) = ordered.get(choice.source)?;
+            let slug = choice.slug;
             let limits = meta.limits;
             let window = limits.context_window;
             let context_window = i64::try_from(window).unwrap_or(i64::MAX);
@@ -274,33 +284,37 @@ pub fn build_codex_model_catalog_with_limits(
                 i64::try_from(limits.max_context_window.max(window)).unwrap_or(i64::MAX);
             let auto_compact =
                 i64::try_from(limits.auto_compact_token_limit.min(window)).unwrap_or(i64::MAX);
-            let default_effort = if lower.ends_with("-xhigh") {
-                "xhigh"
-            } else if lower.ends_with("-medium") {
-                "medium"
-            } else if lower.ends_with("-low") {
-                "low"
+            let supported_reasoning_levels = choice
+                .levels
+                .iter()
+                .copied()
+                .map(codex_reasoning_preset)
+                .collect();
+            let display_name = if meta.effort == Effort::Variants
+                && choice.alias_of.is_none()
+                && !choice.levels.is_empty()
+            {
+                liftgate_codex_models::display_name(choice.name)
             } else {
-                "high"
+                choice.name.to_owned()
             };
-            let supported_reasoning_levels =
-                supported_reasoning_levels_for_model(slug, default_effort, &ids, meta);
             let ctx_k = context_window / 1_000;
             let description = format!("{ctx_k}k ctx · {} ({slug})", meta.via);
             let priority = i32::try_from(rank).unwrap_or(i32::MAX);
 
-            CodexModelCatalogEntry {
-                slug: slug.to_owned(),
-                display_name: display_name.clone(),
+            Some(CodexModelCatalogEntry {
+                slug,
+                display_name,
                 description,
-                default_reasoning_level: default_effort,
+                liftgate_family: choice.alias_of,
+                default_reasoning_level: choice.default,
                 supported_reasoning_levels,
                 shell_type: "shell_command",
-                visibility: if meta.listed { "list" } else { "hide" },
+                visibility: if choice.listed { "list" } else { "hide" },
                 supported_in_api: true,
                 priority,
                 base_instructions: CODEX_AGY_BASE_INSTRUCTIONS,
-                supports_reasoning_summaries: true,
+                supports_reasoning_summaries: !choice.levels.is_empty(),
                 default_reasoning_summary: "auto",
                 support_verbosity: false,
                 truncation_policy: CodexTruncationPolicy {
@@ -321,13 +335,13 @@ pub fn build_codex_model_catalog_with_limits(
                 input_modalities: vec!["text", "image"],
                 supports_image_detail_original: true,
                 supports_search_tool: false,
-                supports_reasoning_effort_updates: true,
+                supports_reasoning_effort_updates: choice.levels.len() > 1,
                 node_repl_disabled: false,
                 multi_agent_version: "v2",
                 tool_mode: resolved_tool_mode,
                 web_search_tool_type: "text_and_image",
                 apply_patch_tool_type: "freeform",
-            }
+            })
         })
         .collect();
 
@@ -345,41 +359,6 @@ fn codex_reasoning_preset(effort: &'static str) -> CodexReasoningPreset {
         effort,
         description,
     }
-}
-
-/// The effort levels of the entry `slug`: every level where the provider takes the effort as
-/// a field, else the levels its `-low` … `-xhigh` variants among the catalog's `ids` cover.
-fn supported_reasoning_levels_for_model(
-    slug: &str,
-    default_effort: &'static str,
-    ids: &[&str],
-    meta: &CodexCatalogModel,
-) -> Vec<CodexReasoningPreset> {
-    const ORDERED_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
-    if meta.effort_field {
-        return ORDERED_EFFORTS
-            .into_iter()
-            .map(codex_reasoning_preset)
-            .collect();
-    }
-    // `model-high@instance`: the variants are the same instance's.
-    let base = crate::model::strip_known_effort_suffix(meta.model_of(slug));
-
-    let mut levels = Vec::with_capacity(4);
-    for effort in ORDERED_EFFORTS {
-        let candidate = match &meta.instance {
-            Some(instance) => format!("{base}-{effort}@{instance}"),
-            None => format!("{base}-{effort}"),
-        };
-        if ids.iter().any(|m| m.eq_ignore_ascii_case(&candidate)) {
-            levels.push(codex_reasoning_preset(effort));
-        }
-    }
-
-    if !levels.iter().any(|p| p.effort == default_effort) {
-        levels.push(codex_reasoning_preset(default_effort));
-    }
-    levels
 }
 
 fn codex_catalog_sort_tier(model_id: &str, default_model: &str) -> u8 {

@@ -412,6 +412,9 @@ pub use launch::*;
 mod watch;
 pub use watch::*;
 
+mod codex_route;
+pub use codex_route::codex_ssh_target;
+
 mod codex_profile;
 pub use codex_profile::*;
 

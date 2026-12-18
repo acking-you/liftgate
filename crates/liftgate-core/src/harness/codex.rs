@@ -166,6 +166,8 @@ pub(super) async fn build_codex_invocation(
         }
     };
 
+    let primary_model =
+        liftgate_codex_models::primary(&catalog_bytes, &primary_model).unwrap_or(primary_model);
     let ephemeral_catalog =
         EphemeralFileGuard::create(state_paths, "codex-catalog", "json", &catalog_bytes)?;
     let catalog_slash = ephemeral_catalog

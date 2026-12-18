@@ -282,6 +282,10 @@ pub struct DesktopWatchArgs {
     /// Launch that owns this journal. Omitted by older launchers.
     #[arg(long)]
     pub session_id: Option<String>,
+
+    /// Own the loopback transport for this Codex App session.
+    #[arg(long, requires = "session_id")]
+    pub codex_bridge: bool,
 }
 
 #[derive(Clone, Debug, Args)]

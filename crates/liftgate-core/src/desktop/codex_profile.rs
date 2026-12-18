@@ -157,3 +157,78 @@ pub(super) fn is_electron_profile_locked(profile_dir: &Path) -> bool {
         )
     }
 }
+
+/// Serialize cold starts, route changes and explicit restarts. A racing
+/// opener waits for the first launch to publish its actual Electron owner.
+pub(super) async fn reserve_codex_profile(path: &Path) -> Result<File, CliError> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(40);
+    loop {
+        match lock_profile_journal(path, DesktopKind::CodexApp) {
+            Err(CliError::StateIo { source, .. })
+                if source.kind() == std::io::ErrorKind::WouldBlock
+                    && tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+pub(super) fn current_profile(
+    path: &Path,
+    session: &Path,
+    data: &Path,
+) -> Result<Option<DesktopSessionJournal>, CliError> {
+    let busy = || CliError::CodexProfileInUse {
+        path: session.join("codex-home"),
+    };
+    match read_journal_file(path) {
+        Ok(journal)
+            if journal.kind == DesktopKind::CodexApp
+                && matches!(&journal.payload, DesktopSessionPayload::CodexProfile {
+                session_dir, user_data_dir: Some(owner_dir)
+            } if session_dir == session && owner_dir == data) =>
+        {
+            if is_journal_session_still_running(&journal) {
+                #[cfg(unix)]
+                if !electron_lock_owner(data)
+                    .is_some_and(|pid| journal.tracked_pids.contains(&pid) && is_pid_alive(pid))
+                {
+                    return Err(busy());
+                }
+                return Ok(Some(journal));
+            }
+            cleanup_locked_journal(path, &journal)?;
+        }
+        Ok(_) => return Err(busy()),
+        Err(CliError::StateIo { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if is_electron_profile_locked(data) {
+        return Err(busy());
+    }
+    Ok(None)
+}
+
+pub(super) async fn restart_codex_profile(
+    path: &Path,
+    journal: &DesktopSessionJournal,
+    data: &Path,
+) -> Result<(), CliError> {
+    let mut running =
+        find_running_desktop_pids(DesktopKind::CodexApp, journal.explicit_bin.as_deref());
+    running.retain(|pid| journal.tracked_pids.contains(pid));
+    #[cfg(unix)]
+    {
+        let owner = electron_lock_owner(data);
+        running.retain(|pid| Some(*pid) == owner);
+    }
+    terminate_specific_pids(&running).await;
+    if is_journal_session_still_running(journal) {
+        return Err(CliError::CodexProfileInUse {
+            path: data.to_owned(),
+        });
+    }
+    cleanup_locked_journal(path, journal)
+}

@@ -11,6 +11,17 @@ use models::{
 // 2. Anthropic Platform (/v1/messages) with Prompt Cache Breakpoint Alignment
 // ============================================================================
 
+/// Distinct native effort values the Messages codec can actually send.
+#[must_use]
+pub fn anthropic_reasoning_levels(model: &str) -> &'static [&'static str] {
+    use models::ClaudeEfforts;
+    match claude_model_traits(model).efforts {
+        ClaudeEfforts::None => &[],
+        ClaudeEfforts::UpToHigh => &["low", "medium", "high"],
+        ClaudeEfforts::WithMax | ClaudeEfforts::All => &["low", "medium", "high", "xhigh"],
+    }
+}
+
 /// Whether the Messages API accepts `any` and `tool` on this model.
 #[must_use]
 pub fn anthropic_supports_forced_tool_choice(model: &str) -> bool {

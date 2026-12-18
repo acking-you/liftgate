@@ -64,7 +64,9 @@ members = [
     "crates/liftgate-task-runner",
     "crates/liftgate-timing-wheel",
     "crates/liftgate-home-links",
+    "crates/liftgate-codex-bridge",
     "crates/liftgate-codex-home",
+    "crates/liftgate-codex-models",
     "crates/liftgate-workbuddy-home",
     "crates/liftgate-harness",
     "crates/liftgate-launcher-history",
@@ -165,7 +167,9 @@ liftgate-task-runner = { path = "crates/liftgate-task-runner", default-features 
 liftgate-timing-wheel = { path = "crates/liftgate-timing-wheel", default-features = false }
 liftgate-launcher-history = { path = "crates/liftgate-launcher-history" }
 liftgate-home-links = { path = "crates/liftgate-home-links" }
+liftgate-codex-bridge = { path = "crates/liftgate-codex-bridge" }
 liftgate-codex-home = { path = "crates/liftgate-codex-home" }
+liftgate-codex-models = { path = "crates/liftgate-codex-models" }
 liftgate-workbuddy-home = { path = "crates/liftgate-workbuddy-home" }
 liftgate-harness = { path = "crates/liftgate-harness", default-features = false }
 liftgate-package-manager = { path = "crates/liftgate-package-manager" }
@@ -196,12 +200,15 @@ crossterm = { version = "0.29.0", default-features = false, features = ["events"
 dunce = { version = "1.0.5", default-features = false }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 prost = { version = "0.14.4", default-features = false, features = ["std", "derive"] }
+hyper = { version = "1.12.0", default-features = false }
+hyper-util = { version = "0.1.21", default-features = false }
 http-body-util = { version = "0.1.5", default-features = false }
 junction = { version = "2.1.0", default-features = false }
 libc = { version = "0.2.191", default-features = false }
 owo-colors = { version = "4.4.0", default-features = false }
 objc2-core-foundation = { version = "0.3.2", default-features = false }
 objc2-io-kit = { version = "0.3.2", default-features = false }
+percent-encoding = { version = "2.3.2", default-features = false, features = ["alloc"] }
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std", "rc"] }

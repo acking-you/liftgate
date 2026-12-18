@@ -176,9 +176,13 @@ pub struct CodexArgs {
     #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
+    /// Use a saved gateway, IP, HTTPS URL, host:port or ssh://HOST (App).
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
+
+    /// Use the managed local gateway, including when a remote is selected.
+    #[arg(long, requires = "app", conflicts_with_all = ["listen", "remote"])]
+    pub local: bool,
 
     /// Optional gateway API key.
     #[arg(long)]
@@ -260,6 +264,7 @@ impl CodexArgs {
         Self {
             listen: None,
             remote: None,
+            local: false,
             api_key: None,
             provider: None,
             opt: None,
@@ -292,9 +297,13 @@ pub struct CodexAppArgs {
     #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
+    /// Use a saved gateway, IP, HTTPS URL, host:port or ssh://HOST (App).
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
+
+    /// Use the managed local gateway, including when a remote is selected.
+    #[arg(long, conflicts_with_all = ["listen", "remote"])]
+    pub local: bool,
 
     /// Optional gateway API key.
     #[arg(long)]
@@ -311,6 +320,10 @@ pub struct CodexAppArgs {
     /// Primary model ID configured as default in Codex App.
     #[arg(short = 'm', long)]
     pub model: Option<String>,
+
+    /// Open a saved Liftgate thread in the App by UUID.
+    #[arg(long, conflicts_with_all = ["ephemeral", "gateway_info", "passthrough_args"])]
+    pub resume: Option<uuid::Uuid>,
 
     /// Show the native Codex gateway settings and save a model catalog without opening the App.
     #[arg(long, conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "codex_bin", "no_bypass"])]
@@ -366,6 +379,8 @@ impl From<CodexArgs> for CodexAppArgs {
         Self {
             listen: args.listen,
             remote: args.remote,
+            local: args.local,
+            resume: None,
             api_key: args.api_key,
             provider: args.provider,
             opt: args.opt,
@@ -392,10 +407,12 @@ impl CodexAppArgs {
         Self {
             listen: None,
             remote: None,
+            local: false,
             api_key: None,
             provider: None,
             opt: None,
             model: None,
+            resume: None,
             gateway_info: false,
             no_bypass: false,
             code_mode: false,

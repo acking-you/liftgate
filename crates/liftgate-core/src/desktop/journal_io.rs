@@ -37,6 +37,13 @@ pub(super) fn cleanup_session_journal(
         } => None,
         _ => Some(lock_profile_journal(journal_path, journal.kind)?),
     };
+    cleanup_locked_journal(journal_path, journal)
+}
+
+pub(super) fn cleanup_locked_journal(
+    journal_path: &Path,
+    journal: &DesktopSessionJournal,
+) -> Result<(), CliError> {
     // A detached watcher may arrive after a new launch or an explicit Claude restore.
     match read_journal_file(journal_path) {
         Ok(current) if current.session_id == journal.session_id => {}
@@ -45,6 +52,9 @@ pub(super) fn cleanup_session_journal(
             return Ok(());
         }
         Err(err) => return Err(err),
+    }
+    if journal.kind == DesktopKind::CodexApp {
+        liftgate_state_file::remove_if_exists(&journal_path.with_extension("route"))?;
     }
     match &journal.payload {
         DesktopSessionPayload::CodexApp {

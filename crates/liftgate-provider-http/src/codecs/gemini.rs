@@ -438,6 +438,23 @@ pub(super) fn resolve_custom_tool_history_args(
     json!({ fallback_key: arguments })
 }
 
+/// Keep the Codex selector in sync with the distinct budgets / levels below.
+#[must_use]
+pub fn gemini_reasoning_levels(model: &str) -> &'static [&'static str] {
+    if build_gemini_thinking_config(model, None).is_none() {
+        return &[];
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    if lower
+        .trim_start_matches("models/")
+        .starts_with("gemini-3-pro")
+    {
+        &["low", "high"]
+    } else {
+        &["low", "medium", "high"]
+    }
+}
+
 /// Builds Google Gemini `generationConfig.thinkingConfig` for thinking-capable models.
 ///
 /// Always sets `"includeThoughts": true` on Gemini 2.5+ / 3+ / 4+ chat models even when `effort`

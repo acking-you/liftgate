@@ -243,16 +243,20 @@ pub(super) async fn create_response<B: AcpBackend>(
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
     let keys = TurnKeys::responses(&req_headers, &req, conv_anchor.as_deref());
-    let turn = state.with_directory(|registry, dir| {
-        registry.route_turn(
+    let (selected, turn) = state.with_directory(|registry, dir| {
+        let selected = dir.codex_model(&scope, &normalized);
+        let turn = registry.route_turn(
             &scope,
             keys,
             normalized.detected_harness,
-            normalized.requested_model.as_deref(),
+            selected
+                .as_deref()
+                .or(normalized.requested_model.as_deref()),
             starts_user_turn(&normalized),
             normalized.auxiliary_task.is_some(),
             dir,
-        )
+        );
+        (selected, turn)
     });
     let turn = match turn {
         Ok(turn) => turn,
@@ -275,6 +279,11 @@ pub(super) async fn create_response<B: AcpBackend>(
         )
     {
         normalized = renorm;
+    }
+    // A direct pick only supplies a model override for graph mappings.
+    // Carry the translated family through ordinary picks and re-normalization.
+    if let Some(model) = selected {
+        normalized.requested_model = Some(model);
     }
     // Kept only to save requests that fail before normalization; free it before the turn runs.
     drop(raw_body);

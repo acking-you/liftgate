@@ -396,21 +396,9 @@ pub fn strip_known_effort_suffix(model: &str) -> &str {
 /// `(base_model, Some(effort))`, or `(model, None)` when no known effort suffix is present.
 #[must_use]
 pub fn split_known_effort_suffix(model: &str) -> (&str, Option<ReasoningEffort>) {
-    for (suffix, effort) in [
-        ("-xhigh", ReasoningEffort::XHigh),
-        ("-high", ReasoningEffort::High),
-        ("-medium", ReasoningEffort::Medium),
-        ("-low", ReasoningEffort::Low),
-    ] {
-        if let Some(split_at) = model.len().checked_sub(suffix.len())
-            && let Some((head, tail)) = model.split_at_checked(split_at)
-            && tail.eq_ignore_ascii_case(suffix)
-            && !head.is_empty()
-        {
-            return (head, Some(effort));
-        }
-    }
-    (model, None)
+    liftgate_codex_models::variant(model).map_or((model, None), |(base, level)| {
+        (base, ReasoningEffort::from_effort_str(level))
+    })
 }
 
 /// Decodes any Claude Desktop reversible route ID (`claude-*-lg--...`), strips trailing

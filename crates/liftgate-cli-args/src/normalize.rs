@@ -252,6 +252,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
             "--history-profile",
         ],
         HarnessSubcommand::CodexApp => &[
+            "--resume",
             "--state-dir",
             "--listen",
             "--port",
@@ -348,6 +349,7 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
                     "--no-code-mode",
                     "--app",
                     "--desktop",
+                    "--local",
                     "--gateway-info",
                     "--restart-app",
                     "--ephemeral",
@@ -365,6 +367,7 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
             }
         }
         HarnessSubcommand::CodexApp => &[
+            "--local",
             "--gateway-info",
             "--no-bypass",
             "--code-mode",

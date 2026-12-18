@@ -1,153 +1,160 @@
+use super::codex_route::Selection;
 use super::*;
+use liftgate_codex_bridge::Route;
 
-/// Launches **Codex App** routed through Liftgate with a persistent, isolated `CODEX_HOME`.
+/// One persistent HOME, SQLite database, Electron profile and listener.
+/// Re-entering from another shell never changes the global target selection.
 pub async fn launch_codex_app(
     state_paths: &StatePaths,
-    args: CodexAppArgs,
+    mut args: CodexAppArgs,
 ) -> Result<DesktopLaunchOutcome, CliError> {
-    let target = ensure_gateway_ready_for_provider_target(
-        state_paths,
-        args.listen,
-        args.remote.as_deref(),
-        args.api_key.clone(),
-        args.model.as_deref(),
-        args.provider.as_deref(),
-        args.opt.as_deref(),
-        true,
-    )
-    .await?;
-    let primary_model = args
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&target.default_model)
-        .to_owned();
-
-    let tool_mode = if args.no_code_mode {
-        "direct"
-    } else if args.code_mode_only {
-        "code_mode_only"
-    } else {
-        "code_mode"
-    };
-
-    let catalog_bytes = match target
-        .client
-        .fetch_codex_catalog_json_for_route(
-            target.route_spec.as_deref(),
-            &primary_model,
-            Some(tool_mode),
-        )
-        .await
-    {
-        Ok(bytes) => bytes,
-        Err(err) if args.gateway_info => return Err(err),
-        Err(_) => {
-            let discovered = target
-                .client
-                .fetch_models_for_route(target.route_spec.as_deref())
-                .await
-                .unwrap_or_default();
-            build_offline_codex_catalog_bytes_with_mode(
-                &discovered,
-                &primary_model,
-                Some(tool_mode),
-            )?
-        }
-    };
-
     if args.gateway_info {
+        let selected = Selection::resolve(state_paths, &args, None).await?;
         return codex_gateway_info(
             state_paths,
-            &target,
-            primary_model,
-            tool_mode,
-            &catalog_bytes,
+            &selected.target,
+            selected.target.default_model.clone(),
+            &selected.mode,
+            &selected.catalog,
         );
     }
-
     sweep_stale_desktop_sessions(state_paths);
     retire_legacy_v1_codex_app_sessions(state_paths).await;
-
-    let app_bin = resolve_codex_app(args.codex_app_bin.as_deref())?;
-    let explicit_codex_cli = match args.codex_bin.as_deref() {
-        Some(explicit) => Some(resolve_codex_command(Some(explicit))?.program),
-        None => None,
-    };
-
-    // A launch gets a private session scope. Native gateway settings above
-    // must stay valid across launches and keep any selected provider route.
-    let target = target.with_launch("codex");
-    let auth_token = normalize_optional_api_key(target.api_key.as_deref())
-        .unwrap_or_else(|| PLACEHOLDER_API_KEY.to_owned());
     let session_id = Uuid::new_v4().simple().to_string();
     let sessions_root = state_paths.ensure_desktop_sessions_dir()?;
-    let profile_id = args.history_profile.map(|id| id.simple().to_string());
     let name = if args.ephemeral {
         format!("disposable-{session_id}")
     } else {
-        profile_id.as_ref().map_or_else(
+        args.history_profile.map_or_else(
             || DEFAULT_CODEX_PROFILE.to_owned(),
-            |id| format!("codex-app-{id}"),
+            |id| format!("codex-app-{}", id.simple()),
         )
     };
     let session_dir = sessions_root.join(&name);
     let codex_home = session_dir.join("codex-home");
-    if liftgate_home_links::is_redirected(&[&session_dir, &codex_home]) {
+    let user_data_dir = if args.ephemeral || args.history_profile.is_some() {
+        session_dir.join("user-data")
+    } else {
+        sessions_root.with_file_name(CODEX_APP_ISOLATED_PROFILE_DIR)
+    };
+    if liftgate_home_links::is_redirected(&[&session_dir, &codex_home, &user_data_dir]) {
         return Err(CliError::StateIo {
             path: codex_home,
             source: std::io::Error::other("expected a physical Liftgate profile directory"),
         });
     }
-    if profile_id.is_some() {
+    if args.history_profile.is_some() {
         fs::read_dir(&codex_home).map_err(|source| CliError::StateIo {
             path: codex_home.clone(),
             source,
         })?;
     }
-    let mut launch_args = args.passthrough_args;
-    // The macOS App ignores a bare directory during project onboarding. A
-    // registered chat can then have cua_repl but no local browser. Pass the
-    // project to this process directly, since a system URL can reach another
-    // running window. Leave explicit App flags and deep links untouched.
-    #[cfg(target_os = "macos")]
-    if let [directory] = launch_args.as_mut_slice()
-        && !directory.starts_with('-')
-        && Path::new(directory).is_dir()
-    {
-        *directory = canonicalize_clean(Path::new(directory))
-            .display()
-            .to_string();
-        launch_args.insert(0, "--open-project".to_owned());
+    if args.passthrough_args.iter().any(|arg| {
+        arg.split('=').next().is_some_and(|s| {
+            s.trim_start_matches('-')
+                .eq_ignore_ascii_case("user-data-dir")
+        })
+    }) {
+        return Err(CliError::CodexAppConfig(
+            "the launcher owns --user-data-dir; use --ephemeral for a separate profile",
+        ));
     }
-    let mut flags = launch_args.iter();
-    let mut custom_dir = None;
-    while let Some(arg) = flags.next() {
-        if let Some(dir) = arg.strip_prefix("--user-data-dir=") {
-            custom_dir = Some(dir);
-        } else if arg == "--user-data-dir" {
-            custom_dir = flags.next().map(String::as_str);
-        }
-    }
-    let user_data_dir = if let Some(dir) = custom_dir {
-        std::path::absolute(dir).map_err(|source| CliError::StateIo {
-            path: dir.into(),
-            source,
-        })?
-    } else {
-        let dir = if args.ephemeral || profile_id.is_some() {
-            session_dir.join("user-data")
-        } else {
-            sessions_root.with_file_name(CODEX_APP_ISOLATED_PROFILE_DIR)
-        };
-        launch_args.insert(0, format!("--user-data-dir={}", dir.display()));
-        dir
-    };
-    let journal_path = state_paths
+    let path = state_paths
         .ensure_desktop_journals_dir()?
         .join(format!("{name}.json"));
-    let initial_journal = DesktopSessionJournal {
+    let reservation = if args.ephemeral {
+        None
+    } else {
+        Some(reserve_codex_profile(&path).await?)
+    };
+    let active = current_profile(&path, &session_dir, &user_data_dir)?;
+    let previous = active
+        .as_ref()
+        .map(|journal| {
+            Ok::<_, CliError>(Route::load(&path)?.filter(|r| r.session_id == journal.session_id))
+        })
+        .transpose()?
+        .flatten();
+    let reuse = active.is_some() && !args.restart_app;
+    let app_bin = resolve_codex_app(
+        args.codex_app_bin
+            .as_deref()
+            .or_else(|| active.as_ref()?.explicit_bin.as_deref()),
+    )?;
+    let cli = args
+        .codex_bin
+        .as_deref()
+        .map(|p| resolve_codex_command(Some(p)))
+        .transpose()?
+        .map(|c| c.program);
+    let launch_args = codex_open_args(&mut args, &user_data_dir, reuse, !codex_home.exists())?;
+    let mut current = previous;
+    let mut selected = None;
+    if let Some(journal) = &active {
+        if reuse {
+            let route = current.as_mut().ok_or(CliError::CodexAppConfig(
+                "older launch detected, use --restart-app once",
+            ))?;
+            if !journal.watcher_pid.is_some_and(is_pid_alive) {
+                return Err(CliError::CodexAppConfig(
+                    "the bridge stopped, use --restart-app to reconnect",
+                ));
+            }
+            if (args.no_bypass && !route.no_bypass)
+                || (args.no_code_mode && route.tool_mode != "direct")
+                || (args.code_mode && route.tool_mode != "code_mode")
+                || (args.code_mode_only && route.tool_mode != "code_mode_only")
+                || cli.is_some()
+                || (args.codex_app_bin.is_some() && args.codex_app_bin != journal.explicit_bin)
+            {
+                return Err(CliError::CodexAppConfig(
+                    "use --restart-app to change App binaries, approval settings or tool mode",
+                ));
+            }
+            if args.local
+                || args.remote.is_some()
+                || args.listen.is_some()
+                || args.provider.is_some()
+                || args.opt.is_some()
+                || args.model.is_some()
+                || args.api_key.is_some()
+            {
+                let new = Selection::resolve(state_paths, &args, Some(route)).await?;
+                if !is_journal_session_still_running(journal) {
+                    return Err(CliError::CodexAppConfig(
+                        "the App closed while switching, run the command again",
+                    ));
+                }
+                new.update(route);
+                write_file_atomic(&codex_home.join("agy-models.json"), &new.catalog, false)?;
+                liftgate_codex_home::update_desktop_model(&codex_home, &route.model)?;
+                route.save(&path)?;
+            }
+            let env = codex_app_env(route, &codex_home, &user_data_dir, None);
+            // Launch the exact same profile. Electron hands this invocation
+            // to its owner, which receives the deep link and retains its PID.
+            spawn_desktop_application(
+                state_paths,
+                DesktopKind::CodexApp,
+                &app_bin,
+                journal.explicit_bin.as_deref(),
+                &launch_args,
+                &env,
+            )
+            .await?;
+            drop(reservation);
+            return codex_outcome(journal, route, &codex_home, true, args.wait).await;
+        }
+        // Resolve before closing a good session. A wrong target/key must
+        // leave the active window and its in-flight requests untouched.
+        selected = Some(Selection::resolve(state_paths, &args, current.as_ref()).await?);
+        restart_codex_profile(&path, journal, &user_data_dir).await?;
+    }
+    let selected = match selected {
+        Some(s) => s,
+        None => Selection::resolve(state_paths, &args, None).await?,
+    };
+    let initial = DesktopSessionJournal {
         session_id,
         kind: DesktopKind::CodexApp,
         created_at_unix_ms: now_unix_ms(),
@@ -157,125 +164,179 @@ pub async fn launch_codex_app(
         explicit_bin: args.codex_app_bin.clone(),
         payload: if args.ephemeral {
             DesktopSessionPayload::CodexApp {
-                session_dir: session_dir.clone(),
+                session_dir,
                 user_data_dir: user_data_dir.clone(),
                 ephemeral_user_data: true,
                 disposable: true,
             }
         } else {
             DesktopSessionPayload::CodexProfile {
-                session_dir: session_dir.clone(),
+                session_dir,
                 user_data_dir: Some(user_data_dir.clone()),
             }
         },
     };
-    if args.restart_app && !args.ephemeral {
-        // Other windows can run the very same executable, including the App
-        // from whose terminal this command was launched. Never quit by name.
-        if let Ok(previous) = read_journal_file(&journal_path)
-            && previous.kind == DesktopKind::CodexApp
-            && let DesktopSessionPayload::CodexProfile {
-                session_dir: dir,
-                user_data_dir: Some(previous_data),
-            } = &previous.payload
-            && dir == &session_dir
-            && previous_data == &user_data_dir
-        {
-            let mut running =
-                find_running_desktop_pids(DesktopKind::CodexApp, previous.explicit_bin.as_deref());
-            running.retain(|pid| previous.tracked_pids.contains(pid));
-            #[cfg(unix)]
-            {
-                // The OS can reuse a PID after a crash. Verify the live
-                // Electron profile lock as well as the recorded executable.
-                let owner = electron_lock_owner(previous_data);
-                running.retain(|pid| Some(*pid) == owner);
-            }
-            terminate_specific_pids(&running).await;
-            sweep_stale_desktop_sessions(state_paths);
-        }
-        wait_for_journal_release(&journal_path).await;
-    }
-    let reservation = if args.ephemeral {
-        None
-    } else {
-        Some(lock_profile_journal(&journal_path, DesktopKind::CodexApp)?)
-    };
-    if journal_path
-        .try_exists()
-        .map_err(|source| CliError::StateIo {
-            path: journal_path.clone(),
-            source,
-        })?
-        || is_electron_profile_locked(&user_data_dir)
-    {
-        return Err(CliError::CodexProfileInUse { path: codex_home });
-    }
-    let mut guard = ForegroundJournalGuard::create(journal_path, initial_journal, reservation)?;
-    let source_codex_dir = native_codex_home()?;
-    let scoped_base_url = target.scoped_base_url();
+    let mut guard = ForegroundJournalGuard::create(path, initial, reservation)?;
+    let pending = PendingBridge::start(&guard.journal_path, &guard.journal.session_id).await?;
+    let (route, catalog) = selected.new_route(
+        guard.journal.session_id.clone(),
+        pending.port,
+        args.no_bypass || current.is_some_and(|r| r.no_bypass),
+    )?;
+    route.save(&guard.journal_path)?;
     seed_codex_home(
         &codex_home,
-        Some(&source_codex_dir),
-        &scoped_base_url,
-        &primary_model,
-        &auth_token,
-        &catalog_bytes,
-        args.no_bypass,
-        args.no_code_mode,
-        args.code_mode_only,
+        Some(&native_codex_home()?),
+        &route.origin(),
+        &route.model,
+        &route.app_token,
+        &catalog,
+        route.no_bypass,
+        route.tool_mode == "direct",
+        route.tool_mode == "code_mode_only",
     )?;
     fs::create_dir_all(&user_data_dir).map_err(|source| CliError::StateIo {
         path: user_data_dir.clone(),
         source,
     })?;
-
-    let proxy_env = desktop_no_proxy(target.client.base_url());
-    let mut extra_env: Vec<(String, String)> = vec![
-        ("CODEX_HOME".to_owned(), codex_home.display().to_string()),
-        (
-            "CODEX_SQLITE_HOME".to_owned(),
-            codex_home.display().to_string(),
-        ),
-        // The desktop bootstrap resolves userData before parsing Chromium's
-        // --user-data-dir and uses this override to keep the supplied CODEX_HOME.
-        (
-            "CODEX_ELECTRON_USER_DATA_PATH".to_owned(),
-            user_data_dir.display().to_string(),
-        ),
-        (liftgate_codex_home::GATEWAY_KEY_ENV.to_owned(), auth_token),
-    ];
-    extra_env.extend(proxy_env);
-    extra_env.extend(target.launch_env());
-    if let Some(cli_bin) = &explicit_codex_cli {
-        extra_env.push(("CODEX_CLI_PATH".to_owned(), cli_bin.display().to_string()));
-    }
-
-    let tracked_pids = spawn_desktop_application(
+    let env = codex_app_env(&route, &codex_home, &user_data_dir, cli.as_deref());
+    let mut pids = spawn_desktop_application(
         state_paths,
         DesktopKind::CodexApp,
         &app_bin,
         args.codex_app_bin.as_deref(),
         &launch_args,
-        &extra_env,
+        &env,
     )
     .await?;
+    // Wait for the actual profile owner, not any other instance of the
+    // same executable that happened to start at the same time.
+    #[cfg(unix)]
+    {
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(owner) =
+                electron_lock_owner(&user_data_dir).filter(|&pid| is_pid_alive(pid))
+            {
+                pids = vec![owner];
+                break;
+            }
+            if tokio::time::Instant::now() >= until {
+                pids.retain(|&pid| is_pid_alive(pid));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    if pids.is_empty() {
+        return Err(CliError::CodexAppConfig(
+            "the App exited before acquiring its profile",
+        ));
+    }
+    pending.commit(&mut guard, pids).await?;
+    codex_outcome(&guard.journal, &route, &codex_home, false, args.wait).await
+}
 
-    finalize_or_watch_session(
-        &mut guard,
-        tracked_pids,
-        args.wait,
-        "Codex App launched via Liftgate (zero-pollution)",
-        vec![
-            ("App", app_bin.display_label().to_owned()),
-            ("Gateway", format!("{scoped_base_url}/v1")),
-            ("Default Model", primary_model),
-            ("Code Mode", tool_mode.to_owned()),
-            ("CODEX_HOME", codex_home.display().to_string()),
-            ("Isolated Profile", user_data_dir.display().to_string()),
+fn codex_open_args(
+    args: &mut CodexAppArgs,
+    data: &Path,
+    reuse: bool,
+    first: bool,
+) -> Result<Vec<String>, CliError> {
+    let mut flags = std::mem::take(&mut args.passthrough_args);
+    if let Some(id) = args.resume {
+        flags.push(format!("codex://threads/{id}"));
+    } else if flags.is_empty() && first && !reuse {
+        flags.push(".".to_owned());
+    }
+    if let [dir] = flags.as_mut_slice()
+        && !dir.starts_with('-')
+        && Path::new(dir).is_dir()
+    {
+        let absolute = canonicalize_clean(Path::new(dir));
+        let text = absolute
+            .to_str()
+            .ok_or(CliError::CodexAppConfig("the workspace must be UTF-8"))?;
+        if reuse {
+            // --open-project is only honored at first launch on macOS.
+            // Never use the global URL handler: it might reach the user's App.
+            *dir = format!(
+                "codex://threads/new?path={}",
+                crate::client::percent_encode_query_component(text)
+            );
+        } else {
+            *dir = text.to_owned();
+            #[cfg(target_os = "macos")]
+            flags.insert(0, "--open-project".to_owned());
+        }
+    }
+    flags.insert(0, format!("--user-data-dir={}", data.display()));
+    Ok(flags)
+}
+
+fn codex_app_env(
+    route: &Route,
+    home: &Path,
+    data: &Path,
+    cli: Option<&Path>,
+) -> Vec<(String, String)> {
+    let origin = route.origin();
+    let mut env = vec![
+        ("CODEX_HOME".into(), home.display().to_string()),
+        ("CODEX_SQLITE_HOME".into(), home.display().to_string()),
+        (
+            "CODEX_ELECTRON_USER_DATA_PATH".into(),
+            data.display().to_string(),
+        ),
+        (
+            liftgate_codex_home::GATEWAY_KEY_ENV.into(),
+            route.app_token.clone(),
+        ),
+        ("LIFTGATE_API_KEY".into(), route.app_token.clone()),
+        ("LIFTGATE_URL".into(), origin.clone()),
+        ("LIFTGATE_REMOTE".into(), origin.clone()),
+        (crate::client::LAUNCH_ID_ENV.into(), route.launch.clone()),
+    ];
+    env.extend(desktop_no_proxy(&origin));
+    if let Some(cli) = cli {
+        env.push(("CODEX_CLI_PATH".into(), cli.display().to_string()));
+    }
+    env
+}
+
+async fn codex_outcome(
+    journal: &DesktopSessionJournal,
+    route: &Route,
+    home: &Path,
+    reused: bool,
+    wait: bool,
+) -> Result<DesktopLaunchOutcome, CliError> {
+    let waited = wait && wait_for_desktop_session_exit(journal, true).await;
+    Ok(DesktopLaunchOutcome {
+        kind: DesktopKind::CodexApp,
+        headline: if reused {
+            "Reused the running Liftgate Codex App"
+        } else {
+            "Launched Codex App via Liftgate"
+        }
+        .into(),
+        rows: vec![
+            ("Gateway", route.destination()),
+            (
+                "Provider",
+                route
+                    .provider
+                    .clone()
+                    .unwrap_or_else(|| "default".to_owned()),
+            ),
+            ("Default Model", route.model.clone()),
+            ("Code Mode", route.tool_mode.clone()),
+            ("CODEX_HOME", home.display().to_string()),
         ],
-    )
-    .await
+        restored_sessions: None,
+        waited_foreground: waited,
+        watcher_fallback_warn: false,
+    })
 }
 
 /// Launches **Claude Desktop** routed through Liftgate's `/claude-desktop` 3P endpoint,

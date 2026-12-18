@@ -480,8 +480,8 @@ mod openai;
 use openai::*;
 
 mod anthropic;
-pub use anthropic::anthropic_supports_forced_tool_choice;
 use anthropic::*;
+pub use anthropic::{anthropic_reasoning_levels, anthropic_supports_forced_tool_choice};
 
 mod gemini;
 pub use gemini::*;

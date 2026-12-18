@@ -1,0 +1,23 @@
+[package]
+name = "liftgate-codex-bridge"
+description = "Per-profile streaming loopback transport for Codex App"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+constant_time_eq.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+liftgate-process-group.workspace = true
+liftgate-remotes.workspace = true
+liftgate-state-file.workspace = true
+liftgate-types.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "net", "process", "io-util", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }

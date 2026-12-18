@@ -56,6 +56,7 @@ struct CloseSessionResponse {
 /// Proxy-immune HTTP/1.1 client speaking directly over TCP or verified TLS to a local or remote `liftgate` instance.
 #[derive(Clone)]
 pub struct GatewayClient {
+    pub(crate) ssh: Option<liftgate_codex_bridge::SshTarget>,
     endpoint: GatewayEndpoint,
     api_key: Option<String>,
 }
@@ -90,6 +91,14 @@ impl GatewayClient {
         Self {
             endpoint,
             api_key: clean_key,
+            ssh: None,
+        }
+    }
+
+    pub(crate) fn profile(&self) -> liftgate_remotes::Profile {
+        liftgate_remotes::Profile {
+            endpoint: self.endpoint.clone(),
+            credential: self.api_key.clone(),
         }
     }
 
@@ -610,7 +619,8 @@ impl GatewayClient {
         req_buf.push_str("\r\n");
 
         let io_fut = async {
-            let mut stream = connect(&self.endpoint).await?;
+            let (mut stream, _tunnel) =
+                liftgate_codex_bridge::connect(&self.endpoint, self.ssh.as_ref()).await?;
             stream.write_all(req_buf.as_bytes()).await?;
             if !body_slice.is_empty() {
                 stream.write_all(body_slice).await?;

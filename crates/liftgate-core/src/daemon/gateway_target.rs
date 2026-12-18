@@ -220,7 +220,7 @@ pub async fn ensure_gateway_ready_for_provider_target(
     Ok(target)
 }
 
-async fn remote_launch_model(
+pub(crate) async fn remote_launch_model(
     client: &GatewayClient,
     preferred: Option<&str>,
     provider: Option<&ProviderId>,

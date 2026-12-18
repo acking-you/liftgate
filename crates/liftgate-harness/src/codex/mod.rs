@@ -266,10 +266,11 @@ pub fn write_or_update_codex_config(req: &CodexSyncRequest<'_>) -> Result<String
             });
         }
     };
+    let primary = liftgate_codex_models::primary(req.catalog_bytes, req.primary_model);
     let merged = merge_codex_config_toml(
         &existing,
         req.gateway_base_url,
-        req.primary_model,
+        primary.as_deref().unwrap_or(req.primary_model),
         req.catalog_path,
         req.require_env_key,
         req.no_bypass,

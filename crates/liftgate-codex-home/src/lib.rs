@@ -27,7 +27,7 @@ use thiserror::Error;
 use toml::{Table, Value};
 
 mod desktop;
-pub use desktop::{DesktopConfig, remember_desktop_plugins};
+pub use desktop::{DesktopConfig, remember_desktop_plugins, update_desktop_model};
 
 /// Set in the Codex child of `lg cx` to the user's own Codex home, which `CODEX_HOME` no longer
 /// names there.

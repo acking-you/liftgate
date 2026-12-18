@@ -226,9 +226,24 @@ lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy
 - 免密回环入口选 None。需要 API Key 时选 Environment Variable，填变量名 `AGY_GATEWAY_API_KEY`，并确保启动 App 的进程能读取该变量。不要将密钥写进 URL、命令行或 TOML。通过 HTTPS 配对的远端请直接使用下方启动器，机器登录密钥不能用作模型 API Key。
 - 如果选择器仍显示内置模型，可把命令输出的 `model_catalog_json` 行放在当前 Codex 配置文件的顶层（第一个表之前）。这是整个配置使用的静态模型目录，会影响其他提供商的列表。模型变化时重跑命令，重启 App 后检查列表。移除该行或恢复旧值即可撤销。命令本身只在 Liftgate 状态目录下写入模型目录，不修改原生 Codex 配置。
 
-**与当前窗口并行使用。** 在本机项目目录运行 `lg cxa --no-bypass -P agy -- .`。使用[已配对的远端](remote.zh-CN.md)时运行 `lg cxa --no-bypass -P agy --remote sg -- .`，将 `sg` 换成自己的名称。macOS 版会把单独传入的目录转成 App 的 `--open-project` 参数，让首次启动的窗口加载项目。省略 `-- .` 时由 App 恢复工作区。
+**和原来的登录窗口并行使用。** 在项目目录运行以下任一命令。
 
-启动器为独立窗口设置 `CODEX_HOME`、SQLite 和 Electron 数据目录（包括整合后的 macOS `ChatGPT.app`），每次刷新模型目录，用环境变量提供网关密钥。为兼容旧会话，运行期间还会生成独立的文件登录，退出后清理。个人登录和桌面工具连接保持独立。`--restart-app` 只重启指定的 Liftgate 配置，`--ephemeral` 为一次性窗口。
+```sh
+lg cxa                          # 首次启动，之后回到同一个 Liftgate 实例
+lg cxa ../another-project       # 在这个实例里打开另一个项目
+lg cxa --local                  # 切回本机网关
+lg cxa --remote sg              # 已配对的远端名称，也可填地址
+lg cxa --remote ssh://workbox   # 通过 OpenSSH 访问远端回环地址的 8787 端口
+lg cxa --resume THREAD_UUID     # 按 ID 重新打开该配置中的历史会话
+```
+
+首次启动使用已配置的默认网关。窗口运行期间，直接执行 `lg cxa` 会保留当前网关。显式切换后，所有打开的会话从下一次请求开始走新网关，已经开始的流式响应仍在原网关完成。启动参数不会改写全局选择。HTTPS 配置见[远端配对](remote.zh-CN.md)。
+
+SSH 连接使用非交互式认证并验证主机密钥。可以在私有文件 `~/.liftgate/desktop/ssh/workbox.conf` 中设置 `Host workbox`、`HostName`、`User` 和 `IdentityFile`，之后可简写为 `--remote workbox`。已配对的同名网关优先。启动器按请求通过 SSH 转发，无需开放公网端口。
+
+启动器隔离 `CODEX_HOME`、SQLite 和 Electron 数据，支持 macOS 上名为 `ChatGPT.app` 的新版应用。同一份 Liftgate 配置在本机、远端及重启后共用项目、会话和归档。原账号登录和历史记录独立保留。App 拿到的是临时回环令牌，退出时由监控进程清理令牌、临时路由和生成的配置。更改程序路径或工具模式时可用 `--restart-app`，重启范围限于所选 Liftgate 实例。`--ephemeral` 用于一次性窗口。
+
+**先选模型，再选 Effort。** Codex App 和 CLI 共用模型目录。比如 Hydrogen 提供全部四档时只显示一项，可选 Low 到 XHigh。Carbon 只有三档时最高显示 High。旧会话和 `-m` 仍能用带档位的旧 ID。共享目录会用 `@实例名` 区分不同来源，避免选错同名模型。其他 API 客户端仍可使用 `/v1/models` 返回的原始 ID。
 
 使用[内置浏览器](https://learn.chatgpt.com/docs/browser)时，先在桌面窗口中打开目标聊天。要在 macOS 操作其他应用，请检查 Settings → Computer use → Any App 以及系统辅助功能、屏幕录制权限，详见 [Computer Use](https://learn.chatgpt.com/docs/computer-use)。持久配置会记住内置浏览器和电脑操作插件的启用开关，原配置中的显式设置优先。新授予的网站和应用权限不会写入这些开关。工具结果和截图会随请求发给网关及模型提供商，请使用可信端点。
 

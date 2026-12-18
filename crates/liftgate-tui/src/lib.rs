@@ -157,7 +157,11 @@ async fn dispatch(
         .as_ref()
         .and_then(liftgate_core::harness::harness_remote)
     {
-        daemon::prepare_harness_remote(&state_paths, raw, render::prompt_machine_key).await?;
+        let desktop = matches!(&cli.command, Some(Commands::CodexApp(_)))
+            || matches!(&cli.command, Some(Commands::Codex(a)) if a.app);
+        if !desktop || desktop::codex_ssh_target(&state_paths, raw)?.is_none() {
+            daemon::prepare_harness_remote(&state_paths, raw, render::prompt_machine_key).await?;
+        }
     }
     match cli.command {
         None if bare_interactive_invocation => {

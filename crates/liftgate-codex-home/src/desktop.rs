@@ -169,3 +169,19 @@ fn child_table<'a>(table: &'a mut Table, key: &str) -> Option<&'a mut Table> {
         .or_insert_with(|| Value::Table(Table::new()))
         .as_table_mut()
 }
+
+/// A running App may have added project settings since launch. Change only
+/// the default for new threads, leaving open threads and their tools intact.
+pub fn update_desktop_model(home: &Path, model: &str) -> Result<(), CodexHomeError> {
+    let path = home.join(CONFIG_FILE);
+    if is_redirected(&[&path]) {
+        return Err(CodexHomeError::RedirectedHome { path });
+    }
+    let mut config =
+        read_config(&path)?.ok_or_else(|| CodexHomeError::InvalidConfig { path: path.clone() })?;
+    if config.get("model").and_then(Value::as_str) != Some(model) {
+        config.insert("model".into(), Value::from(model));
+        write_config(&path, &config)?;
+    }
+    Ok(())
+}

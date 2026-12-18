@@ -279,6 +279,9 @@ pub enum DaemonStopError {
 /// Structured failure when launching a desktop GUI harness or helper process.
 #[derive(Debug, Error)]
 pub enum DesktopLaunchError {
+    #[error("could not start the local Codex App bridge")]
+    Bridge(#[source] std::io::Error),
+
     #[error("failed to locate current `liftgate` executable")]
     LocateCurrentExe(#[source] std::io::Error),
 
@@ -783,6 +786,9 @@ pub enum CliError {
         "Codex App profile is in use at `{path}`. Close its window before reopening it, or use `--ephemeral` for a disposable window."
     )]
     CodexProfileInUse { path: PathBuf },
+
+    #[error("Codex App: {0}")]
+    CodexAppConfig(&'static str),
 
     #[error("Claude Desktop profile is in use (`{path}`). Close its window before reopening it.")]
     ClaudeProfileInUse { path: PathBuf },

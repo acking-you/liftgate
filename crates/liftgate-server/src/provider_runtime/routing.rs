@@ -291,6 +291,42 @@ impl<'a> GatewayDirectory<'a> {
         }
     }
 
+    /// Expand a Codex family before graph matching, using only the same
+    /// instance's real catalog. Otherwise a base also served by a field-based
+    /// provider could send a turn to a different provider. Keep ordinary
+    /// callers' exact, suffixed model IDs intact.
+    pub(crate) fn codex_model(
+        &self,
+        scope: &RequestScope,
+        req: &NormalizedTurnRequest,
+    ) -> Option<String> {
+        let raw = req.requested_model.as_deref()?;
+        let is_codex = scope.harness(req.detected_harness).as_deref() == Some("codex");
+        let (name, instance, qualified) = match raw.rsplit_once('@') {
+            Some((name, id)) => {
+                let id = ProviderId::try_new(id).ok()?;
+                if scope.instance().is_some_and(|p| *p != id) {
+                    return None;
+                }
+                (name, id, scope.instance().is_none())
+            }
+            None => (raw, scope.instance()?.clone(), false),
+        };
+        if self.registry.profile(&instance)?.driver != ProviderDriverKind::AgyAcp
+            || (!is_codex && liftgate_codex_models::variant(name).is_some())
+        {
+            return None;
+        }
+        let models = self.models(&instance);
+        let effort = req.model_selection_effort().map(ReasoningEffort::as_suffix);
+        let selected = liftgate_codex_models::resolve(name, effort, &models)?;
+        Some(if qualified {
+            format!("{selected}@{instance}")
+        } else {
+            selected.to_owned()
+        })
+    }
+
     /// The instances as the running gateway sees them now: `live` catalogs, the turns in flight
     /// `telemetry` counts, and plan quota as last read (never starting a read).
     #[must_use]

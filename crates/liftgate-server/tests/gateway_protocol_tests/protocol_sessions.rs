@@ -408,8 +408,15 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
 
 #[tokio::test(start_paused = true)]
 async fn models_count_tokens_and_api_key_enforcement() {
-    let backend = Arc::new(MockAcpBackend::new(vec![]));
-    let app = test_app_with_key(backend, 30, Some("secret-key"));
+    let backend = Arc::new(MockAcpBackend::new(
+        (0..3)
+            .map(|_| MockScript::Immediate {
+                thoughts: Vec::new(),
+                chunks_template: vec!["ok".to_owned()],
+            })
+            .collect(),
+    ));
+    let app = test_app_with_key(Arc::clone(&backend), 30, Some("secret-key"));
 
     // Missing API key -> 401
     let unauth = app
@@ -489,8 +496,34 @@ async fn models_count_tokens_and_api_key_enforcement() {
     )
     .unwrap();
     let codex_models = codex_catalog_json["models"].as_array().unwrap();
-    assert_eq!(codex_models.len(), live_count);
-    assert_eq!(codex_models[0]["slug"], "claude-sonnet-5-5-high");
+    let visible: Vec<_> = codex_models
+        .iter()
+        .filter(|m| m["visibility"] == "list")
+        .collect();
+    assert!(visible.len() < live_count);
+    assert_eq!(
+        codex_models[0]["slug"].as_str().unwrap().split('@').next(),
+        Some("claude-sonnet-5-5")
+    );
+    let variant = codex_models
+        .iter()
+        .find(|m| m["slug"] == "gemini-4-hydrogen-low")
+        .unwrap();
+    assert_eq!(variant["visibility"], "hide");
+    let family = visible
+        .iter()
+        .find(|m| m["slug"] == variant["liftgate_family"])
+        .unwrap();
+    assert!(!family["display_name"].as_str().unwrap().contains("(Low)"));
+    assert_eq!(
+        family["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["effort"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["low", "xhigh"]
+    );
     assert_eq!(codex_models[0]["priority"], 0);
     assert_eq!(codex_models[0]["visibility"], "list");
     assert_eq!(codex_models[0]["shell_type"], "shell_command");
@@ -507,6 +540,62 @@ async fn models_count_tokens_and_api_key_enforcement() {
     assert_eq!(codex_carbon["max_context_window"], 500_000);
     assert_eq!(codex_carbon["auto_compact_token_limit"], 425_000);
     assert_eq!(codex_carbon["truncation_policy"]["limit"], 80_000);
+
+    // Exercise both directions of the picker, including a saved suffixed
+    // thread selecting a higher effort on a later turn.
+    for (model, effort, expected) in [
+        (
+            family["slug"].as_str().unwrap(),
+            "low",
+            "gemini-4-hydrogen-low",
+        ),
+        (
+            family["slug"].as_str().unwrap(),
+            "xhigh",
+            "gemini-4-hydrogen-xhigh",
+        ),
+        ("gemini-4-hydrogen-low", "xhigh", "gemini-4-hydrogen-xhigh"),
+    ] {
+        let path = if model.ends_with("-low") {
+            "/l/codex/launcher/p/agy/v1/responses"
+        } else {
+            "/l/codex/launcher/v1/responses"
+        };
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("authorization", "Bearer secret-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "model":model, "reasoning":{"effort":effort}, "stream":false,
+                            "input":format!("Make a report for {model} at {effort}"),
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["model"], expected, "{model} with {effort}");
+        assert_eq!(
+            backend
+                .recorded_models
+                .lock()
+                .unwrap()
+                .last()
+                .map(String::as_str),
+            Some(expected)
+        );
+    }
 
     // `x-api-key` -> 200 `/v1/messages/count_tokens`
     let count_req = json!({

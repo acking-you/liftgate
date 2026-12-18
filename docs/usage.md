@@ -317,9 +317,24 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
 - Choose None for an unkeyed loopback gateway. For a keyed gateway, choose Environment Variable and enter the name `AGY_GATEWAY_API_KEY`. The process starting the App needs that variable. Keep secrets out of URLs, command arguments and TOML. For paired HTTPS remotes, use the launcher below. The machine sign-in key cannot serve as an inference API key.
 - If the picker still shows built-in models, put the printed `model_catalog_json` line at the top level of the active Codex config, before any table. This static catalog affects the entire profile, including other providers. Rerun the command when models change and restart the App. Remove the line or restore its old value to undo the change. The command writes the catalog under Liftgate's state directory and leaves your Codex config untouched.
 
-**Run another window alongside the current App.** Run `lg cxa --no-bypass -P agy -- .` from your project directory. For a [paired remote](remote.md), run `lg cxa --no-bypass -P agy --remote sg -- .` with your own remote name. On macOS the launcher converts a single directory argument into the App’s `--open-project` option to load the workspace on first launch. Omit `-- .` to let the App restore its workspace.
+**Open Liftgate beside your signed-in App.** Start in a project directory with any of these commands.
 
-The launcher isolates `CODEX_HOME`, SQLite and Electron data, including on macOS builds named `ChatGPT.app`. Each launch refreshes the catalog and supplies the gateway key through the environment. A separate file login supports older threads and is removed on exit. Personal sign-in and desktop tool connections stay separate. `--restart-app` targets only the selected Liftgate profile. Use `--ephemeral` for a disposable window.
+```sh
+lg cxa                          # start once, then focus the same profile
+lg cxa ../another-project       # open a project in that instance
+lg cxa --local                  # select the local gateway
+lg cxa --remote sg              # a paired remote or an explicit endpoint
+lg cxa --remote ssh://workbox   # OpenSSH host, gateway on remote loopback port 8787
+lg cxa --resume THREAD_UUID     # reopen a thread from this App profile
+```
+
+A fresh launch uses your configured gateway. While the window is open, a plain invocation keeps its current destination. An explicit change applies to the next request in every open thread. A streaming response finishes on the original gateway. Launch overrides leave the global selection unchanged. See [paired remotes](remote.md) for HTTPS setup.
+
+OpenSSH uses noninteractive authentication and checks the host key. An optional private file at `~/.liftgate/desktop/ssh/workbox.conf` can define `Host workbox`, `HostName`, `User` and `IdentityFile`. This also enables the short form `--remote workbox`. A saved gateway with that name takes precedence. The launcher forwards each connection over SSH without opening a public port.
+
+The launcher isolates `CODEX_HOME`, SQLite and Electron data, including on macOS builds named `ChatGPT.app`. One Liftgate profile keeps its projects, threads and archives across local and remote launches. Your personal account and its history stay separate. The App gets a temporary loopback token. The watcher cleans up the token, route and generated settings on exit. Use `--restart-app` to reopen only the selected Liftgate profile after changing binaries or tool mode. Use `--ephemeral` for a disposable window.
+
+**Choose a model once, then set Effort.** Codex App and CLI share the picker. Hydrogen offers Low through XHigh when the provider lists all four variants. Carbon with three variants ends at High. Old suffixed IDs still work in saved threads and as `-m` defaults. Shared catalogs qualify families with `@instance` to keep similarly named models on the intended provider. Direct API clients can still use the original IDs from `/v1/models`.
 
 For [Browser Use](https://learn.chatgpt.com/docs/browser), open the target chat in a desktop window. For [Computer Use](https://learn.chatgpt.com/docs/computer-use) on macOS, check Settings → Computer use → Any App, Accessibility and Screen Recording. The persistent launcher remembers the bundled browser and computer plugin switches. Explicit settings in your source profile take precedence. It does not save new site or app approvals in those switches. Tool results and screenshots can reach the gateway and its model provider. Use a trusted endpoint.
 
