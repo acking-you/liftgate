@@ -13,8 +13,8 @@ Liftgate 通过标准 `/v1/responses` 与 `/v1/messages` HTTP + SSE 协议将“
 - **工具执行完全留在你的本机**：远端 `agy acp` 子进程运行在隔离的空临时目录中，且默认禁用远端宿主机自带的文件/终端工具。当模型调用命令、改文件或查看本地图片（`exec_command`、`apply_patch`、`exec`、`eval`、`codemode`、`run_code`、`Bash`、`Edit`、`execute`、`view_image`）时，远端网关会在回环 MCP 桥接器（`127.0.0.1:0`）上原位挂起当前 `session/prompt`，通过 SSE 将标准工具调用流式推回本机 CLI；本机在本地仓库执行完毕并回传输出后，远端直接唤醒同一个 ACP 会话继续推理。
 - **各项 Context 与调用优化在远端自动闭环**：
   - **热会话池（`SessionPool`）与 KV 前缀缓存**：自动剥离计费头噪声并归一化动态时间戳/窗口提示块，多轮对话、`Ctrl+C` 中断后追问以及客户端 `/compact` 压缩均可直接命中远端已预热的 ACP 会话，无需全量冷重传。
-  - **3 层客户端工具虚拟化**：核心编码工具 1:1 保留在 Eager 槽位，海量 MCP / 插件工具自动折叠进 `mcp_lg_ns__*` 命名空间聚合器，并在远端网关内存内 0-RTT 响应 `mcp_lg_search_client_tools` 按需检索。
-  - **超长输出无损截断与跨机 0-RTT Spill 读取**：超长命令输出与网页内容按头尾行截断，完整原文原子落盘到远端服务器的 `~/.liftgate/spills/`；模型通过网关内置的 `mcp_lg_read_context_spill` 工具在远端内部 0-RTT 按行号、字节偏移或关键词读取，本机无需访问远端磁盘。
+  - **3 层客户端工具虚拟化**：核心编码工具 1:1 保留在 Eager 槽位，海量 MCP / 插件工具自动折叠进 `ns__*` 命名空间聚合器，并在远端网关内存内 0-RTT 响应 `search_client_tools` 按需检索。
+  - **超长输出无损截断与跨机 0-RTT Spill 读取**：超长命令输出与网页内容按头尾行截断，完整原文原子落盘到远端服务器的 `~/.liftgate/spills/`；模型通过网关内置的 `read_context_spill` 工具在远端内部 0-RTT 按行号、字节偏移或关键词读取，本机无需访问远端磁盘。
   - **Provider 托管网页抓取与 Flash 极速分流**：网页由 Provider 读取，而非远端网关；会话起标题、摘要生成与分类器子请求自动路由至独立的临时 Flash 会话，绝不驱逐主编码热会话。
 
 ## 1. 启动网关并登录
@@ -544,5 +544,5 @@ dsh --profile web --patch .dsh/liftgate.patch.yml
 
 ## 注意事项与已知边界
 
-- **远端网关切勿传入 `--no-mcp-tool-bridge`**（保持默认开启）：关闭 MCP 桥接退回纯 XML 模式后，远端将不再挂载 `mcp_lg_read_context_spill`，落盘在远端 `~/.liftgate/spills/` 的超长截断全文将无法被跨机客户端读取。
+- **远端网关切勿传入 `--no-mcp-tool-bridge`**（保持默认开启）：关闭 MCP 桥接退回纯 XML 模式后，远端将不再挂载 `read_context_spill`，落盘在远端 `~/.liftgate/spills/` 的超长截断全文将无法被跨机客户端读取。
 - **手动配置的模型目录刷新**：`lg cx` / `lg omp` / `lg pi` / `lg dsh` / `lg cc` / `lg oc` 每次启动都会向远端拉取最新模型列表，而手动导出的 `agy-models.json`、`models.yml`、Pi `models.json`、DSH 补丁与 `opencode.json` 是静态快照；当远端 `agy` 更新增加新模型后，重新执行一次 `curl /v1/codex-models`（或 `lg config --global`）即可同步。

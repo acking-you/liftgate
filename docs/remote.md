@@ -29,12 +29,12 @@ standard `/v1/responses` and `/v1/messages` HTTP + SSE streams:
     and client `/compact` turns reuse warm remote ACP sessions instead of
     re-uploading the full history.
   - **3-tier MCP tool virtualization**: core coding tools stay 1:1 in Eager
-    slots while large MCP/plugin packs fold into `mcp_lg_ns__*` hubs backed by
-    0-RTT in-memory `mcp_lg_search_client_tools` on the remote gateway.
+    slots while large MCP/plugin packs fold into `ns__*` hubs backed by
+    0-RTT in-memory `search_client_tools` on the remote gateway.
   - **Lossless truncation spills across hosts**: oversized tool outputs and web
     fetches are middle-truncated on clean line boundaries while the full payload
     is saved to `~/.liftgate/spills/` on the remote host. Because the model
-    reads slices and searches via the gateway-local `mcp_lg_read_context_spill`
+    reads slices and searches via the gateway-local `read_context_spill`
     tool in 0-RTT, local clients never need filesystem access to the remote
     spill directory.
   - **Provider-hosted web tools & Flash fast lanes**: URLs are fetched by the provider, not the remote gateway, and session titles, summaries, and classifier
@@ -665,7 +665,7 @@ dsh --profile web --patch .dsh/liftgate.patch.yml
 
 - **Keep `--mcp-tool-bridge` enabled on the remote gateway** (the default).
   Passing `--no-mcp-tool-bridge` falls back to XML-only tool routing and removes
-  `mcp_lg_read_context_spill`, which prevents remote sessions from reading
+  `read_context_spill`, which prevents remote sessions from reading
   truncated spill files stored in the remote host's `~/.liftgate/spills/`.
 - **Refreshing manual model catalogs**: `lg cx` / `lg omp` / `lg pi` / `lg dsh`
   / `lg cc` / `lg oc` query live models on startup, whereas manual config files

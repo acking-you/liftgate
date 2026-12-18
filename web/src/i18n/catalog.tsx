@@ -33,7 +33,7 @@ const zh = {
     orchestrator: { label: "Tier-0 编排器", hint: "CodeMode 编排器，脚本里再调其他工具" },
     direct: { label: "Tier-1 直通", hint: "一对一原样挂载" },
     folded_into_orchestrator: { label: "折叠进编排器", hint: "不单独挂载，说明内联在编排器契约里" },
-    namespace_hub_action: { label: "Tier-2 Hub 动作", hint: "折叠在 mcp_lg_ns__* 命名空间 Hub 后面" },
+    namespace_hub_action: { label: "Tier-2 Hub 动作", hint: "折叠在 ns__* 命名空间 Hub 后面" },
     slack_backfill: { label: "Slack 回填", hint: "预算有余量时回填成直通工具" },
     search_index_only: { label: "仅检索索引", hint: "只能通过 0-RTT 检索发现" },
     unknown: { label: "未知", hint: "当前版本无法识别的分层" },
@@ -48,7 +48,7 @@ const zh = {
   },
   compare: {
     clientDeclared: "客户端声明",
-    onLg: "挂到 lg 之后",
+    onLg: "挂载后",
     providedBy: (wire: string) => `由 ${wire} 提供`,
     noWire: "不占 Wire 体积",
     sizeChange: "体积变化",
@@ -56,7 +56,7 @@ const zh = {
     noDescription: "没有 Description。",
     modelSees: "模型实际看到的",
     searchOnly:
-      "这个工具没有挂载到 lg。模型需要先用 mcp_lg_search_client_tools 检索到它，再经分发器调用。",
+      "这个工具没有直接挂载。模型需要先用 search_client_tools 检索到它，再经分发器调用。",
     folded: (wire: string | null) =>
       `这个工具没有单独挂载，它的说明内联在编排器契约里${wire ? `，由 ${wire} 在脚本中调用` : ""}。`,
     behindHub: (hub: string | null) =>
@@ -67,7 +67,7 @@ const zh = {
     foldedTools: "折叠的客户端工具",
     foldedBehind: "折叠在它后面的工具",
     clientDescription: "同一个工具：客户端怎么声明，Liftgate 怎么交给模型。",
-    wireDescription: "挂载在 lg MCP 服务器上的工具定义。",
+    wireDescription: "挂载在当前 MCP 服务器上的工具定义。",
   },
   detail: {
     context: "上下文构成",
@@ -140,13 +140,13 @@ const zh = {
         term: "CodeMode 编排器",
         text: "模型写一段脚本，在一次调用里串起多个工具，中间结果不回到上下文。",
       },
-      { term: "Wire 工具", text: "Liftgate 实际发给模型的工具定义，挂在 lg MCP 服务器上，体积计入 Wire 预算。" },
+      { term: "Wire 工具", text: "Liftgate 实际发给模型的工具定义，挂在当前 MCP 服务器上，体积计入 Wire 预算。" },
       { term: "Eager", text: "会话一开始就直接挂给模型的工具；其余工具折叠进 Hub 或只进检索索引。" },
-      { term: "Hub", text: "命名空间 Hub（mcp_lg_ns__*）把一组工具折叠成一个，模型用 action 参数选具体工具。" },
+      { term: "Hub", text: "命名空间 Hub（ns__*）把一组工具折叠成一个，模型用 action 参数选具体工具。" },
       { term: "Slack 回填", text: "Wire 预算还有余量时，把本来折叠的工具回填成直通工具。" },
       {
         term: "检索索引 · 0-RTT",
-        text: "没有挂载的工具只进检索索引。模型用 mcp_lg_search_client_tools 找到它，由网关本地应答，不多一次模型往返。",
+        text: "没有挂载的工具只进检索索引。模型用 search_client_tools 找到它，由网关本地应答，不多一次模型往返。",
       },
       { term: "1:1 直通", text: "工具按客户端声明一对一挂载，不做虚拟化。" },
       { term: "桥接提示词", text: "新建会话时追加到系统提示词的编排器契约和桥接规则，告诉模型怎么用这些工具。" },
@@ -192,7 +192,7 @@ const en: CatalogMessages = {
       label: "Folded into orchestrator",
       hint: "Not mounted on its own; described inside the orchestrator contract",
     },
-    namespace_hub_action: { label: "Tier-2 hub action", hint: "Folded behind an mcp_lg_ns__* namespace hub" },
+    namespace_hub_action: { label: "Tier-2 hub action", hint: "Folded behind an ns__* namespace hub" },
     slack_backfill: { label: "Slack backfill", hint: "Mounted directly because the budget had room" },
     search_index_only: { label: "Search index only", hint: "Only discoverable through the 0-RTT search" },
     unknown: { label: "Unknown", hint: "A tier this version does not recognize" },
@@ -207,7 +207,7 @@ const en: CatalogMessages = {
   },
   compare: {
     clientDeclared: "Client declares",
-    onLg: "Mounted on lg",
+    onLg: "After mounting",
     providedBy: (wire) => `Provided by ${wire}`,
     noWire: "No wire cost",
     sizeChange: "Size change",
@@ -215,7 +215,7 @@ const en: CatalogMessages = {
     noDescription: "No description.",
     modelSees: "What the model sees",
     searchOnly:
-      "This tool is not mounted on lg. The model finds it with mcp_lg_search_client_tools and calls it through the dispatcher.",
+      "The current MCP server does not list this tool directly. The model finds it with search_client_tools and calls it through the dispatcher.",
     folded: (wire) =>
       `This tool is not mounted on its own; it is described inside the orchestrator contract${wire ? ` and called from scripts via ${wire}` : ""}.`,
     behindHub: (hub) =>
@@ -226,7 +226,7 @@ const en: CatalogMessages = {
     foldedTools: "Folded client tools",
     foldedBehind: "Tools folded behind it",
     clientDescription: "One tool: how the client declares it and how Liftgate hands it to the model.",
-    wireDescription: "Tool definition mounted on the lg MCP server.",
+    wireDescription: "Tool definition mounted on the current MCP server.",
   },
   detail: {
     context: "Context composition",
@@ -304,7 +304,7 @@ const en: CatalogMessages = {
       },
       {
         term: "Wire tools",
-        text: "The tool definitions Liftgate actually sends to the model, mounted on the lg MCP server; their size counts against the wire budget.",
+        text: "The tool definitions Liftgate actually sends to the model, mounted on the current MCP server; their size counts against the wire budget.",
       },
       {
         term: "Eager",
@@ -312,12 +312,12 @@ const en: CatalogMessages = {
       },
       {
         term: "Hub",
-        text: "A namespace hub (mcp_lg_ns__*) folds a group of tools into one; the model picks a tool with its action argument.",
+        text: "A namespace hub (ns__*) folds a group of tools into one; the model picks a tool with its action argument.",
       },
       { term: "Slack backfill", text: "When the wire budget has room, tools that would be folded are mounted directly instead." },
       {
         term: "Search index · 0-RTT",
-        text: "Tools that are not mounted are only in the search index. The model finds them with mcp_lg_search_client_tools, which the gateway answers locally, with no extra model round trip.",
+        text: "Tools that are not mounted are only in the search index. The model finds them with search_client_tools, which the gateway answers locally, with no extra model round trip.",
       },
       { term: "1:1 direct", text: "Tools are mounted one-to-one as the client declares them, with no virtualization." },
       {

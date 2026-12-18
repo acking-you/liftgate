@@ -8,7 +8,9 @@
 
 Liftgate builds a compact index of names and required arguments from the final tool catalog. A version number alone cannot enable a tool. A warm session checks the active catalog again before forwarding a call. Long role overrides are kept unless they match a recognized built-in prologue. Use `--opt passthrough` to keep the original client prompt.
 
-[Antigravity CLI](https://antigravity.google/docs/changelog/?tab=cli) 1.5.32 can expose `lg` tools directly or load them lazily over ACP. Direct tools have the `mcp_lg_` prefix. For a [lazy call](https://antigravity.google/docs/hooks/), `call_mcp_tool` takes server `lg` and the exact case-sensitive name without that prefix. `search_client_tools` queries the gateway catalog. The harness still handles its own deferred tools. After a tool failure, check permissions and the actual state of each affected file before retrying an edit.
+For [Antigravity ACP](https://antigravity.google/docs/cli/acp/), each Liftgate MCP endpoint has a short public server name. A shared agy process can rename a repeated name when its URL changes. Liftgate assigns a fresh name on registration and keeps it for warm turns. The model uses the exact current heading for `ServerName` in `call_mcp_tool`, the case-sensitive MCP name for `ToolName` and an object for `Arguments`. Direct tools use their listed names. Keep passing the original client tool name in `tool_choice`.
+
+A restored session registers the tools allowed on the current turn. A previous `tool_choice: "none"` applies to that step only. Older optimized sessions with a fixed server in their prompt rebuild from the supplied conversation. `search_client_tools` queries the gateway catalog. The harness still handles its own deferred tools. After a tool failure, check permissions and the actual state of each affected file before retrying an edit.
 
 ## Explicit tool choice
 
