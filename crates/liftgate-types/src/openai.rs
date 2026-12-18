@@ -56,6 +56,18 @@ pub struct CreateResponseRequest {
     pub user: Option<String>,
     #[serde(default)]
     pub metadata: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub client_metadata: Option<CodexClientMetadata>,
+}
+
+/// Codex repeats the thread headers here. Ignore installation identifiers,
+/// turn telemetry and other fields that have no place in a routing key.
+#[derive(Debug, Default, Deserialize)]
+pub struct CodexClientMetadata {
+    pub thread_id: Option<String>,
+    pub session_id: Option<String>,
+    #[serde(rename = "x-openai-subagent")]
+    pub subagent: Option<String>,
 }
 
 /// Extracts ordered, sanitized client session keys from a `/v1/responses` body across
@@ -63,6 +75,17 @@ pub struct CreateResponseRequest {
 #[must_use]
 pub fn extract_openai_body_session_keys(req: &CreateResponseRequest) -> Vec<String> {
     let mut out = Vec::new();
+    if let Some(meta) = &req.client_metadata {
+        if let Some(thread) = &meta.thread_id {
+            push_clean_session_key(&mut out, "sess:thread:", thread);
+        }
+        if meta.subagent.as_deref() == Some("collab_spawn") {
+            return out;
+        }
+        if let Some(session) = &meta.session_id {
+            push_clean_session_key(&mut out, "sess:id:", session);
+        }
+    }
     if let Some(meta) = &req.metadata {
         for (field, prefix) in [
             ("parent_thread_id", "sess:thread:"),
@@ -185,6 +208,10 @@ pub struct ResponseInputItem {
     pub item_type: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub recipient: Option<String>,
     #[serde(default)]
     pub content: Option<ResponseMessageContent>,
     #[serde(default)]

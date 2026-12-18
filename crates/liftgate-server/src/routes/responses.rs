@@ -198,7 +198,6 @@ pub(super) async fn create_response<B: AcpBackend>(
     tool_constraints: Option<Arc<liftgate_types::canonical::ToolCallConstraints>>,
     render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
-    let body_session_keys = extract_openai_body_session_keys(&req);
     let registry = state.telemetry.provider_registry();
     let scope = match RequestScope::from_request(&req_uri_path, &req_headers) {
         Ok(scope) => scope,
@@ -243,12 +242,7 @@ pub(super) async fn create_response<B: AcpBackend>(
         };
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
-    let keys = TurnKeys::collect(
-        &req_headers,
-        &body_session_keys,
-        req.previous_response_id.as_deref(),
-        conv_anchor.as_deref(),
-    );
+    let keys = TurnKeys::responses(&req_headers, &req, conv_anchor.as_deref());
     let turn = state.with_directory(|registry, dir| {
         registry.route_turn(
             &scope,
@@ -302,6 +296,7 @@ pub(super) async fn create_response<B: AcpBackend>(
         store,
         prompt_cache_key: _,
         user: _,
+        client_metadata: _,
         metadata,
     } = req;
     drop((model, input, reasoning, include));
@@ -321,8 +316,10 @@ pub(super) async fn create_response<B: AcpBackend>(
     let codex_rollover = CodexRollover::plan(
         &req_headers,
         &normalized,
-        body_session_keys
+        turn.routed
+            .keys
             .first()
+            .filter(|key| !key.starts_with("resp:"))
             .map(String::as_str)
             .or(conv_anchor.as_deref()),
         || {

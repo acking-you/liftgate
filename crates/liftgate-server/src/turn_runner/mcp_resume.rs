@@ -32,11 +32,32 @@ pub(super) fn can_satisfy_pending_mcp_calls(
     let mut provided_suffixes: HashSet<&str> = HashSet::with_capacity(pending_calls.len());
     for msg in delta_messages {
         for part in &msg.parts {
-            if let CanonicalPart::ToolResult { call_id, .. } = part {
-                let norm = strip_call_prefix(call_id);
-                if !norm.is_empty() {
-                    provided_suffixes.insert(norm);
+            match part {
+                CanonicalPart::ToolResult { call_id, .. } => {
+                    let norm = strip_call_prefix(call_id);
+                    if !norm.is_empty() {
+                        provided_suffixes.insert(norm);
+                    }
                 }
+                // agy can turn MCP image results into private host file paths.
+                // Unwind this step and deliver Codex screenshots as actual ACP
+                // prompt image blocks. Text-only calls still resume in place.
+                CanonicalPart::ImageBase64 { .. }
+                    if pending_calls.iter().any(|p| {
+                        matches!(
+                            p.client_name.as_str(),
+                            "mcp__cua_repl.js"
+                                | "mcp__cua_repl__js"
+                                | "mcp__node_repl.js"
+                                | "mcp__node_repl__js"
+                                | "view_image"
+                                | "exec"
+                        )
+                    }) =>
+                {
+                    return false;
+                }
+                _ => {}
             }
         }
     }

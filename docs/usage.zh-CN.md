@@ -194,6 +194,8 @@ lg pi --list-models                         # 查看注册在 Liftgate 临时 `a
 
 # 全平台桌面客户端（适配 Windows MSIX/Squirrel/独立安装、macOS .app、Linux .deb/Flatpak/AppImage）
 lg codex-app                                # 短别名 `lg cxa` 或 `lg cx --app`（隔离 CODEX_HOME + --user-data-dir）
+lg cxa --gateway-info -P agy                # 查看原生 Gateway 接入参数，刷新模型目录，不启动 App
+lg cxa --no-bypass --restart-app            # 仅重启选中的 Liftgate 配置，保留原生沙箱设置
 lg codex-app --ephemeral                    # 使用一次性 Codex 历史和 Electron 配置，关闭窗口即自动清除
 lg claude-desktop                           # 短别名 `lg cd` 或 `lg cc --desktop`（3P 网关会话注入，退出自动无损还原）
 lg claude-desktop --restart-app             # 若 Claude Desktop 已在运行，优雅重启并切入网关
@@ -210,12 +212,27 @@ lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy
 - **DeepSeek Harness（`lg dsh` / `lg deepseek-harness`）**：在 `~/.liftgate/ephemeral/` 生成一次性 Cordis Overlay，以 `--patch <overlay.yml>` 置于 Profile 自身参数之前，网关密钥只放在 `LIFTGATE_DSH_API_KEY` 中，全程不触碰 `$DSH_HOME`（`~/.dsh/`）与项目 `.dsh/`。
 - **Codex CLI（`lg cx`）**：在 `resume` 或 `codex agents` 中切换任务时保留历史 thread 的 provider ID；`openai` 和 `agy` 的模型请求都发往 Liftgate。Codex 在 `<state-dir>/codex-cli/` 下的私有目录中运行，每个 Codex 目录与网关地址各用一个。它以你的 `config.toml` 和 `-p` Profile（`[profiles.<name>]` 表或 `<name>.config.toml` 文件）为基础，去掉所有地址与登录相关设置，再写入网关凭据；你在其中信任的项目在多次启动之间保留。历史、skills、rules、agents、plugins、memories 与 `AGENTS.md` 通过链接复用原 Codex 目录，不复制 thread，也不使用原生 Codex 的登录凭据；用 `-c` 覆盖地址或登录设置会被拒绝。Windows 上文件夹以目录联接（junction）链接，无需额外权限；`history.jsonl`、`session_index.jsonl` 与说明文件只在允许创建符号链接时链接（例如启用开发人员模式）。
 - 注入的环境变量仅对子进程生效；`~/.liftgate/ephemeral/` 中的临时配置在进程退出时清理。
-- **Codex App（`lg cxa`）**：在当前状态目录复用 `desktop/sessions/codex-app-default/codex-home`，保留会话、归档与工作区记录，每次启动重新生成网关配置（只读合并 `~/.codex/config.toml`，强制设置 `cli_auth_credentials_store = "file"`、`forced_login_method = "api"` 并生成独立 API Key 模式 `auth.json`，绝不混入个人 ChatGPT OAuth 登录态、也绝不触碰 `~/.codex`），同时通过 `--user-data-dir`（`~/.liftgate/desktop/codex-app-isolated`）隔离桌面端数据目录；Windows Microsoft Store MSIX 包通过无窗口容器内启动器（`conhost --headless` + `Invoke-CommandInDesktopPackage -PreventBreakaway`）跨 COM 边界完整注入 `CODEX_HOME`，且不篡改 `HOME` / `USERPROFILE` / `APPDATA`，确保内置终端中的 `git`、`cargo`、`ssh` 完全正常。
+- **Codex App（`lg cxa`）** 在 `<state-dir>/desktop/sessions/codex-app-default/codex-home` 保留会话与归档。也可以在原有窗口添加自定义网关，详见[两种接入方式](#codex-app)。
 - Dashboard 的「接入」页列出各 harness 在网关主机上的数据目录。通过本机回环地址打开网关自带的 Dashboard，同源页面还会展示 Codex CLI 和 Codex App 索引中的最近会话标题。仍在磁盘上的旧目录可以用 `lg cxa --history-profile <ID>` 原地重开。旧版本退出时已经删除的历史无法通过 Liftgate 恢复。
 - **Claude Desktop（`lg cd` 或 `lg ccd`）**：修改前先写入原子回滚日志（`~/.liftgate/desktop-journals/`），覆盖标准目录、Windows MSIX `LocalCache` 与 Linux Flatpak 沙箱目录注入临时第三方推理配置（`deploymentMode: "3p"`，指向本地 `/claude-desktop` 路由），后台守护进程监听窗口关闭后自动精准还原原始 `deploymentMode` 与 Profile 列表，同时保留应用在 3P 目录中写入的对话、偏好设置以及新增的 `mcpServers`。
 - **WorkBuddy（`lg wb`，WorkBuddy AI 用 `lg wba`）**：以 `WORKBUDDY_CONFIG_DIR` 指向 `<state-dir>/workbuddy/` 下的持久配置目录启动桌面端（按版本、原生目录与网关地址各一份）。原生目录依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy`（WorkBuddy AI 为 `~/.workbuddy-ai`）；会话记录（`projects/`、`file-history/`）以链接方式共享，原生目录缺少时会建成空目录，让第一次对话就落在你自己的记录里；plans、blobs、agents、plugins、skills、commands 与 `CODEBUDDY.md` 存在后才链接（Windows 上目录使用 junction）；设置、MCP 服务器与审批记录归 Liftgate 目录所有。`models.json` 把网关模型写成指向 `/l/workbuddy/<launch>/v1/responses` 的 OpenAI Responses 条目，上下文长度、输出上限与推理强度取自网关目录；你自己添加的条目，以及你在 Liftgate 条目里改过的输出上限或默认推理强度，下次启动都会保留。Liftgate 只在 WorkBuddy 未运行时写入该文件：已在运行的 WorkBuddy 不会被打断，除非传入 `--restart`。每个 WorkBuddy 对话（`X-Conversation-ID`）是 `workbuddy` Harness 下的独立会话。除这两个空的会话记录目录外，`lg wb` 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`（只有下文的 `lg config workbuddy` 会写），Liftgate 也绝不读取 CodeBuddy 凭据（`workbuddy-desktop*.info`）。应用不在标准安装位置时，用 `--workbuddy-bin <PATH>`（或 `WORKBUDDY_BIN`，WorkBuddy AI 用 `WORKBUDDY_AI_BIN`）指定。
-- 默认开启全自动免确认模式（Codex 传 `--dangerously-bypass-approvals-and-sandbox`，Claude Code 传 `--dangerously-skip-permissions`）；加 `--no-bypass`（或显式传入权限/沙箱参数）即可保留常规权限确认。
+- Codex CLI 与 Claude Code 默认开启全自动免确认模式（Codex CLI 传 `--dangerously-bypass-approvals-and-sandbox`，Claude Code 传 `--dangerously-skip-permissions`）；加 `--no-bypass`（或显式传入权限/沙箱参数）即可保留常规权限确认。
 - 原生子命令与选项无需额外写 `--`：本地管理/查询类子命令（如 `lg cx queue|archive|delete|mcp|plugin|features|-V`、`lg cx resume --help`、`lg cc logs|attach|stop|rm|mcp|plugin|purge|-v`、`lg cc agents --json`）会保持原生子命令位置并直接离线秒开（无需拉起网关）；Liftgate 自身参数（`-m`、`--no-bypass`、`--no-code-mode`、`--code-mode-only` 等）放在原生子命令前或后均可识别。如需完全禁用别名转换并原样透传参数（如查看完整原生帮助 `lg cx -- --help` / `lg cc -- --help`），显式加上 `--` 即可。
+
+### Codex App
+
+**在原有窗口保留现有会话。** 运行 `lg cxa --gateway-info -P agy`（也可用 `lg cx --app --gateway-info`），按[官方接入说明](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway?gateway-auth=api-key)在 Settings → Model Providers & Gateways → Add → Gateway or custom provider 填入名称与 Base URL。地址包含 `/v1` 和所选路由，例如 `http://127.0.0.1:8787/p/agy/v1`。不要复制某次启动专用的 `/l/codex/…` 地址。切换默认提供商后新建对话验证，已存在的会话可能仍沿用原提供商。
+
+- 免密回环入口选 None。需要 API Key 时选 Environment Variable，填变量名 `AGY_GATEWAY_API_KEY`，并确保启动 App 的进程能读取该变量。不要将密钥写进 URL、命令行或 TOML。通过 HTTPS 配对的远端请直接使用下方启动器，机器登录密钥不能用作模型 API Key。
+- 如果选择器仍显示内置模型，可把命令输出的 `model_catalog_json` 行放在当前 Codex 配置文件的顶层（第一个表之前）。这是整个配置使用的静态模型目录，会影响其他提供商的列表。模型变化时重跑命令，重启 App 后检查列表。移除该行或恢复旧值即可撤销。命令本身只在 Liftgate 状态目录下写入模型目录，不修改原生 Codex 配置。
+
+**与当前窗口并行使用。** 在本机项目目录运行 `lg cxa --no-bypass -P agy -- .`。使用[已配对的远端](remote.zh-CN.md)时运行 `lg cxa --no-bypass -P agy --remote sg -- .`，将 `sg` 换成自己的名称。macOS 版会把单独传入的目录转成 App 的 `--open-project` 参数，让首次启动的窗口加载项目。省略 `-- .` 时由 App 恢复工作区。
+
+启动器为独立窗口设置 `CODEX_HOME`、SQLite 和 Electron 数据目录（包括整合后的 macOS `ChatGPT.app`），每次刷新模型目录，用环境变量提供网关密钥。为兼容旧会话，运行期间还会生成独立的文件登录，退出后清理。个人登录和桌面工具连接保持独立。`--restart-app` 只重启指定的 Liftgate 配置，`--ephemeral` 为一次性窗口。
+
+使用[内置浏览器](https://learn.chatgpt.com/docs/browser)时，先在桌面窗口中打开目标聊天。要在 macOS 操作其他应用，请检查 Settings → Computer use → Any App 以及系统辅助功能、屏幕录制权限，详见 [Computer Use](https://learn.chatgpt.com/docs/computer-use)。持久配置会记住内置浏览器和电脑操作插件的启用开关，原配置中的显式设置优先。新授予的网站和应用权限不会写入这些开关。工具结果和截图会随请求发给网关及模型提供商，请使用可信端点。
+
+启动器保留显式审批策略。`--no-bypass` 还保留沙箱设置，否则默认使用 `danger-full-access`。如果配置了 `approval_policy = "never"`，需要审批的跨会话操作可能会被拒绝。详见[会话与子代理](harness-tools.zh-CN.md#codex-app)。
 
 ## Provider（`lg provider`、`-P`）
 

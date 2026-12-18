@@ -63,6 +63,10 @@ pub(super) fn cleanup_session_journal(
                     source: std::io::Error::other("expected a physical Liftgate profile directory"),
                 });
             }
+            // A malformed preference must never prevent credential cleanup.
+            if let Err(error) = liftgate_codex_home::remember_desktop_plugins(&home) {
+                tracing::warn!(%error, "could not preserve Codex desktop plugin switches");
+            }
             for name in ["auth.json", "config.toml", "agy-models.json"] {
                 let path = home.join(name);
                 if let Err(source) = fs::remove_file(&path)
@@ -240,6 +244,7 @@ pub(super) fn read_bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, Cli
     Ok(buf)
 }
 
+#[cfg(windows)]
 pub(super) fn read_bounded_utf8(path: &Path, limit: u64) -> Result<String, CliError> {
     let bytes = read_bounded_bytes(path, limit)?;
     String::from_utf8(bytes).map_err(|source| CliError::StateUtf8 {

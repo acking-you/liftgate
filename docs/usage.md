@@ -229,6 +229,8 @@ lg pi --list-models                         # list models registered on Liftgate
 
 # Desktop GUI apps (Windows MSIX/Squirrel/standalone, macOS .app bundles, Linux .deb/Flatpak/AppImage)
 lg codex-app                                # alias: `lg cxa` or `lg cx --app` (isolated CODEX_HOME + --user-data-dir)
+lg cxa --gateway-info -P agy                # print native gateway settings and refresh the catalog without opening the App
+lg cxa --no-bypass --restart-app            # restart only the selected Liftgate profile with its usual sandbox
 lg codex-app --ephemeral                    # discard both Codex history and Electron data when the window closes
 lg claude-desktop                           # alias: `lg cd` or `lg cc --desktop` (scoped 3P profile, auto-restored on exit)
 lg claude-desktop --restart-app             # gracefully restart a running Claude Desktop instance into Liftgate
@@ -265,14 +267,7 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
 - Scoped environment variables and temporary settings/catalog files (under
   `~/.liftgate/ephemeral/`) apply **only** to the spawned child process and are
   deleted immediately when the CLI exits.
-- **Codex App (`lg cxa`)** reuses `desktop/sessions/codex-app-default/codex-home` under the Liftgate state directory, keeping threads, archives and workspace history across launches. Each launch regenerates its gateway configuration (merging
-  `~/.codex/config.toml` read-only with `cli_auth_credentials_store = "file"`,
-  `forced_login_method = "api"`, and a dedicated API-key `auth.json` so ChatGPT
-  OAuth tokens never leak, without ever modifying `~/.codex`) and passes
-  `--user-data-dir` under `~/.liftgate/desktop/codex-app-isolated` (activating
-  MSIX packages on Windows via headless in-container `Invoke-CommandInDesktopPackage`
-  so `CODEX_HOME` survives the COM boundary while preserving `HOME` /
-  `USERPROFILE` / `APPDATA` for child `git`, `cargo`, and `ssh` shells).
+- **Codex App (`lg cxa`)** keeps threads and archives in `<state-dir>/desktop/sessions/codex-app-default/codex-home`. You can also add Liftgate to your existing window. See [Codex App](#codex-app).
 - The dashboard’s **Connect** page lists each harness's data directories on the gateway host. When opened on the loopback gateway’s own origin, the dashboard also shows recent titles from the Codex CLI and Codex App indexes. Use `lg cxa --history-profile <ID>` to reopen a surviving older home in place. Older homes already deleted on exit cannot be recovered by Liftgate.
 - **Claude Desktop (`lg cd` or `lg ccd`)** snapshots existing `Claude` / `Claude-3p` state
   into an atomic rollback journal (`~/.liftgate/desktop-journals/`), activates a
@@ -304,7 +299,7 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
   credentials (`workbuddy-desktop*.info`). Use `--workbuddy-bin <PATH>` (or
   `WORKBUDDY_BIN`, `WORKBUDDY_AI_BIN` for WorkBuddy AI) when the app is not in a
   standard install location.
-- By default both launch in autonomous mode (`--dangerously-bypass-approvals-and-sandbox`
+- Codex CLI and Claude Code default to autonomous mode (`--dangerously-bypass-approvals-and-sandbox`
   for Codex, `--dangerously-skip-permissions` for Claude Code); pass
   `--no-bypass` (or explicit permission/sandbox flags) to keep standard prompts.
 - Native subcommands and flags work without needing `--`: local inspection/utility
@@ -314,6 +309,21 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
   `--no-code-mode`, `--code-mode-only`, etc.) can appear before or after native
   arguments. Pass `--` (`lg cx -- --help`, `lg cc -- --help`) whenever you want
   verbatim raw argument forwarding.
+
+### Codex App
+
+**Use your existing window and history.** Run `lg cxa --gateway-info -P agy` (also `lg cx --app --gateway-info`). In Settings → Model Providers & Gateways → Add → Gateway or custom provider, enter the name and Base URL as described in the [official setup guide](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway?gateway-auth=api-key). Keep the selected route and `/v1`, for example `http://127.0.0.1:8787/p/agy/v1`. Avoid copying a temporary `/l/codex/…` launch URL. Start a new chat to check the default. Existing threads can retain their provider.
+
+- Choose None for an unkeyed loopback gateway. For a keyed gateway, choose Environment Variable and enter the name `AGY_GATEWAY_API_KEY`. The process starting the App needs that variable. Keep secrets out of URLs, command arguments and TOML. For paired HTTPS remotes, use the launcher below. The machine sign-in key cannot serve as an inference API key.
+- If the picker still shows built-in models, put the printed `model_catalog_json` line at the top level of the active Codex config, before any table. This static catalog affects the entire profile, including other providers. Rerun the command when models change and restart the App. Remove the line or restore its old value to undo the change. The command writes the catalog under Liftgate's state directory and leaves your Codex config untouched.
+
+**Run another window alongside the current App.** Run `lg cxa --no-bypass -P agy -- .` from your project directory. For a [paired remote](remote.md), run `lg cxa --no-bypass -P agy --remote sg -- .` with your own remote name. On macOS the launcher converts a single directory argument into the App’s `--open-project` option to load the workspace on first launch. Omit `-- .` to let the App restore its workspace.
+
+The launcher isolates `CODEX_HOME`, SQLite and Electron data, including on macOS builds named `ChatGPT.app`. Each launch refreshes the catalog and supplies the gateway key through the environment. A separate file login supports older threads and is removed on exit. Personal sign-in and desktop tool connections stay separate. `--restart-app` targets only the selected Liftgate profile. Use `--ephemeral` for a disposable window.
+
+For [Browser Use](https://learn.chatgpt.com/docs/browser), open the target chat in a desktop window. For [Computer Use](https://learn.chatgpt.com/docs/computer-use) on macOS, check Settings → Computer use → Any App, Accessibility and Screen Recording. The persistent launcher remembers the bundled browser and computer plugin switches. Explicit settings in your source profile take precedence. It does not save new site or app approvals in those switches. Tool results and screenshots can reach the gateway and its model provider. Use a trusted endpoint.
+
+The launcher preserves an explicit approval policy. `--no-bypass` also keeps the configured sandbox, which otherwise defaults to `danger-full-access` in the launcher. With `approval_policy = "never"`, Codex can reject cross-thread actions that need approval. See [threads and subagents](harness-tools.md#codex-app).
 
 ## Providers (`lg provider`, `-P`)
 

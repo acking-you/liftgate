@@ -78,7 +78,38 @@ impl HarnessToolProfile for CodexToolProfile {
             "tool_search" | "__codex_tool_search" => {
                 return ToolPlacement::CoreDirect { rank: 6 };
             }
+            "list_agent_models" => return ToolPlacement::CoreDirect { rank: 9 },
             _ => {}
+        }
+
+        // Keep the schemas of native collaboration and desktop thread operations
+        // visible even when a large collection of connectors is virtualized.
+        if let Some((ns, action)) = name.split_once('.').or_else(|| name.rsplit_once("__")) {
+            match (ns, action) {
+                // This persistent REPL owns the browser and app handles. A
+                // namespace hub hides its first-call and permission contract.
+                ("mcp__cua_repl", "js" | "js_reset") => {
+                    return ToolPlacement::CoreDirect { rank: 7 };
+                }
+                (
+                    "collaboration",
+                    "spawn_agent" | "send_message" | "followup_task" | "wait_agent" | "list_agents"
+                    | "interrupt_agent",
+                ) => {
+                    return ToolPlacement::CoreDirect { rank: 7 };
+                }
+                (
+                    "codex_app" | "mcp__codex_app",
+                    "list_threads"
+                    | "read_thread"
+                    | "create_thread"
+                    | "send_message_to_thread"
+                    | "wait_threads",
+                ) => {
+                    return ToolPlacement::CoreDirect { rank: 8 };
+                }
+                _ => {}
+            }
         }
 
         if let Some(after_mcp) = name.strip_prefix("mcp__") {
@@ -119,10 +150,7 @@ impl HarnessToolProfile for CodexToolProfile {
         }
 
         match name {
-            // Model discovery is part of delegation. A generic "list_*" stem
-            // otherwise groups it with MCP resources when both are enabled.
-            "list_agent_models" | "list_agents" | "send_message" | "followup_task"
-            | "interrupt_agent" => {
+            "list_agents" | "send_message" | "followup_task" | "interrupt_agent" => {
                 return ToolPlacement::Namespaced {
                     namespace: Cow::Borrowed("collaboration"),
                     action: Cow::Borrowed(name),
@@ -202,22 +230,31 @@ impl HarnessToolProfile for CodexToolProfile {
                     .description
                     .as_deref()
                     .is_some_and(description_declares_builtin_update_plan),
+            has_thread_tools: spec.description.as_deref().is_some_and(|description| {
+                description.contains("ALL_TOOLS")
+                    && description.contains("mcp__codex_app__list_threads")
+            }),
         })
     }
 
     fn search_aliases(self, _spec: &CanonicalToolSpec, namespace: Option<&str>) -> &'static str {
         match namespace {
             Some("github") => "pr pull request issue commit branch workflow actions review",
+            Some("codex_app" | "thread_management" | "cloud_threads") => {
+                "thread session chat history read create send message wait 会话 对话 消息"
+            }
             Some("codex_tui") => "thread worktree fork archive",
             Some("multi_agent_v1" | "multi_agent_v2" | "collaboration") => {
-                "subagent agent models spawn delegate followup interrupt wait status"
+                "subagent agent models spawn delegate followup interrupt wait status 子代理 协作"
             }
             Some("user_input") => "ask question clarify notify user message asynchronous",
             Some("context") => "tokens budget remaining window handoff",
             Some("clock") => "current time sleep timer wait duration",
             Some("goals") => "objective progress status completion",
             Some("mcp_resources") => "resource list template read server uri",
-            Some("cua_repl") => "computer desktop browser ui automation",
+            Some("cua_repl") => {
+                "computer desktop browser iab screenshot ui automation 浏览器 电脑操作 截图"
+            }
             Some("node_repl" | "js_repl") => "javascript node repl eval",
             _ => "",
         }

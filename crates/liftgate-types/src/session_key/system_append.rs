@@ -116,6 +116,10 @@ pub struct McpBridgePromptSpec<'a> {
     pub orchestrator: Option<McpOrchestratorContract<'a>>,
 }
 
+/// The desktop host accepts a send before the destination finishes. A queued
+/// worktree returns a temporary client ID instead of the normal host/thread pair.
+const CODEX_THREAD_RULES: &str = "For declared desktop chat tools use `list_threads({mode:'history',hostId})` and `read_thread({hostId,threadId,includeTurns:true})`. Only on explicit user request, `create_thread({target,prompt})` starts a chat and `send_message_to_thread({hostId,threadId,prompt})` sends to an existing one. Put the text in `prompt`. A receipt confirms submission only. Use `wait_threads({targets:[{hostId,threadId}]})` with 1-8 distinct other targets. Pass a prior cursor as afterCursor, or use a queued clientThreadId alone. On timeout or error verify turnId via read_thread before retrying. Never duplicate a send.";
+
 /// Render once for ACP, native HTTP and the dashboard, using the caller's tool names.
 #[must_use]
 pub fn orchestrator_contract_rules(contract: McpOrchestratorContract<'_>) -> String {
@@ -133,12 +137,17 @@ impl McpOrchestratorContract<'_> {
                 mcp_name,
                 has_apply_patch,
                 has_update_plan,
+                has_thread_tools,
             } => {
                 let _ = write!(
                     out,
                     "- Codex `{prefix}{mcp_name}` takes raw JavaScript in `code`. Each call has a fresh V8 isolate. Await declared `tools.<name>` calls and emit bounded output with `text(...)` or `image(...)`. No Node globals, shell source or code fences. "
                 );
                 out.push_str("If a cell yields, resume that cell with `wait(cell_id)`. A running command instead needs `write_stdin(session_id)`. Use the declared surface for each, including nested-only tools.");
+                if has_thread_tools {
+                    out.push_str(" For Codex App chats, inspect `text(ALL_TOOLS.filter(t => t.name.startsWith('mcp__codex_app__') && t.name.includes('thread')))` in this cell, then use only the declared `tools` methods. ");
+                    out.push_str(CODEX_THREAD_RULES);
+                }
                 if has_apply_patch {
                     let _ = write!(
                         out,
@@ -313,6 +322,39 @@ impl crate::canonical::ToolCallConstraints {
     }
 }
 
+/// CUA bindings only exist in the desktop host's persistent REPL. Advertise
+/// entry points only when the current tool actually declares them.
+fn append_codex_ui_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) {
+    use std::fmt::Write as _;
+
+    let Some((_, wire)) = spec.bridged_tools.iter().find(|(client, wire)| {
+        matches!(client.as_str(), "mcp__cua_repl.js" | "mcp__cua_repl__js")
+            && prompt_identifier(wire)
+    }) else {
+        return;
+    };
+    let Some(doc) = spec
+        .wire_tools
+        .iter()
+        .find(|tool| &tool.name == wire)
+        .and_then(|tool| tool.description.as_deref())
+        .filter(|doc| doc.contains("cua."))
+    else {
+        return;
+    };
+    let _ = write!(
+        out,
+        "- For UI actions run JavaScript only in `{wire}` (persistent). `exec` and Node REPL lack the cua binding. Use top-level await without a top-level return. Run one documented entry call alone, then follow its returned API."
+    );
+    if doc.contains("cua.createBrowserTab(") && doc.contains("\"iab\"") {
+        out.push_str(" For a new in-app tab use `let tab = await cua.createBrowserTab(\"iab\", url, {visible:true})` when visibility is requested. A background chat may need to be opened in the desktop App before iab is available.");
+    }
+    if doc.contains("cua.getApp(") && doc.contains("bundle ID") {
+        out.push_str(" For a named native app use `let app = await cua.getApp(name)` or its known bundle ID.");
+    }
+    out.push_str(" Check results with the same binding. Inspect returned screenshots directly. Respect access limits, takeover and completion instructions.\n");
+}
+
 fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
     const MAX_INDEX_BYTES: usize = 1_200;
     let start = out.len();
@@ -423,6 +465,25 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
 
     if let Some(contract) = mcp_spec.orchestrator {
         contract.append_rules(&mut header_rules, "");
+    }
+    append_codex_ui_rules(&mut header_rules, mcp_spec);
+    if !matches!(
+        mcp_spec.orchestrator,
+        Some(McpOrchestratorContract::CodexExec {
+            has_thread_tools: true,
+            ..
+        })
+    ) && mcp_spec.bridged_tools.iter().any(|(name, _)| {
+        matches!(
+            name.as_str(),
+            "mcp__codex_app.wait_threads"
+                | "mcp__codex_app__wait_threads"
+                | "codex_app.wait_threads"
+        )
+    }) {
+        header_rules.push_str("- ");
+        header_rules.push_str(CODEX_THREAD_RULES);
+        header_rules.push('\n');
     }
     if mcp_spec
         .wire_tools

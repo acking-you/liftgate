@@ -19,6 +19,8 @@ pub enum McpOrchestratorContract<'a> {
         has_apply_patch: bool,
         /// Whether `update_plan` (`tools.update_plan` inside `exec` and/or `mcp_lg_update_plan`) is enabled on the session.
         has_update_plan: bool,
+        /// The desktop host declares nested thread tools and the discovery API.
+        has_thread_tools: bool,
     },
     /// Anthropic Claude Code Bash-first compound I/O (`Bash` alongside `Read`/`Edit`/`Write`).
     ClaudeBashFirst {

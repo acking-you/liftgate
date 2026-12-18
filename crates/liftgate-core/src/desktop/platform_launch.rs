@@ -4,6 +4,34 @@ use super::*;
 // Process Spawning, Enumeration & Graceful Restart
 // ---------------------------------------------------------------------------
 
+/// An App launched from a Codex terminal must get its own login and desktop tool
+/// connection. In particular, never attach it to the launching thread's MCP pipe.
+pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String, String)]) {
+    if env.iter().any(|(key, _)| key == "CODEX_HOME") {
+        for key in liftgate_codex_home::INHERITED_CODEX_CREDENTIALS
+            .into_iter()
+            .chain([
+                "LIFTGATE_API_KEY",
+                "CODEX_APP_TOOLS_PIPE_PATH",
+                "CODEX_APP_TOOLS_TOKEN",
+                "CODEX_APP_TOOLS_CALLER_HOST_ID",
+                "CODEX_MCP_PARENT_PID",
+                "CODEX_MCP_PARENT_BINDING",
+                "CODEX_MCP_PARENT_BINDING_ID",
+                "CODEX_THREAD_ID",
+                "CODEX_SESSION_ID",
+                "CODEX_TOOL_CALL_ID",
+                "CODEX_CLI_PATH",
+                "CODEX_APP_RUNTIME_CLI_PATH",
+                "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+            ])
+        {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.envs(env.iter().map(|(key, value)| (key, value)));
+}
+
 pub(super) async fn spawn_desktop_application(
     #[cfg_attr(
         not(windows),
@@ -30,9 +58,7 @@ pub(super) async fn spawn_desktop_application(
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            for (k, v) in extra_env {
-                cmd.env(k, v);
-            }
+            apply_desktop_env(&mut cmd, extra_env);
             configure_detached_command(&mut cmd);
 
             #[cfg(windows)]

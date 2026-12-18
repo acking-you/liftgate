@@ -5,20 +5,6 @@ pub async fn launch_codex_app(
     state_paths: &StatePaths,
     args: CodexAppArgs,
 ) -> Result<DesktopLaunchOutcome, CliError> {
-    sweep_stale_desktop_sessions(state_paths);
-    retire_legacy_v1_codex_app_sessions(state_paths).await;
-
-    let app_bin = resolve_codex_app(args.codex_app_bin.as_deref())?;
-    let explicit_codex_cli = match args.codex_bin.as_deref() {
-        Some(explicit) => Some(resolve_codex_command(Some(explicit))?.program),
-        None => None,
-    };
-
-    if args.restart_app {
-        stop_running_desktop_app(DesktopKind::CodexApp, args.codex_app_bin.as_deref()).await;
-        sweep_stale_desktop_sessions(state_paths);
-    }
-
     let target = ensure_gateway_ready_for_provider_target(
         state_paths,
         args.listen,
@@ -29,11 +15,7 @@ pub async fn launch_codex_app(
         args.opt.as_deref(),
         true,
     )
-    .await?
-    // A launch scope of its own, like `lg cx`: the agent finds its session with
-    // `LIFTGATE_LAUNCH_ID`.
-    .with_launch("codex");
-
+    .await?;
     let primary_model = args
         .model
         .as_deref()
@@ -41,8 +23,6 @@ pub async fn launch_codex_app(
         .filter(|s| !s.is_empty())
         .unwrap_or(&target.default_model)
         .to_owned();
-    let normalized_key = normalize_optional_api_key(target.api_key.as_deref());
-    let auth_token = normalized_key.unwrap_or_else(|| PLACEHOLDER_API_KEY.to_owned());
 
     let tool_mode = if args.no_code_mode {
         "direct"
@@ -62,6 +42,7 @@ pub async fn launch_codex_app(
         .await
     {
         Ok(bytes) => bytes,
+        Err(err) if args.gateway_info => return Err(err),
         Err(_) => {
             let discovered = target
                 .client
@@ -76,6 +57,30 @@ pub async fn launch_codex_app(
         }
     };
 
+    if args.gateway_info {
+        return codex_gateway_info(
+            state_paths,
+            &target,
+            primary_model,
+            tool_mode,
+            &catalog_bytes,
+        );
+    }
+
+    sweep_stale_desktop_sessions(state_paths);
+    retire_legacy_v1_codex_app_sessions(state_paths).await;
+
+    let app_bin = resolve_codex_app(args.codex_app_bin.as_deref())?;
+    let explicit_codex_cli = match args.codex_bin.as_deref() {
+        Some(explicit) => Some(resolve_codex_command(Some(explicit))?.program),
+        None => None,
+    };
+
+    // A launch gets a private session scope. Native gateway settings above
+    // must stay valid across launches and keep any selected provider route.
+    let target = target.with_launch("codex");
+    let auth_token = normalize_optional_api_key(target.api_key.as_deref())
+        .unwrap_or_else(|| PLACEHOLDER_API_KEY.to_owned());
     let session_id = Uuid::new_v4().simple().to_string();
     let sessions_root = state_paths.ensure_desktop_sessions_dir()?;
     let profile_id = args.history_profile.map(|id| id.simple().to_string());
@@ -102,6 +107,20 @@ pub async fn launch_codex_app(
         })?;
     }
     let mut launch_args = args.passthrough_args;
+    // The macOS App ignores a bare directory during project onboarding. A
+    // registered chat can then have cua_repl but no local browser. Pass the
+    // project to this process directly, since a system URL can reach another
+    // running window. Leave explicit App flags and deep links untouched.
+    #[cfg(target_os = "macos")]
+    if let [directory] = launch_args.as_mut_slice()
+        && !directory.starts_with('-')
+        && Path::new(directory).is_dir()
+    {
+        *directory = canonicalize_clean(Path::new(directory))
+            .display()
+            .to_string();
+        launch_args.insert(0, "--open-project".to_owned());
+    }
     let mut flags = launch_args.iter();
     let mut custom_dir = None;
     while let Some(arg) = flags.next() {
@@ -151,6 +170,30 @@ pub async fn launch_codex_app(
         },
     };
     if args.restart_app && !args.ephemeral {
+        // Other windows can run the very same executable, including the App
+        // from whose terminal this command was launched. Never quit by name.
+        if let Ok(previous) = read_journal_file(&journal_path)
+            && previous.kind == DesktopKind::CodexApp
+            && let DesktopSessionPayload::CodexProfile {
+                session_dir: dir,
+                user_data_dir: Some(previous_data),
+            } = &previous.payload
+            && dir == &session_dir
+            && previous_data == &user_data_dir
+        {
+            let mut running =
+                find_running_desktop_pids(DesktopKind::CodexApp, previous.explicit_bin.as_deref());
+            running.retain(|pid| previous.tracked_pids.contains(pid));
+            #[cfg(unix)]
+            {
+                // The OS can reuse a PID after a crash. Verify the live
+                // Electron profile lock as well as the recorded executable.
+                let owner = electron_lock_owner(previous_data);
+                running.retain(|pid| Some(*pid) == owner);
+            }
+            terminate_specific_pids(&running).await;
+            sweep_stale_desktop_sessions(state_paths);
+        }
         wait_for_journal_release(&journal_path).await;
     }
     let reservation = if args.ephemeral {
@@ -194,7 +237,13 @@ pub async fn launch_codex_app(
             "CODEX_SQLITE_HOME".to_owned(),
             codex_home.display().to_string(),
         ),
-        ("AGY_GATEWAY_API_KEY".to_owned(), auth_token),
+        // The desktop bootstrap resolves userData before parsing Chromium's
+        // --user-data-dir and uses this override to keep the supplied CODEX_HOME.
+        (
+            "CODEX_ELECTRON_USER_DATA_PATH".to_owned(),
+            user_data_dir.display().to_string(),
+        ),
+        (liftgate_codex_home::GATEWAY_KEY_ENV.to_owned(), auth_token),
     ];
     extra_env.extend(proxy_env);
     extra_env.extend(target.launch_env());
@@ -219,7 +268,7 @@ pub async fn launch_codex_app(
         "Codex App launched via Liftgate (zero-pollution)",
         vec![
             ("App", app_bin.display_label().to_owned()),
-            ("Gateway", format!("{}/v1", target.client.base_url())),
+            ("Gateway", format!("{scoped_base_url}/v1")),
             ("Default Model", primary_model),
             ("Code Mode", tool_mode.to_owned()),
             ("CODEX_HOME", codex_home.display().to_string()),

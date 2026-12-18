@@ -252,6 +252,9 @@ pub fn detect_harness_by_tools(client_tools: &[CanonicalToolSpec]) -> Option<Det
                     | "js_repl_reset"
             )
             || name.starts_with("mcp__codex_apps__")
+            || name.starts_with("mcp__codex_app.")
+            || name.starts_with("mcp__codex_app__")
+            || name.starts_with("codex_app.")
             || name.starts_with("mcp__codex_tui")
             || name.starts_with("mcp__node_repl")
             || name.starts_with("mcp__cua_repl")

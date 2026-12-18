@@ -85,6 +85,7 @@ async fn openai_responses_sse_function_call_and_stateful_continuation() {
         .find(|i| i["type"] == "function_call")
         .unwrap();
     assert_eq!(fn_item["name"], "shell");
+    assert!(fn_item.get("encrypted_function_args").is_none());
     let call_id = fn_item["call_id"].as_str().unwrap().to_owned();
 
     // Turn 2: Continuation via `previous_response_id` must reuse `sess_1`!
@@ -132,6 +133,136 @@ async fn openai_responses_sse_function_call_and_stateful_continuation() {
     assert!(prompts[1].text_joined.contains("Finished dev profile"));
     assert!(prompts[1].text_joined.contains("build_status"));
     assert!(!prompts[1].text_joined.contains("Run cargo check"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn codex_collaboration_delivers_mail_and_marks_plaintext_calls() {
+    let cases = [
+        ("spawn_agent", true),
+        ("send_message", false),
+        ("followup_task", true),
+    ];
+    let backend = Arc::new(MockAcpBackend::new(
+        cases.iter().map(|(action, _)| MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec![format!(
+                r#"<agy_tool_call_{{NONCE}}>{{"name":"collaboration.{action}","arguments":{{"message":"reply"}}}}</agy_tool_call_{{NONCE}}>"#
+            )],
+        }).collect(),
+    ));
+    let app = test_app(Arc::clone(&backend), 30);
+    for (action, stream) in cases {
+        let body = json!({
+            "model": "gpt-5-codex",
+            "stream": stream,
+            "input": [
+                {"type":"function_call_output", "namespace":"codex_app", "name":"send_message_to_thread",
+                    "output":"<codex_delegation><source_thread_id>sender</source_thread_id><input>check the build</input></codex_delegation>"},
+                {"type":"agent_message", "author":"/root", "recipient":"/root/build", "content":[
+                    {"type":"input_text","text":"partial-instruction"},
+                    {"type":"encrypted_content","encrypted_content":"opaque-history"}
+                ]},
+                {"type":"agent_message", "author":"/root", "recipient":"/root/build", "content":[
+                    {"type":"input_text", "text":"NEW_TASK"},
+                    {"type":"input_text", "text":format!("send a {action} reply")}
+                ]}
+            ],
+            "tools": [{"type":"namespace","name":"collaboration","tools":[
+                {"type":"function","name":action,"parameters":{"type":"object","properties":{"message":{"type":"string"}}}}
+            ]}]
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let check = |item: &Value| {
+            assert_eq!(item["type"], "function_call");
+            assert_eq!(item["namespace"], "collaboration");
+            assert_eq!(item["name"], action);
+            assert_eq!(item["encrypted_function_args"], json!([]));
+        };
+        if stream {
+            let mut checked = Vec::new();
+            for (ty, event) in mcp_protocol::parse_sse_events(&bytes) {
+                match ty.as_str() {
+                    "response.output_item.added" | "response.output_item.done"
+                        if event["item"]["type"] == "function_call" =>
+                    {
+                        check(&event["item"])
+                    }
+                    "response.completed" => check(&event["response"]["output"][0]),
+                    _ => continue,
+                }
+                checked.push(ty);
+            }
+            assert_eq!(
+                checked,
+                [
+                    "response.output_item.added",
+                    "response.output_item.done",
+                    "response.completed"
+                ]
+            );
+        } else {
+            let response: Value = serde_json::from_slice(&bytes).unwrap();
+            check(&response["output"][0]);
+        }
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        let prompt = &prompts.last().unwrap().text_joined;
+        assert!(prompt.contains("check the build"));
+        assert!(prompt.contains(r#"author="/root" recipient="/root/build""#));
+        assert!(prompt.contains(&format!("send a {action} reply")));
+        assert!(!prompt.contains("opaque-history"));
+        assert!(!prompt.contains("partial-instruction"));
+    }
+}
+
+#[test]
+fn responses_routing_keeps_spawned_threads_out_of_the_parent_session() {
+    use liftgate_server::provider_runtime::TurnKeys;
+    use liftgate_types::openai::CreateResponseRequest;
+
+    let body: CreateResponseRequest = serde_json::from_value(json!({
+        "prompt_cache_key":"root-thread",
+        "client_metadata":{"session_id":"root-thread", "thread_id":"worker-1", "x-openai-subagent":"collab_spawn"}
+    })).unwrap();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("session-id", "root-thread".parse().unwrap());
+    headers.insert("x-codex-parent-thread-id", "root-thread".parse().unwrap());
+    let worker = TurnKeys::responses(&headers, &body, Some("shared-anchor"));
+    assert_eq!(worker.keys, ["sess:thread:worker-1"]);
+    headers.insert("thread-id", "worker-2".parse().unwrap());
+    headers.insert("x-openai-subagent", "collab_spawn".parse().unwrap());
+    let plain: CreateResponseRequest =
+        serde_json::from_value(json!({"prompt_cache_key":"root-thread"})).unwrap();
+    let sibling = TurnKeys::responses(&headers, &plain, Some("shared-anchor"));
+    assert_eq!(sibling.keys, ["sess:thread:worker-2"]);
+    headers.remove("thread-id");
+    let orphan = TurnKeys::responses(&headers, &plain, Some("shared-anchor"));
+    assert!(orphan.keys.is_empty());
+    headers.insert(
+        "x-codex-turn-metadata",
+        r#"{"parent_thread_id":"root-thread","thread_id":"worker-3"}"#
+            .parse()
+            .unwrap(),
+    );
+    assert_eq!(
+        TurnKeys::responses(&headers, &plain, None).keys,
+        ["sess:thread:worker-3"]
+    );
+    headers.insert("x-openai-subagent", "memory".parse().unwrap());
+    let auxiliary = TurnKeys::responses(&headers, &plain, None);
+    assert_eq!(auxiliary.keys[0], "sess:thread:root-thread");
 }
 
 #[tokio::test(start_paused = true)]
@@ -363,6 +494,7 @@ async fn models_count_tokens_and_api_key_enforcement() {
     assert_eq!(codex_models[0]["priority"], 0);
     assert_eq!(codex_models[0]["visibility"], "list");
     assert_eq!(codex_models[0]["shell_type"], "shell_command");
+    assert_eq!(codex_models[0]["multi_agent_version"], "v2");
     assert_eq!(codex_models[0]["default_reasoning_level"], "high");
     assert_eq!(codex_models[0]["apply_patch_tool_type"], "freeform");
     assert_eq!(codex_models[0]["context_window"], 200_000);

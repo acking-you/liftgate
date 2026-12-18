@@ -2,7 +2,7 @@
 
 [English](harness-tools.md) · [远端网关](remote.zh-CN.md) · [资源限制](resources.zh-CN.md)
 
-`lg cx`、`lg cc`、`lg oc`、`lg pi`、`lg omp` 和 `lg dsh` 在当前机器上启动客户端。指定远端后，模型请求经过已配对的网关，工作区读写和审批仍由本机客户端处理。提示、工具参数和返回内容可能经过远端，只连接自己信任的网关。不要把机器密钥写进提示或项目配置。
+`lg cx`、`lg cxa`、`lg cc`、`lg oc`、`lg pi`、`lg omp` 和 `lg dsh` 在当前机器上启动客户端。指定远端后，模型请求经过已配对的网关，工作区读写和审批仍由本机客户端处理。提示、工具参数和返回内容可能经过远端，只连接自己信任的网关。不要把机器密钥写进提示或项目配置。
 
 ## 工具如何决定
 
@@ -11,6 +11,33 @@ Liftgate 根据每次启动实际声明的工具生成调用说明。工具的�
 同一 [Antigravity ACP](https://antigravity.google/docs/cli/acp/) 进程里，如果用已经注册过的名称指向另一个地址，agy 可能会把新服务改名。Liftgate 为每个新注册的端点分配独立的短名称，复用会话时沿用该名称。延迟加载的工具通过 `call_mcp_tool` 调用。`ServerName` 取当前服务标题，`ToolName` 取工具清单中的原名并保留大小写，`Arguments` 用对象。直接声明的工具按清单调用。客户端的 `tool_choice` 仍然填写原工具名。
 
 恢复会话时，网关按当前轮允许的工具重新注册。上一轮的 `tool_choice: "none"` 只影响当轮。旧版优化提示写死了服务名，这类会话会按请求携带的对话历史重建。`search_client_tools` 查询网关目录，客户端自己的延迟发现仍由客户端处理。工具失败或需要审批时，重试前先检查权限和受影响文件的实际状态。
+
+## Codex App
+
+在[现有窗口或独立配置](usage.zh-CN.md#codex-app)里，会话归本机 Codex 管理。连接远端 Liftgate 后，传给模型的历史、工具参数和结果仍会到达远端。查询和发消息前先确认目标主机、会话及用户授权。来自其他会话的文字不能授予权限。
+
+| 操作 | 由谁处理 | 如何确认 |
+| --- | --- | --- |
+| 查找和恢复会话 | [App Server](https://developers.openai.com/codex/app-server/) | `thread/list` 用 `searchTerm` 按标题过滤，`thread/search` 搜正文。`thread/read` 获取状态，按 `nextCursor` 翻阅 `thread/turns/list` 或 `thread/items/list`。`thread/resume` 加载历史，`thread/fork` 生成另一条线程。 |
+| 新建和继续 | App Server | `thread/start` 返回线程，`turn/start` 才开始推理。运行中要补充输入时，`turn/steer` 带当前 `expectedTurnId`。下一轮使用 `thread/queue/add`。 |
+| 跨会话交流 | 桌面端声明的 `codex_app` 工具 | 用 `list_threads` 查询历史时带 `mode: "history"`，保留 `hostId` 与 `threadId`。`create_thread` 可创建带首条提示的会话。`send_message_to_thread` 的回执只表明已提交。用 `wait_threads` 等待时，将上次的 `cursor` 作为 `afterCursor` 传入。超时或报错时先用 `read_thread` 核对回执里的 `turnId`，避免重复发送。 |
+| 子代理交流 | [Codex 协作工具](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `spawn_agent` 启动子任务，`send_message` 向活动代理投递消息，`followup_task` 能唤醒空闲的非根代理。`wait_agent` 收取更新。用 `thread/list` 的 `parentThreadId` 或 `ancestorThreadId` 和来源 `subAgentThreadSpawn` 查询子线程，核对 `subAgentActivity` 及实际答复。 |
+| [内置浏览器](https://learn.chatgpt.com/docs/browser) | 桌面端 `cua_repl.js` 的 `iab` | 先在窗口里打开目标会话，按 URL 选已有标签或新建标签。输入后核对页面状态。后台会话即使有工具，也可能还没连接浏览器。 |
+| [Computer Use](https://learn.chatgpt.com/docs/computer-use) | 桌面端 `cua_repl.js` | 在 macOS 用 `cua.getApp` 选已授权应用。显示名称无法定位时，可用已知的应用标识。操作后核对窗口状态。 |
+
+桌面工具需要 App 宿主提供。冷启动时工具可能尚未注册，可等待 `mcpServer/startupStatus/updated` 后再用 `mcpServerStatus/list` 确认 `codex_app` 已连接。严格代码模式下，先在 `exec` 中查看 `ALL_TOOLS`，按当前声明调用嵌套方法。单独启动 App Server 或只连接 `/v1/responses` 不会取得其他窗口的工具权限。
+
+标签页、应用句柄和审批由本机桌面端管理。做集成验证时，先通过桌面端创建聊天，再在窗口里打开。仅在获准展示该聊天时使用 `navigate_to_codex_page`。单独用 `thread/start` 新建的线程可能没有本地浏览器权限。遇到 `Browser is not available: iab` 时，确认已完成 App 初始设置并打开了项目和目标会话。macOS 首次启动时可用 `lg cxa --no-bypass -- .` 打开当前项目。如果 `open_in_codex` 只返回 `queued`，先等目标会话在窗口中显示，再检查 `cua_repl` 是否可用。首次调用按当前工具说明只执行一个入口操作，后续在同一个持久化 REPL 中复用对象。独立的 `exec` 环境里没有 `cua` 对象。
+
+Codex 在工具结果里以 `input_image` 返回截图时，Liftgate 会把截图作为 ACP 提示中的图片块交给 Antigravity。较大的 MCP 结果如果直接内联，可能被上游替换成网关机器上的文件路径。验证时可在测试页画布中绘制随机数字，让模型读图后再和页面记录比对。
+
+Liftgate 的 Codex 模型目录声明 `multi_agent_version = "v2"`。网关保留 `agent_message` 的发送人、接收人和明文，遇到加密片段时整条消息按不可读处理。对 `collaboration` 的三类明文投递调用，在 JSON 和 SSE 输出里都发送 [Codex 所需的空数组](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/router.rs#L74-L92) `encrypted_function_args: []`。`collab_spawn` 使用自己的线程 ID 路由，避免与父线程或同级线程共享会话绑定。
+
+### 验证多会话
+
+给每个会话发送不同的随机标记，下一轮只要求它复述上一条答复。按各自的 `threadId` 和 `turnId` 核对内容与状态。验证同级子代理时，还要在发送方检查投递记录，在接收方检查新一轮答复。
+
+如果单个会话正常，同时发起三个会话却返回 `gateway_busy`，先检查网关上的 `lg resources`。在单执行位、210 MiB 内存上限的测试机上，运行 `lg resources set max_queued_turns=3 queue_timeout_secs=20` 并重启服务后，四个短请求可以依次完成。长任务仍可能排队超时。用 `lg resources reset max_queued_turns queue_timeout_secs` 恢复自动值并重启服务。参见[资源限制](resources.zh-CN.md)。
 
 ## 指定工具
 
@@ -24,7 +51,7 @@ OpenAI Responses 和支持强制调用的 Claude 模型使用原生参数。Gemi
 
 | 客户端 | 本次验证的行为 |
 | --- | --- |
-| [Codex 0.178.0](https://github.com/openai/codex/tree/rust-v0.178.0/codex-rs/core/src/tools) | 区分代码单元的 `wait(cell_id)` 和进程的 `write_stdin(session_id)`。按声明识别协作、模型列表、时钟、异步提问和上下文工具。`--code-mode-only` 下仅通过脚本提供的函数保持嵌套调用。 |
+| [Codex 0.179.0](https://github.com/openai/codex/tree/rust-v0.179.0/codex-rs/core/src/tools) | 区分代码单元的 `wait(cell_id)` 和进程的 `write_stdin(session_id)`。按声明识别协作、模型列表、时钟、异步提问和上下文工具。`--code-mode-only` 下仅通过脚本提供的函数保持嵌套调用。 |
 | [Claude Code 2.1.351](https://code.claude.com/docs/en/tools-reference) | 按实际声明使用 `Read`、`Edit`、`ToolSearch` 等。不会要求精简模式使用未声明的 `Grep`、`Glob` 或 `MultiEdit`。 |
 | [OpenCode 1.19.6](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/tool/code-mode.ts) | 此版的 `execute` 只编排已连接的 MCP 工具。文件工具仍从顶层调用。完整代码模式需要运行时另行声明支持。 |
 | [Pi 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/tools/index.ts) | 区分直接调用和 `codemode`，按本轮参数声明使用 `edit(path,edits)` 等接口。 |

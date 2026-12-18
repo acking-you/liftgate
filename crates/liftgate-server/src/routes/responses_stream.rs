@@ -380,14 +380,14 @@ pub(super) fn stream_openai_responses(
                         let item_id = format!("fc_{}", generate_short_nonce());
                         (
                             item_id.clone(),
-                            ResponseOutputItem::FunctionCall {
-                                id: item_id,
-                                status: "in_progress".to_owned(),
-                                call_id: call_id.clone(),
+                            ResponseOutputItem::function_call(
+                                item_id,
+                                "in_progress",
+                                call_id.clone(),
                                 namespace,
-                                name: bare_name,
-                                arguments: String::new(),
-                            },
+                                bare_name,
+                                String::new(),
+                            ),
                         )
                     };
                     if !send_sse_frame(
@@ -547,14 +547,14 @@ pub(super) fn stream_openai_responses(
                                 &args_done,
                             )
                             .await;
-                            let done_item = ResponseOutputItem::FunctionCall {
-                                id: open.item_id,
-                                status: "completed".to_owned(),
+                            let done_item = ResponseOutputItem::function_call(
+                                open.item_id,
+                                "completed",
                                 call_id,
                                 namespace,
-                                name: bare_name,
+                                bare_name,
                                 arguments,
-                            };
+                            );
                             let _ = send_sse_frame(
                                 &sse_tx,
                                 "response.output_item.done",
@@ -725,14 +725,14 @@ pub(super) fn stream_openai_responses(
                     } else {
                         let (namespace, bare_name) = split_namespaced_tool_name(&name);
                         let item_id = format!("fc_{}", generate_short_nonce());
-                        let added_item = ResponseOutputItem::FunctionCall {
-                            id: item_id.clone(),
-                            status: "in_progress".to_owned(),
-                            call_id: call_id.clone(),
-                            namespace: namespace.clone(),
-                            name: bare_name.clone(),
-                            arguments: String::new(),
-                        };
+                        let added_item = ResponseOutputItem::function_call(
+                            item_id.clone(),
+                            "in_progress",
+                            call_id.clone(),
+                            namespace.clone(),
+                            bare_name.clone(),
+                            String::new(),
+                        );
                         let _ = send_sse_frame(
                             &sse_tx,
                             "response.output_item.added",
@@ -775,14 +775,14 @@ pub(super) fn stream_openai_responses(
                             &args_done,
                         )
                         .await;
-                        let done_item = ResponseOutputItem::FunctionCall {
-                            id: item_id,
-                            status: "completed".to_owned(),
+                        let done_item = ResponseOutputItem::function_call(
+                            item_id,
+                            "completed",
                             call_id,
                             namespace,
-                            name: bare_name,
+                            bare_name,
                             arguments,
-                        };
+                        );
                         let _ = send_sse_frame(
                             &sse_tx,
                             "response.output_item.done",

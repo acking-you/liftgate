@@ -3,7 +3,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use liftgate_codex_home::{GATEWAY_KEY_ENV, GatewayHomeSpec, SOURCE_HOME_ENV};
+use liftgate_codex_home::{
+    GATEWAY_KEY_ENV, GatewayHomeSpec, INHERITED_CODEX_CREDENTIALS, SOURCE_HOME_ENV,
+};
 use liftgate_harness::args_util::{extract_explicit_model_arg, slice_before_double_dash};
 use liftgate_harness::codex::{
     CODEX_STREAM_IDLE_TIMEOUT_KEY, CODEX_UPDATE_PLAN_ENABLED_KEY, CodexInvocationKind,
@@ -23,21 +25,6 @@ use super::{
     DEFAULT_REQUEST_TIMEOUT_MS, command_from_terminal_spec, resolve_codex_command,
     spawn_and_wait_interactive,
 };
-
-/// Credentials and endpoints Codex would take from the caller's environment in place of the
-/// gateway home's login.
-const INHERITED_CODEX_CREDENTIALS: [&str; 10] = [
-    "AGY_API_KEY",
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
-    "CODEX_ACCESS_TOKEN",
-    "OPENAI_IDENTITY_TOKEN_FILE",
-    "OPENAI_IDENTITY_TOKEN_SOURCE",
-    "OPENAI_FEDERATION_RULE_ID",
-    "OPENAI_BASE_URL",
-    "OPENAI_ORGANIZATION",
-    "OPENAI_PROJECT",
-];
 
 pub async fn run_codex(state_paths: &StatePaths, args: CodexArgs) -> Result<i32, CliError> {
     if args.app {

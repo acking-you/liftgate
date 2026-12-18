@@ -89,6 +89,9 @@ pub struct CodexModelCatalogEntry {
     pub supports_search_tool: bool,
     pub supports_reasoning_effort_updates: bool,
     pub node_repl_disabled: bool,
+    /// Enable path-addressed collaboration (messages, follow-ups and agent status)
+    /// in Codex runtimes that understand this catalog field.
+    pub multi_agent_version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_mode: Option<&'static str>,
     pub web_search_tool_type: &'static str,
@@ -320,6 +323,7 @@ pub fn build_codex_model_catalog_with_limits(
                 supports_search_tool: false,
                 supports_reasoning_effort_updates: true,
                 node_repl_disabled: false,
+                multi_agent_version: "v2",
                 tool_mode: resolved_tool_mode,
                 web_search_tool_type: "text_and_image",
                 apply_patch_tool_type: "freeform",

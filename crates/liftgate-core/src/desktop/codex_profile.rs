@@ -4,6 +4,52 @@ use super::*;
 // Codex App Zero-Pollution Seeding
 // ---------------------------------------------------------------------------
 
+/// Keep the catalog in Liftgate's state, outside disposable homes. Refreshing
+/// one gateway or tool mode must not change another provider's model list.
+pub(super) fn codex_gateway_info(
+    state_paths: &StatePaths,
+    target: &crate::daemon::ActiveGatewayTarget,
+    model: String,
+    mode: &str,
+    catalog: &[u8],
+) -> Result<DesktopLaunchOutcome, CliError> {
+    state_paths.ensure_root_dir()?;
+    let base = target.scoped_base_url();
+    let id = liftgate_home_links::home_id(&[base.as_bytes(), mode.as_bytes()]);
+    let path = state_paths
+        .root()
+        .join("codex-catalogs")
+        .join(format!("{id}.json"));
+    write_file_atomic(&path, catalog, true)?;
+    let catalog =
+        dunce::canonicalize(&path).map_err(|source| CliError::StateIo { path, source })?;
+    let slash = catalog.to_string_lossy().replace('\\', "/");
+    let auth = if target.client.endpoint().is_https() {
+        "Paired device (use lg cxa with this remote, keep the machine key private)".to_owned()
+    } else if target.client.has_credential() {
+        format!(
+            "Environment variable ({})",
+            liftgate_codex_home::GATEWAY_KEY_ENV
+        )
+    } else {
+        "None".to_owned()
+    };
+    Ok(DesktopLaunchOutcome {
+        kind: DesktopKind::CodexApp,
+        headline: "Codex App · Gateway or custom provider".to_owned(),
+        rows: vec![
+            ("Name", "Liftgate".to_owned()),
+            ("Base URL", format!("{base}/v1")),
+            ("Authentication", auth),
+            ("Default model", model),
+            ("Optional TOML", format!("model_catalog_json = {slash:?}")),
+        ],
+        restored_sessions: None,
+        waited_foreground: false,
+        watcher_fallback_warn: false,
+    })
+}
+
 /// The user's own Codex home, also from inside a Codex session `lg cx` started.
 pub(crate) fn native_codex_home() -> Result<PathBuf, CliError> {
     liftgate_codex_home::native_home_override()
@@ -38,25 +84,15 @@ pub fn seed_codex_home(
     let catalog_path = codex_home.join("agy-models.json");
     write_file_atomic(&catalog_path, catalog_bytes, false)?;
 
-    let existing_toml = source_codex_dir
-        .map(|d| d.join("config.toml"))
-        .and_then(|p| read_bounded_utf8(&p, MAX_DESKTOP_CONFIG_BYTES).ok())
-        .unwrap_or_default();
-    let merged_toml = merge_isolated_codex_app_config_toml(
-        &existing_toml,
+    liftgate_codex_home::DesktopConfig {
         gateway_base_url,
         primary_model,
-        &catalog_path,
-        auth_token,
+        catalog_path: &catalog_path,
         no_bypass,
         no_code_mode,
         code_mode_only,
-    );
-    write_file_atomic(
-        &codex_home.join("config.toml"),
-        merged_toml.as_bytes(),
-        true,
-    )?;
+    }
+    .write(source_codex_dir, &codex_home)?;
 
     // Always synthesize a clean API-key `auth.json` (`0o600`) paired with
     // `cli_auth_credentials_store = "file"` and `forced_login_method = "api"` in `config.toml`.
@@ -83,6 +119,13 @@ pub fn seed_codex_home(
 // Retain the public entry point used by callers that prepare disposable homes.
 pub use seed_codex_home as seed_ephemeral_codex_home;
 
+#[cfg(unix)]
+pub(super) fn electron_lock_owner(profile_dir: &Path) -> Option<u32> {
+    let target = fs::read_link(profile_dir.join("SingletonLock")).ok()?;
+    let pid = target.to_str()?.rsplit('-').next()?.parse::<u32>().ok()?;
+    (pid > 0).then_some(pid)
+}
+
 pub(super) fn is_electron_profile_locked(profile_dir: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -105,17 +148,12 @@ pub(super) fn is_electron_profile_locked(profile_dir: &Path) -> bool {
 
     #[cfg(unix)]
     {
-        let singleton = profile_dir.join("SingletonLock");
-        let Ok(target) = fs::read_link(&singleton) else {
-            return false;
-        };
-        let target_str = target.to_string_lossy();
-        if let Some(pid_part) = target_str.rsplit('-').next()
-            && let Ok(pid) = pid_part.parse::<u32>()
-            && pid > 0
-        {
-            return is_pid_alive(pid);
-        }
-        !find_running_desktop_pids(DesktopKind::CodexApp, None).is_empty()
+        electron_lock_owner(profile_dir).map_or_else(
+            || {
+                profile_dir.join("SingletonLock").is_symlink()
+                    && !find_running_desktop_pids(DesktopKind::CodexApp, None).is_empty()
+            },
+            is_pid_alive,
+        )
     }
 }

@@ -200,6 +200,78 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
 }
 
 #[tokio::test]
+async fn codex_screenshot_reaches_the_acp_prompt_after_an_mcp_call()
+-> Result<(), Box<dyn std::error::Error>> {
+    for store in [false, true] {
+        let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
+            steps: vec![McpMockStep::CallTool {
+                usage_used: 1_024,
+                thoughts: vec![],
+                pre_text_templates: vec![],
+                mcp_name: "mcp__cua_repl__js".to_owned(),
+                arguments: json!({"code":"await tab.getScreenshot()"}),
+                expect_reply_substrings: vec![],
+            }],
+            cancelled_usage: AcpUsage::default(),
+        }]));
+        backend.soft_cancel_enabled.store(true, Ordering::SeqCst);
+        let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
+        let send = async |body: &Value| -> Result<Value, Box<dyn std::error::Error>> {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            Ok(serde_json::from_slice(
+                &response.into_body().collect().await?.to_bytes(),
+            )?)
+        };
+        let mut body = json!({
+            "model":"gpt-5-codex", "store":store,
+            "input":[{"role":"user","content":"Read the digits from the tab."}],
+            "tools":[{"type":"namespace","name":"mcp__cua_repl","tools":[
+                {"type":"function","name":"js","description":"Use cua.getApp(name)",
+                 "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
+            ]}]
+        });
+        let response = send(&body).await?;
+        let call = &response["output"][0];
+        assert_eq!(call["namespace"], "mcp__cua_repl");
+        assert_eq!(call["name"], "js");
+        let result = json!({"type":"function_call_output","call_id":call["call_id"],"output":[
+            {"type":"input_text","text":"Verified"},
+            {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}
+        ]});
+        if store {
+            body["previous_response_id"] = response["id"].clone();
+            body["input"] = json!([result]);
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([call.clone(), result]);
+        }
+        assert_eq!(send(&body).await?["status"], "completed");
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        let [first, followup] = prompts.as_slice() else {
+            panic!("expected a follow-up prompt containing the screenshot");
+        };
+        assert!(first.images.is_empty());
+        assert!(followup.text_joined.contains("Verified"));
+        assert!(!followup.text_joined.contains("iVBOR"));
+        assert_eq!(
+            followup.images,
+            [("image/png".to_owned(), "iVBORw0KGgo=".to_owned())]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_parallel_siblings() {
     let auth_sum_1 = AcpUsage {
         input_tokens: 10_400,

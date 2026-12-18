@@ -221,7 +221,11 @@ pub struct CodexArgs {
     #[arg(long, visible_alias = "desktop")]
     pub app: bool,
 
-    /// Gracefully restart Codex App if an instance is already running (used with `--app`).
+    /// Print native gateway settings and save the picker catalog without launching Codex App.
+    #[arg(long, requires = "app", conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "no_bypass", "mcp"])]
+    pub gateway_info: bool,
+
+    /// Restart only the selected Liftgate Codex App profile (used with `--app`).
     #[arg(long)]
     pub restart_app: bool,
 
@@ -266,6 +270,7 @@ impl CodexArgs {
             code_mode_only: false,
             no_code_mode: false,
             app: false,
+            gateway_info: false,
             restart_app: false,
             ephemeral: false,
             history_profile: None,
@@ -307,7 +312,11 @@ pub struct CodexAppArgs {
     #[arg(short = 'm', long)]
     pub model: Option<String>,
 
-    /// Keep Codex App's standard approval/sandbox prompts instead of `approval_policy = "never"`.
+    /// Show the native Codex gateway settings and save a model catalog without opening the App.
+    #[arg(long, conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "codex_bin", "no_bypass"])]
+    pub gateway_info: bool,
+
+    /// Keep the configured Codex App sandbox and approval settings.
     #[arg(long)]
     pub no_bypass: bool,
 
@@ -323,7 +332,7 @@ pub struct CodexAppArgs {
     #[arg(long, conflicts_with_all = ["code_mode", "code_mode_only"])]
     pub no_code_mode: bool,
 
-    /// Gracefully restart Codex App if an instance is already running.
+    /// Restart only the selected Liftgate Codex App profile, leaving other windows open.
     #[arg(long)]
     pub restart_app: bool,
 
@@ -361,6 +370,7 @@ impl From<CodexArgs> for CodexAppArgs {
             provider: args.provider,
             opt: args.opt,
             model: args.model,
+            gateway_info: args.gateway_info,
             no_bypass: args.no_bypass,
             code_mode: args.code_mode,
             code_mode_only: args.code_mode_only,
@@ -386,6 +396,7 @@ impl CodexAppArgs {
             provider: None,
             opt: None,
             model: None,
+            gateway_info: false,
             no_bypass: false,
             code_mode: false,
             code_mode_only: false,

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use liftgate_route_graph::{InstanceDirectory, RouteSource};
 use liftgate_routing::{Pick, RouteRequest, Routed, Target};
 use liftgate_types::harness_prompt::DetectedHarness;
+use liftgate_types::openai::{CreateResponseRequest, extract_openai_body_session_keys};
 use liftgate_types::provider::{ProviderRouteSource, ProviderRouteSpec, RouteTarget};
 
 use super::*;
@@ -142,6 +143,60 @@ pub struct TurnKeys {
 }
 
 impl TurnKeys {
+    /// A spawned worker has its own conversation. Its session ID, parent ID and
+    /// prompt cache key all point into the same tree, so adopting any of those
+    /// aliases would merge siblings and move the parent's route on failover.
+    #[must_use]
+    pub fn responses(
+        headers: &HeaderMap,
+        request: &CreateResponseRequest,
+        conv_anchor: Option<&str>,
+    ) -> Self {
+        let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
+        let client = request.client_metadata.as_ref();
+        if header("x-openai-subagent").or_else(|| client?.subagent.as_deref())
+            == Some("collab_spawn")
+        {
+            let mut keys = Vec::new();
+            for thread in [
+                header("thread-id"),
+                header("thread_id"),
+                client.and_then(|meta| meta.thread_id.as_deref()),
+                request
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("thread_id")?.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                push_affinity_key(&mut keys, "sess:thread:", thread);
+                if !keys.is_empty() {
+                    break;
+                }
+            }
+            if keys.is_empty()
+                && let Some(meta) = codex_turn_metadata(headers)
+                && let Some(thread) = meta.get("thread_id").and_then(Value::as_str)
+            {
+                push_affinity_key(&mut keys, "sess:thread:", thread);
+            }
+            // A proxy might have dropped the worker ID. Even the conversation
+            // anchor can be shared by siblings forked with the same history.
+            return Self {
+                caller: !keys.is_empty(),
+                keys,
+                anchored: false,
+            };
+        }
+        Self::collect(
+            headers,
+            &extract_openai_body_session_keys(request),
+            request.previous_response_id.as_deref(),
+            conv_anchor,
+        )
+    }
+
     #[must_use]
     pub fn collect(
         headers: &HeaderMap,

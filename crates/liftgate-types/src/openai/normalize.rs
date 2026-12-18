@@ -82,6 +82,15 @@ pub fn normalize_responses_request_with_options(
             for item in items {
                 let kind = item.item_type.as_deref().unwrap_or("message");
                 match kind {
+                    "agent_message" => {
+                        if let Some(mail) = agent_mail(item) {
+                            has_conversational_input = true;
+                            messages.push(CanonicalMessage {
+                                role: CanonicalRole::User,
+                                parts: vec![CanonicalPart::Text(mail)],
+                            });
+                        }
+                    }
                     "function_call" => {
                         if let (Some(call_id), Some(name)) = (&item.call_id, &item.name) {
                             has_conversational_input = true;

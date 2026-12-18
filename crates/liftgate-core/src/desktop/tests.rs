@@ -8,7 +8,7 @@ fn seed_ephemeral_codex_home_preserves_source_dir_and_never_copies_chatgpt_oauth
     let ephemeral_home = tmp.join("ephemeral-home");
     fs::create_dir_all(&fake_user_codex).unwrap();
 
-    let original_config = "model = \"gpt-5\"\ncli_auth_credentials_store = \"keyring\"\nforced_login_method = \"chatgpt\"\n\n[mcp_servers.demo]\ncommand = \"npx\"\n";
+    let original_config = "model = \"gpt-5\"\ncli_auth_credentials_store = \"keyring\"\nforced_login_method = \"chatgpt\"\n\n[mcp_servers.demo]\ncommand = \"npx\"\n[model_providers.\"private-gateway\"]\nexperimental_bearer_token = \"native-secret\"\n[profiles.work]\nmodel_provider = \"private-gateway\"\n";
     let original_oauth = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"secret-user-oauth","account_id":"acct_real"}}"#;
     fs::write(fake_user_codex.join("config.toml"), original_config).unwrap();
     fs::write(fake_user_codex.join("auth.json"), original_oauth).unwrap();
@@ -45,7 +45,11 @@ fn seed_ephemeral_codex_home_preserves_source_dir_and_never_copies_chatgpt_oauth
     assert!(merged.contains("cli_auth_credentials_store = \"file\""));
     assert!(merged.contains("forced_login_method = \"api\""));
     assert!(merged.contains("requires_openai_auth = false"));
-    assert!(merged.contains("experimental_bearer_token = \"agy-local\""));
+    assert!(merged.contains("env_key = \"AGY_GATEWAY_API_KEY\""));
+    assert!(!merged.contains("agy-local"));
+    assert!(!merged.contains("experimental_bearer_token"));
+    assert!(!merged.contains("private-gateway"));
+    assert!(!merged.contains("approval_policy = \"never\""));
     assert!(merged.contains("remote_control = false"));
     assert!(merged.contains("[mcp_servers.demo]"));
     assert!(!merged.contains("keyring"));
@@ -74,5 +78,53 @@ fn seed_ephemeral_codex_home_preserves_source_dir_and_never_copies_chatgpt_oauth
     assert!(ephemeral_home.join("agy-models.json").is_file());
     assert!(ephemeral_home.join("AGENTS.md").is_file());
 
+    // An installed desktop tool survives restart without retaining grants,
+    // connector credentials or a launch-scoped endpoint.
+    let plugin = r#"[plugins."computer-use@openai-bundled"]
+enabled = true
+[plugins."untrusted@somewhere"]
+enabled = true
+[computer_use.macos.bundle_ids]
+"test.app" = "allow"
+"#;
+    fs::write(
+        ephemeral_home.join("config.toml"),
+        format!("{merged}\n{plugin}"),
+    )
+    .unwrap();
+    liftgate_codex_home::remember_desktop_plugins(&ephemeral_home).unwrap();
+    let prefs = fs::read_to_string(ephemeral_home.join("liftgate-desktop-plugins.toml")).unwrap();
+    assert!(prefs.contains("computer-use@openai-bundled"));
+    for excluded in [
+        "test.app",
+        "untrusted",
+        "127.0.0.1",
+        "agy-local",
+        "mcp_servers",
+    ] {
+        assert!(!prefs.contains(excluded));
+    }
+    let example = "Use this TOML example\n[features]\ncode_mode = false\n[model_providers.agy]\nname = \"Demo\"\n";
+    let source = format!("developer_instructions = \"\"\"\n{example}\"\"\"\n{original_config}");
+    fs::write(fake_user_codex.join("config.toml"), &source).unwrap();
+    let settings = liftgate_codex_home::DesktopConfig {
+        gateway_base_url: "http://127.0.0.1:8787",
+        primary_model: "gemini-4-carbon-high",
+        catalog_path: &ephemeral_home.join("agy-models.json"),
+        no_bypass: true,
+        no_code_mode: false,
+        code_mode_only: false,
+    };
+    settings
+        .write(Some(&fake_user_codex), &ephemeral_home)
+        .unwrap();
+    let restored = fs::read_to_string(ephemeral_home.join("config.toml")).unwrap();
+    assert!(restored.contains(example));
+    assert!(restored.contains("[plugins.\"computer-use@openai-bundled\"]\nenabled = true"));
+    assert!(!restored.contains("test.app"));
+    assert_eq!(
+        fs::read_to_string(fake_user_codex.join("config.toml")).unwrap(),
+        source
+    );
     let _ = fs::remove_dir_all(&tmp);
 }

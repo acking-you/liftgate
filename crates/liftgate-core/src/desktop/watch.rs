@@ -59,9 +59,7 @@ pub fn run_desktop_msix_launch(args: DesktopMsixLaunchArgs) -> Result<(), CliErr
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    for (k, v) in &spec.env {
-        cmd.env(k, v);
-    }
+    apply_desktop_env(&mut cmd, &spec.env);
 
     #[cfg(windows)]
     {

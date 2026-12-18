@@ -329,7 +329,11 @@ pub async fn run_codex_app_cli(
     state_paths: &StatePaths,
     args: CodexAppArgs,
 ) -> Result<i32, CliError> {
-    let sp = Spinner::start("Preparing isolated Codex App session…");
+    let sp = Spinner::start(if args.gateway_info {
+        "Preparing Codex gateway settings…"
+    } else {
+        "Preparing isolated Codex App session…"
+    });
     let out_res = launch_codex_app(state_paths, args).await;
     sp.finish_and_clear().await;
     let out = out_res?;

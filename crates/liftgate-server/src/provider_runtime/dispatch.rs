@@ -786,6 +786,14 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
     }
 }
 
+pub(super) fn codex_turn_metadata(headers: &HeaderMap) -> Option<serde_json::Map<String, Value>> {
+    let raw = headers.get("x-codex-turn-metadata")?.to_str().ok()?;
+    if raw.len() > 16_384 {
+        return None;
+    }
+    serde_json::from_str(raw).ok()
+}
+
 /// Extracts ordered session/thread keys from HTTP request headers across Codex CLI/App,
 /// Claude Code, OpenCode, Oh My Pi (`omp`), and custom API clients.
 #[must_use]
@@ -800,12 +808,7 @@ pub fn extract_header_session_keys(headers: &HeaderMap) -> Vec<String> {
             push_affinity_key(&mut out, prefix, val);
         }
     }
-    if let Some(raw_meta) = headers
-        .get("x-codex-turn-metadata")
-        .and_then(|v| v.to_str().ok())
-        && raw_meta.len() <= 16_384
-        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_meta)
-    {
+    if let Some(map) = codex_turn_metadata(headers) {
         for (field, prefix) in [
             ("parent_thread_id", "sess:thread:"),
             ("thread_id", "sess:thread:"),

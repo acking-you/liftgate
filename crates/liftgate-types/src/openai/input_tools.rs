@@ -256,6 +256,66 @@ pub(super) fn extract_plain_text(content: &ResponseMessageContent) -> String {
     }
 }
 
+/// A V2 mailbox delivery may be the only input on a new worker. Keep the
+/// sender and destination separate from user instructions, even when the
+/// runtime sends only a payload without its usual human-readable preamble.
+pub(super) fn agent_mail(item: &ResponseInputItem) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let content = item.content.as_ref()?;
+    let mut text = String::from("<agent_message");
+    for (key, value) in [("author", &item.author), ("recipient", &item.recipient)] {
+        if let Some(value) = value {
+            let _ = write!(text, " {key}=\"{}\"", escape_attribute(value));
+        }
+    }
+    text.push('>');
+    let start = text.len();
+    let mut append = |part: &str| {
+        if !part.trim().is_empty() {
+            text.push('\n');
+            text.push_str(part);
+        }
+    };
+    match content {
+        ResponseMessageContent::Text(raw) => append(raw),
+        ResponseMessageContent::Parts(parts) => {
+            // Like Codex's plaintext_agent_message_content, treat a mixed
+            // message as opaque. A partial instruction can reverse its meaning.
+            if parts
+                .iter()
+                .any(|part| part.part_type == "encrypted_content")
+            {
+                append("[Encrypted agent message unavailable.]");
+            } else {
+                for part in parts {
+                    if let Some(raw) = &part.text {
+                        append(raw);
+                    }
+                }
+            }
+        }
+    }
+    if text.len() == start {
+        return None;
+    }
+    text.push_str("\n</agent_message>");
+    Some(text)
+}
+
+fn escape_attribute(value: &str) -> Cow<'_, str> {
+    if value.contains(['&', '"', '<']) {
+        Cow::Owned(
+            value
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('<', "&lt;"),
+        )
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
 pub(super) fn convert_message_content(
     content: &ResponseMessageContent,
 ) -> Result<Vec<CanonicalPart>, ProtocolError> {
@@ -330,11 +390,11 @@ pub(super) fn convert_unsolicited_tool_output_parts(
         let formatted = if !starts_with_xml_element(trimmed)
             && let Some(tool_name) = name.map(str::trim).filter(|s| !s.is_empty())
         {
-            let qualified = qualify_namespaced_tool_name(namespace, tool_name)
-                .replace('&', "&amp;")
-                .replace('"', "&quot;")
-                .replace('<', "&lt;");
-            format!("<host_tool_output name=\"{qualified}\">\n{trimmed}\n</host_tool_output>")
+            let qualified = qualify_namespaced_tool_name(namespace, tool_name);
+            format!(
+                "<host_tool_output name=\"{}\">\n{trimmed}\n</host_tool_output>",
+                escape_attribute(&qualified)
+            )
         } else {
             trimmed.to_owned()
         };

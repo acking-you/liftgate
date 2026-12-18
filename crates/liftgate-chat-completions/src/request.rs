@@ -130,6 +130,7 @@ impl ChatRequest {
             prompt_cache_key: req.prompt_cache_key,
             user: req.user,
             metadata: req.metadata,
+            client_metadata: None,
         };
         Ok(Self {
             request,
