@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.43] - 2026-12-19
+
+### Fixed
+
+- Codex App and CLI keep explicit web search settings when building a managed home. A disabled or cache-only setting no longer becomes live search.
+- `lg cxa --gateway-info` now includes the configuration for providers without cached search. A rejected cache-only request explains how to turn off the hosted tool in Codex. Browser and Computer Use remain available independently.
+
 ## [0.3.42] - 2026-12-19
 
 ### Added
