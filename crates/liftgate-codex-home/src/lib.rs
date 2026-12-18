@@ -199,6 +199,8 @@ pub struct GatewayHomeSpec<'a> {
     pub api_key: &'a str,
     /// The profile named on the command line (`-p`), if any.
     pub profile: Option<&'a str>,
+    /// The caller explicitly configured a search feature on the command line.
+    pub search_override: bool,
 }
 
 /// A prepared gateway home.
@@ -223,11 +225,21 @@ pub fn prepare(spec: &GatewayHomeSpec<'_>) -> Result<GatewayHome, CodexHomeError
     create_private_dir_all(&home)?;
     let home = dunce::canonicalize(&home).map_err(|source| io_error(&home, source))?;
 
-    let native_config = read_config(&native.join(CONFIG_FILE))?.unwrap_or_default();
+    let mut native_config = read_config(&native.join(CONFIG_FILE))?.unwrap_or_default();
     let profile = spec
         .profile
-        .or_else(|| native_config.get("profile").and_then(Value::as_str))
-        .map(str::to_owned);
+        .or_else(|| native_config.get("profile").and_then(Value::as_str));
+    let file_search = profile
+        .filter(|name| is_profile_file_stem(name))
+        .map(|name| copy_profile_file(&native, &home, name))
+        .transpose()?
+        .unwrap_or(false);
+    let inline_search = profile
+        .and_then(|name| native_config.get("profiles")?.get(name)?.as_table())
+        .is_some_and(has_search_preference);
+    if !spec.search_override && !file_search && !inline_search {
+        default_search(&mut native_config);
+    }
     // Codex may have rewritten its own copy in a way this reader rejects; start over then.
     let previous = read_config(&home.join(CONFIG_FILE))
         .ok()
@@ -238,9 +250,6 @@ pub fn prepare(spec: &GatewayHomeSpec<'_>) -> Result<GatewayHome, CodexHomeError
         &home.join(CONFIG_FILE),
         &gateway_config(native_config, previous, &base_v1),
     )?;
-    if let Some(name) = profile.as_deref().filter(|name| is_profile_file_stem(name)) {
-        copy_profile_file(&native, &home, name)?;
-    }
     write_gateway_auth(&home, spec.api_key)?;
     share_all(&native, &home, &SHARED)?;
     Ok(GatewayHome {
@@ -302,27 +311,37 @@ fn strip_provider_settings(config: &mut Table) {
     }
 }
 
+/// Codex resolves explicit modes before feature flags, even across layers.
+pub const SEARCH_FEATURES: [&str; 3] = ["web_search", "web_search_cached", "web_search_request"];
+
+/// Check a `-c features={...}` table. Unrelated flags keep the launcher's default.
+#[must_use]
+pub fn has_inline_search_feature(value: &str) -> bool {
+    format!("features = {value}")
+        .parse::<Table>()
+        .is_ok_and(|config| has_search_preference(&config))
+}
+
+fn has_search_preference(config: &Table) -> bool {
+    config.contains_key("web_search")
+        || config
+            .get("features")
+            .and_then(Value::as_table)
+            .is_some_and(|flags| SEARCH_FEATURES.iter().any(|name| flags.contains_key(*name)))
+}
+
+/// Many gateway routes cannot satisfy Codex's implicit cached search.
+fn default_search(config: &mut Table) {
+    if !has_search_preference(config) {
+        config.insert("web_search".into(), Value::from("live"));
+    }
+}
+
 /// The user's configuration with the gateway's provider, endpoint and login in place of theirs,
 /// keeping what Codex recorded in `previous`, the home's earlier copy, that the user's own
 /// configuration does not set.
 fn gateway_config(mut config: Table, previous: Table, base_v1: &str) -> Table {
     strip_provider_settings(&mut config);
-    // Codex's implicit cached search is unavailable on many gateway routes.
-    // Keep Liftgate's live default in the generated home, below explicit
-    // settings, profile overrides and CLI flags in Codex's precedence order.
-    let has_search_feature = config
-        .get("features")
-        .and_then(Value::as_table)
-        .is_some_and(|flags| {
-            ["web_search", "web_search_cached", "web_search_request"]
-                .iter()
-                .any(|name| flags.contains_key(*name))
-        });
-    if !has_search_feature {
-        config
-            .entry("web_search")
-            .or_insert_with(|| Value::from("live"));
-    }
     for (name, recorded) in previous {
         if !CODEX_RECORDED_TABLES.contains(&name.as_str()) {
             continue;
@@ -374,16 +393,20 @@ fn is_profile_file_stem(name: &str) -> bool {
 }
 
 /// A profile kept in a file of its own (`<name>.config.toml`) is copied without its endpoint and
-/// login. Profiles in `[profiles.<name>]` are already in `config.toml`.
-fn copy_profile_file(native: &Path, home: &Path, name: &str) -> Result<(), CodexHomeError> {
+/// login. Report any search preference before writing defaults to `config.toml`.
+fn copy_profile_file(native: &Path, home: &Path, name: &str) -> Result<bool, CodexHomeError> {
     let file = format!("{name}.config.toml");
     let target = home.join(&file);
     match read_config(&native.join(&file))? {
         Some(mut profile) => {
             strip_gateway_owned(&mut profile);
-            write_config(&target, &profile)
+            write_config(&target, &profile)?;
+            Ok(has_search_preference(&profile))
         }
-        None => Ok(remove_if_exists(&target)?),
+        None => {
+            remove_if_exists(&target)?;
+            Ok(false)
+        }
     }
 }
 

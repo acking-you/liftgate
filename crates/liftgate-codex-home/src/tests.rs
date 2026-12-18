@@ -28,6 +28,7 @@ impl Fixture {
             endpoint,
             api_key: key,
             profile,
+            search_override: false,
         })
         .unwrap()
     }
@@ -99,4 +100,25 @@ fn threads_share_history_while_endpoints_and_logins_stay_the_gateways() {
         fs::read_to_string(fx.native.join("auth.json")).unwrap(),
         "native login sentinel"
     );
+
+    // Explicit modes take priority over legacy flags, even in different layers.
+    fs::write(
+        fx.native.join("config.toml"),
+        "profile = 'work'\n[profiles.work.features]\nweb_search_request = false\n",
+    )
+    .unwrap();
+    fs::write(
+        fx.native.join("team.config.toml"),
+        "[features]\nweb_search_cached = true\n",
+    )
+    .unwrap();
+    let base = home.home.join("config.toml");
+    for selected in [Some("team"), None] {
+        fx.prepare(ROUTE, "fixture-key", selected);
+        assert!(config(&base).get("web_search").is_none());
+    }
+    let team = config(&home.home.join("team.config.toml"));
+    assert_eq!(team["features"]["web_search_cached"].as_bool(), Some(true));
+    fx.prepare(ROUTE, "fixture-key", Some("other"));
+    assert_eq!(config(&base)["web_search"].as_str(), Some("live"));
 }

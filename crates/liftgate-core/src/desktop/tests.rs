@@ -130,5 +130,26 @@ enabled = true
         fs::read_to_string(fake_user_codex.join("config.toml")).unwrap(),
         source
     );
+    fs::write(fake_user_codex.join("config.toml"), "profile = 'team'\n").unwrap();
+    fs::write(
+        fake_user_codex.join("team.config.toml"),
+        "approval_policy = 'never'\n[features]\nweb_search_cached = true\n",
+    )
+    .unwrap();
+    settings
+        .write(Some(&fake_user_codex), &ephemeral_home)
+        .unwrap();
+    let projected = fs::read_to_string(ephemeral_home.join("config.toml")).unwrap();
+    assert!(projected.contains("web_search_cached = true"));
+    assert!(!projected.contains("web_search =") && !projected.contains("approval_policy"));
+    let inline = settings
+        .render("profile = 'work'\n[profiles.work]\nweb_search = 'disabled'")
+        .unwrap();
+    assert!(
+        inline
+            .lines()
+            .take_while(|line| !line.starts_with('['))
+            .any(|line| line == "web_search = \"disabled\"")
+    );
     let _ = fs::remove_dir_all(&tmp);
 }

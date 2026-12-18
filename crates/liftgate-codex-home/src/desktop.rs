@@ -1,5 +1,8 @@
 //! Desktop sessions keep their own history and only persist selected plugin switches.
-use super::{CONFIG_FILE, CodexHomeError, gateway_config, read_config, write_config};
+use super::{
+    CONFIG_FILE, CodexHomeError, SEARCH_FEATURES, default_search, gateway_config,
+    is_profile_file_stem, read_config, write_config,
+};
 use liftgate_home_links::is_redirected;
 use liftgate_state_file::remove_if_exists;
 use std::path::Path;
@@ -86,7 +89,16 @@ impl DesktopConfig<'_> {
     /// TOML examples in multi-line instructions and quoted keys intact.
     pub fn write(&self, native: Option<&Path>, home: &Path) -> Result<(), CodexHomeError> {
         let template = desktop_template(native, home)?;
-        write_config(&home.join(CONFIG_FILE), &self.merge(template))
+        let profile = match (native, template.get("profile").and_then(Value::as_str)) {
+            (Some(dir), Some(name)) if is_profile_file_stem(name) => {
+                read_config(&dir.join(format!("{name}.config.toml")))?
+            }
+            _ => None,
+        };
+        write_config(
+            &home.join(CONFIG_FILE),
+            &self.merge(template, profile.as_ref()),
+        )
     }
 
     /// Render a caller-provided template without reading either Codex home.
@@ -97,13 +109,17 @@ impl DesktopConfig<'_> {
             .map_err(|_| CodexHomeError::InvalidConfig {
                 path: path.to_owned(),
             })?;
-        toml::to_string(&self.merge(template)).map_err(|source| CodexHomeError::RenderConfig {
-            path: path.to_owned(),
-            source,
+        toml::to_string(&self.merge(template, None)).map_err(|source| {
+            CodexHomeError::RenderConfig {
+                path: path.to_owned(),
+                source,
+            }
         })
     }
 
-    fn merge(&self, template: Table) -> Table {
+    fn merge(&self, mut template: Table, external: Option<&Table>) -> Table {
+        inherit_search(&mut template, external);
+        default_search(&mut template);
         let base = format!("{}/v1", self.gateway_base_url.trim_end_matches('/'));
         let mut config = gateway_config(template, Table::new(), &base);
         for field in [
@@ -159,6 +175,33 @@ impl DesktopConfig<'_> {
             plan.entry("enabled").or_insert(Value::Boolean(true));
         }
         config
+    }
+}
+
+/// The App drops the native profile to keep its provider and sandbox isolated.
+/// Carry over just the selected profile's search preferences.
+fn inherit_search(config: &mut Table, external: Option<&Table>) {
+    let Some(profile) = external.or_else(|| {
+        let name = config.get("profile")?.as_str()?;
+        config.get("profiles")?.get(name)?.as_table()
+    }) else {
+        return;
+    };
+    let flags = SEARCH_FEATURES.map(|name| {
+        (
+            name,
+            profile.get("features").and_then(|f| f.get(name)).cloned(),
+        )
+    });
+    if let Some(mode) = profile.get("web_search") {
+        config.insert("web_search".into(), mode.clone());
+    }
+    for (name, flag) in flags {
+        if let Some(flag) = flag
+            && let Some(features) = child_table(config, "features")
+        {
+            features.insert(name.into(), flag);
+        }
     }
 }
 

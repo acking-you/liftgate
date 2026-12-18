@@ -10,7 +10,8 @@ use liftgate_harness::args_util::{extract_explicit_model_arg, slice_before_doubl
 use liftgate_harness::codex::{
     CODEX_STREAM_IDLE_TIMEOUT_KEY, CODEX_UPDATE_PLAN_ENABLED_KEY, CodexInvocationKind,
     classify_codex_invocation, conflicts_with_codex_gateway, explicit_codex_profile,
-    has_explicit_codex_config_key, has_explicit_codex_update_plan_config, toml_inline_string,
+    has_explicit_codex_config_key, has_explicit_codex_search_config,
+    has_explicit_codex_update_plan_config, toml_inline_string,
 };
 use liftgate_proxy_env::merge_endpoint_no_proxy;
 
@@ -136,6 +137,7 @@ pub(super) async fn build_codex_invocation(
         endpoint: &target.client.scoped_base_url(target.route_spec.as_deref()),
         api_key: &auth_token,
         profile: explicit_codex_profile(&args.passthrough_args),
+        search_override: has_explicit_codex_search_config(&args.passthrough_args),
     })?;
 
     let requested_tool_mode = if args.no_code_mode {
