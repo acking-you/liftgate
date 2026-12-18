@@ -7,7 +7,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     let call_num = Arc::new(AtomicUsize::new(0));
     let call_num_srv = Arc::clone(&call_num);
 
-    tokio::spawn(async move {
+    let peer = tokio::spawn(async move {
         // Round 1: Model sees virtualized tools (no `mcp_lg_` prefix!) and calls `search_client_tools`.
         let (mut s1, _) = listener.accept().await.unwrap();
         let req1 = read_raw_http_body(&mut s1).await;
@@ -76,39 +76,45 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         .await
         .unwrap();
         drop(s3);
-        if let Ok(Ok((mut s4, _))) =
-            tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await
-        {
-            call_num_srv.fetch_add(1, Ordering::SeqCst);
-            let _ = read_raw_http_body(&mut s4).await;
-        }
 
         // A capped turn the upstream ends early for its own reason keeps that reason, even
         // after a local search call, which is not run or continued.
-        let (mut s5, _) = listener.accept().await.unwrap();
-        let req5 = read_raw_http_body(&mut s5).await;
+        let (mut s4, _) = listener.accept().await.unwrap();
+        let req4 = read_raw_http_body(&mut s4).await;
         call_num_srv.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(req5["max_output_tokens"], 20);
-        assert_eq!(req5["model"], "lab-high");
-        assert_eq!(req5["reasoning"]["effort"], "low");
+        assert_eq!(req4["max_output_tokens"], 20);
+        assert_eq!(req4["model"], "lab-high");
+        assert_eq!(req4["reasoning"]["effort"], "low");
         let filtered = concat!(
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Sorry\"}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"c_search\",\"name\":\"search_client_tools\",\"arguments\":\"{\\\"namespace\\\":\\\"slack\\\",\\\"query\\\":\\\"action_7\\\"}\"}}\n\n",
             "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"},\"usage\":{\"input_tokens\":50,\"output_tokens\":2}}}\n\n",
             "data: [DONE]\n\n"
         );
-        s5.write_all(
+        s4.write_all(
             format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{filtered}")
                 .as_bytes(),
         )
         .await
         .unwrap();
-        drop(s5);
-        if let Ok(Ok((mut s6, _))) =
-            tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await
-        {
+        drop(s4);
+
+        // A resumed thread can retain an effort from a different backend.
+        // The chosen fallback model here accepts only Low and Medium.
+        for (model, effort) in [("lab-high", "medium"), ("gpt-6.2-astra", "max")] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let fallback = read_raw_http_body(&mut stream).await;
             call_num_srv.fetch_add(1, Ordering::SeqCst);
-            let _ = read_raw_http_body(&mut s6).await;
+            assert_eq!(fallback["model"], model);
+            assert_eq!(fallback["reasoning"]["effort"], effort);
+            let done = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\ndata: [DONE]\n\n";
+            stream
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{done}")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
         }
     });
 
@@ -121,6 +127,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     // literal id ends in "-high". Selecting Low must not rename the model.
     let mut custom = oai.effective_models().remove(0);
     custom.id = "lab-high".to_owned();
+    oai.default_model = ModelId::try_new(&custom.id).unwrap();
     oai.custom_models.push(custom);
     oai.codex_efforts.insert(
         "lab-high".into(),
@@ -259,10 +266,10 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     let capped: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(capped["status"], "incomplete", "{capped}");
     assert_eq!(capped["incomplete_details"]["reason"], "max_output_tokens");
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     assert_eq!(call_num.load(Ordering::SeqCst), 3, "no call past the cap");
 
     let filtered = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -288,12 +295,34 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     let filtered: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(filtered["status"], "incomplete", "{filtered}");
     assert_eq!(filtered["incomplete_details"]["reason"], "content_filter");
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     assert_eq!(
         call_num.load(Ordering::SeqCst),
         4,
         "no call after a filtered response"
     );
+
+    for model in ["claude-legacy", "gpt-6.2-astra-high"] {
+        let fallback = router
+            .clone()
+            .oneshot(
+                Request::post("/l/codex/demo/p/openai/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "model": model,
+                            "reasoning": {"effort": "ultra"},
+                            "input": "Continue the conversation"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallback.status(), StatusCode::OK);
+    }
+    peer.await.unwrap();
+    assert_eq!(call_num.load(Ordering::SeqCst), 6);
 }
 
 #[tokio::test]

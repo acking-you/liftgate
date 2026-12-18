@@ -63,7 +63,7 @@ pub(super) fn execute_stateful_dialect_turn(
         .provider_registry()
         .catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
-        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog, &req);
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.as_deref(), &req);
     let requested_label = req
         .requested_model
         .clone()

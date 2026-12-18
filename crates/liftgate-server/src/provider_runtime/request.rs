@@ -42,8 +42,41 @@ pub(crate) fn codex_effort(
 
 pub(super) fn resolve_non_agy_model_and_effort(
     profile: &ProviderProfileConfig,
-    live_catalog: Option<Vec<ProviderModelEntry>>,
+    live_catalog: Option<&[ProviderModelEntry]>,
     req: &NormalizedTurnRequest,
+) -> (ModelId, Option<ReasoningEffort>) {
+    let fallback;
+    let models = match live_catalog {
+        Some(models) => models,
+        None => {
+            fallback = profile.effective_models();
+            &fallback
+        }
+    };
+    let codex = matches!(
+        req.detected_harness,
+        Some(liftgate_types::harness_prompt::DetectedHarness::Codex)
+    );
+    let (model, effort) = select_driver_model(profile, models, req, codex);
+    // Titles, fast paths, legacy aliases and fallback turns can all change
+    // the target. Negotiate against the model that will actually run.
+    let Some(requested) = effort.filter(|_| codex) else {
+        return (model, effort);
+    };
+    let entry = models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(model.as_str()));
+    let supported = codex_effort(profile, model.as_str(), entry)
+        .supported(requested.as_suffix())
+        .and_then(ReasoningEffort::from_effort_str);
+    (model, supported)
+}
+
+fn select_driver_model(
+    profile: &ProviderProfileConfig,
+    models: &[ProviderModelEntry],
+    req: &NormalizedTurnRequest,
+    codex: bool,
 ) -> (ModelId, Option<ReasoningEffort>) {
     if let Some(aux) = req.auxiliary_task {
         if matches!(aux, AuxiliaryTaskKind::SessionTitleOrTopic)
@@ -61,36 +94,28 @@ pub(super) fn resolve_non_agy_model_and_effort(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let models = live_catalog.unwrap_or_else(|| profile.effective_models());
         // A field-based ID can itself end in "-high". Keep an exact hit
         // verbatim, even when an old thread requests a different effort.
-        if matches!(
-            req.detected_harness,
-            Some(liftgate_types::harness_prompt::DetectedHarness::Codex)
-        ) && let Some(entry) = models.iter().find(|m| m.id.eq_ignore_ascii_case(raw_req))
+        if codex
+            && let Some(entry) = models.iter().find(|m| m.id.eq_ignore_ascii_case(raw_req))
             && let Ok(id) = ModelId::try_new(&entry.id)
         {
-            let effort = req.reasoning_effort.and_then(|requested| {
-                codex_effort(profile, &entry.id, Some(entry))
-                    .supported(requested.as_suffix())
-                    .and_then(ReasoningEffort::from_effort_str)
-            });
-            return (id, effort);
+            return (id, req.reasoning_effort);
         }
         let (clean_base, suffix_effort) = strip_model_effort_and_window_tags(raw_req);
         let effective_effort = req.reasoning_effort.or(suffix_effort);
-        let catalog: Vec<AvailableModel> = models
-            .into_iter()
-            .map(|m| AvailableModel {
-                model_id: m.id,
-                name: m.display_name,
-            })
-            .collect();
-        if catalog.iter().any(|m| {
-            m.model_id.eq_ignore_ascii_case(raw_req)
-                || liftgate_types::model::strip_known_effort_suffix(&m.model_id)
+        if models.iter().any(|m| {
+            m.id.eq_ignore_ascii_case(raw_req)
+                || liftgate_types::model::strip_known_effort_suffix(&m.id)
                     .eq_ignore_ascii_case(clean_base.as_ref())
         }) {
+            let catalog: Vec<AvailableModel> = models
+                .iter()
+                .map(|m| AvailableModel {
+                    model_id: m.id.clone(),
+                    name: m.display_name.clone(),
+                })
+                .collect();
             return (
                 resolve_model_id(
                     Some(raw_req),

@@ -48,7 +48,7 @@ pub(super) async fn execute_grok_bot_turn(
     let registry = telemetry.provider_registry();
     let (resolved_model, _) = resolve_non_agy_model_and_effort(
         &resolved.profile,
-        registry.catalog_for(&resolved.profile.id),
+        registry.catalog_for(&resolved.profile.id).as_deref(),
         &req,
     );
     let model = resolved_model.as_str().to_owned();
