@@ -76,6 +76,8 @@ resource_fields! {
     lazy_workers: bool,
     quota_warmup: bool,
     #[serde(default)]
+    quota_guard: bool,
+    #[serde(default)]
     agy_quota_acp: bool,
     agy_usage: bool,
     version_probes: bool,
@@ -258,6 +260,7 @@ impl Limits {
                 0
             },
             quota_warmup: !compact,
+            quota_guard: compact,
             agy_quota_acp: compact,
             agy_usage: !small,
             version_probes: !compact,

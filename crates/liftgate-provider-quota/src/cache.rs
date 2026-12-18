@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use liftgate_resource_budget::{self as budget, Permit, WorkerPermit};
 use liftgate_types::quota::{QuotaFailure, QuotaFailureKind, QuotaSnapshot};
 use tokio::sync::{Semaphore, watch};
 use tokio::time::{Instant, timeout_at};
@@ -16,7 +17,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::{
     error::QuotaError,
-    probe::{LoginSeen, QuotaProbe, QuotaSource, read_quota_until},
+    probe::{LoginSeen, ProbeLogin, QuotaDriver, QuotaProbe, QuotaSource, read_quota_until},
 };
 
 /// Good answers and lasting failures (not installed, signed out, unsupported) stay fresh this
@@ -392,6 +393,64 @@ impl QuotaCache {
                 let mut login = LoginSeen::Unseen;
                 let result = read_quota_until(&source, &probe, deadline, &mut login)
                     .await
+                    .map_err(cli_failure);
+                Fetched { result, login }
+            },
+        )
+    }
+
+    /// Reserve shared resources only on a cache miss. A gateway may hand
+    /// off an idle worker to a CLI probe, within the original deadline.
+    pub fn begin_cli(
+        &self,
+        provider_id: &str,
+        driver: QuotaDriver,
+        probe: QuotaProbe,
+        force: bool,
+        deadline: Instant,
+        reclaim: impl Future<Output = ()> + Send + 'static,
+    ) -> PendingQuota {
+        if !budget::limits().quota_guard || probe.login != ProbeLogin::Cli {
+            return self.begin(provider_id, driver, probe, force, deadline);
+        }
+        let fingerprint = fingerprint(&driver, &probe);
+        self.begin_with(
+            provider_id,
+            fingerprint,
+            force,
+            deadline,
+            move || async move {
+                let mut login = LoginSeen::Unseen;
+                let read = async {
+                    let _serial = budget::worker_probe().await;
+                    let _turn = Permit::try_turn().ok_or(QuotaError::ResourceBusy)?;
+                    // Standalone agy usage reserves its own worker. For other
+                    // providers, never retire an idle worker for a missing CLI.
+                    let _slot = match driver {
+                        QuotaDriver::Agy(_) => None,
+                        QuotaDriver::Codex(_) | QuotaDriver::Grok(_) | QuotaDriver::Omp(_) => {
+                            let slot = match WorkerPermit::try_acquire() {
+                                Ok(Some(slot)) => Ok(slot),
+                                Ok(None) => {
+                                    crate::transport::locate(&probe, deadline).await?;
+                                    reclaim.await;
+                                    WorkerPermit::acquire()
+                                }
+                                Err(error) => Err(error),
+                            };
+                            Some(slot.map_err(|err| match err.kind() {
+                                std::io::ErrorKind::WouldBlock => QuotaError::ResourceBusy,
+                                _ => QuotaError::Io(err),
+                            })?)
+                        }
+                    };
+                    read_quota_until(&driver, &probe, deadline, &mut login).await
+                };
+                let result = timeout_at(deadline, read)
+                    .await
+                    .unwrap_or(Err(QuotaError::Timeout {
+                        after: probe.limits.timeout,
+                    }))
                     .map_err(cli_failure);
                 Fetched { result, login }
             },

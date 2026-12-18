@@ -726,7 +726,7 @@ impl ProviderRuntimeRegistry {
     /// whose credentials resolve (best effort; failures keep the previous catalog). Pass `only`
     /// to refresh one provider.
     pub async fn refresh_http_catalogs(&self, only: Option<&ProviderId>) {
-        let targets: Vec<ProviderId> = self
+        let targets: Vec<_> = self
             .core
             .config_snapshot()
             .providers
@@ -742,12 +742,21 @@ impl ProviderRuntimeRegistry {
                         ))
             })
             .filter(|p| only.is_none_or(|id| id == &p.id))
-            .map(|p| p.id.clone())
+            .map(|p| (p.id.clone(), p.driver.family()))
             .collect();
-        for id in targets {
+        for (id, family) in targets {
             if self.core.readiness(&id) != Some(ProviderReadiness::Ready) {
                 continue;
             }
+            // Startup and profile edits can refresh a CLI catalog at the
+            // same time as the dashboard requests quota.
+            let _serial = if family != ProviderFamily::StatelessHttp
+                && liftgate_resource_budget::limits().quota_guard
+            {
+                Some(liftgate_resource_budget::worker_probe().await)
+            } else {
+                None
+            };
             let no_agy: Option<Arc<crate::acp_client::LiveAcpClient>> = None;
             if let Err(err) = self.probe_provider(&id, &no_agy).await {
                 tracing::debug!(provider = %id, error = ?err, "model catalog refresh failed");

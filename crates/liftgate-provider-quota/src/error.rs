@@ -100,6 +100,14 @@ pub enum QuotaError {
         fault: Option<JsonFault>,
     },
 
+    #[error("The gateway is busy or low on memory. Refresh the quota when it is idle.")]
+    ResourceBusy,
+
+    #[error(
+        "The service hit its task limit during the quota read. Check systemd TasksMax or the container PID limit."
+    )]
+    TaskLimit,
+
     #[error("the quota read stopped before it finished")]
     Stopped,
 
@@ -186,6 +194,8 @@ impl QuotaError {
             | Self::ChannelClosed
             | Self::Rpc { .. }
             | Self::Reported { .. }
+            | Self::TaskLimit
+            | Self::ResourceBusy
             | Self::Stopped
             | Self::Home(_) => QuotaFailureKind::Upstream,
         }

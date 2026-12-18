@@ -14,6 +14,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use liftgate_agy_home::AgyHome;
+use liftgate_executable_path::is_executable_file;
 use liftgate_provider_stateful::{
     job::{ProcessGroupGuard, configure_command_group},
     stdio_rpc::{StatefulRpcError, StdioRpcPeer},
@@ -37,19 +38,22 @@ const METHOD_NOT_FOUND: i64 = -32601;
 /// a read waiting for one still ends at its deadline.
 static LOOKUPS: Semaphore = Semaphore::const_new(2);
 
-/// The program a probe runs: a path as given, or a bare name found on the `PATH` the child
-/// gets, the way a shell would (Windows `exe`/`cmd`/`bat` shims too), else where the probe says
-/// its installers put it. Searching never runs on an async worker. A name found nowhere fails as
-/// not installed.
-async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaError> {
+/// Check an explicit path before reclaiming a worker, or resolve a bare name
+/// on the child's PATH and then at known install locations. All filesystem
+/// checks share the same bounded blocking pool and deadline.
+pub(crate) async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaError> {
     let timed_out = || QuotaError::Timeout {
         after: probe.limits.timeout,
     };
-    if probe.program.components().count() != 1 {
-        return Ok(probe.program.clone());
-    }
-    let search = child_path(probe);
-    let name = probe.program.clone();
+    let explicit = probe.program.components().count() != 1;
+    let search = if explicit { None } else { child_path(probe) };
+    // Unix changes directory before exec. Windows resolves the application
+    // in the parent and may supply the .exe extension.
+    let name = if explicit && !cfg!(windows) {
+        probe.cwd.join(&probe.program)
+    } else {
+        probe.program.clone()
+    };
     let installed_at = probe.installed_at.clone();
     let permit = timeout_at(deadline, LOOKUPS.acquire())
         .await
@@ -59,15 +63,34 @@ async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaE
     let lookup = tokio::task::spawn_blocking(move || {
         // Held until the search is over, even when its caller gave up.
         let _permit = permit;
-        search
-            .and_then(|search| find_on_path(&name, &search, cfg!(windows)))
-            .or_else(|| installed_at.into_iter().find(|file| file.is_file()))
+        let candidate = if explicit {
+            if cfg!(windows) && name.extension().is_none() {
+                let exe = name.with_extension("exe");
+                if is_executable_file(&exe) {
+                    return Ok(exe);
+                }
+            }
+            name
+        } else {
+            search
+                .and_then(|search| find_on_path(&name, &search, cfg!(windows)))
+                .or_else(|| installed_at.into_iter().find(|file| file.is_file()))
+                .ok_or(io::ErrorKind::NotFound)?
+        };
+        // Keep the first matching file. Never switch accounts by silently
+        // falling through to another installation after a permission change.
+        if is_executable_file(&candidate) {
+            Ok(candidate)
+        } else if candidate.is_file() {
+            Err(io::ErrorKind::PermissionDenied)
+        } else {
+            Err(io::ErrorKind::NotFound)
+        }
     });
     match timeout_at(deadline, lookup).await {
-        Ok(Ok(Some(found))) => Ok(found),
-        Ok(Ok(None)) => Err(QuotaError::Spawn {
+        Ok(Ok(result)) => result.map_err(|kind| QuotaError::Spawn {
             program: probe.program.display().to_string(),
-            source: io::Error::from(io::ErrorKind::NotFound),
+            source: io::Error::from(kind),
         }),
         Ok(Err(join)) => Err(QuotaError::Io(io::Error::other(join))),
         Err(_elapsed) => Err(timed_out()),
@@ -135,8 +158,13 @@ async fn spawn(
     if let Some(home) = &probe.home {
         prepare_home(home, probe, deadline).await?;
     }
-    let program = locate(probe, deadline).await?;
-    let mut cmd = Command::new(&program);
+    // For an explicit path the OS checks the file at spawn. Only the
+    // preflight before an idle worker handoff needs a separate stat.
+    let mut cmd = if probe.program.components().count() == 1 {
+        Command::new(locate(probe, deadline).await?)
+    } else {
+        Command::new(&probe.program)
+    };
     cmd.args(&probe.args)
         .current_dir(&probe.cwd)
         .stdin(stdin)

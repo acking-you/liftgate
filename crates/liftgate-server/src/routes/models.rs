@@ -193,14 +193,15 @@ pub(super) async fn read_agy_catalog<B: AcpBackend>(
     state: &AppState<B>,
     backend: &Arc<B>,
 ) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
-    if liftgate_resource_budget::limits().max_workers == 0 {
+    let limits = liftgate_resource_budget::limits();
+    if limits.max_workers == 0 && !limits.quota_guard {
         return backend.live_catalog().await;
     }
     let cached = backend.available_models();
     if !cached.is_empty() {
         return Ok(cached);
     }
-    let _serial = state.pool.worker_probes.lock().await;
+    let _serial = liftgate_resource_budget::worker_probe().await;
     let cached = backend.available_models();
     if !cached.is_empty() {
         return Ok(cached);

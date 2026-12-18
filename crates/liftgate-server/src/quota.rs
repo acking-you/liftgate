@@ -11,6 +11,7 @@ use liftgate_provider_quota::{
     QuotaReading, QuotaSource,
 };
 use liftgate_provider_registry::launch_revision;
+use liftgate_resource_budget::{self as budget, Permit};
 use liftgate_types::{
     config::ProxyUrl,
     provider::{ApiKeySource, ProviderDriverKind, ProviderId, ProviderProfileConfig},
@@ -108,7 +109,7 @@ impl QuotaContext {
 }
 
 pub(crate) static WARMUP: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| liftgate_resource_budget::limits().quota_warmup);
+    std::sync::LazyLock::new(|| budget::limits().quota_warmup);
 
 /// Asks a local CLI whether it is signed in (`codex login status`, `grok whoami`), started like a
 /// turn of `profile`, enabled or not: a test decides whether a disabled instance may be enabled
@@ -139,6 +140,7 @@ pub(crate) enum PlannedQuotaProbe<'a, B: AcpBackend> {
         automatic: bool,
     },
     Cli {
+        state: Option<&'a AppState<B>>,
         driver: QuotaDriver,
         probe: Box<QuotaProbe>,
     },
@@ -166,7 +168,7 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
     ) -> Option<PendingQuota> {
         let cache = registry.quota_cache();
         match self {
-            Self::Cli { driver, probe } => cache.cached(provider_id, driver, probe),
+            Self::Cli { driver, probe, .. } => cache.cached(provider_id, driver, probe),
             Self::Acp { key, .. } | Self::GrokBot { key, .. } => cache.cached_for(provider_id, key),
         }
     }
@@ -180,8 +182,17 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
     ) -> PendingQuota {
         let cache = registry.quota_cache();
         match self {
-            Self::Cli { driver, probe } => {
-                cache.begin(provider_id, driver, *probe, force, deadline)
+            Self::Cli {
+                state,
+                driver,
+                probe,
+            } => {
+                let pools = state.map(|s| (Arc::clone(&s.pool), Arc::clone(&s.agy_backends)));
+                cache.begin_cli(provider_id, driver, *probe, force, deadline, async move {
+                    if let Some((sessions, backends)) = pools {
+                        sessions.park_one_idle_worker(&backends).await;
+                    }
+                })
             }
             Self::Acp {
                 state,
@@ -198,17 +209,16 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
                 async move {
                     // Single-flight already merges readers of the same account.
                     // Share a single slot across accounts too, behind any turn.
-                    let _serial = if liftgate_resource_budget::limits().max_workers != 0 {
-                        Some(sessions.worker_probes.lock().await)
-                    } else {
-                        None
-                    };
-                    let permit = liftgate_resource_budget::Permit::try_turn().ok_or_else(|| {
-                        QuotaFailure {
-                            kind: QuotaFailureKind::Upstream,
-                            message: "A turn is in progress. Refresh the quota after it finishes."
-                                .to_owned(),
-                        }
+                    let _serial =
+                        if budget::limits().max_workers != 0 || budget::limits().quota_guard {
+                            Some(budget::worker_probe().await)
+                        } else {
+                            None
+                        };
+                    let permit = Permit::try_turn().ok_or_else(|| QuotaFailure {
+                        kind: QuotaFailureKind::Upstream,
+                        message: "A turn is in progress. Refresh the quota after it finishes."
+                            .to_owned(),
                     })?;
                     let backend = pool
                         .resolve(&profile, dir.as_deref(), proxy.as_ref())
@@ -259,7 +269,7 @@ pub(crate) fn plan_quota_probe<'a, B: AcpBackend>(
         if let Some(state) = state
             && matches!(driver, QuotaDriver::Agy(_))
             && probe.login == ProbeLogin::Cli
-            && liftgate_resource_budget::limits().agy_quota_acp
+            && budget::limits().agy_quota_acp
         {
             return Some(PlannedQuotaProbe::Acp {
                 state,
@@ -270,6 +280,7 @@ pub(crate) fn plan_quota_probe<'a, B: AcpBackend>(
             });
         }
         return Some(PlannedQuotaProbe::Cli {
+            state,
             driver,
             probe: Box::new(probe),
         });

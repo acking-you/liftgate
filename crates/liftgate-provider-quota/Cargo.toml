@@ -13,6 +13,7 @@ default = []
 [dependencies]
 liftgate-resource-budget.workspace = true
 liftgate-agy-home = { workspace = true }
+liftgate-executable-path.workspace = true
 liftgate-provider-stateful = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }

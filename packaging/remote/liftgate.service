@@ -30,7 +30,8 @@ MemoryHigh=50%
 MemoryMax=52%
 # Does not create swap. A host without swap continues to run in RAM.
 MemorySwapMax=64M
-TasksMax=10%
+# Threads count too. A single Grok Build quota read can exceed 80 tasks.
+TasksMax=128
 CPUWeight=25
 Nice=5
 OOMPolicy=kill

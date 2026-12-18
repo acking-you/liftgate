@@ -31,7 +31,6 @@ impl SessionPool {
             limits,
             max_idle_retained_bytes,
             max_stored_response_bytes,
-            worker_probes: tokio::sync::Mutex::const_new(()),
             lifecycle_seq,
             inner: Mutex::new(PoolInner {
                 active_leases: BTreeMap::new(),
