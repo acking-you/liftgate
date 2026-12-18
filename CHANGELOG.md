@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.42] - 2026-12-19
+
+### Added
+
+- Run `lg cxa` to open a persistent Codex App alongside your signed-in desktop. Reuse the same app and chat history across local, paired remote and SSH gateways. Open an existing chat with `--resume` or print native gateway settings with `--gateway-info`.
+- Choose a model once and change its reasoning effort in Codex. Liftgate groups Antigravity variants, translates each turn for the selected provider and keeps legacy model IDs working. Verified Codex App Server subscriptions discover per-model presets through the official CLI.
+- Codex desktop tools can query and start chats, exchange messages between sessions, and coordinate subagents. Browser and Computer Use results retain their images and tool context when the app exposes these tools.
+
+### Fixed
+
+- Switching gateways keeps running requests on their original route. The macOS launcher refreshes the model picker without replacing the desktop tool connection or changing the signed-in app's profile.
+
 ## [0.3.41] - 2026-12-18
 
 ### Fixed
