@@ -41,6 +41,7 @@ pub(super) fn spawn_direct(
     executable: &Path,
     launch_args: &[String],
     extra_env: &[(String, String)],
+    kill_on_drop: bool,
 ) -> Result<tokio::process::Child, CliError> {
     let mut cmd = std::process::Command::new(executable);
     cmd.args(launch_args)
@@ -56,6 +57,7 @@ pub(super) fn spawn_direct(
     // Dropping a std Child leaves a zombie on Unix while lg --wait is alive.
     // Tokio reaps the child on SIGCHLD even after its handle is dropped.
     let child = tokio::process::Command::from(cmd)
+        .kill_on_drop(kill_on_drop)
         .spawn()
         .map_err(|source| CliError::DesktopAppLaunchFailed {
             app: kind.display_name(),
@@ -90,7 +92,7 @@ pub(super) async fn spawn_desktop_application(
 
     let direct_pid = match app_bin {
         DesktopAppBinary::Direct { executable, .. } => {
-            spawn_direct(kind, executable, launch_args, extra_env)?.id()
+            spawn_direct(kind, executable, launch_args, extra_env, false)?.id()
         }
         #[cfg(windows)]
         DesktopAppBinary::WindowsMsix {

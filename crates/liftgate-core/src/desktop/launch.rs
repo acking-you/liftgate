@@ -163,10 +163,14 @@ pub async fn launch_codex_app(
                     // has handed off. Otherwise a concurrent restart can stop
                     // the owner and leave this process holding SingletonLock.
                     let mut opener =
-                        spawn_direct(DesktopKind::CodexApp, executable, &launch_args, &env)?;
+                        spawn_direct(DesktopKind::CodexApp, executable, &launch_args, &env, true)?;
                     match tokio::time::timeout(Duration::from_secs(8), opener.wait()).await {
                         Ok(Ok(status)) if status.success() => {}
                         Err(_) => {
+                            // Only the short-lived opener belongs to this
+                            // call. Reap it before releasing the reservation.
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(2), opener.kill()).await;
                             return Err(CliError::CodexAppConfig(
                                 "the running App did not accept the open request in time",
                             ));
