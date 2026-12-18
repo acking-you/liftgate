@@ -1,12 +1,14 @@
-//! One owner of the PTY. In particular, key revocation, a full output queue or a lost
-//! dashboard cannot leave a detached shell waiting for its next command.
+//! One owner of the PTY. Key revocation or a lost dashboard must not leave
+//! a shell waiting indefinitely for its next command.
 use std::{
     path::PathBuf,
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
-use liftgate_headless_pty::{HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession, PtyEvent};
+use liftgate_headless_pty::{
+    HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession, StreamedOutput,
+};
 use tokio::{
     sync::{OwnedSemaphorePermit, mpsc, watch},
     time::{self, Instant, MissedTickBehavior},
@@ -15,7 +17,9 @@ use uuid::Uuid;
 
 use super::{Action, Command, End, Output, Proof, Registry, Session, Size, TerminalError, grant};
 
-pub(super) fn spawn(size: Size, limit: usize) -> Result<HeadlessPtySession, TerminalError> {
+type Shell = HeadlessPtySession<StreamedOutput>;
+
+pub(super) fn spawn(size: Size, output: watch::Sender<Output>) -> Result<Shell, TerminalError> {
     #[cfg(unix)]
     let (home, program, args) = {
         let bash = PathBuf::from("/bin/bash");
@@ -44,7 +48,6 @@ pub(super) fn spawn(size: Size, limit: usize) -> Result<HeadlessPtySession, Term
     let mut config = HeadlessPtyConfig::new(program, args, cwd);
     config.cols = size.cols;
     config.rows = size.rows;
-    config.max_output_bytes = limit;
     config.inherit_env = false;
     for name in [
         "HOME",
@@ -81,12 +84,21 @@ pub(super) fn spawn(size: Size, limit: usize) -> Result<HeadlessPtySession, Term
     config
         .env_set
         .push(("BASH_SILENCE_DEPRECATION_WARNING".into(), "1".into()));
-    Ok(HeadlessPtySession::spawn(&config)?)
+    // A slow or disconnected dashboard skips old bytes, never a running command.
+    Ok(HeadlessPtySession::spawn_streaming(&config, move |text| {
+        output.send_if_modified(|out| {
+            if out.end.is_some() {
+                return false;
+            }
+            out.push(text);
+            true
+        });
+    })?)
 }
 
 pub(super) struct Worker {
     pub root: Arc<PathBuf>,
-    pub sessions: Weak<Registry>,
+    pub registry: Weak<Mutex<Registry>>,
     pub session: Weak<Session>,
     pub id: Uuid,
     pub proof: Proof,
@@ -98,22 +110,24 @@ pub(super) struct Worker {
 
 impl Worker {
     fn forget(&self) {
-        if let Some(sessions) = self.sessions.upgrade() {
-            sessions
+        if let Some(registry) = self.registry.upgrade() {
+            registry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sessions
                 .remove(&self.id);
         }
     }
 
     pub async fn run(
         mut self,
-        mut child: HeadlessPtySession,
+        mut child: Shell,
         permit: OwnedSemaphorePermit,
         active: impl Fn() -> bool + Send,
     ) {
         let mut exit = child.take_exit();
-        let mut check = time::interval(Duration::from_secs(1));
+        let period = Duration::from_secs(1);
+        let mut check = time::interval_at(Instant::now() + period, period);
         check.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let deadline = Instant::now()
             + Duration::from_secs(self.expires.saturating_sub(grant::now()).min(3600));
@@ -133,21 +147,17 @@ impl Worker {
                 code = exit.code() => {
                     // A foreground process can exit before its last bytes are read. A
                     // descendant may also keep the slave open, so bound the final drain.
-                    let exited = End::Exit { code: code.ok() };
-                    let drain = time::timeout(Duration::from_millis(200), async {
-                        while let Some(event) = child.next_event().await {
-                            match event {
-                                PtyEvent::Output(text) => self.output.send_modify(|out| out.push(&text)),
-                                PtyEvent::OutputOverflow { .. } => return End::Overflow,
-                            }
-                        }
-                        exited
-                    }).await;
-                    break drain.unwrap_or(exited);
+                    let _ = time::timeout(Duration::from_millis(200), child.output_closed()).await;
+                    break End::Exit { code: code.ok() };
                 }
                 command = self.commands.recv() => {
                     let Some(Command { action, ack }) = command else { break End::Closed };
-                    if !active() || grant::now() >= self.expires {
+                    // A queued write may outlive its grant. Check at dispatch,
+                    // independently of the timer that cleans up idle shells.
+                    if self.proof.valid_until(Arc::clone(&self.root)).await != Some(self.expires)
+                        || !active() || Instant::now() >= deadline
+                    {
+                        let _ = ack.send(Err(TerminalError::Denied));
                         break End::Closed;
                     }
                     let result = match action {
@@ -163,13 +173,9 @@ impl Worker {
                         other => TerminalError::Pty(other),
                     }));
                 }
-                event = child.next_event() => match event {
-                    Some(PtyEvent::Output(text)) => self.output.send_modify(|out| out.push(&text)),
-                    Some(PtyEvent::OutputOverflow { .. }) => break End::Overflow,
-                    None => {
-                        let code = time::timeout(Duration::from_millis(200), exit.code()).await.ok().and_then(Result::ok);
-                        break End::Exit { code };
-                    }
+                () = child.output_closed() => {
+                    let code = time::timeout(Duration::from_millis(200), exit.code()).await.ok().and_then(Result::ok);
+                    break End::Exit { code };
                 },
             }
         };

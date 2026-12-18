@@ -102,6 +102,9 @@ pub enum RoutingError {
     #[error("failed to read or write MCP messages on standard input/output")]
     McpStdio(#[source] std::io::Error),
 
+    #[error("MCP input exceeds 8 MiB. The bridge stopped before forwarding this line.")]
+    McpLineTooLong,
+
     #[error(
         "terminal tools require a private key file from lg terminal grant and a loopback or paired HTTPS gateway"
     )]
@@ -221,7 +224,7 @@ impl CommandFailure for RoutingError {
                 "Your edits are kept at `{}`: fix the JSON and pass it back with `--file`.",
                 path.display()
             )),
-            Self::McpStdio(_) | Self::TerminalGrant | Self::InvalidModelId { .. } => None,
+            Self::McpStdio(_) | Self::McpLineTooLong | Self::TerminalGrant | Self::InvalidModelId { .. } => None,
         }
     }
 }

@@ -60,19 +60,34 @@ pub enum TerminalError {
     Pty(#[from] HeadlessPtyError),
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawSize {
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "RawSize")]
 pub struct Size {
-    pub cols: u16,
-    pub rows: u16,
+    cols: u16,
+    rows: u16,
+}
+
+impl TryFrom<RawSize> for Size {
+    type Error = TerminalError;
+
+    fn try_from(raw: RawSize) -> Result<Self, Self::Error> {
+        Self::new(raw.cols, raw.rows)
+    }
 }
 
 impl Size {
-    fn check(self) -> Result<(), TerminalError> {
-        if !(2..=500).contains(&self.cols) || !(2..=300).contains(&self.rows) {
+    pub fn new(cols: u16, rows: u16) -> Result<Self, TerminalError> {
+        if !(2..=500).contains(&cols) || !(2..=300).contains(&rows) {
             return Err(TerminalError::Size);
         }
-        Ok(())
+        Ok(Self { cols, rows })
     }
 }
 
@@ -131,13 +146,17 @@ impl Session {
     }
 }
 
-type Registry = Mutex<HashMap<Uuid, Arc<Session>>>;
+#[derive(Default)]
+struct Registry {
+    sessions: HashMap<Uuid, Arc<Session>>,
+    workers: tokio::task::JoinSet<()>,
+}
 
 /// One registry per gateway, shared by both listeners. No shell exists until a grant is verified.
 #[derive(Clone)]
 pub struct Terminals {
     root: Arc<PathBuf>,
-    sessions: Arc<Registry>,
+    registry: Arc<Mutex<Registry>>,
     slots: Arc<Semaphore>,
     limit: usize,
     idle: Duration,
@@ -148,7 +167,7 @@ impl Terminals {
     pub fn new(root: PathBuf, count: usize, scrollback_kib: usize, idle: Duration) -> Self {
         Self {
             root: Arc::new(root),
-            sessions: Arc::default(),
+            registry: Arc::default(),
             slots: Arc::new(Semaphore::new(count.min(8))),
             limit: scrollback_kib.clamp(16, 1024) * 1024,
             idle: idle.clamp(Duration::from_secs(30), Duration::from_secs(3600)),
@@ -163,7 +182,6 @@ impl Terminals {
         size: Size,
         active: impl Fn() -> bool + Send + 'static,
     ) -> Result<Opened, TerminalError> {
-        size.check()?;
         if !active() {
             return Err(TerminalError::Denied);
         }
@@ -173,17 +191,21 @@ impl Terminals {
         let root = Arc::clone(&self.root);
         let limit = self.limit;
         // A cancelled open still holds the reservation until spawn finishes and the PTY drops.
-        let (child, expires, permit) = tokio::task::spawn_blocking(move || {
+        let (child, expires, permit, tx, output) = tokio::task::spawn_blocking(move || {
             let expires = proof.expires(&root)?;
-            let child = worker::spawn(size, limit)?;
-            Ok::<_, TerminalError>((child, expires, permit))
+            let (tx, output) = watch::channel(Output::new(limit));
+            let child = worker::spawn(size, tx.clone())?;
+            // Rotation can race a slow process start. Never hand out that session.
+            if proof.expires(&root)? != expires {
+                return Err(TerminalError::Denied);
+            }
+            Ok::<_, TerminalError>((child, expires, permit, tx, output))
         })
         .await??;
         if !active() || grant::now() >= expires {
             return Err(TerminalError::Denied);
         }
         let id = Uuid::new_v4();
-        let (tx, output) = watch::channel(Output::new(limit));
         let (commands, rx) = mpsc::channel(8);
         let session = Arc::new(Session {
             proof,
@@ -194,26 +216,33 @@ impl Terminals {
             output,
             commands,
         });
-        {
-            let mut map = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.retain(|_, s| s.output.borrow().end.is_none());
-            map.insert(id, Arc::clone(&session));
-        }
         let worker = worker::Worker {
             root: Arc::clone(&self.root),
             idle: self.idle,
             output: tx,
             commands: rx,
-            sessions: Arc::downgrade(&self.sessions),
+            registry: Arc::downgrade(&self.registry),
             session: Arc::downgrade(&session),
             id,
             proof,
             expires,
         };
-        tokio::spawn(worker.run(child, permit, active));
+        {
+            // Dropping the last gateway owner aborts all PTYs, including workers
+            // with a pending long poll. Workers hold only weak references back.
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while let Some(result) = registry.workers.try_join_next() {
+                if let Err(err) = result {
+                    tracing::warn!(error = %err, "terminal worker stopped unexpectedly");
+                }
+            }
+            registry.sessions.retain(|_, s| !s.commands.is_closed());
+            registry.sessions.insert(id, session);
+            registry.workers.spawn(worker.run(child, permit, active));
+        }
         tracing::info!("operator terminal opened");
         Ok(Opened {
             id: id.to_string(),
@@ -224,9 +253,10 @@ impl Terminals {
     fn find(&self, proof: Proof, id: &str) -> Result<Arc<Session>, TerminalError> {
         let id = Uuid::try_parse(id).map_err(|_| TerminalError::Missing)?;
         let session = self
-            .sessions
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sessions
             .get(&id)
             .cloned()
             .ok_or(TerminalError::Missing)?;
@@ -248,11 +278,14 @@ impl Terminals {
             .try_acquire()
             .map_err(|_| TerminalError::Reading)?;
         let mut rx = session.output.clone();
-        let page = rx.borrow_and_update().page(after)?;
-        if page.end.is_some() || !page.data.is_empty() || wait.is_zero() {
-            return Ok(page);
+        if !wait.is_zero() && rx.borrow_and_update().caught_up(after) {
+            let _ = tokio::time::timeout(wait.min(Duration::from_secs(15)), rx.changed()).await;
         }
-        let _ = tokio::time::timeout(wait.min(Duration::from_secs(15)), rx.changed()).await;
+        // A completed terminal can still have output to read. The periodic cleanup
+        // alone must never authorize a page, including one from a pending read.
+        if proof.valid_until(Arc::clone(&self.root)).await != Some(session.expires) {
+            return Err(TerminalError::Denied);
+        }
         let session = self.find(proof, id)?;
         session.output.borrow().page(after)
     }
@@ -265,11 +298,26 @@ impl Terminals {
     }
 
     pub async fn resize(&self, proof: Proof, id: &str, size: Size) -> Result<(), TerminalError> {
-        size.check()?;
         self.find(proof, id)?.send(Action::Resize(size)).await
     }
 
     pub async fn close(&self, proof: Proof, id: &str) -> Result<(), TerminalError> {
-        self.find(proof, id)?.send(Action::Close).await
+        let session = self.find(proof, id)?;
+        match session.send(Action::Close).await {
+            // Exit can win the race with DELETE. The input channel is then
+            // closed, but the final screen may still be available to readers.
+            Err(TerminalError::Missing) if session.commands.is_closed() => {
+                if proof.valid_until(Arc::clone(&self.root)).await != Some(session.expires) {
+                    return Err(TerminalError::Denied);
+                }
+                self.registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .sessions
+                    .retain(|_, other| !Arc::ptr_eq(other, &session));
+                Ok(())
+            }
+            result => result,
+        }
     }
 }

@@ -57,12 +57,12 @@ lg resources reset
 | `agy_cpus` | 1 | ≤ 2 | 0 | Go 运行时 CPU 并行度 |
 | `host_sample_ms` | 2000 | 1000 | 1000 | 主机指标按需采样的最小间隔，1000 到 60000 毫秒 |
 | `terminal_sessions` | 1 | 1 | 按 CPU 数取 2 到 4 | 交互终端并发数，0 到 8。设为 0 关闭终端，启用时仍需授权 |
-| `terminal_scrollback_kib` | 64 | 64 | 256 | 单个终端保留的 UTF-8 输出，16 到 1024 KiB。未读取的 PTY 输出另有同等上限 |
+| `terminal_scrollback_kib` | 64 | 64 | 256 | 单个终端保留的 UTF-8 输出，16 到 1024 KiB。写满后滚动丢弃最早的内容，命令继续执行 |
 | `terminal_idle_secs` | 120 | 120 | 300 | 无客户端活动时保留 30 到 3600 秒，授权提前到期时立即失效 |
 | `snapshot_interval_ms` | 500 | 250 | 0 | 会话恢复和缓存统计合并写入间隔，0 到 5000 毫秒，0 关闭合并 |
 | `max_body_bytes` | 4 MiB | 16 MiB | 64 MiB | HTTP 正文上限，填写字节数 |
 | `max_line_bytes` | 12 MiB | 32 MiB | 96 MiB | ACP 单行上限，填写大于正文上限的字节数 |
-| `channel_capacity` | 32 | 64 | 256 | 每个流的消息缓冲数 |
+| `channel_capacity` | 32 | 64 | 256 | 每个流的消息缓冲数，也是单批 MCP 请求的消息数上限 |
 | `max_idle_sessions` | 1 | N | 64 | 缓存的空闲会话数 |
 | `max_stored_responses` | 16 | 64 | 256 | 用于续接的内存响应数 |
 | `turn_timeout_secs` | 1800 | 1800 | 1800 | 单轮截止时间，单位秒 |

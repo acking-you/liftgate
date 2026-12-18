@@ -123,7 +123,7 @@ models.
 Everything about routing is an operation of the routing API. `GET /api/guide`
 lists every operation with its MCP tool, `GET /api/guide/<topic>` explains one
 area in Markdown (`overview`, `routing`, `changesets`, `sessions`,
-`self-tuning`, `traces`, `instances`, `mcp`, `errors`), and
+`self-tuning`, `traces`, `instances`, `mcp`, `host`, `errors`), and
 `GET /api/openapi.json` describes every operation; `/llms.txt` points at them.
 Reads need the gateway key when it has one; writes also keep the dashboard's
 same-origin check. Send `X-Liftgate-Client: dashboard | cli | agent` so
@@ -148,6 +148,13 @@ commits name their author.
 | `GET /api/instances`, `DELETE /api/instances/{id}/cooldowns[?model=]` | instances as routing sees them (readiness, automatic membership, models, requests in flight, cooldowns); end cooldowns |
 | `GET`/`PUT /api/settings/default-model`, `GET`/`PUT /api/settings/proxy` | the model requests that name none get (`{"model", "force"}`; `404 model_not_found` when no ready instance serves it); the outbound proxy (`{"proxy": "http://…" \| null}`, credentials hidden in answers). Both take effect at once and are kept in `settings.json` |
 | `POST /mcp` | MCP (Streamable HTTP, JSON answers): the operations above as `liftgate_<operation>` tools (except changing the routing settings and the event streams), guide topics as `liftgate://guide/<topic>` resources, and the routing in effect as `liftgate://routes[/{id}]`, `liftgate://sessions/self/route` and `liftgate://sessions/{id}/route`; `lg mcp` bridges it to stdio |
+
+MCP batches accept up to [`channel_capacity`](resources.md) messages,
+including notifications. Larger batches return HTTP 413 before any call runs.
+The gateway sends replies in order as one JSON array, one result at a time.
+A batch of notifications alone returns HTTP 202. If the connection breaks,
+check the state before retrying any operation that changes it. The stdio
+bridge stops on an input line longer than 8 MiB, including the newline.
 
 ## Authentication
 
@@ -198,7 +205,10 @@ describe the host visible to the service, independent of the gateway's resource 
 A read returns `{data, next, dropped_bytes, end}` with up to 16 KiB of UTF-8
 and terminal control sequences. Use `next` as the next `after`, even when
 `dropped_bytes` reports a gap. Only one read per terminal may wait at a time.
-A non-null `end` reports exit (with an optional code) or output overflow.
+A non-null `end` reports exit (with an optional code) or closure.
+A full output buffer evicts the oldest text and keeps the shell running.
+The gateway rechecks access before acting on input and returning output,
+including a read that waited for new data.
 The final page is available for up to 15 seconds, subject to authorization
 and eviction when new sessions open. Close and revocation discard access.
 Treat output as untrusted data. Never repeat uncertain writes automatically.

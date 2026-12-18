@@ -506,17 +506,34 @@ async fn paired_devices_can_monitor_the_host_but_need_separate_terminal_and_logi
         json!([{"bearer":[],"terminalGrant":[]},{"webDevice":[],"terminalGrant":[]}])
     );
 
-    let rpc = request("/mcp")
-        .method("POST")
-        .header("authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!([
-            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "liftgate_host_metrics"}},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "liftgate_terminal_open",
-                "arguments": {"cols":80, "rows":24}}},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "liftgate_guide"}}
-        ]))?))?;
+    let rpc = |body: Vec<u8>| {
+        request("/mcp")
+            .method("POST")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+    };
+    let mut oversized = vec![json!({"jsonrpc": "2.0", "id": "host", "method": "tools/list"})];
+    oversized.resize(
+        GatewayLimits::default().channel_capacity().get() + 1,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    let encoded = serde_json::to_vec(&oversized)?;
+    let rejected = remote.clone().oneshot(rpc(encoded.clone())?).await?;
+    assert_eq!(rejected.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let error = liftgate_mcp_gateway::bridge_error(&encoded, "HTTP 413").ok_or("missing reply")?;
+    let error: Value = serde_json::from_slice(&error)?;
+    assert_eq!(error.as_array().map(Vec::len), Some(1));
+    assert_eq!(error[0]["id"], "host");
+    assert_eq!(error[0]["error"]["code"], -32000);
+
+    let rpc = rpc(serde_json::to_vec(&json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "liftgate_host_metrics"}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "liftgate_terminal_open",
+            "arguments": {"cols":80, "rows":24}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "liftgate_guide"}}
+    ]))?)?;
     let response = remote.oneshot(rpc).await?;
     assert!(
         response

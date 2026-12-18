@@ -19,7 +19,6 @@ pub struct Page {
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum End {
     Exit { code: Option<i32> },
-    Overflow,
     Closed,
 }
 
@@ -53,6 +52,10 @@ impl Output {
         while self.bytes.front().copied().is_some_and(continuation) {
             self.bytes.pop_front();
         }
+    }
+
+    pub(super) fn caught_up(&self, after: u64) -> bool {
+        self.end.is_none() && after == self.next
     }
 
     pub(super) fn page(&self, after: u64) -> Result<Page, TerminalError> {

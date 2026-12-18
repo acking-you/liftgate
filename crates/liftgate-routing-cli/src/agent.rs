@@ -8,6 +8,7 @@ use liftgate_core::client::LAUNCH_ID_ENV;
 use liftgate_core::error::CliError;
 use liftgate_core::provider_cmd::{DEFAULT_GATEWAY_BASE_URL, GatewayLink, gateway_link};
 use liftgate_core::state::StatePaths;
+use liftgate_mcp_gateway::bridge_error;
 
 use crate::error::RoutingError;
 use crate::gateway;
@@ -55,19 +56,6 @@ pub fn guide_topics() -> Vec<(&'static str, &'static str)> {
         .iter()
         .map(|t| (t.id, t.summary))
         .collect()
-}
-
-/// A JSON-RPC error for a message the bridge could not deliver.
-fn bridge_error(message: &[u8], text: &str) -> Option<Vec<u8>> {
-    let parsed: serde_json::Value = serde_json::from_slice(message).ok()?;
-    let id = parsed.get("id")?.clone();
-    parsed.get("method")?;
-    serde_json::to_vec(&serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": { "code": -32000, "message": text }
-    }))
-    .ok()
 }
 
 fn read_grant(path: &std::path::Path) -> Option<String> {
@@ -129,12 +117,16 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
     loop {
         line.clear();
         let read = (&mut input)
-            .take(MAX_MCP_LINE_BYTES)
+            .take(MAX_MCP_LINE_BYTES + 1)
             .read_until(b'\n', &mut line)
             .await
             .map_err(RoutingError::McpStdio)?;
         if read == 0 {
             return Ok(());
+        }
+        // Never turn the tail of one oversized line into a separate authorized call.
+        if line.len() as u64 > MAX_MCP_LINE_BYTES {
+            return Err(RoutingError::McpLineTooLong.into());
         }
         let message = line.trim_ascii();
         if message.is_empty() {

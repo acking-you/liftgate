@@ -209,7 +209,8 @@ if Bash is unavailable). Windows uses cmd.exe with AutoRun disabled.
 Use **Close terminal** before leaving. The browser also requests closure on
 navigation. A lost connection expires after the [idle timeout](resources.md).
 Run `lg terminal revoke` on the host to stop all granted sessions. Active shells
-recheck the grant and the signed-in device every second. A different device
+recheck the grant and the signed-in device every second, before handling input
+and before returning output, even after a long wait. A different device
 cannot join an existing remote terminal. The dashboard holds the grant in
 memory for this connection only. Never paste keys into commands or chat.
 

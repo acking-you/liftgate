@@ -196,8 +196,8 @@ export function connect(
       }
       if (page.end && !abort.signal.aborted) {
         halt();
-        headers["x-liftgate-terminal-key"] = "";
-        closing = Promise.resolve();
+        // We have the exit status and final screen. Discard the server's replay copy.
+        void release().catch(() => {});
         update({ state: "ended", exit: page.end.code, fault: page.end.reason === "overflow" ? "overflow" : undefined });
       }
     }

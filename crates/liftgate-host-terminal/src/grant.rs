@@ -142,7 +142,7 @@ async fn a_shell_requires_an_unexpired_operator_proof_bound_to_the_opening_devic
     ));
 
     let terminals = Terminals::new(root.0.clone(), 1, 16, Duration::from_secs(60));
-    let size = Size { cols: 80, rows: 25 };
+    let size = Size::new(80, 25)?;
     assert!(matches!(
         terminals.open(owner, size, || false).await,
         Err(TerminalError::Denied)
@@ -161,10 +161,19 @@ async fn a_shell_requires_an_unexpired_operator_proof_bound_to_the_opening_devic
         Err(TerminalError::Missing)
     ));
     terminals
-        .resize(owner, &session.id, Size { cols: 40, rows: 10 })
+        .resize(owner, &session.id, Size::new(40, 10)?)
         .await?;
     terminals.close(owner, &session.id).await?;
+    let session = terminals.open(owner, size, || true).await?;
     issue(&root.0, 1, &mut std::io::sink())?;
+    assert!(matches!(
+        terminals.read(owner, &session.id, 0, Duration::ZERO).await,
+        Err(TerminalError::Denied | TerminalError::Missing)
+    ));
+    assert!(matches!(
+        terminals.input(owner, &session.id, String::from("x")).await,
+        Err(TerminalError::Denied | TerminalError::Missing)
+    ));
     assert!(matches!(
         terminals.open(owner, size, || true).await,
         Err(TerminalError::Denied)

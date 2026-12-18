@@ -8,9 +8,9 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
-use super::{HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession, PtyEvent};
+use super::{HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession};
 
 /// Stops the child's process group.
 pub(super) struct ChildKiller {
@@ -96,7 +96,11 @@ fn resize(master: RawFd, cols: u16, rows: u16) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, HeadlessPtyError> {
+pub(super) fn spawn_pty<O>(
+    cfg: &HeadlessPtyConfig,
+    inbox: O,
+    deliver: impl FnMut(super::Cow<'_, str>) -> super::Delivery + Send + 'static,
+) -> Result<HeadlessPtySession<O>, HeadlessPtyError> {
     let (master, slave) = open_pty(cfg).map_err(HeadlessPtyError::AllocatePty)?;
     let control = master.try_clone().map_err(HeadlessPtyError::AllocatePty)?;
     let master_write = master.try_clone().map_err(HeadlessPtyError::AllocatePty)?;
@@ -149,17 +153,11 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
         control,
         pgid: libc::pid_t::try_from(child.id()).unwrap_or(0),
     });
-    let (events_tx, events_rx) = mpsc::unbounded_channel::<PtyEvent>();
-    let unread = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (exit_tx, exit_rx) = oneshot::channel::<io::Result<i32>>();
     let overflow_killer = Arc::clone(&killer);
-    let started = super::spawn_output_reader(
-        File::from(master),
-        events_tx,
-        Arc::clone(&unread),
-        cfg.max_output_bytes.max(4096),
-        move || overflow_killer.kill_now(),
-    )
+    let started = super::spawn_output_reader(File::from(master), deliver, move || {
+        overflow_killer.kill_now()
+    })
     .and_then(|()| {
         std::thread::Builder::new()
             .name("pty-wait".to_owned())
@@ -169,8 +167,26 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
             })
             .map(drop)
     });
-    let started = started.and_then(|()| super::spawn_input_writer(File::from(master_write)));
-    let input = match started {
+    if let Err(source) = started {
+        // No wait thread was started. A thread limit must not leave a zombie
+        // consuming another process slot. This runs on the blocking spawn path.
+        killer.kill_now();
+        if killer.pgid > 0 {
+            loop {
+                // SAFETY: the positive PID identifies our unreaped child. No
+                // other waiter owns it and we do not need its exit status.
+                let rc = unsafe { libc::waitpid(killer.pgid, std::ptr::null_mut(), 0) };
+                if rc >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    break;
+                }
+            }
+        }
+        return Err(HeadlessPtyError::Spawn {
+            program: cfg.program.display().to_string(),
+            source,
+        });
+    }
+    let input = match super::spawn_input_writer(File::from(master_write)) {
         Ok(input) => input,
         Err(source) => {
             killer.kill_now();
@@ -183,8 +199,7 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
 
     Ok(HeadlessPtySession {
         input: Mutex::new(Some(input)),
-        events_rx,
-        unread,
+        output: inbox,
         exit_rx: Some(exit_rx),
         stopped: AtomicBool::new(false),
         killer,
