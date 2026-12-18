@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.41] - 2026-12-18
+
+### Fixed
+
+- Antigravity sessions now register separate MCP servers and resolve tool names against the active catalog. Resumed sessions regain direct tools, and activity updates no longer appear as duplicate tool calls.
+- Small and compact hosts now run CLI quota checks one at a time and coordinate them with background model discovery. A missing CLI no longer causes idle workers to be reclaimed.
+- When Linux blocks a Grok quota check because the cgroup has reached its task limit, the error now identifies that limit.
+
 ## [0.3.40] - 2026-12-18
 
 ### Added
