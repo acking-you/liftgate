@@ -553,6 +553,19 @@ pub(super) fn apply_tool_policy(
     {
         req.hosted_web_policy.search.max_uses = None;
     }
+    // Codex sends a cache-only web tool even for ordinary text turns.
+    // Keep that restriction intact and explain how to omit the tool.
+    if req.hosted_web_policy.offline_only
+        && driver != ProviderDriverKind::OpenAiResponses
+        && matches!(
+            req.detected_harness,
+            Some(liftgate_types::harness_prompt::DetectedHarness::Codex)
+        )
+    {
+        return Err(ProtocolError::UnsupportedWebPolicy {
+            reason: "this route cannot serve cached web search. Set web_search = \"disabled\" at the top of Codex config.toml or select a provider that supports cached search",
+        });
+    }
     req.hosted_web_policy.validate(driver)?;
     if !resolved.capabilities.supports_native_web_search {
         if req.force_native_web_search || req.force_native_web_fetch {

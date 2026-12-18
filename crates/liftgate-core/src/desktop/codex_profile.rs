@@ -43,6 +43,10 @@ pub(super) fn codex_gateway_info(
             ("Authentication", auth),
             ("Default model", model),
             ("Optional TOML", format!("model_catalog_json = {slash:?}")),
+            (
+                "Without cached search",
+                "web_search = \"disabled\"  # only if this gateway lacks cached search".to_owned(),
+            ),
         ],
         restored_sessions: None,
         waited_foreground: false,

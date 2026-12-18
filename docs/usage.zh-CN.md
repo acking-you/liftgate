@@ -225,6 +225,8 @@ lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy
 
 - 免密回环入口选 None。需要 API Key 时选 Environment Variable，填变量名 `AGY_GATEWAY_API_KEY`，并确保启动 App 的进程能读取该变量。不要将密钥写进 URL、命令行或 TOML。通过 HTTPS 配对的远端请直接使用下方启动器，机器登录密钥不能用作模型 API Key。
 - 如果选择器仍显示内置模型，可把命令输出的 `model_catalog_json` 行放在当前 Codex 配置文件的顶层（第一个表之前）。这是整个配置使用的静态模型目录，会影响其他提供商的列表。模型变化时重跑命令，重启 App 后检查列表。移除该行或恢复旧值即可撤销。命令本身只在 Liftgate 状态目录下写入模型目录，不修改原生 Codex 配置。
+- Codex [默认使用缓存搜索](https://developers.openai.com/codex/config-basic/#web-search)，普通文本请求也可能带上这个工具。Antigravity 等路由不支持缓存搜索时，可在 `config.toml` 顶层设置 `web_search = "disabled"`。只有需要实时联网搜索时才选 `"live"`。共享配置文件的其他配置也可能继承这个设置。内置浏览器和 Computer Use 是独立的桌面工具。
+- `lg cxa` 和 `lg cx` 生成的独立配置会保留你明确设置的搜索模式。源配置未指定时，沿用 Liftgate 的实时搜索默认值。当网关无法满足缓存搜索限制时，会在推理前拒绝该请求并提示如何处理。
 
 **和原来的登录窗口并行使用。** 在项目目录运行以下任一命令。
 

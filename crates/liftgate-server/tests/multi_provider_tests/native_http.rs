@@ -787,6 +787,33 @@ async fn gemini_flushes_buffered_text_before_thought_and_search_events() {
     gem.auth = ApiKeySource::None;
     cfg.upsert(gem);
     let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(cfg, None), None);
+    // A stock Codex profile offers cached search even on a plain text turn.
+    // Reject it before the peer sees anything. Never retry it as live search.
+    let cached = router
+        .clone()
+        .oneshot(
+            Request::post("/l/codex/demo/p/gemini/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gemini-4-carbon", "input": "Hello",
+                        "tools": [{"type":"web_search","external_web_access":false}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), StatusCode::BAD_REQUEST);
+    let error: Value =
+        serde_json::from_slice(&to_bytes(cached.into_body(), 4096).await.unwrap()).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("web_search = \"disabled\"")
+    );
     let resp = router
         .oneshot(
             Request::builder()

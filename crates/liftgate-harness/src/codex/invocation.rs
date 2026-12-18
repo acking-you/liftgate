@@ -141,7 +141,7 @@ fn find_codex_root_subcommand(pre_dd: &[String]) -> Option<(&str, usize)> {
     None
 }
 
-fn config_keys(args: &[String]) -> impl Iterator<Item = &str> {
+fn config_overrides(args: &[String]) -> impl Iterator<Item = (&str, &str)> {
     let mut args = slice_before_double_dash(args).iter().map(String::as_str);
     std::iter::from_fn(move || {
         loop {
@@ -152,16 +152,45 @@ fn config_keys(args: &[String]) -> impl Iterator<Item = &str> {
                     .strip_prefix("--config=")
                     .or_else(|| arg.strip_prefix("-c").map(|s| s.trim_start_matches('='))),
             };
-            if let Some((lhs, _)) = expr.and_then(|s| s.split_once('=')) {
-                return Some(lhs.trim());
+            if let Some((lhs, rhs)) = expr.and_then(|s| s.split_once('=')) {
+                return Some((lhs.trim(), rhs));
             }
         }
     })
 }
 
+fn config_keys(args: &[String]) -> impl Iterator<Item = &str> {
+    config_overrides(args).map(|(key, _)| key)
+}
+
 #[must_use]
 pub fn has_explicit_codex_config_key(args: &[String], key: &str) -> bool {
     config_keys(args).any(|lhs| lhs == key)
+}
+
+/// A generated top-level search mode would take priority over the CLI's feature switches.
+#[must_use]
+pub fn has_explicit_codex_search_config(args: &[String]) -> bool {
+    use liftgate_codex_home::SEARCH_FEATURES;
+
+    let args = slice_before_double_dash(args);
+    args.iter().enumerate().any(|(index, arg)| {
+        let flag = match arg.as_str() {
+            "--search" => return true,
+            "--enable" | "--disable" => args.get(index + 1).map(String::as_str),
+            _ => arg
+                .strip_prefix("--enable=")
+                .or_else(|| arg.strip_prefix("--disable=")),
+        };
+        flag.is_some_and(|name| SEARCH_FEATURES.contains(&name))
+    }) || config_overrides(args).any(
+        |(key, value)| match split_toml_key_segments(key).as_slice() {
+            ["web_search"] => true,
+            ["features"] => liftgate_codex_home::has_inline_search_feature(value),
+            ["features", name] => SEARCH_FEATURES.contains(name),
+            _ => false,
+        },
+    )
 }
 
 /// Whether caller flags would send model traffic elsewhere or sign Codex in another way while the
