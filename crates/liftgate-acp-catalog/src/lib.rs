@@ -178,8 +178,11 @@ impl Models {
                 && let Some(option) = setting
                 && let Some(choices) = option.get("options")
                 && let Some(allowed) = levels(choices, option.get("currentValue"))
+                // A model can reason with a fixed budget. A session-wide
+                // selector must never override that model's explicit opt-out.
                 && model.efforts.as_ref().is_none_or(|known| {
-                    known.len() != allowed.len() || !known.iter().all(|v| allowed.contains(v))
+                    !known.is_empty() && (known.len() != allowed.len()
+                        || !known.iter().all(|v| allowed.contains(v)))
                 })
             {
                 model.efforts = Some(allowed);

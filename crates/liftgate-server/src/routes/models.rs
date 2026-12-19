@@ -668,7 +668,11 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
                     CodexCatalogModel {
                         limits,
                         via: entry.via.clone(),
-                        provider: entry.single.then(|| entry.profile.id.as_str().to_owned()),
+                        // Only supported, single-owner routes are addressable by
+                        // paired Codex clients. Never enroll the legacy bot driver.
+                        provider: (entry.single
+                            && entry.profile.driver != ProviderDriverKind::GrokBot)
+                            .then(|| entry.profile.id.as_str().to_owned()),
                         listed: entry.listed,
                         order: entry.order,
                         // A graph may already have a bare model on an entirely

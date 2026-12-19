@@ -94,6 +94,10 @@ fn spawn_codebuddy(
                                         "maxInputTokens": 1000000,
                                         "defaultContextWindow": 272000
                                     }
+                                },
+                                {
+                                    "modelId": "fixed-thinking",
+                                    "_meta": {"supportsReasoning": true, "supportsReasoningEffort": false}
                                 }
                             ]
                         }
@@ -340,22 +344,24 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
     .await?;
     let (catalog, cli_model) = handle.codebuddy_catalog();
     assert_eq!(cli_model, Some("glm-5"));
-    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog.len(), 3);
     assert_eq!(catalog[0].max_input_tokens, Some(300_000));
     assert_eq!(catalog[1].default_context_window, Some(272_000));
     // A fixed model may receive the same session-wide setting but must
     // never be sent an unsupported effort command.
-    let _fixed = crate::adapters::start_dialect_session(
-        &peer,
-        &StatefulTurnInput {
-            model: "glm-5".to_owned(),
-            effort: Some(liftgate_types::canonical::ReasoningEffort::Low),
-            ..codebuddy_input()
-        },
-        false,
-        false,
-    )
-    .await?;
+    for id in ["glm-5", "fixed-thinking"] {
+        let _fixed = crate::adapters::start_dialect_session(
+            &peer,
+            &StatefulTurnInput {
+                model: id.to_owned(),
+                effort: Some(liftgate_types::canonical::ReasoningEffort::Low),
+                ..codebuddy_input()
+            },
+            false,
+            false,
+        )
+        .await?;
+    }
     let seen2 = seen.lock().expect("log");
     let cfg_call = seen2
         .iter()
