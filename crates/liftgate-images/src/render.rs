@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::{
     Background, Fit, Format, GeneratedImage, ImageData, ImageOptions, ImageResponse,
     InvalidRequest,
-    options::{MAX_PIXELS, scaled},
+    options::{MAX_PIXELS, References, scaled},
 };
 
 #[derive(Debug, Error)]
@@ -111,12 +111,28 @@ fn resize(image: DynamicImage, width: u32, height: u32) -> DynamicImage {
 }
 
 impl ImageOptions {
+    #[must_use]
+    pub fn needs_reference_check(&self) -> bool {
+        matches!(&self.references, References::Inline(data) if !data.is_empty())
+    }
+
+    /// Hosted tools check references before the chat turn. Keep the sanitized
+    /// result for inference and release the encoded input.
+    pub fn prepare_references(&mut self) -> Result<(), InvalidRequest> {
+        self.references = References::Sanitized(self.take_reference_pngs()?);
+        Ok(())
+    }
+
     /// Only inline raster data is accepted. Re-encode references before the
     /// provider sees them, stripping metadata, trailing bytes and filenames.
-    pub fn reference_pngs(&self) -> Result<Vec<Vec<u8>>, InvalidRequest> {
+    pub fn take_reference_pngs(&mut self) -> Result<Vec<Vec<u8>>, InvalidRequest> {
+        let inputs = match std::mem::replace(&mut self.references, References::Inline(Vec::new())) {
+            References::Sanitized(pngs) => return Ok(pngs),
+            References::Inline(data) => data,
+        };
         let mut budget = MAX_PIXELS;
-        self.references
-            .iter()
+        inputs
+            .into_iter()
             .map(|data| {
                 let encoded = match data.split_once(',') {
                     Some((
@@ -126,7 +142,7 @@ impl ImageOptions {
                         data,
                     )) => data,
                     Some(_) => return Err(InvalidRequest::Reference),
-                    None => data,
+                    None => data.as_str(),
                 };
                 let bytes = STANDARD
                     .decode(encoded)

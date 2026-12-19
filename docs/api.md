@@ -360,6 +360,8 @@ parts are references. If absent, an explicit `previous_response_id` can
 supply the last image from a [stored response](#openai-responses) still in
 the gateway's memory. Use `action: "edit"` to require a reference, or
 `"generate"` to ignore references. Edits rely on reference-guided generation.
+References follow the Images API format and pixel limits. Invalid references
+return HTTP 400 before the gateway calls either model.
 The planner and generator run on the same instance. For a separate
 image provider in a chat client, use [the launcher](usage.md#generate-images-in-chat).
 

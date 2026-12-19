@@ -284,6 +284,19 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         send(responses, key, edit.clone()).await.0,
         StatusCode::BAD_REQUEST
     );
+    // A PNG signature without pixels must fail before consuming a planner
+    // turn. The next valid edit must still receive the queued tool call.
+    let mut invalid = edit.clone();
+    invalid["input"] = json!([{"role":"user","content":[
+        {"type":"input_text","text":"Change the icon's color"},
+        {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}
+    ]}]);
+    let (status, bytes) = send(responses, key, invalid).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?["error"]["code"],
+        "invalid_image_request"
+    );
     edit["previous_response_id"] = previous;
     let (status, bytes) = send(responses, key, edit).await;
     assert_eq!(

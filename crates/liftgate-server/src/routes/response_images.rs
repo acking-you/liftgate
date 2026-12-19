@@ -3,7 +3,11 @@
 //! for installations with a single CLI worker or one active turn at a time.
 
 use super::*;
-use crate::provider_runtime::{ResolvedRequestProvider, images::Driver};
+use crate::provider_runtime::{
+    ResolvedRequestProvider,
+    images::{Driver, Error as ImageError},
+};
+use liftgate_resource_budget::Permit;
 use liftgate_response_images::{Error, Plan, completed, previous_image};
 use liftgate_types::openai::HOSTED_IMAGE_TOOL;
 
@@ -46,7 +50,7 @@ fn bad_call(error: Error) -> GatewayError {
 }
 
 impl<B: AcpBackend> Host<B> {
-    pub fn prepare(
+    pub async fn prepare(
         state: &AppState<B>,
         resolved: &ResolvedRequestProvider,
         raw: &[u8],
@@ -56,15 +60,29 @@ impl<B: AcpBackend> Host<B> {
         if !normalized.hosted_image_tool {
             return Ok(None);
         }
-        let plan = Plan::prepare(raw, req, normalized, |id| {
+        let mut plan = Plan::prepare(raw, req, normalized, |id| {
             previous_image(&state.pool.get_response_json(id)?)
         })
         .map_err(bad_call)?;
         if Driver::for_profile(&state.telemetry.provider_registry(), &resolved.profile)
-            .and_then(|driver| driver.select(plan.model()))
+            .and_then(|driver| driver.select(plan.options.model.as_deref()))
             .is_none()
         {
             return Err(bad_call(Error::Options));
+        }
+        if plan.options.needs_reference_check() {
+            // Bound pixel work even if the caller disconnects. Release the
+            // slot before the planner acquires its own on single-turn hosts.
+            let permit = Permit::wait_for_turn()
+                .await
+                .ok_or_else(GatewayError::gateway_busy)?;
+            plan = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                plan.options.prepare_references().map(|()| plan)
+            })
+            .await
+            .map_err(|err| ImageError::Prepare(err).gateway_error())?
+            .map_err(|err| ImageError::Input(err).gateway_error())?;
         }
         Ok(Some(Box::new(Self {
             state: state.clone(),

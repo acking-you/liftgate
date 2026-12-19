@@ -29,7 +29,7 @@ pub enum Error {
 }
 
 pub struct Plan {
-    options: ImageOptions,
+    pub options: ImageOptions,
     pub forced: bool,
 }
 
@@ -127,11 +127,6 @@ impl Plan {
             .ok_or(Error::Options)?
             .image_options = Some(Box::new(echo));
         Ok(Self { options, forced })
-    }
-
-    #[must_use]
-    pub fn model(&self) -> Option<&str> {
-        self.options.model.as_deref()
     }
 
     pub fn resolve(self, arguments: &str) -> Result<ImageRequest, Error> {

@@ -315,7 +315,9 @@ pub(super) async fn create_response<B: AcpBackend>(
         &raw_body,
         &mut req,
         &normalized,
-    ) {
+    )
+    .await
+    {
         Ok(host) => host,
         Err(err) => {
             turn.abandon(&registry, &err);

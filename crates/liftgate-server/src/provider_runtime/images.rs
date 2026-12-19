@@ -225,7 +225,7 @@ fn agy_account(registry: &ProviderRegistry, profile: &ProviderProfileConfig) -> 
 async fn agy_provider<B: AcpBackend>(
     state: &AppState<B>,
     profile: &ProviderProfileConfig,
-    request: ImageRequest,
+    mut request: ImageRequest,
     permit: Permit,
 ) -> Result<(agy::AgyImages, ImageRequest, Permit), Error> {
     let registry = state.telemetry.provider_registry();
@@ -260,7 +260,7 @@ async fn agy_provider<B: AcpBackend>(
     };
     let max_bytes = state.config.limits.max_body_bytes().get();
     tokio::task::spawn_blocking(move || {
-        let references = request.options.reference_pngs()?;
+        let references = request.options.take_reference_pngs()?;
         let provider = agy::AgyImages::prepare(command, home, max_bytes, references)?;
         Ok((provider, request, permit))
     })

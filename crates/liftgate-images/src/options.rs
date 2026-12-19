@@ -123,6 +123,11 @@ pub struct ImageRequest {
     pub options: ImageOptions,
 }
 
+pub(super) enum References {
+    Inline(Vec<String>),
+    Sanitized(Vec<Vec<u8>>),
+}
+
 /// Validated settings shared by a direct request and a hosted tool that is
 /// still waiting for its planner to supply a prompt.
 pub struct ImageOptions {
@@ -134,7 +139,7 @@ pub struct ImageOptions {
     pub fit: Fit,
     pub style: Option<String>,
     pub negative_prompt: Option<String>,
-    pub(super) references: Vec<String>,
+    pub(super) references: References,
     pub background: Background,
     pub format: Format,
     pub compression: Option<u8>,
@@ -198,7 +203,7 @@ pub enum InvalidRequest {
     #[error("Use 1–10 images with at most 16,777,216 output pixels in total.")]
     Count,
     #[error(
-        "Reference images must be up to 14 inline PNG, JPEG or WebP images, at most 16 MiB of base64 in total."
+        "Supply up to 14 inline PNG, JPEG or WebP references, at most 4096 pixels per side, 16 MiB of base64 and 16,777,216 pixels in total."
     )]
     Reference,
     #[error("Use response_format=b64_json. Hosted image URLs are unavailable.")]
@@ -285,7 +290,7 @@ impl GenerationParams {
             fit: self.fit.unwrap_or_default(),
             style: self.style,
             negative_prompt: self.negative_prompt,
-            references,
+            references: References::Inline(references),
             background,
             format,
             compression: self.output_compression,
