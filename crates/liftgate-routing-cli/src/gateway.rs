@@ -137,6 +137,7 @@ pub async fn post_mcp(
     launch: Option<&str>,
     grant: Option<&str>,
     image_route: Option<&liftgate_types::provider::ProviderRouteSpec>,
+    has_images: bool,
 ) -> Result<(u16, Vec<u8>), CliError> {
     let mut headers = vec![
         ("Accept", "application/json, text/event-stream"),
@@ -159,8 +160,13 @@ pub async fn post_mcp(
     if let Some(policy) = image_route.and_then(|r| r.optimization.as_ref()) {
         headers.push((HEADER_OPTIMIZATION_MODE, policy.mode().as_str()));
     }
+    let limits = if has_images {
+        liftgate_core::client::RequestLimits::IMAGES
+    } else {
+        MCP_TIMEOUT.into()
+    };
     client
-        .request("POST", "/mcp", &headers, Some(message), MCP_TIMEOUT)
+        .request("POST", "/mcp", &headers, Some(message), limits)
         .await
 }
 

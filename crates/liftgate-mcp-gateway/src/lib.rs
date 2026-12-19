@@ -271,6 +271,14 @@ fn batch<'de, T: serde::Deserialize<'de>>(
     Ok(messages)
 }
 
+const MAX_BRIDGE_BATCH: usize = 4096;
+
+/// Inspect a batch before forwarding it without materializing unrelated tool
+/// arguments. Keep the same bound used for transport errors on stdio.
+pub fn bridge_batch(input: &[u8]) -> Result<Vec<&serde_json::value::RawValue>, DecodeError> {
+    batch(input, MAX_BRIDGE_BATCH)
+}
+
 /// Correlate transport failures with requests on stdio. Skip notifications and
 /// never deserialize tool arguments just to report a rejected HTTP batch.
 #[must_use]
@@ -291,7 +299,7 @@ pub fn bridge_error(input: &[u8], text: &str) -> Option<Vec<u8>> {
     };
     let reply = if input.trim_ascii_start().starts_with(b"[") {
         // Bound error amplification independently of the remote gateway's settings.
-        match batch(input, 4096) {
+        match batch(input, MAX_BRIDGE_BATCH) {
             Ok(requests) => {
                 let replies: Vec<_> = requests.into_iter().filter_map(failure).collect();
                 if replies.is_empty() {

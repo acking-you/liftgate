@@ -9,7 +9,7 @@ One HTTP batch accepts up to `channel_capacity` messages including notifications
 An oversized batch returns HTTP 413 before any tool runs. Replies arrive in order
 as a JSON array. Check for partial effects before retrying an interrupted batch.
 The stdio bridge accepts up to 8 MiB per input line including the newline.
-Image calls can carry up to 17 MiB per line.
+Single image calls can carry up to 17 MiB per line.
 
 ## Generate images
 
@@ -20,10 +20,12 @@ for example `{"prompt":"Origami crane","size":"512x512","background":"transparen
 Use `tools/list` for all settings. Generation consumes quota and may take
 several minutes. Check an interrupted call before repeating it.
 
-The tool returns text and image blocks. Stdio saves a copy on the client.
-Show the returned absolute path with Markdown image syntax. For a variation,
-pass a saved path in `reference_images`. HTTP callers supply inline image
-data and receive the image directly.
+The tool returns text and image blocks. Send one tool call per stdio line
+to save a copy on the client. Follow the display instructions in the result
+and reuse the original path in `reference_images` for a variation.
+HTTP and JSON-RPC batches use inline image data in both directions.
+The full stdio bridge rejects local reference paths in batches before
+forwarding any calls. Use `n` to request several images in one tool call.
 
 ## Tools and resources
 

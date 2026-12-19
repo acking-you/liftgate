@@ -4,12 +4,12 @@
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
 use liftgate_core::cli::{GuideArgs, McpArgs};
-use liftgate_core::client::GatewayClient;
 use liftgate_core::client::LAUNCH_ID_ENV;
+use liftgate_core::client::{GatewayClient, RequestLimits};
 use liftgate_core::error::CliError;
 use liftgate_core::provider_cmd::{DEFAULT_GATEWAY_BASE_URL, GatewayLink, gateway_link};
 use liftgate_core::state::StatePaths;
-use liftgate_mcp_gateway::{IMAGE_TOOL, Outcome, bridge_error};
+use liftgate_mcp_gateway::{DecodeError, IMAGE_TOOL, Outcome, bridge_error};
 use std::path::Path;
 use std::time::Duration;
 
@@ -192,15 +192,29 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
         if message.is_empty() {
             continue;
         }
-        let answer = if image {
-            images.reply(message).await
+        let dispatch = if image {
+            Dispatch::LocalImage
         } else {
-            match gateway::post_mcp(
+            gateway_dispatch(message)
+        };
+        let answer = match dispatch {
+            Dispatch::LocalImage => images.reply(message).await,
+            Dispatch::InvalidJson => serde_json::to_vec(&liftgate_mcp_gateway::parse_error()).ok(),
+            Dispatch::TooMany => bridge_error(
+                message,
+                "MCP batch exceeds the stdio message limit. No calls ran.",
+            ),
+            Dispatch::LocalReference => bridge_error(
+                message,
+                "Use inline references in batches or send a saved path in a single image call. No calls ran.",
+            ),
+            Dispatch::Gateway { has_images } => match gateway::post_mcp(
                 &client,
                 message,
                 launch.as_deref(),
                 grant.as_deref(),
                 image_route.as_ref(),
+                has_images,
             )
             .await
             {
@@ -210,8 +224,12 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
                     message,
                     &format!("the Liftgate gateway answered HTTP {status}"),
                 ),
+                Err(_) if has_images => bridge_error(
+                    message,
+                    "Image batch interrupted. Check completed calls before retrying.",
+                ),
                 Err(_) => bridge_error(message, "the Liftgate gateway is unreachable"),
-            }
+            },
         };
         if let Some(mut answer) = answer {
             answer.retain(|b| *b != b'\n' && *b != b'\r');
@@ -245,6 +263,48 @@ fn is_image_call(input: &[u8]) -> bool {
     }
     serde_json::from_slice::<Frame<'_>>(input)
         .is_ok_and(|frame| frame.method == "tools/call" && frame.params.name == IMAGE_TOOL)
+}
+
+enum Dispatch {
+    LocalImage,
+    Gateway { has_images: bool },
+    InvalidJson,
+    TooMany,
+    LocalReference,
+}
+
+// Keep mixed batches intact so the server can validate their size before
+// executing anything. Never forward a local reference path in the raw packet.
+fn gateway_dispatch(input: &[u8]) -> Dispatch {
+    if !input.starts_with(b"[") {
+        return Dispatch::Gateway { has_images: false };
+    }
+    let batch = match liftgate_mcp_gateway::bridge_batch(input) {
+        Ok(batch) => batch,
+        Err(DecodeError::InvalidJson(_)) => return Dispatch::InvalidJson,
+        Err(DecodeError::TooManyMessages) => return Dispatch::TooMany,
+    };
+    let mut has_images = false;
+    for entry in batch {
+        if !is_image_call(entry.get().as_bytes()) {
+            continue;
+        }
+        has_images = true;
+        let Ok(call) = serde_json::from_str::<serde_json::Value>(entry.get()) else {
+            return Dispatch::InvalidJson;
+        };
+        if let Some(refs) = call.pointer("/params/arguments/reference_images")
+            && !refs.is_null()
+            && !refs.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(liftgate_image_files::is_inline))
+            })
+        {
+            return Dispatch::LocalReference;
+        }
+    }
+    Dispatch::Gateway { has_images }
 }
 
 struct ImageBridge<'a> {
@@ -294,7 +354,7 @@ impl ImageBridge<'_> {
                         &path,
                         &self.headers,
                         Some(&body),
-                        Duration::from_secs(liftgate_types::config::DEFAULT_TURN_TIMEOUT_SECS),
+                        RequestLimits::IMAGES,
                     )
                     .await;
                 match answer {
@@ -340,7 +400,11 @@ impl ImageBridge<'_> {
         // Allow a starting listener to bind. Never retry a generation or an
         // authoritative catalog response, including an empty one.
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut delays = [100, 300, 700].into_iter();
+        // Stagger the separate stdio processes that a launcher can start together.
+        let jitter = u64::from(std::process::id() % 51);
+        let mut delays = [100, 300, 700]
+            .into_iter()
+            .map(|ms| Duration::from_millis(ms + jitter));
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self
@@ -356,7 +420,7 @@ impl ImageBridge<'_> {
                     source: GatewayTransportError::Io(err),
                     ..
                 }) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    let Some(delay) = delays.next().map(Duration::from_millis) else {
+                    let Some(delay) = delays.next() else {
                         return false;
                     };
                     if Instant::now() + delay >= deadline {

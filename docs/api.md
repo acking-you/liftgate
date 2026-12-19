@@ -184,7 +184,9 @@ including notifications. Larger batches return HTTP 413 before any call runs.
 The gateway sends replies in order as one JSON array, one result at a time.
 A batch of notifications alone returns HTTP 202. If the connection breaks,
 check the state before retrying any operation that changes it. The stdio
-bridge accepts up to 8 MiB per line, or 17 MiB for an image call, including the newline.
+bridge accepts up to 8 MiB per line, or 17 MiB for a single image call, including
+the newline. JSON-RPC batches use inline images only. For local files, send a
+single tool call per line. A single call can generate several images with `n`.
 
 ## Authentication
 
