@@ -95,7 +95,7 @@ impl Desktop for Profiles<'_> {
 
 /// Run session operations without starting the gateway for local reads.
 pub async fn codex_sessions(paths: &StatePaths, args: CodexSessionsArgs) -> Result<i32, CliError> {
-    let state = liftgate_codex_home::storage_path(paths.root())?;
+    let state = liftgate_codex_home::physical_home(paths.root())?;
     let liftgate = liftgate_launcher_history::default_codex_home(&state);
     let absolute = |p: &Path| {
         std::path::absolute(p).map_err(|source| CliError::StateIo {
@@ -111,24 +111,23 @@ pub async fn codex_sessions(paths: &StatePaths, args: CodexSessionsArgs) -> Resu
         } => {
             // Never adopt the managed App's environment as the original store.
             (
-                native_home.clone(),
-                native_sqlite_home.as_ref().unwrap_or(native_home).clone(),
+                liftgate_codex_home::physical_home(native_home)?,
+                native_sqlite_home.clone(),
             )
         }
         _ => {
-            let home = native_codex_home()?;
+            let home = liftgate_codex_home::physical_home(&native_codex_home()?)?;
             if home == liftgate && std::env::var_os(liftgate_codex_home::SOURCE_HOME_ENV).is_none()
             {
                 let native = user_home_dir()?.join(".codex");
-                (native.clone(), native)
+                (liftgate_codex_home::physical_home(&native)?, None)
             } else {
-                let sqlite = liftgate_codex_home::sqlite_home(&home);
-                (home, sqlite)
+                (home, liftgate_codex_home::sqlite_home_override())
             }
         }
     };
-    let native = liftgate_codex_home::storage_path(&native)?;
-    let native_sqlite = liftgate_codex_home::profile_sqlite_home(&native, &sqlite)?;
+    let native_sqlite =
+        liftgate_codex_home::profile_sqlite_home(&native, sqlite.as_deref().unwrap_or(&native))?;
     let explicit_cli = args.codex_bin.as_deref().map(absolute).transpose()?;
     let bundled = args
         .codex_bin

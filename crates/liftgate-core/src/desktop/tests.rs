@@ -164,6 +164,21 @@ enabled = true
         liftgate_codex_home::profile_sqlite_home(&native, &alias).unwrap(),
         home
     );
+    #[cfg(unix)]
+    {
+        let child = native.join("child");
+        fs::create_dir(&child).unwrap();
+        std::os::unix::fs::symlink(&child, state.join("alias")).unwrap();
+        let path = state.join("alias/../pending");
+        let actual = native.join("pending");
+        assert_eq!(liftgate_codex_home::physical_home(&path).unwrap(), actual);
+        assert_eq!(
+            liftgate_codex_home::profile_sqlite_home(&native, &path).unwrap(),
+            state.join("pending")
+        );
+        fs::create_dir(&actual).unwrap();
+        assert_eq!(liftgate_codex_home::physical_home(&path).unwrap(), actual);
+    }
     fs::create_dir_all(&home).unwrap();
     let args = json!([
         "--state-dir",

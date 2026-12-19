@@ -151,15 +151,53 @@ pub fn native_home_override() -> Option<PathBuf> {
 /// own Codex home, so threads started through a gateway home are listed with their own.
 #[must_use]
 pub fn sqlite_home(native_home: &Path) -> PathBuf {
-    std::env::var_os("CODEX_SQLITE_HOME")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| native_home.to_owned(), PathBuf::from)
+    sqlite_home_override().unwrap_or_else(|| native_home.to_owned())
 }
 
-/// Resolve a Codex storage path even before the first launch creates it.
-/// Codex resolves parent components lexically. Then compare physical paths
-/// through the deepest existing ancestor, refusing unresolved symlinks.
-pub fn storage_path(path: &Path) -> Result<PathBuf, CodexHomeError> {
+/// Codex trims the environment override and ignores blank values.
+#[must_use]
+pub fn sqlite_home_override() -> Option<PathBuf> {
+    let raw = std::env::var("CODEX_SQLITE_HOME").ok()?;
+    let path = raw.trim();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// Match the desktop launcher's state directory and Codex's `CODEX_HOME`.
+/// Unix follows symlinks before processing `..`. A first launch may still
+/// have missing components. Resolve their parents without creating anything.
+pub fn physical_home(path: &Path) -> Result<PathBuf, CodexHomeError> {
+    match dunce::canonicalize(path) {
+        Ok(resolved) => return Ok(resolved),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(path, e)),
+    }
+    let absolute = std::path::absolute(path).map_err(|e| io_error(path, e))?;
+    let mut resolved = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            std::path::Component::Normal(name) => {
+                resolved.push(name);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => {
+                        resolved =
+                            dunce::canonicalize(&resolved).map_err(|e| io_error(&resolved, e))?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(io_error(&resolved, e)),
+                }
+            }
+            _ => resolved.push(part.as_os_str()),
+        }
+    }
+    Ok(resolved)
+}
+
+// Codex resolves SQLite settings lexically before filesystem access.
+fn storage_path(path: &Path) -> Result<PathBuf, CodexHomeError> {
     let absolute = std::path::absolute(path).map_err(|e| io_error(path, e))?;
     let mut normalized = PathBuf::new();
     for part in absolute.components() {
@@ -171,28 +209,7 @@ pub fn storage_path(path: &Path) -> Result<PathBuf, CodexHomeError> {
             _ => normalized.push(part.as_os_str()),
         }
     }
-    let mut base = normalized.as_path();
-    let mut suffix = Vec::new();
-    loop {
-        match dunce::canonicalize(base) {
-            Ok(mut resolved) => {
-                resolved.extend(suffix.into_iter().rev());
-                return Ok(resolved);
-            }
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(base)
-                        .is_err_and(|m| m.kind() == io::ErrorKind::NotFound) =>
-            {
-                let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
-                    return Err(io_error(base, e));
-                };
-                suffix.push(name);
-                base = parent;
-            }
-            Err(e) => return Err(io_error(base, e)),
-        }
-    }
+    physical_home(&normalized)
 }
 
 /// Match the official App Server's precedence for a profile's state store.
