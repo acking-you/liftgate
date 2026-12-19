@@ -640,6 +640,12 @@ const details = new Map<string, ToolCallDetail>();
 const callOrder: string[] = [];
 const turnTask = new Map<string, string>();
 
+function demoTransport(session: DemoSession): NonNullable<TaskSnapshot["tool_transport"]> {
+  if (session.harness === "codex") return { kind: "native" };
+  if (session.harness === "generic") return { kind: "xml_fallback", reason: "mcp_disabled" };
+  return { kind: "mcp" };
+}
+
 function demoMcpServer(session: DemoSession): string {
   return `lgcafe${SESSIONS.indexOf(session) + 1}`;
 }
@@ -732,10 +738,11 @@ function materialize(
     turn_index: turn,
     step_index: step,
     harness_profile: session.harness,
+    tool_transport: demoTransport(session),
     orchestrator_mode: session.mode,
     model_id: session.model,
     route: draft.route,
-    wire_tool_name: draft.route === "provider_hosted" ? draft.wire : `mcp_${demoMcpServer(session)}_${draft.wire}`,
+    wire_tool_name: draft.route === "provider_hosted" || demoTransport(session).kind !== "mcp" ? draft.wire : `mcp_${demoMcpServer(session)}_${draft.wire}`,
     client_tool_name: draft.client ?? null,
     provider_id: session.harness === "omp" ? "agy-2" : session.harness === "codex" ? "codex-app-server" : "agy",
     is_orchestrator: draft.orchestrator ?? false,
@@ -868,6 +875,11 @@ function buildTasks(): TaskSnapshot[] {
         session_id: session.id,
         session_reused: turn > 1,
         harness_profile: session.harness,
+        tool_transport: demoTransport(session),
+        xml_fallback: session.harness === "generic" ? {
+          turns: 1, calls: calls.length, duplicates: 0, truncations: 1, recovered_envelopes: 1,
+          dropped_tails: 0, corrections: 0, aborts: 0,
+        } : undefined,
         orchestrator_mode: session.mode,
         phase: pending ? "calling_client_tool" : "completed",
         started_at_unix_ms: first.started_at_unix_ms - 3000,

@@ -467,19 +467,18 @@ evicts large coding tools (`exec`, `exec_command`, `Bash`):
   `search_client_tools` (resolved in-memory in `< 0.1 ms` with zero
   client round-trips and automatic required-parameter preflight self-healing;
   see [MCP tool virtualization](mcp-tool-virtualization.md)).
-- **Seamless XML coexistence & clean unwind**: freeform `Custom` tools (such as
-  raw multi-line `apply_patch` diffs) coexist seamlessly on the
-  `<agy_tool_call_...>` XML channel in the same session, while mid-session
-  `ToolSearch` / connector additions sync into the live in-memory MCP routing
-  table without multi-kilobyte XML schema dumps. User `Esc` interrupts,
+- **Client tools on MCP.** The bridge carries custom tools such as
+  `apply_patch` as well as function tools. Connector additions update the
+  live routing table. A tool-bearing `agy` turn falls back to XML when
+  the bridge is disabled or the loopback listener is unavailable. User `Esc` interrupts,
   new user messages without tool results, mid-session model switches, and
   `/compact` unwind suspended turns non-destructively via `session/cancel` so
   the warm session stays reusable.
 - **Live toggle**: pass `--no-mcp-tool-bridge` (`AGY_MCP_TOOL_BRIDGE=false`) at
   startup, press `b` in `lg top`, click **MCP 原生工具挂起桥接** in the Web
-  Dashboard, or `POST /api/telemetry/mcp-tool-bridge` to switch between Hybrid
-  MCP Suspension and XML-only mode at runtime with zero restart. CodeBuddy
-  keeps the bridge either way: it has no other way to see the harness's tools.
+  Dashboard, or `POST /api/telemetry/mcp-tool-bridge` to switch between
+  MCP and XML for `agy`. CodeBuddy requires MCP. Grok Bot uses its own
+  desktop MCP plugin and falls back to XML when it cannot attach the plugin.
 
 ## Configure local or global client files (`liftgate config`)
 
@@ -804,6 +803,7 @@ Messages client at `http://127.0.0.1:8787` ([API](api.md)).
 ## Dashboard
 
 - **Overview** shows request latency, TTFT, price or credits and the tools each turn used. A CodeMode badge identifies the active contract. Counts beside a script's tools refer to recognizable call sites in the script. Loops, branches and dynamic calls can change what actually ran.
+- In **Overview → Recent requests**, open **Filters** and select **XML fallback** under **Client tool transport**. Open a request to see the reason and counts for recovered calls, discarded tails or corrections. The badge shows how the model received client tools, even on a text-only reply. You can also filter by **MCP**, **Native tools**, **No client tools** or **Unrecorded**.
 - In **Live conversations**, search for a conversation and pick a turn. Scroll up to pause following, then jump back to the latest turn. Expand a provider action to see its query, outcome and any sources the provider sent. Watching is read-only and does not enable full-context capture.
 - Open **Providers** and choose **Chat** on an instance to start an independent browser chat with that endpoint. The assistant is available across the dashboard. Drag her or focus her and use the arrow keys to move her. Open the mini window and expand it to manage the local harness, model, history and memory.
 - **Auto-update** (`#/updates`) lets you enable individual clients, set the check interval and see the last outcome. The link to **Scheduler** opens the corresponding job. A manual run still respects the idle checks.

@@ -1,3 +1,4 @@
+import { TransportBadge } from "@/components/TransportBadge";
 import * as React from "react";
 import { useState } from "react";
 import {
@@ -80,6 +81,7 @@ export function InspectorTitle({ record }: { record: ToolCallRecord }): React.JS
         </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-fg-3">
           <HarnessBadge id={record.harness_profile} />
+          <TransportBadge transport={record.tool_transport} />
           <span className="lg-num" title={record.session_id ?? undefined}>
             {shortId(record.session_id)}
           </span>
