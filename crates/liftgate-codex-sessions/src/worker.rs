@@ -166,7 +166,7 @@ impl Pair {
             task.provider.as_deref(),
             task.effort.as_deref(),
         )?;
-        let pinned = gateway.route.pin().await?;
+        let pinned = gateway.route.pin(&selected.provider).await?;
         let mut client = self.inference(&pinned).await?;
         let thread = client
             .call(

@@ -392,7 +392,7 @@ A new link lets either model send messages and continue selected chats without a
 
 ### Ask a subscription chat to run a Liftgate task
 
-Keep your ChatGPT subscription as the original window's provider. Start your persistent Liftgate App once and explicitly enable delegation on this computer. This requires a gateway with individual provider IDs in its catalog (v0.3.46 or later) and the v0.3.47 launcher.
+Keep your ChatGPT subscription as the original window's provider. Start your persistent Liftgate App once and explicitly enable delegation on this computer. Use v0.3.47 or later on the launcher and gateway. The gateway enforces the selected provider inside the original route and refuses delivery if that provider leaves the graph.
 
 ```sh
 lg cxa --remote sg .       # or lg cxa --local .

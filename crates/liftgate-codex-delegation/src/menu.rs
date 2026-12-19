@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 pub struct Menu {
+    #[serde(default)]
+    liftgate_delegation: bool,
     models: Vec<Row>,
 }
 
@@ -43,6 +45,10 @@ pub struct Selection {
 
 #[derive(Debug, Deserialize, Serialize, thiserror::Error)]
 pub enum SelectionError {
+    #[error(
+        "this gateway cannot pin a delegated task to its provider. Upgrade the gateway to v0.3.47 or later"
+    )]
+    Upgrade,
     #[error("no listed model with this provider. Refresh lg cxs models and use a listed ID")]
     Missing,
     #[error("this model has multiple routes. Specify its provider or use the qualified ID")]
@@ -112,6 +118,9 @@ impl Menu {
         provider: Option<&str>,
         effort: Option<&str>,
     ) -> Result<Selection, SelectionError> {
+        if !self.liftgate_delegation {
+            return Err(SelectionError::Upgrade);
+        }
         let mut matches = self
             .listed(provider)
             .filter(|(row, owner)| row.matches(model, owner));
@@ -150,7 +159,13 @@ mod tests {
                 "default_reasoning_level":"high", "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]
             })
         };
-        let menu: Menu = serde_json::from_value(json!({"models":[
+        let legacy: Menu =
+            serde_json::from_value(json!({"models":[row("shared", Some("agy"), "list")]})).unwrap();
+        assert!(matches!(
+            legacy.select("shared", None, None),
+            Err(SelectionError::Upgrade)
+        ));
+        let menu: Menu = serde_json::from_value(json!({"liftgate_delegation":true,"models":[
             row("shared@agy", Some("agy"), "list"),
             row("shared@grok-acp", Some("grok-acp"), "list"),
             row("grok-4.7", Some("grok-acp"), "list"),

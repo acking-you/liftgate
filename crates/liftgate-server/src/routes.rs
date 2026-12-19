@@ -221,6 +221,14 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     let chat = post(chat_completions::handle_chat_completions::<B>);
     let mut turn_routes = Router::new()
         .route("/v1/responses", responses.clone())
+        .route(
+            "/delegate/{owner}/v1/responses",
+            post(handle_create_response::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/delegate/{owner}/v1/responses",
+            post(handle_create_response::<B>),
+        )
         .route("/responses", responses.clone())
         .route("/p/{provider_spec}/v1/responses", responses.clone())
         .route("/p/{provider_spec}/responses", responses)

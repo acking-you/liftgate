@@ -26,11 +26,13 @@ async fn headers(stream: &mut BufReader<TcpStream>) -> String {
     text.to_ascii_lowercase()
 }
 
-async fn upstream(listener: &TcpListener, auth: Option<&str>) -> TcpStream {
+async fn upstream(listener: &TcpListener, auth: Option<&str>, scope: &str) -> TcpStream {
     let (socket, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let request = headers(&mut reader).await;
-    assert!(request.starts_with("post /l/codex/launch/p/agy/v1/responses http/1.1\r\n"));
+    assert!(request.starts_with(&format!(
+        "post /l/codex/launch/p/agy{scope}/v1/responses http/1.1\r\n"
+    )));
     assert!(request.contains("session_id: thread-42"));
     assert!(!request.contains("private") && !request.contains("client-secret"));
     assert!(!request.contains("forged") && !request.contains("app-token"));
@@ -81,12 +83,17 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
     let mut control = issue(port, "/api/shutdown", &route.app_token).await;
     assert!(headers(&mut control).await.starts_with("http/1.1 404"));
 
-    let pinned = Route::load(&path).unwrap().unwrap().pin().await.unwrap();
+    let pinned = Route::load(&path)
+        .unwrap()
+        .unwrap()
+        .pin("agy")
+        .await
+        .unwrap();
     let mut wrong = issue(pinned.port, "/v1/responses", &route.app_token).await;
     assert!(headers(&mut wrong).await.starts_with("http/1.1 401"));
 
     let mut original = issue(port, "/v1/responses", &route.app_token).await;
-    let mut old = upstream(&first, Some("upstream-only")).await;
+    let mut old = upstream(&first, Some("upstream-only"), "").await;
     old.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nContent-Type: text/event-stream\r\n\r\ndata: ",
     )
@@ -103,7 +110,7 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
     };
     route.save(&path).unwrap();
     let mut current = issue(port, "/v1/responses", &route.app_token).await;
-    let mut new = upstream(&second, None).await;
+    let mut new = upstream(&second, None, "").await;
     new.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew")
         .await
         .unwrap();
@@ -126,7 +133,7 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
     let mut followup = issue(pinned.port, "/v1/responses", &pinned.token).await;
     let mut peer = timeout(
         Duration::from_secs(5),
-        upstream(&first, Some("upstream-only")),
+        upstream(&first, Some("upstream-only"), "/delegate/agy"),
     )
     .await
     .unwrap();

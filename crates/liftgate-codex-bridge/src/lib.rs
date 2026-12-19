@@ -25,6 +25,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use liftgate_remotes::Profile;
 use liftgate_state_file::{StateFileError, read_json_bounded, write_json_private};
+use liftgate_types::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use tokio_util::task::AbortOnDropHandle;
@@ -89,7 +90,7 @@ type Driver = OnceLock<AbortOnDropHandle<()>>;
 
 enum Owner {
     Desktop(PathBuf, String),
-    Task(Box<Route>),
+    Task(Box<Route>, ProviderId),
 }
 
 /// A dedicated local origin for a single worker. It has a fresh key and
@@ -101,7 +102,15 @@ pub struct Pinned {
 }
 
 impl Route {
-    pub async fn pin(mut self) -> io::Result<Pinned> {
+    pub async fn pin(mut self, provider: &str) -> io::Result<Pinned> {
+        let instance = ProviderId::try_new(provider)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid model owner"))?;
+        if instance.as_str() != provider {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "noncanonical model owner",
+            ));
+        }
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         self.port = listener.local_addr()?.port();
         self.app_token = app_token()?;
@@ -110,7 +119,7 @@ impl Route {
             token: self.app_token.clone(),
             _task: AbortOnDropHandle::new(tokio::spawn(serve_inner(
                 listener,
-                Owner::Task(Box::new(self)),
+                Owner::Task(Box::new(self), instance),
             ))),
         })
     }
@@ -192,7 +201,11 @@ fn strip_hop_headers(headers: &mut HeaderMap) {
     }
 }
 
-fn prepare(request: &mut Request<Incoming>, route: &Route) -> Result<(), StatusCode> {
+fn prepare(
+    request: &mut Request<Incoming>,
+    route: &Route,
+    selected: Option<&ProviderId>,
+) -> Result<(), StatusCode> {
     let token = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -215,6 +228,14 @@ fn prepare(request: &mut Request<Incoming>, route: &Route) -> Result<(), StatusC
             if let Some(spec) = &route.provider {
                 prefix.push_str("/p/");
                 prefix.push_str(spec);
+            }
+            if request.method() == Method::POST
+                && let Some(instance) = selected
+            {
+                // An older gateway must fail closed instead of silently
+                // ignoring a new header and invoking a different provider.
+                prefix.push_str("/delegate/");
+                prefix.push_str(instance.as_str());
             }
             prefix
         }
@@ -247,18 +268,18 @@ async fn forward(
     driver: &Driver,
 ) -> Result<Reply, StatusCode> {
     let loaded;
-    let route = match owner {
+    let (route, selected) = match owner {
         Owner::Desktop(journal, session_id) => {
             loaded = Route::load(journal)
                 .ok()
                 .flatten()
                 .filter(|r| &r.session_id == session_id)
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            &loaded
+            (&loaded, None)
         }
-        Owner::Task(route) => route.as_ref(),
+        Owner::Task(route, provider) => (route.as_ref(), Some(provider)),
     };
-    prepare(&mut request, route)?;
+    prepare(&mut request, route, selected)?;
     let (stream, tunnel) = timeout(
         Duration::from_secs(12),
         connect(&route.upstream.endpoint, route.ssh.as_ref()),

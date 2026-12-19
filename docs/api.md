@@ -8,12 +8,13 @@ without the `/v1` prefix, and every client route also answers under
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/responses` | OpenAI Responses, streamed (SSE) or not |
+| `POST /delegate/<owner>/v1/responses` | Codex task within one catalog owner. Preserves the outer route and its model mappings. Fails if the owner leaves the graph or cannot serve the request. |
 | `POST /v1/chat/completions` | [OpenAI Chat Completions](#openai-chat-completions) over Responses, streamed (SSE) or not |
 | `GET /v1/responses/{id}` | a completed response, kept in memory (16, 64 or 256 by [machine capacity](resources.md)) |
 | `POST /v1/messages` | Anthropic Messages, streamed (SSE) or not |
 | `POST /v1/messages/count_tokens` | Anthropic token count (a local estimate) |
 | `GET /v1/models`, `GET /v1/models/{id}` | the models your Antigravity account can use |
-| `GET /v1/codex-models?default_model=<id>` | the same models as a Codex `model_catalog_json` |
+| `GET /v1/codex-models?default_model=<id>` | Codex `model_catalog_json` with per-model Effort choices and `liftgate_provider` for uniquely owned models. `liftgate_delegation` signals support for enforcing the owner on delegated turns. |
 | `GET /claude-desktop/v1/models`, `POST /claude-desktop/v1/messages` | Claude Desktop 3P gateway namespace (encodes ACP models into Claude-safe `claude-*-lg--<id>` route IDs and unwraps them automatically) |
 | `GET /healthz` | liveness |
 | `GET /api/telemetry/snapshot?view=launch` | authenticated launch defaults for the active and named providers, the gateway's agy startup model, and the active catalog from cache. This view skips account probing, task history and usage. Clients can read the same fields from older servers' full snapshots |

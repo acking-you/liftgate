@@ -57,6 +57,8 @@ pub struct RequestScope {
     pub target: Option<(Target, RouteSource)>,
     pub optimization: Option<OptimizationPolicy>,
     pub launch: Option<LaunchScope>,
+    /// A delegated turn can narrow the original routing graph to one owner.
+    pub delegate: Option<ProviderId>,
     /// The harness the path itself names (`/claude-desktop`).
     pub path_harness: Option<String>,
 }
@@ -100,8 +102,14 @@ impl RequestScope {
             };
             (target, source)
         });
+        let delegate = uri_path
+            .strip_suffix("/v1/responses")
+            .and_then(|path| path.rsplit_once("/delegate/"))
+            .map(|(_, owner)| ProviderId::try_new(owner).map_err(|_| invalid(owner)))
+            .transpose()?;
         Ok(Self {
             target,
+            delegate,
             optimization,
             launch: header(HEADER_LAUNCH).and_then(LaunchScope::parse),
             path_harness: uri_path
@@ -324,7 +332,11 @@ impl<'a> GatewayDirectory<'a> {
                 }
                 (name, id, scope.instance().is_none())
             }
-            None => (raw, scope.instance()?.clone(), false),
+            None => (
+                raw,
+                scope.instance().or(scope.delegate.as_ref())?.clone(),
+                false,
+            ),
         };
         if self.registry.profile(&instance)?.driver != ProviderDriverKind::AgyAcp
             || (!is_codex && liftgate_codex_models::variant(name).is_some())
@@ -637,12 +649,27 @@ impl ProviderRuntimeRegistry {
                 });
             }
         }
+        // Qualifying the model inside the selected graph preserves its
+        // policy and model mappings while excluding every other leaf.
+        // Check the pick too: an owner removed since selection is no
+        // longer a recognized suffix and must not hit the default route.
+        let model = match (&scope.delegate, model) {
+            (Some(owner), Some(model))
+                if scope.instance().is_none()
+                    && !model
+                        .rsplit_once('@')
+                        .is_some_and(|(_, suffix)| suffix == owner.as_str()) =>
+            {
+                Some(format!("{model}@{owner}"))
+            }
+            _ => model.map(str::to_owned),
+        };
         let request = RouteRequest {
             target: scope.target.clone(),
             keys: keys.keys,
             harness: scope.harness(detected),
             launch: scope.launch.as_ref().map(|l| l.launch.clone()),
-            model: model.map(str::to_owned),
+            model,
             new_user_turn,
             auxiliary,
             task: None,
@@ -661,7 +688,7 @@ impl ProviderRuntimeRegistry {
             ),
             None => self.routing.route(request, dir, now),
         };
-        let (routed, pick) = match routed {
+        let (routed, mut pick) = match routed {
             Ok(routed) => routed,
             Err(
                 err @ liftgate_routing::RouteError::NoRoute(
@@ -683,6 +710,15 @@ impl ProviderRuntimeRegistry {
             }
             Err(err) => return Err(GatewayError::from(err)),
         };
+        if let Some(owner) = &scope.delegate {
+            if &pick.instance != owner {
+                self.routing.gave_up(routed, None, now);
+                return Err(GatewayError::Route(liftgate_routing::RouteError::NoRoute(
+                    liftgate_routing::NoRoute::NoEligibleInstance,
+                )));
+            }
+            pick.can_fail_over = false;
+        }
         let resolved = self.resolve_pick(&routed, &pick, scope.optimization.clone())?;
         Ok(RoutedTurn {
             routed,
