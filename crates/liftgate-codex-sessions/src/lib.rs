@@ -211,6 +211,7 @@ impl Pair {
     async fn list(
         &self,
         side: Side,
+        parent: Option<Uuid>,
         search: Option<&str>,
         limit: u32,
         cursor: Option<&str>,
@@ -220,20 +221,37 @@ impl Pair {
             return Ok(json!({"side":side.label(),"available":false,"sessions":[]}));
         }
         self.with_client(side, async |client| {
-            client.list(side, search, limit, cursor, archived).await
+            client
+                .list(side, parent, search, limit, cursor, archived)
+                .await
         })
         .await
     }
 
     async fn read(
         &self,
-        side: Side,
+        side: Option<Side>,
         id: Uuid,
+        parent: Option<Uuid>,
         limit: u32,
         cursor: Option<&str>,
     ) -> Result<Value, Error> {
-        self.with_client(side, async |c| c.read(side, id, limit, cursor).await)
-            .await
+        let sides: &[Side] = match side.as_ref() {
+            Some(s) => std::slice::from_ref(s),
+            None => &[Side::Liftgate, Side::Native],
+        };
+        for &s in sides {
+            if !self.home(s).is_dir() {
+                continue;
+            }
+            let result = self
+                .with_client(s, async |c| c.read(s, id, parent, limit, cursor).await)
+                .await;
+            if !matches!(result, Err(Error::NotFound)) {
+                return result;
+            }
+        }
+        Err(Error::NotFound)
     }
 
     async fn status(&self, side: Side, id: Uuid, message_id: Uuid) -> Result<Value, Error> {
@@ -357,6 +375,7 @@ impl Pair {
             Action::RunTask { .. } => return self.run_task(desktop).await,
             Action::List {
                 side,
+                parent,
                 search,
                 limit,
                 cursor,
@@ -369,15 +388,27 @@ impl Pair {
                 let mut pages = Vec::with_capacity(sides.len());
                 for &s in sides {
                     pages.push(
-                        self.list(s, search.as_deref(), limit, cursor.as_deref(), archived)
-                            .await?,
+                        self.list(
+                            s,
+                            parent,
+                            search.as_deref(),
+                            limit,
+                            cursor.as_deref(),
+                            archived,
+                        )
+                        .await?,
                     );
                 }
                 json!({"profiles":pages})
             }
-            Action::Read { id, limit, cursor } => {
-                let side = self.locate(id, true).await?;
-                self.read(side, id, limit, cursor.as_deref()).await?
+            Action::Read {
+                id,
+                parent,
+                limit,
+                cursor,
+            } => {
+                self.read(None, id, parent, limit, cursor.as_deref())
+                    .await?
             }
             Action::Open { id } => {
                 let side = self.locate(id, false).await?;

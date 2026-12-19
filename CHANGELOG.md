@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.48] - 2026-12-19
+
+### Added
+
+- Inspect native Codex subagents across paired profiles. Use `lg cxs list --parent THREAD_ID` to see the model and Effort, then `lg cxs read AGENT_ID --parent THREAD_ID` for visible replies. The paired list and read tools accept `parentId`. Messages and continuations still target regular conversations.
+
 ## [0.3.47] - 2026-12-19
 
 ### Added

@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use liftgate_codex_history::{Thread, Turn};
 use liftgate_home_links::{home_id, is_redirected};
 use liftgate_state_file::{
     create_private_dir_all, read_json_bounded, remove_if_exists, write_json_private,
@@ -14,7 +15,6 @@ use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use super::history::{Thread, Turn};
 use super::{Client, Desktop, Error, Pair, Side};
 
 const MAX_TURNS: usize = 2000;
@@ -372,16 +372,12 @@ mod tests {
                 .unwrap()
                 .contains("private-sentinel")
         );
+        let thread=liftgate_codex_history::Query::Interactive(None).project(json!({
+            "id":Uuid::new_v4(),"name":"private-sentinel","cwd":"work","createdAt":1,"updatedAt":2,
+            "canAcceptDirectInput":true
+        })).unwrap();
         let transcript = Transcript {
-            thread: Thread {
-                id: Uuid::new_v4(),
-                name: Some("private-sentinel".to_owned()),
-                cwd: PathBuf::from("work"),
-                created_at: 1,
-                updated_at: 2,
-                model: None,
-                can_accept_direct_input: Some(true),
-            },
+            thread,
             turns: vec![turn],
             earlier: false,
         };

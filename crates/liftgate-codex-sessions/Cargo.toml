@@ -12,6 +12,7 @@ dunce.workspace = true
 liftgate-cli-args.workspace = true
 liftgate-codex-bridge.workspace = true
 liftgate-codex-delegation.workspace = true
+liftgate-codex-history.workspace = true
 liftgate-codex-home.workspace = true
 liftgate-home-links.workspace = true
 liftgate-process-group.workspace = true

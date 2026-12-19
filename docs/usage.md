@@ -378,6 +378,8 @@ lg cxs link
 lg cxa --remote sg --approve-for-me  # substitute your remote, or use --local
 lg cxs list --side native --search 'release'
 lg cxs read THREAD_UUID --limit 3
+lg cxs list --parent THREAD_UUID
+lg cxs read AGENT_UUID --parent THREAD_UUID
 lg cxs continue THREAD_UUID
 lg cxs open THREAD_UUID
 printf '%s' 'Which checks passed?' | lg cxs send THREAD_UUID --wait 60
@@ -388,6 +390,7 @@ A new link lets either model send messages and continue selected chats without a
 
 - **Resume or branch.** `open` returns to the owner. `continue` takes completed user and assistant text into a new thread with the receiving profile's login, model and permissions. Repeat it to reuse the branch. Later edits are independent. Use `--fresh` for a new snapshot or `--last 5` for a new branch with only the last five completed turns.
 - **Check delivery.** `send` reads standard input and queues a new user turn in the original thread. `--queue-only` skips opening the window. A sleeping chat can wait until you resume it. Save `messageId`, check `status` before retrying and use `read` for the reply. `queued` and `delivered` do not confirm that the turn finished.
+- **Inspect native subagents.** As of 0.3.48, `list --parent` shows direct subagents with their model and Effort. Pass a returned agent ID and the same `--parent` to `read` for visible conversation text. Use a child's ID as the next parent to look deeper. In a paired chat try “Check which subagents the last Liftgate task used. Verify their models, effort and final replies.” Ask the parent to send messages or follow up with its workers.
 - **Control access.** [Session tools and limits](harness-tools.md#between-profiles) covers what the other model can see. Tool results and continued history may reach its provider. `lg cxs unlink` revokes the managed MCP connection. It keeps existing conversations and previously sent messages.
 
 ### Ask a subscription chat to run a Liftgate task
@@ -415,7 +418,7 @@ lg cxs open THREAD_ID
 ```
 
 - `start` returns the model, provider, effective effort and a receipt. Omit `--effort` for the picker default. A fixed model takes no effort. Use a listed `@instance` ID or `--provider` to disambiguate identical names. Hidden aliases and multi-owner routes are excluded.
-- `--wait` controls how long the caller waits. The worker continues after the terminal exits. It keeps the gateway and provider route selected at startup for every tool round, even if the managed window switches gateways. A timeout is not a reason to start another task. Reuse the receipt with `wait`. For a follow-up, ask to send a message to the thread and open it to wake the managed App.
+- `--wait` controls how long the caller waits. The worker continues after the terminal exits. It keeps the gateway and provider route selected at startup for every tool round, even if the managed window switches gateways. Its native subagents also stay on that provider. To mix providers, start separate tasks or use the managed window with a shared picker. A timeout is not a reason to start another task. Reuse the receipt with `wait`. For a follow-up, ask to send a message to the thread and open it to wake the managed App.
 - `lg cxs link --approvals direct` turns off new delegation while retaining messages and continuations. `lg cxs unlink` removes the pairing. The grant is checked again after the task text arrives. Revocation waits for a submission already being written. Accepted tasks keep running.
 
 ## Providers (`lg provider`, `-P`)
