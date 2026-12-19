@@ -251,8 +251,15 @@ impl<B: AcpBackend> AppState<B> {
             }
         }
         let refresh = Arc::clone(&registry);
-        let id = id.clone();
-        tokio::spawn(async move { refresh.refresh_http_catalogs(Some(&id)).await });
+        let telemetry = self.telemetry.clone();
+        tokio::spawn(async move {
+            // Forks can share CLI state but keep independent routes and limits.
+            // Probe each invalidated profile through its own command and proxy.
+            for instance in affected {
+                refresh.refresh_http_catalogs(Some(&instance)).await;
+                telemetry.notify_change();
+            }
+        });
         self.with_directory(|registry, dir| registry.routing().instances_changed(dir));
         self.telemetry.notify_change();
     }
