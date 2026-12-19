@@ -136,7 +136,10 @@ model_not_found` when the graph rejects unknown models); `503
 no_eligible_instance` when nothing can take the request. An unknown graph is
 `404 route_not_found`.
 `/p/<spec>/v1/models` and `/p/<spec>/v1/codex-models` list that provider's
-models.
+models. Native version probes have a shared four-second wait for CLI discovery
+and live provider catalogs. If discovery is still pending, Liftgate builds the
+response from cached and configured models on that route. When a provider
+finishes signing in or refreshing its model list, query the catalog again.
 
 ## Routing API
 

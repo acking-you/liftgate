@@ -773,11 +773,7 @@ impl ProviderRuntimeRegistry {
 impl ProviderRuntimeRegistry {
     /// Cold readers share a single bounded wait for their providers only.
     /// No provider process is started by reading a model picker.
-    pub(crate) async fn await_cli_catalogs(
-        &self,
-        budget: Duration,
-        relevant: impl Fn(&ProviderId) -> bool,
-    ) {
+    pub(crate) async fn await_cli_catalogs(&self, relevant: impl Fn(&ProviderId) -> bool) {
         let Some(initial) = self.cold_catalogs.get() else {
             return;
         };
@@ -788,7 +784,9 @@ impl ProviderRuntimeRegistry {
                 }
             }
         };
-        let _ = tokio::time::timeout(budget, wait).await;
+        // Leave room for transport and model serialization within the
+        // launcher's ten-second request timeout.
+        let _ = tokio::time::timeout(Duration::from_secs(7), wait).await;
     }
 
     /// Stateful CLIs and Antigravity share one foreground turn on small

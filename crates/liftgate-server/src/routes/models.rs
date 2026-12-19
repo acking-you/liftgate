@@ -294,14 +294,15 @@ pub(super) fn preferred_profile<B: AcpBackend>(
     Ok(profile)
 }
 
-pub(super) async fn catalog_view<B: AcpBackend>(
+async fn catalog_view<B: AcpBackend>(
     state: &AppState<B>,
     scope: &RequestScope,
     headers: &HeaderMap,
+    start: bool,
 ) -> Result<CatalogView, GatewayError> {
     let registry = state.telemetry.provider_registry();
     let preferred = Arc::new(preferred_profile(state, scope, headers)?);
-    let (default_model, preferred_models) = match instance_models(state, &preferred, true).await {
+    let (default_model, preferred_models) = match instance_models(state, &preferred, start).await {
         Ok(found) => found,
         // A graph's catalog lists its other instances' models even when this one cannot start.
         Err(err) if scope.instance().is_none() => {
@@ -496,25 +497,32 @@ async fn request_catalog_view<B: AcpBackend>(
 ) -> Result<CatalogView, GatewayError> {
     let scope = RequestScope::from_request(uri.path(), headers)?;
     let probe = codex_probe(uri);
-    if probe || uri.path().ends_with("/codex-models") {
-        // Codex gives model discovery five seconds. Leave room for transport
-        // and serialization. The launcher has a longer deadline.
-        let budget = Duration::from_secs(if probe { 3 } else { 7 });
-        let registry = state.telemetry.provider_registry();
-        if let Some(instance) = scope.instance() {
-            registry
-                .await_cli_catalogs(budget, |id| id == instance)
-                .await;
-        } else if let Ok(graph) = registry
-            .routing()
-            .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
-        {
-            registry
-                .await_cli_catalogs(budget, |id| graph.instances().contains(id))
-                .await;
+    let resolve = async {
+        if probe || uri.path().ends_with("/codex-models") {
+            let registry = state.telemetry.provider_registry();
+            if let Some(instance) = scope.instance() {
+                registry.await_cli_catalogs(|id| id == instance).await;
+            } else if let Ok(graph) = registry
+                .routing()
+                .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
+            {
+                registry
+                    .await_cli_catalogs(|id| graph.instances().contains(id))
+                    .await;
+            }
         }
+        catalog_view(state, &scope, headers, true).await
+    };
+    if !probe {
+        return resolve.await;
     }
-    catalog_view(state, &scope, headers).await
+    // Native Codex gives the entire fetch five seconds. Budget the initial
+    // CLI wait, worker lock and live catalog together. On timeout, use this
+    // route's cached and configured models without starting another worker.
+    match tokio::time::timeout(Duration::from_secs(4), resolve).await {
+        Ok(result) => result,
+        Err(_) => catalog_view(state, &scope, headers, false).await,
+    }
 }
 
 /// `served` is the name the instance serves `id` under: its limits are that model's.
@@ -780,7 +788,7 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
             Err(err) => return err.into_openai_response(),
         }
     } else {
-        match catalog_view(&state, &scope, &headers).await {
+        match catalog_view(&state, &scope, &headers, true).await {
             Ok(view) => view,
             Err(err) => return err.into_openai_response(),
         }

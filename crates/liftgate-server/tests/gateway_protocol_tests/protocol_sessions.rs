@@ -511,6 +511,33 @@ async fn models_count_tokens_and_api_key_enforcement() {
     assert_eq!(discovery["object"], "list");
     assert_eq!(discovery["data"].as_array().unwrap().len(), live_count);
     assert_eq!(discovery["models"], codex_catalog_json["models"]);
+    // A cold provider must still produce a scoped picker before Codex's
+    // five-second deadline. The artificial peer never finishes its probe.
+    let mut cold = MockAcpBackend::new(Vec::new());
+    cold.catalog.clear();
+    cold.catalog_pending = true;
+    let cold = test_app_with_key(Arc::new(cold), 30, Some("secret-key"));
+    for path in ["/p/agy/v1/models", "/v1/codex-models"] {
+        let request = Request::get(format!("{path}?client_version=0.179.0"))
+            .header("authorization", "Bearer secret-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            cold.clone().oneshot(request),
+        )
+        .await
+        .expect("Codex discovery deadline")
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(body["models"].as_array().unwrap().iter().any(|m| {
+            m["slug"].as_str().unwrap().starts_with("gemini-4-carbon") && m["visibility"] == "list"
+        }));
+    }
+
     let codex_models = codex_catalog_json["models"].as_array().unwrap();
     let visible: Vec<_> = codex_models
         .iter()
