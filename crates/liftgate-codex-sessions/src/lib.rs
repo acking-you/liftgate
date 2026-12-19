@@ -54,6 +54,10 @@ pub enum Error {
     },
     #[error("the selected session is unavailable for the current account")]
     NotFound,
+    #[error(
+        "the selected session is unavailable for the current account. For a subagent, list the parent's subagents again or specify its direct parent ID"
+    )]
+    HistoryUnavailable,
     #[error("the two profiles must have separate physical homes and session stores")]
     Overlap,
     #[error("the selected profile is unavailable. Start its desktop first")]
@@ -208,6 +212,10 @@ impl Pair {
         Err(Error::NotFound)
     }
 
+    fn view(&self, side: Side) -> history::View<'_> {
+        history::View { pair: self, side }
+    }
+
     async fn list(
         &self,
         side: Side,
@@ -222,7 +230,7 @@ impl Pair {
         }
         self.with_client(side, async |client| {
             client
-                .list(side, parent, search, limit, cursor, archived)
+                .list(self.view(side), parent, search, limit, cursor, archived)
                 .await
         })
         .await
@@ -245,11 +253,16 @@ impl Pair {
                 continue;
             }
             let result = self
-                .with_client(s, async |c| c.read(s, id, parent, limit, cursor).await)
+                .with_client(s, async |c| {
+                    c.read(self.view(s), id, parent, limit, cursor).await
+                })
                 .await;
             if !matches!(result, Err(Error::NotFound)) {
                 return result;
             }
+        }
+        if parent.is_none() {
+            return Err(Error::HistoryUnavailable);
         }
         Err(Error::NotFound)
     }

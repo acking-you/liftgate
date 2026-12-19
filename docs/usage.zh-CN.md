@@ -288,7 +288,7 @@ lg cxa --remote sg --approve-for-me  # 换成自己的远端名，或使用 --lo
 lg cxs list --side native --search '发布'
 lg cxs read THREAD_UUID --limit 3
 lg cxs list --parent THREAD_UUID
-lg cxs read AGENT_UUID --parent THREAD_UUID
+lg cxs read AGENT_UUID
 lg cxs continue THREAD_UUID
 lg cxs open THREAD_UUID
 printf '%s' '哪些检查已经通过？' | lg cxs send THREAD_UUID --wait 60
@@ -299,7 +299,7 @@ lg cxs status THREAD_UUID MESSAGE_UUID
 
 - **原地打开或跨实例续聊**　`open` 回到原会话。`continue` 把已完成轮次的用户和助手文本带到另一边，在新线程中使用接收方的登录、模型和权限。重复执行会回到已有分支。两边后续的变化独立保存。加 `--fresh` 可以重新取最新历史，加 `--last 5` 会只取最近五轮新建分支。
 - **确认送达**　`send` 从标准输入读取消息，排入目标原会话。加 `--queue-only` 可避免切换窗口。休眠中的会话可能要等下次打开才处理。保留 `messageId`，用 `status` 核对进度，再用 `read` 查看回复。`queued` 表示已排队，`delivered` 表示已进入会话，都不代表回复已经完成。
-- **查看原生子代理**　从 0.3.48 起，`list --parent` 列出直接子代理、模型和 Effort。`read` 用返回的子代理 ID 和同一个 `--parent` 查看可见对话。查询更深一层时用子代理的 ID 作父会话。配对后可直接说“查一下刚才那个 Liftgate 任务调用了哪些子代理，核对模型、档位和最终答复”。如需继续指挥，让原父会话向子代理发送消息或追问。
+- **查看原生子代理**　从 0.3.48 起，`list --parent` 列出直接子代理、模型和 Effort。0.3.49 起，用 `read` 和返回的子代理 ID 即可读取可见对话。工具会核对父会话是否属于当前账号。尚未列出该子代理、很久没查询或使用 0.3.48 时，加 `--parent THREAD_UUID` 指定父会话。传入的父会话必须精确匹配。查询更深一层时用子代理的 ID 作父会话。配对后可直接说“查一下刚才那个 Liftgate 任务调用了哪些子代理，核对模型、档位和最终答复”。如需继续指挥，让原父会话向子代理发送消息或追问。
 - **控制访问**　[跨实例工具及限制](harness-tools.zh-CN.md#跨实例会话)说明对侧模型可以看到什么。续接的历史和工具结果可能发送到接收方的模型提供商。`lg cxs unlink` 可撤销 MCP 连接。已有会话和发过的消息会保留。
 
 ### 在订阅窗口里指定 Liftgate 模型执行任务

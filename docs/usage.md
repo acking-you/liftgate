@@ -379,7 +379,7 @@ lg cxa --remote sg --approve-for-me  # substitute your remote, or use --local
 lg cxs list --side native --search 'release'
 lg cxs read THREAD_UUID --limit 3
 lg cxs list --parent THREAD_UUID
-lg cxs read AGENT_UUID --parent THREAD_UUID
+lg cxs read AGENT_UUID
 lg cxs continue THREAD_UUID
 lg cxs open THREAD_UUID
 printf '%s' 'Which checks passed?' | lg cxs send THREAD_UUID --wait 60
@@ -390,7 +390,7 @@ A new link lets either model send messages and continue selected chats without a
 
 - **Resume or branch.** `open` returns to the owner. `continue` takes completed user and assistant text into a new thread with the receiving profile's login, model and permissions. Repeat it to reuse the branch. Later edits are independent. Use `--fresh` for a new snapshot or `--last 5` for a new branch with only the last five completed turns.
 - **Check delivery.** `send` reads standard input and queues a new user turn in the original thread. `--queue-only` skips opening the window. A sleeping chat can wait until you resume it. Save `messageId`, check `status` before retrying and use `read` for the reply. `queued` and `delivered` do not confirm that the turn finished.
-- **Inspect native subagents.** As of 0.3.48, `list --parent` shows direct subagents with their model and Effort. Pass a returned agent ID and the same `--parent` to `read` for visible conversation text. Use a child's ID as the next parent to look deeper. In a paired chat try “Check which subagents the last Liftgate task used. Verify their models, effort and final replies.” Ask the parent to send messages or follow up with its workers.
+- **Inspect native subagents.** As of 0.3.48, `list --parent` shows direct subagents with their model and Effort. From 0.3.49, `read` takes the returned agent ID and checks its parent in the current account. Supply `--parent THREAD_UUID` on 0.3.48, for an agent you have not listed recently or to require an exact parent. Use a child's ID as the next parent to look deeper. In a paired chat try “Check which subagents the last Liftgate task used. Verify their models, effort and final replies.” Ask the parent to send messages or follow up with its workers.
 - **Control access.** [Session tools and limits](harness-tools.md#between-profiles) covers what the other model can see. Tool results and continued history may reach its provider. `lg cxs unlink` revokes the managed MCP connection. It keeps existing conversations and previously sent messages.
 
 ### Ask a subscription chat to run a Liftgate task

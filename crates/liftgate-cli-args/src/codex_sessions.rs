@@ -108,7 +108,7 @@ pub enum CodexSessionAction {
     /// Read the visible conversation. Tool output, instructions and reasoning are excluded.
     Read {
         id: Uuid,
-        /// Read a native subagent by providing its direct parent session ID.
+        /// Direct parent of a native subagent. Optional after list --parent. Must match if supplied.
         #[arg(long)]
         parent: Option<Uuid>,
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=50))]

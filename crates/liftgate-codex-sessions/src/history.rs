@@ -1,9 +1,84 @@
 //! Account-scoped history reads through the official App Server.
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
 use liftgate_codex_history::{Query, Thread, Turn};
+use liftgate_home_links::{home_id, is_redirected};
+use liftgate_state_file::{create_private_dir_all, read_json_bounded, write_compact_json_private};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Client, Error, Side};
+use super::{Client, Error, Pair, Side};
+
+const RECENT_AGENTS: usize = 256;
+
+/// Unscoped thread/list can omit spawned threads without a preview, even
+/// for an exact ID. Remember just the two IDs from a verified children page
+/// across CLI invocations. A hint never authorizes a read.
+pub(super) struct View<'a> {
+    pub pair: &'a Pair,
+    pub side: Side,
+}
+
+impl View<'_> {
+    fn path(&self) -> PathBuf {
+        let key = home_id(&[
+            self.pair.native.as_os_str().as_encoded_bytes(),
+            self.pair.native_sqlite.as_os_str().as_encoded_bytes(),
+            self.pair.liftgate.as_os_str().as_encoded_bytes(),
+            self.side.label().as_bytes(),
+        ]);
+        self.pair.state.join(format!("codex-subagents-{key}.json"))
+    }
+
+    fn recent(path: &Path) -> Vec<(Uuid, Uuid)> {
+        read_json_bounded(path, 32 * 1024)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    fn hint(&self, id: Uuid) -> Option<Uuid> {
+        let path = self.path();
+        if is_redirected(&[&self.pair.state, &path]) {
+            return None;
+        }
+        Self::recent(&path)
+            .into_iter()
+            .find_map(|(child, parent)| (child == id).then_some(parent))
+    }
+
+    // Discovery must still work on a read-only filesystem or a busy profile.
+    fn remember(&self, parent: Uuid, children: &[Thread]) {
+        if children.is_empty() {
+            return;
+        }
+        let path = self.path();
+        let lock = path.with_extension("lock");
+        if is_redirected(&[&self.pair.state, &path, &lock])
+            || create_private_dir_all(&self.pair.state).is_err()
+        {
+            return;
+        }
+        let Ok(owner) = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock)
+        else {
+            return;
+        };
+        if owner.try_lock().is_err() {
+            return;
+        }
+        let mut rows = Self::recent(&path);
+        rows.retain(|(id, _)| !children.iter().any(|child| child.id == *id));
+        rows.extend(children.iter().map(|child| (child.id, parent)));
+        rows.drain(..rows.len().saturating_sub(RECENT_AGENTS));
+        let _ = write_compact_json_private(&path, &rows);
+    }
+}
 
 pub(super) struct Page {
     pub turns: Vec<Turn>,
@@ -35,20 +110,40 @@ impl Client {
         Ok(threads.pop())
     }
 
-    async fn visible_parent(&mut self, parent: Uuid) -> Result<bool, Error> {
-        for archived in [false, true] {
-            if self.lookup(parent, archived).await?.is_some()
-                || self.one(Query::Agent(parent), archived).await?.is_some()
-            {
-                return Ok(true);
-            }
+    async fn parent_hint(&mut self, view: &View<'_>, id: Uuid) -> Result<Option<Uuid>, Error> {
+        if let Some(parent) = view.hint(id) {
+            return Ok(Some(parent));
         }
-        Ok(false)
+        Ok(self
+            .find_thread(Query::ParentHint(id))
+            .await?
+            .and_then(|row| row.parent_thread_id))
+    }
+
+    async fn visible_parent(&mut self, view: &View<'_>, id: Uuid) -> Result<bool, Error> {
+        if self
+            .find_thread(Query::Interactive(Some(id)))
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        // A nested parent is itself a spawn. Require its own verified edge.
+        let Some(parent) = self.parent_hint(view, id).await? else {
+            return Ok(false);
+        };
+        Ok(self
+            .find_thread(Query::Children {
+                parent,
+                id: Some(id),
+            })
+            .await?
+            .is_some())
     }
 
     pub(super) async fn list(
         &mut self,
-        side: Side,
+        view: View<'_>,
         parent: Option<Uuid>,
         search: Option<&str>,
         limit: u32,
@@ -56,16 +151,19 @@ impl Client {
         archived: bool,
     ) -> Result<Value, Error> {
         if let Some(id) = parent
-            && !self.visible_parent(id).await?
+            && !self.visible_parent(&view, id).await?
         {
             return Ok(
-                json!({"side":side.label(),"available":true,"sessions":[],"nextCursor":null}),
+                json!({"side":view.side.label(),"available":true,"sessions":[],"nextCursor":null}),
             );
         }
         let (sessions, next) = self
             .threads(Query::new(parent, None), archived, search, limit, cursor)
             .await?;
-        Ok(json!({"side":side.label(),"available":true,"sessions":sessions,"nextCursor":next}))
+        if let Some(parent) = parent {
+            view.remember(parent, &sessions);
+        }
+        Ok(json!({"side":view.side.label(),"available":true,"sessions":sessions,"nextCursor":next}))
     }
 
     pub(super) async fn lookup(
@@ -76,21 +174,45 @@ impl Client {
         self.one(Query::Interactive(Some(id)), archived).await
     }
 
-    pub(super) async fn selected(&mut self, id: Uuid) -> Result<Thread, Error> {
-        self.readable(id, None).await?.ok_or(Error::NotFound)
-    }
-
-    async fn readable(&mut self, id: Uuid, parent: Option<Uuid>) -> Result<Option<Thread>, Error> {
-        if let Some(p) = parent
-            && !self.visible_parent(p).await?
-        {
-            return Ok(None);
-        }
-        let query = Query::new(parent, Some(id));
+    async fn find_thread(&mut self, query: Query) -> Result<Option<Thread>, Error> {
         if let Some(t) = self.one(query, false).await? {
             return Ok(Some(t));
         }
         self.one(query, true).await
+    }
+
+    /// Forking is restricted to ordinary chats even if the ID also works for reads.
+    pub(super) async fn interactive(&mut self, id: Uuid) -> Result<Thread, Error> {
+        self.find_thread(Query::Interactive(Some(id)))
+            .await?
+            .ok_or(Error::NotFound)
+    }
+
+    async fn readable(
+        &mut self,
+        view: &View<'_>,
+        id: Uuid,
+        parent: Option<Uuid>,
+    ) -> Result<Thread, Error> {
+        let parent = match parent {
+            Some(parent) => parent,
+            None => {
+                if let Some(chat) = self.find_thread(Query::Interactive(Some(id))).await? {
+                    return Ok(chat);
+                }
+                self.parent_hint(view, id).await?.ok_or(Error::NotFound)?
+            }
+        };
+        if !self.visible_parent(view, parent).await? {
+            return Err(Error::NotFound);
+        }
+        // Enforce the same parent filter for explicit and discovered IDs.
+        self.find_thread(Query::Children {
+            parent,
+            id: Some(id),
+        })
+        .await?
+        .ok_or(Error::NotFound)
     }
 
     pub(super) async fn require_active(&mut self, id: Uuid) -> Result<(), Error> {
@@ -128,16 +250,18 @@ impl Client {
 
     pub(super) async fn read(
         &mut self,
-        side: Side,
+        view: View<'_>,
         id: Uuid,
         parent: Option<Uuid>,
         limit: u32,
         cursor: Option<&str>,
     ) -> Result<Value, Error> {
-        let thread = self.readable(id, parent).await?.ok_or(Error::NotFound)?;
+        let thread = self.readable(&view, id, parent).await?;
         let mut page = self.page(id, limit, cursor).await?;
         page.turns.reverse();
-        Ok(json!({"side":side.label(),"thread":thread,"turns":page.turns,"nextCursor":page.next}))
+        Ok(
+            json!({"side":view.side.label(),"thread":thread,"turns":page.turns,"nextCursor":page.next}),
+        )
     }
 
     pub(super) async fn status(

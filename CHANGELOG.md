@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.49] - 2026-12-19
+
+### Fixed
+
+- After listing a task's native subagents, read their visible replies by ID in paired Codex chats and the CLI. Liftgate verifies the parent and child in the current account even when the caller omits the parent ID. A supplied parent must still match. Message delivery and conversation forks remain limited to regular chats.
+
 ## [0.3.48] - 2026-12-19
 
 ### Added
