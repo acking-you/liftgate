@@ -145,7 +145,7 @@ impl Transcript {
         if turns.is_empty() {
             return Err(Error::Empty);
         }
-        if c.selected(thread.id).await?.updated_at != thread.updated_at {
+        if c.interactive(thread.id).await?.updated_at != thread.updated_at {
             return Err(Error::Changed);
         }
         turns.reverse();
@@ -253,7 +253,7 @@ impl Pair {
             fs::TryLockError::Error(source) => Error::Io(source),
         })?;
         let entry = self
-            .with_client(source, async |c| c.selected(id).await)
+            .with_client(source, async |c| c.interactive(id).await)
             .await?;
         let existing: Option<Continuation> = read_json_bounded(&record, 4096)?;
         let mut result = json!({"side":dest.label(),"from":source.label(),"sourceId":id});

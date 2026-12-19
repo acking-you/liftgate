@@ -38,8 +38,9 @@ pub enum Query {
         parent: Uuid,
         id: Option<Uuid>,
     },
-    /// Used to check visibility of a parent which is itself a spawned agent.
-    Agent(Uuid),
+    /// Candidate parent ID only. Use Children to validate the indexed
+    /// relationship before returning metadata or fetching any text.
+    ParentHint(Uuid),
 }
 
 impl Query {
@@ -54,7 +55,7 @@ impl Query {
     fn id(self) -> Option<Uuid> {
         match self {
             Self::Interactive(id) | Self::Children { id, .. } => id,
-            Self::Agent(id) => Some(id),
+            Self::ParentHint(id) => Some(id),
         }
     }
 
@@ -104,8 +105,14 @@ impl Query {
                     && thread.parent_thread_id == parent
                     && thread.id != expected
             }
-            Self::Agent(_) => {
-                parent.is_some() && thread.parent_thread_id == parent && parent != Some(thread.id)
+            Self::ParentHint(_) => {
+                // A list without a parent filter can omit the indexed edge.
+                // Never accept a conflict with a parent that was returned.
+                let Some(candidate) = parent else {
+                    return Err(invalid());
+                };
+                *thread.parent_thread_id.get_or_insert(candidate) == candidate
+                    && candidate != thread.id
             }
         };
         if !scoped {
@@ -294,6 +301,22 @@ mod tests {
             "preview":"private-sentinel","path":"private-sentinel",
             "source":{"subAgent":{"thread_spawn":{"parent_thread_id":parent,"agent_path":"/root/sample"}}}
         });
+        let exact = Query::ParentHint(child);
+        let lookup = exact.params(false, None, 1, None);
+        assert_eq!(lookup["currentAccountOnly"], true);
+        assert_eq!(lookup["sourceKinds"], json!(["subAgentThreadSpawn"]));
+        assert_eq!(lookup["includedThreadIds"], json!([child]));
+        assert_eq!(
+            exact.project(row.clone()).unwrap().parent_thread_id,
+            Some(parent)
+        );
+        let mut unscoped = row.clone();
+        unscoped["parentThreadId"] = Value::Null;
+        assert_eq!(
+            exact.project(unscoped.clone()).unwrap().parent_thread_id,
+            Some(parent)
+        );
+        assert!(query.project(unscoped).is_err());
         let thread = query.project(row.clone()).unwrap();
         assert_eq!(thread.agent_path.as_deref(), Some("/root/sample"));
         assert_eq!(thread.reasoning_effort.as_deref(), Some("high"));
@@ -306,13 +329,14 @@ mod tests {
         // A server can ignore experimental fields or return conflicting metadata.
         for rejected in [
             Query::Interactive(Some(child)),
-            Query::Agent(other),
+            Query::ParentHint(other),
             Query::new(Some(other), None),
             Query::new(Some(parent), Some(other)),
         ] {
             assert!(rejected.project(row.clone()).is_err());
         }
         row["source"]["subAgent"]["thread_spawn"]["parent_thread_id"] = json!(other);
+        assert!(exact.project(row.clone()).is_err());
         assert!(query.project(row).is_err());
     }
 }
