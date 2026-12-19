@@ -24,6 +24,12 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             .collect();
         assert!(tool_names.iter().any(|n| n == "search_client_tools"));
         assert!(tool_names.iter().any(|n| n == "ns__slack"));
+        assert!(tool_names.iter().any(|n| n == "clock__sleep"));
+        assert!(
+            tool_names
+                .iter()
+                .any(|n| n == "mcp__codex_app__update_up_next")
+        );
         assert!(!tool_names.iter().any(|n| n.starts_with("mcp_lg_")));
 
         let sse1 = concat!(
@@ -178,6 +184,16 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         "description": "Run shell",
         "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}
     })];
+    // Native wait controls must stay callable without a tool discovery round trip.
+    for (namespace, action, key) in [
+        ("clock", "sleep", "duration_ms"),
+        ("mcp__codex_app", "update_up_next", "status"),
+    ] {
+        tools.push(json!({"type":"namespace","name":namespace,"tools":[{
+            "type":"function","name":action,
+            "parameters":{"type":"object","properties":{(key):{}},"required":[key]}
+        }]}));
+    }
     for i in 0..80 {
         tools.push(json!({
             "type": "function",

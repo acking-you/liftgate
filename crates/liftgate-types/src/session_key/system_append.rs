@@ -101,6 +101,8 @@ pub struct McpWireTool {
 /// Native loopback MCP bridge tool partition passed when constructing `_meta.antigravity.systemPrompt.append`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct McpBridgePromptSpec<'a> {
+    /// A bare clock tool can also belong to an unrelated MCP client.
+    pub is_codex: bool,
     /// The final catalog, after aliasing, wrapping and virtualizing tools.
     pub wire_tools: &'a [McpWireTool],
     /// `(client_tool_name, mcp_tool_name)` pairs exposed natively on the loopback MCP server.
@@ -144,7 +146,7 @@ impl McpOrchestratorContract<'_> {
                     out,
                     "- Codex `{prefix}{mcp_name}` takes raw JavaScript in `code`. Each call has a fresh V8 isolate. Await declared `tools.<name>` calls and emit bounded output with `text(...)` or `image(...)`. No Node globals, shell source or code fences. "
                 );
-                out.push_str("If a cell yields, resume that cell with `wait(cell_id)`. A running command instead needs `write_stdin(session_id)`. Use the declared surface for each, including nested-only tools.");
+                out.push_str("Batch independent checks and print only relevant excerpts. For a yielded cell use `wait(cell_id)`. For a running command use `write_stdin(session_id)`. Use the declared surface for each, including nested-only tools.");
                 if let Some(tool) = nested_image_tool {
                     let _ = write!(
                         out,
@@ -161,8 +163,9 @@ impl McpOrchestratorContract<'_> {
                         " Use the declared `{prefix}apply_patch` schema for edits."
                     );
                 }
+                out.push_str("\n- Before the first call and at milestones, send one brief sentence in the user's language immediately before the call. Use assistant text outside code and tool arguments. Skip unchanged polls and respect explicit output constraints.");
                 if has_update_plan {
-                    out.push_str(" Use `update_plan` only when the caller's mode allows it.");
+                    out.push_str(" For substantial work outside Plan Mode, keep `update_plan` current when allowed. Use at most one in_progress step and close verified steps without reciting the checklist.");
                 }
             }
             Self::ClaudeBashFirst {
@@ -244,6 +247,51 @@ impl McpOrchestratorContract<'_> {
             }
         }
         out.push('\n');
+    }
+}
+
+/// Use the names actually mounted on this bridge. The CLI may offer sleep
+/// without the desktop's Up Next control, or neither.
+fn append_codex_activity_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) {
+    use std::fmt::Write as _;
+
+    let direct = |names: &[&str], fields: &[&str]| {
+        let (_, wire) = spec
+            .bridged_tools
+            .iter()
+            .find(|(client, wire)| names.contains(&client.as_str()) && prompt_identifier(wire))?;
+        let tool = spec.wire_tools.iter().find(|tool| &tool.name == wire)?;
+        let properties = tool.input_schema.get("properties")?;
+        fields
+            .iter()
+            .all(|&field| properties.get(field).is_some())
+            .then_some(wire)
+    };
+    if let Some(command) = direct(&["exec_command"], &["max_output_tokens", "yield_time_ms"]) {
+        let _ = writeln!(
+            out,
+            "- For large logs from `{command}`, filter at the source and bound max_output_tokens. For long commands choose a meaningful yield_time_ms and read the running session before retrying."
+        );
+    }
+    if let Some(sleep) = direct(&["clock.sleep", "clock__sleep"], &["duration_ms"]) {
+        let _ = writeln!(
+            out,
+            "- Between external checks, when no useful work remains, use `{sleep}` with duration_ms so the user can interrupt. Recheck on wake. Avoid shell timers and repeated short polls."
+        );
+    }
+    if let Some(status) = direct(
+        &[
+            "mcp__codex_app.update_up_next",
+            "mcp__codex_app__update_up_next",
+            "codex_app.update_up_next",
+            "codex_app__update_up_next",
+        ],
+        &["status", "history_summary"],
+    ) {
+        let _ = writeln!(
+            out,
+            "- Immediately before sleeping set `{status}` with a short first-person status describing the next check. Include history_summary for meaningful progress. Clear with status=null when work resumes. Keep active progress in chat."
+        );
     }
 }
 
@@ -479,6 +527,9 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
 
     if let Some(contract) = mcp_spec.orchestrator {
         contract.append_rules(&mut header_rules, "");
+    }
+    if mcp_spec.is_codex {
+        append_codex_activity_rules(&mut header_rules, mcp_spec);
     }
     append_codex_ui_rules(&mut header_rules, mcp_spec);
     if !matches!(

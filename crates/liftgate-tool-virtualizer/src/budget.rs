@@ -85,8 +85,9 @@ impl VirtualizerBudget {
 
     /// Budget tuned for OpenAI Codex CLI / Codex App (`exec` + PTY pair + `apply_patch` + `codex_apps` hubs).
     pub const CODEX_AGY_ACP: Self = Self {
-        // Two orchestrators, seven workspace, seven delegation, five thread and two UI tools.
-        max_direct_core_tools: 23,
+        // Two orchestrators, seven workspace, seven delegation, five thread,
+        // two UI, two native wait tools and image generation.
+        max_direct_core_tools: 26,
         ..Self::DEFAULT_AGY_ACP
     };
 
@@ -122,7 +123,8 @@ impl VirtualizerBudget {
         max_eager_wire_bytes: 96 * 1024,
         direct_passthrough_max_tools: 64,
         direct_passthrough_max_non_orchestrator_bytes: 72 * 1024,
-        max_direct_core_tools: 24,
+        // Native providers must also fit the full desktop tool set.
+        max_direct_core_tools: Self::CODEX_AGY_ACP.max_direct_core_tools,
         small_hub_enum_max_actions: 16,
         max_orchestrator_desc_bytes: 96 * 1024,
         max_standard_desc_bytes: 16 * 1024,

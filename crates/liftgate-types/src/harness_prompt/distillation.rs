@@ -36,7 +36,7 @@ pub fn distill_harness_base_prompt(harness: DetectedHarness, raw_system: &str) -
         return sections.join("\n\n");
     }
 
-    let compacted_custom = compact_auxiliary_developer_tags(normalized_short);
+    let compacted_custom = compact_developer_tags(harness, normalized_short);
     let custom_trimmed = compacted_custom.trim();
     if custom_trimmed.is_empty() || is_exact_identity_banner(custom_trimmed) {
         base_prompt.to_owned()
@@ -346,7 +346,7 @@ pub fn distill_harness_developer_item(harness: DetectedHarness, raw_inner: &str)
         return None;
     }
 
-    let mut processed = compact_auxiliary_developer_tags(trimmed);
+    let mut processed = compact_developer_tags(harness, trimmed);
     if harness == DetectedHarness::ClaudeCode {
         if let Some(compacted_code_tab) = compact_claude_desktop_code_tab_segment(&processed) {
             processed = compacted_code_tab;
@@ -360,6 +360,27 @@ pub fn distill_harness_developer_item(harness: DetectedHarness, raw_inner: &str)
     } else {
         Some(final_trimmed.to_owned())
     }
+}
+
+// The desktop app includes this paragraph even in ordinary chats, just
+// *after* </app-context>. Match the entire built-in paragraph at that boundary
+// so an edit, a quoted example or a project rule survives verbatim.
+fn compact_developer_tags(harness: DetectedHarness, raw: &str) -> String {
+    const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
+    const SHORT: &str = "Report active work in chat. In Persistent mode, share the result before monitoring. Only for the first such wait, include result_ready=true with status and history_summary (outcome and next check) in update_up_next. Fix validation errors before waiting.";
+    let mut text = compact_auxiliary_developer_tags(raw);
+    if harness == DetectedHarness::Codex
+        && text.starts_with("<app-context>\n# Codex desktop context")
+        && let Some(paragraph) = text
+            .split_once("</app-context>")
+            .map(|(_, tail)| tail.trim_start())
+        && let Some(rest) = paragraph.strip_prefix(WAIT)
+        && (rest.is_empty() || rest.starts_with(['\n', '\r']))
+    {
+        let start = text.len() - paragraph.len();
+        text.replace_range(start..start + WAIT.len(), SHORT);
+    }
+    text
 }
 
 fn unwrap_developer_instructions(text: &str) -> Option<&str> {

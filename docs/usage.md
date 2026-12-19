@@ -621,6 +621,18 @@ security reviews to fast Flash ephemerally). Launch with `lg cx --code-mode`
 (hybrid) or `lg cx --code-mode-only` (strict), or pass `-c features.code_mode=true`
 (and optional `?tool_mode=code_mode` when exporting `/v1/codex-models`).
 
+**Progress in Codex App and CLI.** Liftgate asks external models for a short
+chat update before the first tool call and at meaningful milestones. For
+multi-step work, Codex can show a checklist when it offers `update_plan` and
+the current mode permits it. An explicit request for silence or a strict
+output format takes priority.
+
+When checking an external job, the model can use `clock.sleep` between checks
+and show the next check in the App's Up Next area with `update_up_next`.
+Liftgate keeps these controls directly available when Codex supplies them.
+A running shell command still uses `write_stdin` with its session ID, and a
+yielded JavaScript cell uses `wait` with its cell ID.
+
 ## Claude Code
 
 Prefer `lg cc` for model-specific settings. This manual example uses a

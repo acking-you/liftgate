@@ -82,10 +82,13 @@ impl HarnessToolProfile for CodexToolProfile {
             _ => {}
         }
 
-        // Keep the schemas of native collaboration and desktop thread operations
-        // visible even when a large collection of connectors is virtualized.
+        // Keep the native wait, collaboration and desktop schemas visible even
+        // when a large collection of connectors is virtualized.
         if let Some((ns, action)) = name.split_once('.').or_else(|| name.rsplit_once("__")) {
             match (ns, action) {
+                ("clock", "sleep") | ("codex_app" | "mcp__codex_app", "update_up_next") => {
+                    return ToolPlacement::CoreDirect { rank: 6 };
+                }
                 // This persistent REPL owns the browser and app handles. A
                 // namespace hub hides its first-call and permission contract.
                 ("mcp__cua_repl", "js" | "js_reset") => {

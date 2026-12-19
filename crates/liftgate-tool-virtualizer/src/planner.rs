@@ -232,6 +232,7 @@ impl McpSessionCatalog {
     #[must_use]
     pub fn prompt_spec(&self) -> liftgate_types::session_key::McpBridgePromptSpec<'_> {
         liftgate_types::session_key::McpBridgePromptSpec {
+            is_codex: self.profile_id == CodexToolProfile::ID,
             wire_tools: &self.wire_tools,
             bridged_tools: &self.bridged_pairs,
             virtualized_hubs: &self.virtualized_hubs,
