@@ -192,6 +192,13 @@ pub enum Commands {
     /// Inspect, install, sign in, update, or run Antigravity CLI (`agy`) with Liftgate's proxy & auto-update policy.
     Agy(AgyArgs),
 
+    /// Manage local client logins. Selections never change a gateway route.
+    #[command(subcommand, visible_alias = "accounts")]
+    Account(AccountCommand),
+
+    /// Run a client with its selected local login, without a gateway.
+    Native(NativeArgs),
+
     /// Manage upstream providers: list, add, log in, switch the default, test, and tune optimization.
     #[command(visible_aliases = ["pv", "providers"])]
     Provider(ProviderArgs),

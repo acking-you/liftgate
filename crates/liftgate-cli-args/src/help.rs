@@ -15,6 +15,10 @@ Quick Examples (both `lg` and `liftgate` work identically):
   lg cc --remote sg       Use sg just for this launch
   lg cx --port 8787       Use a local gateway or a private pb-mapper port
   lg cx                   Launch Codex CLI in current dir (0 side effects on exit)
+  lg account add codex work  Save a local login for direct use
+  lg cx --native          Open the selected CLI login without a gateway
+  lg cxa --native         Open the independently selected Codex App login
+  lg native agy-app       Open the selected Antigravity App login
   lg cx resume            Browse & resume Codex sessions (`--last`, `--all`, `<ID>`)
   lg cxa [DIR]            Open or focus the same Liftgate Codex App and history
   lg cxa --local          Switch the running App to your local gateway
@@ -55,6 +59,8 @@ Native Claude Code Commands & Session Examples:
 pub(super) const CODEX_AFTER_HELP: &str = "\
 Native Codex CLI Commands & Session Examples:
   lg cx                           Start an interactive session in current directory
+  lg cx --native                  Use the local CLI account selected by `lg account use codex <name>`
+  lg cx --native-account work     Use a saved login for this launch only
   lg cx resume                    Open interactive session picker (alias: `-r`, `--resume`)
   lg cx resume --last             Continue most recent session (alias: `--continue`)
   lg cx resume --all              Browse & resume sessions across all directories

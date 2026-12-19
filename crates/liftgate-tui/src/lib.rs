@@ -49,6 +49,20 @@ pub fn entry(configure_allocator: impl FnOnce(&mut tokio::runtime::Builder)) -> 
             return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
         }
     };
+    // Clap conflicts also match values from the environment. An inherited
+    // image route must not keep someone from opening a native login.
+    if let Some((_, args)) = matches.subcommand()
+        && args.try_contains_id("native_selection").unwrap_or(false)
+        && args.value_source("image_provider") == Some(clap::parser::ValueSource::CommandLine)
+    {
+        let _ = cmd
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--image-provider requires a gateway launch",
+            )
+            .print();
+        return ExitCode::from(2);
+    }
     let parsed = match Cli::from_arg_matches(&matches) {
         Ok(c) => c,
         Err(err) => {
@@ -151,15 +165,26 @@ async fn dispatch(
     bare_interactive_invocation: bool,
     bin_name: &str,
 ) -> Result<i32, CliError> {
-    agy_manager::sweep_stale_agy_backups(&state_paths);
-    if !matches!(
-        cli.command,
-        Some(
-            Commands::InternalDesktopWatch(_)
-                | Commands::InternalDesktopMsixLaunch(_)
-                | Commands::InternalDaemonRespawn(_)
+    // Local-only commands never touch the lifecycle of gateway-managed apps.
+    let local_account = match &cli.command {
+        Some(Commands::Account(_) | Commands::Native(_)) => true,
+        Some(Commands::Codex(args)) => args.selection.requested(),
+        Some(Commands::CodexApp(args)) => args.selection.requested(),
+        _ => false,
+    };
+    if !local_account {
+        agy_manager::sweep_stale_agy_backups(&state_paths);
+    }
+    if !local_account
+        && !matches!(
+            cli.command,
+            Some(
+                Commands::InternalDesktopWatch(_)
+                    | Commands::InternalDesktopMsixLaunch(_)
+                    | Commands::InternalDaemonRespawn(_)
+            )
         )
-    ) {
+    {
         desktop::sweep_stale_desktop_sessions(&state_paths);
     }
 
@@ -223,6 +248,13 @@ async fn dispatch(
         }
         Some(Commands::Models(args)) => {
             render::run_models(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Native(args)) => {
+            liftgate_core::harness::run_native(&state_paths, args).await
+        }
+        Some(Commands::Account(command)) => {
+            render::run_account(&state_paths, command).await?;
             Ok(0)
         }
         Some(Commands::Claude(args)) => render::run_claude_cli(&state_paths, args).await,

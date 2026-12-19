@@ -8,7 +8,109 @@ pub async fn launch_codex_app(
     state_paths: &StatePaths,
     args: CodexAppArgs,
 ) -> Result<DesktopLaunchOutcome, CliError> {
+    if args.selection.requested() {
+        return launch_native(state_paths, args).await;
+    }
     launch_from_home(state_paths, args, None).await
+}
+
+/// One Electron data directory per login. A second invocation can hand off
+/// only to that same profile. Never close another App, write gateway auth,
+/// inherit a parent tool bridge or run gateway journal cleanup on this home.
+async fn launch_native(
+    paths: &StatePaths,
+    args: CodexAppArgs,
+) -> Result<DesktopLaunchOutcome, CliError> {
+    use liftgate_local_accounts::{Accounts, Client};
+    let index = Accounts::read(paths.root())?;
+    let account = index.find(Client::CodexApp, args.selection.native_account.as_deref())?;
+    open_native_codex(paths, account, args, true).await
+}
+
+pub(crate) async fn open_native_codex(
+    paths: &StatePaths,
+    account: &liftgate_local_accounts::Account,
+    mut args: CodexAppArgs,
+    open_cwd: bool,
+) -> Result<DesktopLaunchOutcome, CliError> {
+    if args.model.is_some()
+        || !matches!(args.passthrough_args.as_slice(), [] | [_])
+        || args
+            .passthrough_args
+            .first()
+            .is_some_and(|s| s.starts_with('-') || !Path::new(s).is_dir())
+    {
+        return Err(CliError::NativeLaunch(
+            "native Codex App accepts an optional workspace directory",
+        ));
+    }
+    let home = account.home(paths.root())?;
+    let data = account.desktop_dir(paths.root())?;
+    let binary = resolve_codex_app(args.codex_app_bin.as_deref())?;
+    let reuse = fs::symlink_metadata(data.join("SingletonLock")).is_ok();
+    let flags = codex_open_args(&mut args, &data, reuse, open_cwd)?;
+    let text = |p: &Path| {
+        p.to_str()
+            .map(str::to_owned)
+            .ok_or(CliError::CodexAppConfig(
+                "the account directory must be UTF-8",
+            ))
+    };
+    let mut env = vec![
+        ("CODEX_HOME".to_owned(), text(&home)?),
+        ("CODEX_SQLITE_HOME".to_owned(), text(&home)?),
+        ("CODEX_ELECTRON_USER_DATA_PATH".to_owned(), text(&data)?),
+    ];
+    if let Some(cli) = args.codex_bin {
+        env.push((
+            "CODEX_CLI_PATH".to_owned(),
+            text(&canonicalize_clean(&cli))?,
+        ));
+    }
+    let kind = DesktopKind::CodexApp;
+    match &binary {
+        DesktopAppBinary::Direct { executable, .. } => {
+            let mut child = spawn_direct(kind, executable, &flags, &env, false)?;
+            if args.wait {
+                let status = child
+                    .wait()
+                    .await
+                    .map_err(|source| CliError::HarnessSpawn {
+                        tool: "codex-app",
+                        path: executable.clone(),
+                        source,
+                    })?;
+                if !status.success() {
+                    return Err(CliError::NativeLaunch(
+                        "native Codex App exited unsuccessfully",
+                    ));
+                }
+            }
+        }
+        #[cfg(windows)]
+        DesktopAppBinary::WindowsMsix { .. } => {
+            let pids = spawn_desktop_application(
+                paths,
+                kind,
+                &binary,
+                args.codex_app_bin.as_deref(),
+                &flags,
+                &env,
+            )
+            .await?;
+            while args.wait && pids.iter().any(|&pid| is_pid_alive(pid)) {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    }
+    Ok(DesktopLaunchOutcome {
+        kind,
+        headline: format!("Opened native Codex App · {}", account.name()),
+        rows: vec![("Login", account.name().to_owned())],
+        restored_sessions: None,
+        waited_foreground: args.wait,
+        watcher_fallback_warn: false,
+    })
 }
 
 /// A session tool knows the native profile that registered it. Its own

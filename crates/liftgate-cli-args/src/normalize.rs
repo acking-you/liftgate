@@ -245,6 +245,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
             "--claude-desktop-bin",
         ],
         HarnessSubcommand::Codex => &[
+            "--native-account",
             "--state-dir",
             "--listen",
             "--port",
@@ -261,6 +262,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
             "--history-profile",
         ],
         HarnessSubcommand::CodexApp => &[
+            "--native-account",
             "--resume",
             "--state-dir",
             "--listen",
@@ -358,6 +360,7 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
         HarnessSubcommand::Codex => {
             if is_desktop_mode {
                 &[
+                    "--native",
                     "--no-bypass",
                     "--approve-for-me",
                     "--full-access",
@@ -375,6 +378,7 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
                 ]
             } else {
                 &[
+                    "--native",
                     "--mcp",
                     "--no-bypass",
                     "--approve-for-me",
@@ -386,6 +390,7 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
             }
         }
         HarnessSubcommand::CodexApp => &[
+            "--native",
             "--local",
             "--gateway-info",
             "--no-bypass",

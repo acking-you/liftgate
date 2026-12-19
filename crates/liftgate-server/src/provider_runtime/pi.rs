@@ -303,6 +303,11 @@ impl ProviderRuntimeRegistry {
         if profile.driver != ProviderDriverKind::PiRpc {
             return Err(ProviderProbeError::NotPi { provider_id: id() });
         }
+        if profile.local_account.is_some() {
+            return Err(ProviderProbeError::Registry(
+                liftgate_provider_registry::ProviderRegistryError::LocalAccountBinding,
+            ));
+        }
         if !is_valid_pi_provider_slug(pi_provider) {
             return Err(ProviderProbeError::InvalidPiProvider { provider_id: id() });
         }

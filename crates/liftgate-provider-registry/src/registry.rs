@@ -56,6 +56,8 @@ enum Write {
     Create,
     /// Only a free ID; the login directory its own sign-in just filled is adopted.
     CreateSignedIn,
+    /// Only the loopback account flow can create a fixed login reference.
+    LinkAccount,
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +239,7 @@ impl RegistryInner {
                 provider_id: profile.id.as_str().to_owned(),
             });
         }
+        self.check_local_account(&profile)?;
         let optimization = optimization
             .or_else(|| profile.optimization.clone())
             .unwrap_or_else(|| self.config.optimization.clone());
@@ -379,7 +382,41 @@ impl RegistryInner {
             .unwrap_or_else(|_| clean_lexical_path(explicit))
     }
 
+    fn check_local_account(&self, p: &ProviderProfileConfig) -> Result<(), ProviderRegistryError> {
+        if p.local_account.is_none() {
+            return Ok(());
+        }
+        if !p.driver.uses_isolated_state_dir()
+            || p.cli_default_state
+            || p.auth != ApiKeySource::None
+            || p.data_dir.is_some()
+            || p.command.is_some()
+            || !p.command_args.is_empty()
+            || p.endpoint.as_deref() != p.driver.default_endpoint()
+            || ProviderId::is_builtin_id_or_alias(p.id.as_str())
+        {
+            return Err(ProviderRegistryError::LocalAccountBinding);
+        }
+        if (p.driver == ProviderDriverKind::AgyAcp
+            && !liftgate_provider_instances::ISOLATES_SIGN_IN)
+            || !self
+                .resolved_data_dir(p)
+                .as_deref()
+                .is_some_and(liftgate_provider_instances::account_dir_available)
+        {
+            return Err(ProviderRegistryError::LocalAccountUnavailable);
+        }
+        Ok(())
+    }
+
     fn resolved_data_dir(&self, profile: &ProviderProfileConfig) -> Option<PathBuf> {
+        if let Some(id) = &profile.local_account {
+            return liftgate_provider_instances::local_account_dir(
+                &self.state_root()?,
+                profile.driver,
+                id,
+            );
+        }
         if let Some(explicit) = profile.explicit_data_dir() {
             return Some(self.normalize_explicit_data_dir(explicit));
         }
@@ -1095,6 +1132,7 @@ impl ProviderRegistry {
             if let Some(explicit) = fork.explicit_data_dir() {
                 fork.data_dir = Some(next.normalize_explicit_data_dir(explicit));
             }
+            next.check_local_account(&fork)?;
             if !next.can_create(&fork)? {
                 return Ok(None);
             }
@@ -1129,6 +1167,18 @@ impl ProviderRegistry {
         self.write_profile(profile, secret, Write::Create)
     }
 
+    /// Binds one verified local login. A subsequent switch of either native
+    /// client has no effect on this instance. Forks retain the same reference.
+    pub fn create_linked_provider(
+        &self,
+        profile: ProviderProfileConfig,
+    ) -> Result<bool, ProviderRegistryError> {
+        if profile.local_account.is_none() {
+            return Err(ProviderRegistryError::LocalAccountBinding);
+        }
+        self.write_profile(profile, None, Write::LinkAccount)
+    }
+
     fn write_profile(
         &self,
         mut profile: ProviderProfileConfig,
@@ -1138,7 +1188,7 @@ impl ProviderRegistry {
         self.commit(|next| {
             let free = match mode {
                 Write::Upsert => true,
-                Write::Create => next.can_create(&profile)?,
+                Write::Create | Write::LinkAccount => next.can_create(&profile)?,
                 Write::CreateSignedIn => !next.id_taken(&profile.id),
             };
             if !free {
@@ -1154,6 +1204,25 @@ impl ProviderRegistry {
             if let Some(explicit) = profile.explicit_data_dir() {
                 profile.data_dir = Some(next.normalize_explicit_data_dir(explicit));
             }
+            let old = next.config.get(&profile.id);
+            let prior_link = old.and_then(|p| p.local_account.as_ref());
+            // General profile editors may change models and proxies, never
+            // choose a native login, replace its command or overwrite its keys.
+            if (mode != Write::LinkAccount && prior_link != profile.local_account.as_ref())
+                || (profile.local_account.is_some()
+                    && (old.is_some_and(|p| p.driver != profile.driver) || secret.is_some()))
+                || next.state_root().is_some_and(|root| {
+                    let accounts = root.join("accounts");
+                    profile
+                        .explicit_data_dir()
+                        .is_some_and(|dir| dir.starts_with(&accounts))
+                        || liftgate_provider_instances::absolute_agy_state_dirs(&profile)
+                            .any(|dir| clean_lexical_path(dir).starts_with(&accounts))
+                })
+            {
+                return Err(ProviderRegistryError::LocalAccountBinding);
+            }
+            next.check_local_account(&profile)?;
             let id = profile.id.as_str().to_owned();
             next.config.upsert(profile);
             if let Some(secret) = secret {
@@ -1203,6 +1272,9 @@ impl ProviderRegistry {
                 .get(id)
                 .cloned()
                 .ok_or_else(|| unknown_provider(id))?;
+            if profile.local_account.is_some() {
+                return Err(ProviderRegistryError::LocalAccountBinding);
+            }
             profile.auth = auth;
             next.config.upsert(profile);
             match secret.as_deref().map(str::trim) {
@@ -1394,6 +1466,24 @@ impl ProviderRegistry {
             .resolved(id, source, optimization, model_override)
     }
 
+    /// Names alone are safe for the local account list. No command, credential
+    /// or provider settings cross the account boundary.
+    #[must_use]
+    pub fn linked_instances(
+        &self,
+    ) -> BTreeMap<liftgate_types::provider::LocalAccountId, Vec<ProviderId>> {
+        let mut links = BTreeMap::<_, Vec<_>>::new();
+        for profile in &self.read_guard().config.providers {
+            if let Some(account) = &profile.local_account {
+                links
+                    .entry(account.clone())
+                    .or_default()
+                    .push(profile.id.clone());
+            }
+        }
+        links
+    }
+
     /// Every instance id, in `providers.json` order.
     #[must_use]
     pub fn instance_ids(&self) -> Vec<ProviderId> {
@@ -1458,6 +1548,7 @@ impl ProviderRegistry {
             let changed = previous.config.get(id).is_none_or(|old| {
                 old.driver != profile.driver
                     || old.data_dir != profile.data_dir
+                    || old.local_account != profile.local_account
                     || old.cli_default_state != profile.cli_default_state
                     || old.auth != profile.auth
                     || old.command != profile.command
@@ -1694,7 +1785,10 @@ impl ProviderRegistry {
                     launch_revision: Some(launch_revision(p, eff_proxy.as_ref())),
                     is_builtin: p.is_builtin_default(),
                     isolated_state: data_dir.is_some(),
-                    data_dir: data_dir.map(|path| path.display().to_string()),
+                    uses_local_account: p.local_account.is_some(),
+                    data_dir: data_dir
+                        .filter(|_| p.local_account.is_none())
+                        .map(|path| path.display().to_string()),
                     managed_state,
                     native_login: liftgate_provider_instances::supports_native_login(
                         p,
@@ -1741,6 +1835,7 @@ impl ProviderRegistry {
             .get(id)
             .cloned()
             .ok_or_else(|| unknown_provider(id))?;
+        guard.check_local_account(&profile)?;
         let api_key = resolve_api_key(&profile.id, &profile.auth, &guard.credentials.keys);
         let proxy = guard.effective_proxy(&profile);
         Ok((profile, api_key, proxy))
@@ -1925,6 +2020,7 @@ pub fn launch_revision(profile: &ProviderProfileConfig, proxy: Option<&ProxyUrl>
         &profile.endpoint,
         proxy,
         &profile.data_dir,
+        &profile.local_account,
         profile.uses_default_isolated_dir(),
     ));
     format!("{revision:016x}")
@@ -2178,6 +2274,44 @@ mod tests {
             Some(RemovedStateDir::Custom(chosen_dir.clone()))
         );
         assert!(chosen_dir.join("token").exists());
+
+        // A fixed native login cannot be bound through a general profile
+        // update, redirected by edits, or purged along with its API instances.
+        let mut linked = liftgate_provider_instances::new_instance(
+            ProviderId::try_new("codex-linked").unwrap(),
+            ProviderDriverKind::CodexAppServer,
+        );
+        linked.local_account = Some(
+            uuid::Uuid::new_v4()
+                .simple()
+                .to_string()
+                .try_into()
+                .unwrap(),
+        );
+        let home = reg.resolved_data_dir(&linked).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(matches!(
+            reg.upsert_provider(linked.clone(), None),
+            Err(ProviderRegistryError::LocalAccountBinding)
+        ));
+        assert!(reg.create_linked_provider(linked.clone()).unwrap());
+        assert!(
+            reg.set_sign_in(&linked.id, ApiKeySource::Stored, Some("fixture".to_owned()))
+                .is_err()
+        );
+        let mut edit = linked.clone();
+        edit.command = Some("other-cli".into());
+        assert!(reg.upsert_provider(edit, None).is_err());
+        assert!(!reg.has_stored_key(&linked.id));
+        let fork_id = reg.fork_provider(&linked.id, None, None).unwrap().unwrap();
+        let fork = reg.profile(&fork_id).unwrap();
+        assert_eq!(
+            reg.resolved_data_dir(&fork).as_deref(),
+            Some(home.as_path())
+        );
+        remove(&linked, true);
+        remove(&fork, true);
+        assert!(home.is_dir());
 
         // A built-in, an API instance and a directory that is not there leave nothing to settle.
         let builtin = reg.profile(&ProviderId::agy()).unwrap();

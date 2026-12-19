@@ -25,6 +25,7 @@ mod gateway;
 mod surface;
 
 pub(crate) use gateway::GatewaySignIns;
+use liftgate_local_accounts::{Account, Client as NativeClient, Login as NativeLogin, Pending};
 use surface::Surface;
 
 /// How the person wants an instance signed in.
@@ -217,7 +218,7 @@ impl Session {
     }
 
     /// Records how a failed run ended, unless it already did.
-    fn conclude_failure(&self, err: &CliError) {
+    fn conclude_failure(&self, err: &CliError, local: bool) {
         if self.concluded() {
             return;
         }
@@ -228,6 +229,21 @@ impl Session {
         };
         // The page has no hint line: what to install is part of what it shows.
         let message = match err {
+            CliError::LocalAccount(error) => error.to_string(),
+            // Never include the staging directory, a CLI diagnostic or a
+            // synthetic provider ID in the local account's status or metrics.
+            CliError::AgyBinaryNotFound
+            | CliError::HarnessNotFound { .. }
+            | CliError::HarnessSpawn { .. }
+            | CliError::ProviderCliUnusable { .. }
+                if local =>
+            {
+                "Check that the official CLI is installed on this computer and try again."
+                    .to_owned()
+            }
+            _ if local => {
+                "The official client did not confirm sign-in. No login was saved.".to_owned()
+            }
             CliError::ProviderCliUnusable { id, cli, setup } => {
                 format!("{}. {}", err.display_chain(), setup.hint(*cli, "lg", id))
             }
@@ -347,9 +363,114 @@ pub(super) async fn login_provider(
     }
     .await;
     if let Err(err) = &outcome {
-        session.conclude_failure(err);
+        session.conclude_failure(err, false);
     }
     outcome
+}
+
+/// Native account creation never loads a provider vault, prepares a remote
+/// gateway, changes a route or tests a chat model.
+pub async fn add_local_account(
+    state_paths: &StatePaths,
+    login: NativeLogin,
+    no_browser: bool,
+    upstream: Option<String>,
+) -> Result<Account, CliError> {
+    let profile = login.session_profile();
+    let session = Session::new(state_paths.root().to_owned(), None, None);
+    let host = CliHost {
+        state_paths,
+        link: &GatewayLink::Offline,
+        reg: ProviderRuntimeRegistry::in_memory(
+            Default::default(),
+            state_paths.resolve_effective_default_proxy(None, &state_paths.read_settings()?)?,
+        ),
+    };
+    let mut options = CliOptions {
+        no_browser,
+        agy_bin: std::env::var_os("AGY_BIN")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        ..Default::default()
+    };
+    match login.client {
+        NativeClient::Pi | NativeClient::Omp => options.pi_provider = upstream,
+        NativeClient::CodeBuddy => options.codebuddy_method = upstream,
+        _ if upstream.is_some() => {
+            return Err(CliError::NativeLaunch(
+                "--upstream is for Pi, Oh My Pi and CodeBuddy",
+            ));
+        }
+        NativeClient::Codex
+        | NativeClient::CodexApp
+        | NativeClient::Agy
+        | NativeClient::AgyApp
+        | NativeClient::Grok => {}
+    }
+    let request = SignInRequest {
+        id: profile.id,
+        new_driver: Some(profile.driver),
+        want: Want::Cli,
+        options,
+        test: false,
+    };
+    let mut surface = Surface::Terminal {
+        secret: None,
+        on_browser_login: None,
+    };
+    sign_in_local(&host, &session, &request, login, &mut surface).await
+}
+
+/// Both UI surfaces run the existing CLI adapter and its own verification.
+/// Only the account index is published, after verification and cancellation.
+async fn sign_in_local<H: SignInHost>(
+    host: &H,
+    session: &Session,
+    request: &SignInRequest,
+    login: NativeLogin,
+    surface: &mut Surface<'_>,
+) -> Result<Account, CliError> {
+    let id = &request.id;
+    if session.cancelled() {
+        return Err(CliError::LoginCancelled { id: id.to_string() });
+    }
+    let profile = liftgate_provider_instances::new_instance(id.clone(), login.client.driver());
+    let root = host.state_paths().root().to_owned();
+    let stage =
+        tokio::task::spawn_blocking(move || Pending::begin(&root, login.client, login.name))
+            .await
+            .map_err(|_| CliError::NativeLaunch("could not prepare a local login"))??;
+    let run = LoginRun {
+        host,
+        session,
+        new_instance: true,
+        request,
+    };
+    session.update(|s| s.metrics.isolated_state_dir = true);
+    session.record(LoginState::SigningIn, None);
+    let verified = cli::cli_sign_in(&run, surface, &profile, Some(stage.home())).await?;
+    if !verified {
+        return Err(CliError::ProviderNotSignedIn { id: id.to_string() });
+    }
+    session.record(LoginState::Testing, None);
+    if session.cancelled() {
+        return Err(CliError::LoginCancelled { id: id.to_string() });
+    }
+    let cancel = session.cancel.clone();
+    let staged = tokio::task::spawn_blocking(move || {
+        stage.publish(|| cancel.is_some_and(|signal| *signal.borrow()))
+    })
+    .await
+    .map_err(|_| CliError::NativeLaunch("could not save the local login"))?;
+    let account = staged.map_err(|error| match error {
+        liftgate_local_accounts::Error::Cancelled => {
+            CliError::LoginCancelled { id: id.to_string() }
+        }
+        other => other.into(),
+    })?;
+    session.commit();
+    session.record(LoginState::Ready, None);
+    Ok(account)
 }
 
 /// Runs `request` to its end on `host`, with the person at `surface`.
@@ -365,6 +486,11 @@ async fn sign_in<H: SignInHost>(
     let profile = match (existing, request.new_driver) {
         // A new instance is signed in, never one over an existing one.
         (Some(_), Some(_)) => return Err(CliError::ProviderExists { id: id.to_string() }),
+        (Some(profile), None) if profile.local_account.is_some() => {
+            return Err(super::registry_error(
+                liftgate_server::provider_runtime::ProviderRegistryError::LocalAccountBinding,
+            ));
+        }
         (Some(profile), None) => profile,
         (None, Some(driver)) => liftgate_provider_instances::new_instance(id, driver),
         (None, None) => return Err(unknown_provider(&id)),
@@ -759,6 +885,9 @@ impl CliEnv {
         let mut set = Vec::new();
         let mut remove = Vec::new();
         if let Some(dir) = dir {
+            if profile.driver == ProviderDriverKind::CodexAppServer {
+                remove.extend(crate::desktop::codex_parent_env().map(str::to_owned));
+            }
             for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
                 set.push(((*var).to_owned(), dir.display().to_string()));
             }

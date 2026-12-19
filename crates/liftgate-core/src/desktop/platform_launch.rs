@@ -8,36 +8,43 @@ use super::*;
 /// connection. In particular, never attach it to the launching thread's MCP pipe.
 pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String, String)]) {
     if env.iter().any(|(key, _)| key == "CODEX_HOME") {
-        for key in liftgate_codex_home::INHERITED_CODEX_CREDENTIALS
-            .into_iter()
-            .chain([
-                "LIFTGATE_API_KEY",
-                "LIFTGATE_REMOTE",
-                "LIFTGATE_URL",
-                "LIFTGATE_CODEX_SOURCE_HOME",
-                "CODEX_ELECTRON_USER_DATA_PATH",
-                "LIFTGATE_APP_CLI",
-                "LIFTGATE_APP_HOST",
-                "LIFTGATE_APP_SYNC",
-                "LIFTGATE_APP_PIPE",
-                "CODEX_APP_TOOLS_PIPE_PATH",
-                "CODEX_APP_TOOLS_TOKEN",
-                "CODEX_APP_TOOLS_CALLER_HOST_ID",
-                "CODEX_MCP_PARENT_PID",
-                "CODEX_MCP_PARENT_BINDING",
-                "CODEX_MCP_PARENT_BINDING_ID",
-                "CODEX_THREAD_ID",
-                "CODEX_SESSION_ID",
-                "CODEX_TOOL_CALL_ID",
-                "CODEX_CLI_PATH",
-                "CODEX_APP_RUNTIME_CLI_PATH",
-                "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-            ])
-        {
+        for key in codex_parent_env() {
             cmd.env_remove(key);
         }
     }
     cmd.envs(env.iter().map(|(key, value)| (key, value)));
+}
+
+pub(crate) fn codex_parent_env() -> impl Iterator<Item = &'static str> {
+    liftgate_codex_home::INHERITED_CODEX_CREDENTIALS
+        .into_iter()
+        .chain([
+            "AGY_GATEWAY_API_KEY",
+            "LIFTGATE_IMAGE_PROVIDER",
+            "LIFTGATE_LAUNCH_ID",
+            "CODEX_APP_SERVER_URL",
+            "LIFTGATE_API_KEY",
+            "LIFTGATE_REMOTE",
+            "LIFTGATE_URL",
+            "LIFTGATE_CODEX_SOURCE_HOME",
+            "CODEX_ELECTRON_USER_DATA_PATH",
+            "LIFTGATE_APP_CLI",
+            "LIFTGATE_APP_HOST",
+            "LIFTGATE_APP_SYNC",
+            "LIFTGATE_APP_PIPE",
+            "CODEX_APP_TOOLS_PIPE_PATH",
+            "CODEX_APP_TOOLS_TOKEN",
+            "CODEX_APP_TOOLS_CALLER_HOST_ID",
+            "CODEX_MCP_PARENT_PID",
+            "CODEX_MCP_PARENT_BINDING",
+            "CODEX_MCP_PARENT_BINDING_ID",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+            "CODEX_TOOL_CALL_ID",
+            "CODEX_CLI_PATH",
+            "CODEX_APP_RUNTIME_CLI_PATH",
+            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+        ])
 }
 
 pub(super) fn spawn_direct(
@@ -48,11 +55,20 @@ pub(super) fn spawn_direct(
     kill_on_drop: bool,
 ) -> Result<tokio::process::Child, CliError> {
     let mut cmd = std::process::Command::new(executable);
-    cmd.args(launch_args)
-        .stdin(Stdio::null())
+    cmd.args(launch_args);
+    apply_desktop_env(&mut cmd, extra_env);
+    spawn_desktop_command(kind.display_name(), cmd, kill_on_drop)
+}
+
+pub(crate) fn spawn_desktop_command(
+    app: &'static str,
+    mut cmd: std::process::Command,
+    kill_on_drop: bool,
+) -> Result<tokio::process::Child, CliError> {
+    let executable = PathBuf::from(cmd.get_program());
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    apply_desktop_env(&mut cmd, extra_env);
     configure_detached_command(&mut cmd);
 
     #[cfg(windows)]
@@ -64,11 +80,8 @@ pub(super) fn spawn_direct(
         .kill_on_drop(kill_on_drop)
         .spawn()
         .map_err(|source| CliError::DesktopAppLaunchFailed {
-            app: kind.display_name(),
-            source: DesktopLaunchError::Spawn {
-                executable: executable.to_path_buf(),
-                source,
-            },
+            app,
+            source: DesktopLaunchError::Spawn { executable, source },
         })?;
     #[cfg(windows)]
     drop(_inherit_guard);

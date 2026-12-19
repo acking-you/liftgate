@@ -432,6 +432,10 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         )
         .route("/api/telemetry/providers", get(handle_get_providers::<B>))
         .route(
+            "/api/telemetry/accounts",
+            get(accounts::list::<B>).post(accounts::change::<B>),
+        )
+        .route(
             "/api/telemetry/providers/active",
             post(handle_set_active_provider::<B>),
         )
@@ -914,7 +918,9 @@ use inspection::*;
 mod dashboard;
 use dashboard::*;
 
+mod accounts;
 mod instances;
+pub use accounts::with_account_launcher;
 pub use instances::{DashboardLogin, LoginLaunch};
 use instances::{
     handle_add_driver_instance, handle_cancel_login, handle_fork_provider, handle_login_input,

@@ -1,5 +1,33 @@
 use super::*;
 
+/// A fixed native login reference. Only the canonical ID can be a path component.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct LocalAccountId(String);
+
+impl TryFrom<String> for LocalAccountId {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() != 32
+            || value.bytes().all(|b| b == b'0')
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("invalid local account ID");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl LocalAccountId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Persisted configuration for a single upstream provider instance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderProfileConfig {
@@ -15,6 +43,10 @@ pub struct ProviderProfileConfig {
     pub command: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<PathBuf>,
+    /// Set only by an explicit link or fork. Always relative to this gateway's
+    /// state root, independent of the current client selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_account: Option<LocalAccountId>,
     /// Signs in with the CLI's own default state, as the driver's built-in instance does,
     /// instead of an isolated per-instance directory. Forks of such an instance set it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -88,6 +120,7 @@ impl ProviderProfileConfig {
             endpoint: driver.default_endpoint().map(str::to_owned),
             command: None,
             data_dir: None,
+            local_account: None,
             cli_default_state: false,
             command_args: Vec::new(),
             auth,
@@ -142,6 +175,7 @@ impl ProviderProfileConfig {
         self.driver.uses_isolated_state_dir()
             && !self.is_builtin_default()
             && !self.cli_default_state
+            && self.local_account.is_none()
     }
 
     #[must_use]

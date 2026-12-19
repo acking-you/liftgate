@@ -1509,6 +1509,7 @@ dependencies = [
  "liftgate-host-metrics",
  "liftgate-host-terminal",
  "liftgate-launcher-history",
+ "liftgate-local-accounts",
  "liftgate-login-runner",
  "liftgate-omp-catalog",
  "liftgate-pi-catalog",
@@ -1730,6 +1731,20 @@ version = "0.3.52"
 dependencies = [
  "liftgate-types",
  "serde",
+]
+
+[[package]]
+name = "liftgate-local-accounts"
+version = "0.3.52"
+dependencies = [
+ "liftgate-provider-instances",
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -2132,6 +2147,7 @@ dependencies = [
  "liftgate-images",
  "liftgate-launcher-history",
  "liftgate-live-conversations",
+ "liftgate-local-accounts",
  "liftgate-login-runner",
  "liftgate-login-sessions",
  "liftgate-mcp-gateway",

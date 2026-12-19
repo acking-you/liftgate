@@ -32,6 +32,20 @@ pub async fn run_codex(state_paths: &StatePaths, args: CodexArgs) -> Result<i32,
         let _ = crate::desktop::launch_codex_app(state_paths, args.into()).await?;
         return Ok(0);
     }
+    if args.selection.requested() {
+        let mut passthrough = args.passthrough_args;
+        if let Some(model) = args.model {
+            passthrough.splice(..0, ["--model".to_owned(), model]);
+        }
+        return super::native::launch_cli(
+            state_paths,
+            liftgate_local_accounts::Client::Codex,
+            args.selection.native_account.as_deref(),
+            args.codex_bin.as_deref(),
+            &passthrough,
+        )
+        .await;
+    }
     let (spec, ephemeral_guard) = build_codex_invocation(state_paths, &args, None, false).await?;
     let cmd = command_from_terminal_spec(&spec);
     let exit_code = spawn_and_wait_interactive(state_paths, "codex", &spec.program, cmd).await?;

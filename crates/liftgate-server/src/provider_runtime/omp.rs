@@ -199,6 +199,11 @@ impl ProviderRuntimeRegistry {
         if profile.driver != ProviderDriverKind::OmpRpc {
             return Err(ProviderProbeError::NotOmp { provider_id: id() });
         }
+        if profile.local_account.is_some() {
+            return Err(ProviderProbeError::Registry(
+                liftgate_provider_registry::ProviderRegistryError::LocalAccountBinding,
+            ));
+        }
         if !is_valid_pi_provider_slug(omp_provider) {
             return Err(ProviderProbeError::InvalidOmpProvider { provider_id: id() });
         }

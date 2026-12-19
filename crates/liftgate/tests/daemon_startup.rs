@@ -84,6 +84,124 @@ fn success(output: Output) -> Output {
     output
 }
 
+/// Exercise the real argument parser and child environment without a daemon,
+/// an installed Codex, a browser login or any of the user's authentication.
+#[cfg(unix)]
+#[test]
+fn native_logins_isolate_cli_app_and_explicit_provider_links() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let host = Gateway::new();
+    let dir = &host.dir;
+    let providers = dir.join("providers.json");
+    fs::remove_file(&providers).unwrap();
+    let events = dir.join("launches");
+    for binary in ["codex", "codex-app"] {
+        let path = dir.join(binary);
+        fs::write(&path, r#"#!/bin/sh
+set -eu
+test -d "$CODEX_HOME"
+test "$CODEX_SQLITE_HOME" = "$CODEX_HOME"
+test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_ACCESS_TOKEN-}${CODEX_APP_TOOLS_TOKEN-}${CODEX_MCP_PARENT_PID-}"
+case "$CODEX_HOME" in "$HOME"/accounts/codex/*) ;; *) exit 21;; esac
+case "$1" in
+  login)
+    if [ "${2-}" = status ]; then test -f "$CODEX_HOME/ok"; exit; fi
+    if [ "$LABEL" != failed ]; then echo "$LABEL" > "$CODEX_HOME/ok"; fi
+    exit 0;;
+esac
+case "$0" in
+  *codex-app)
+    test "$CODEX_ELECTRON_USER_DATA_PATH" = "$HOME/accounts/desktop/${CODEX_HOME##*/}"
+    case " $* " in *" --user-data-dir=$CODEX_ELECTRON_USER_DATA_PATH "*) ;; *) exit 22;; esac;;
+  *) test "$1" = --no-daemon;;
+esac
+cat "$CODEX_HOME/ok" >> "$HOME/launches"
+"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let run = |args: &[&str], label: &str| {
+        let (action, rest) = args.split_first().unwrap();
+        let mut cmd = host.command(action);
+        cmd.current_dir(dir)
+            .env(
+                "PATH",
+                std::env::join_paths([
+                    dir.as_path(),
+                    std::path::Path::new("/bin"),
+                    std::path::Path::new("/usr/bin"),
+                ])
+                .unwrap(),
+            )
+            .env("CODEX_APP_BIN", dir.join("codex-app"))
+            .env("LABEL", label)
+            .env("LIFTGATE_IMAGE_PROVIDER", "agy")
+            .env("CODEX_HOME", dir.join("outside"))
+            .env("CODEX_SQLITE_HOME", dir.join("outside"));
+        for var in [
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "CODEX_APP_TOOLS_TOKEN",
+            "CODEX_MCP_PARENT_PID",
+        ] {
+            cmd.env(var, "test-credential-marker");
+        }
+        let output = cmd.args(rest).output().unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains("test-credential-marker"));
+        }
+        output
+    };
+    success(run(&["account", "add", "codex", "work"], "A"));
+    success(run(&["account", "add", "codex-app", "home"], "B"));
+    assert!(
+        !run(&["account", "add", "codex", "bad"], "failed")
+            .status
+            .success()
+    );
+    assert!(!run(&["cx", "--native-account", "bad"], "").status.success());
+    assert!(!run(&["cx", "--native", "-P", "agy"], "").status.success());
+    let ok = |args: &[&str]| {
+        success(run(args, ""));
+    };
+    ok(&["cx", "--native"]);
+    ok(&["cxa", "--native", "--wait"]);
+    ok(&["account", "use", "codex", "home"]);
+    ok(&["cx", "--native"]);
+    ok(&["account", "use", "codex", "work"]);
+    ok(&["cx", "--native"]);
+    ok(&["cxa", "--native", "--wait"]);
+    ok(&["cx", "--native-account", "home"]);
+    ok(&["cx", "--native"]);
+    assert_eq!(fs::read_to_string(events).unwrap(), "A\nB\nB\nA\nB\nB\nA\n");
+    assert!(!providers.exists() && host.state().is_none() && !dir.join("outside").exists());
+
+    ok(&["account", "link", "codex", "work", "cx-work"]);
+    let before = fs::read(&providers).unwrap();
+    ok(&["account", "use", "codex", "home"]);
+    ok(&["account", "forget", "codex", "work"]);
+    success(run(&["account", "add", "codex", "work"], "C"));
+    assert!(
+        !run(&["provider", "login", "cx-work", "--cli", "--no-test"], "D")
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&providers).unwrap(), before);
+    let profiles: Value = serde_json::from_slice(&before).unwrap();
+    let linked = profiles["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "cx-work")
+        .unwrap();
+    let home = dir
+        .join("accounts/codex")
+        .join(linked["local_account"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(home.join("ok")).unwrap(), "A\n");
+    assert!(linked.get("data_dir").is_none());
+}
+
 #[test]
 fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
     let gateway = Gateway::new();

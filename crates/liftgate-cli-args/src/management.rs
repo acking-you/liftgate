@@ -1,5 +1,53 @@
 use super::*;
 
+/// Native clients share sign-in machinery with providers, not routing state.
+#[derive(Debug, Subcommand)]
+pub enum AccountCommand {
+    /// Show saved logins and which one each local client will open next.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Sign in using the official client, without creating an API provider.
+    Add {
+        /// codex, codex-app, agy, agy-app, grok, codebuddy, pi or omp.
+        client: String,
+        /// A short label such as work or personal.
+        name: String,
+        /// Use a device code when supported.
+        #[arg(long)]
+        no_browser: bool,
+        /// Upstream to authorize for Pi / Oh My Pi, or a CodeBuddy site.
+        #[arg(long)]
+        upstream: Option<String>,
+    },
+    /// Select a login for the next native launch. CLI and desktop apps select independently.
+    #[command(visible_alias = "switch")]
+    Use { client: String, name: String },
+    /// Forget a login in all local selectors. Keep its files and any API instances.
+    #[command(visible_alias = "remove")]
+    Forget { client: String, name: String },
+    /// Explicitly create a local API provider sharing this login.
+    Link {
+        client: String,
+        name: String,
+        provider_id: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct NativeArgs {
+    /// codex, codex-app, agy, agy-app, grok, codebuddy, pi or omp.
+    pub client: String,
+    /// Use this login for one launch without changing the selection.
+    #[arg(long)]
+    pub account: Option<String>,
+    /// Wait for a launched desktop app to exit.
+    #[arg(long)]
+    pub wait: bool,
+    /// Arguments for the native client, after `--`.
+    #[arg(last = true)]
+    pub args: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Args)]
 pub struct ProxyArgs {
     /// The default proxy: a saved proxy's ID, a URL (`http://127.0.0.1:7890`,

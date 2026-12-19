@@ -25,6 +25,7 @@ liftgate-pi-catalog = { workspace = true }
 liftgate-omp-catalog = { workspace = true }
 liftgate-pi-setup = { workspace = true }
 liftgate-provider-instances = { workspace = true }
+liftgate-local-accounts.workspace = true
 liftgate-provider-quota = { workspace = true }
 liftgate-provider-stateful = { workspace = true }
 liftgate-grok-bot-auth = { workspace = true }

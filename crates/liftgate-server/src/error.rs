@@ -334,6 +334,14 @@ impl From<ProviderRegistryError> for GatewayError {
                 | ProxyRegistryError::InUse { .. }
                 | ProxyRegistryError::MaskedPassword(_)),
             ) => Self::Proxy { source },
+            source @ (ProviderRegistryError::LocalAccountBinding
+            | ProviderRegistryError::LocalAccountUnavailable) => Self::UpstreamProviderHttp {
+                status: StatusCode::CONFLICT,
+                openai_type: "invalid_request_error",
+                openai_code: "local_account_conflict",
+                anthropic_type: "invalid_request_error",
+                message: source.to_string(),
+            },
             source @ (ProviderRegistryError::InstanceLimit
             | ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. }

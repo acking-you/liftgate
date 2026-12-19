@@ -315,6 +315,12 @@ pub enum DesktopLaunchError {
 
 #[derive(Debug, Error)]
 pub enum CliError {
+    #[error(transparent)]
+    LocalAccount(#[from] liftgate_local_accounts::Error),
+
+    #[error("{0}")]
+    NativeLaunch(&'static str),
+
     #[error("could not start the async runtime")]
     RuntimeInit(#[source] std::io::Error),
 
@@ -1070,6 +1076,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             ProviderRegistryError::PreviousResponseNotFound { .. } => {
                 "Start a new conversation; the stored history has expired.".to_owned()
             }
+            ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
             ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. } => {

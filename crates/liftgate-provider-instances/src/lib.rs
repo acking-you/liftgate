@@ -1,7 +1,8 @@
 //! Shared instance policy for configuration, native login and backend startup.
 //! Does not depend on the registry, a runtime, or a terminal implementation.
 use liftgate_types::provider::{
-    ApiKeySource, ProviderDriverKind, ProviderFamily, ProviderId, ProviderProfileConfig,
+    ApiKeySource, LocalAccountId, ProviderDriverKind, ProviderFamily, ProviderId,
+    ProviderProfileConfig,
 };
 use std::path::{Path, PathBuf};
 
@@ -70,7 +71,8 @@ pub fn fork(
     fork.display_name = source.driver.default_instance_display_name(&id);
     fork.id = id;
     fork.enabled = true;
-    let pinned = source.explicit_data_dir().is_some()
+    let pinned = source.local_account.is_some()
+        || source.explicit_data_dir().is_some()
         || (source.driver == ProviderDriverKind::AgyAcp && has_agy_state_dir_arg(source));
     if source.driver.uses_isolated_state_dir() && !pinned {
         if let Some(dir) = source_dir {
@@ -96,12 +98,36 @@ pub fn is_managed_dir(state_root: Option<&Path>, dir: &Path) -> bool {
     })
 }
 
+/// An account's login lives under the official CLI's name. Codex CLI and
+/// Codex App have separate selections and share the Codex login namespace.
+#[must_use]
+pub fn local_account_dir(
+    root: &Path,
+    driver: ProviderDriverKind,
+    id: &LocalAccountId,
+) -> Option<PathBuf> {
+    let client = driver
+        .default_binary_name()
+        .filter(|_| driver.uses_isolated_state_dir())?;
+    Some(root.join("accounts").join(client).join(id.as_str()))
+}
+
+/// Fail closed if a home or any of its parents below the state root was
+/// removed or replaced by a link. Never recreate a missing sign-in at launch.
+#[must_use]
+pub fn account_dir_available(dir: &Path) -> bool {
+    dir.ancestors()
+        .take(3)
+        .all(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+}
+
 /// The profile starts the gateway's own executable with default arguments in a state location
 /// the gateway manages (its own instance directory, one it shares through a fork, or the CLI's
 /// default), so the gateway may launch it without a person choosing the command.
 #[must_use]
 pub fn uses_installation_launch(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
-    p.command.is_none()
+    p.local_account.is_none()
+        && p.command.is_none()
         && p.command_args.is_empty()
         && p.explicit_data_dir()
             .is_none_or(|dir| is_managed_dir(state_root, dir))
@@ -209,6 +235,7 @@ pub fn absolute_agy_state_dirs(profile: &ProviderProfileConfig) -> impl Iterator
 /// Antigravity state directory, including legacy spelling in command arguments.
 pub fn detach_state_dir(profile: &mut ProviderProfileConfig) {
     profile.data_dir = None;
+    profile.local_account = None;
     if profile.driver == ProviderDriverKind::AgyAcp {
         let mut args = std::mem::take(&mut profile.command_args).into_iter();
         while let Some(arg) = args.next() {
@@ -242,7 +269,7 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
-        ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
+        ProviderDriverKind::CodexAppServer => &["CODEX_HOME", "CODEX_SQLITE_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
         #[cfg(windows)]
         ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR", "HOME", "USERPROFILE"],
@@ -279,8 +306,15 @@ pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'st
             "PI_CONFIG_FILES",
             "PI_GATEWAY_API_KEY",
         ],
-        ProviderDriverKind::CodexAppServer
-        | ProviderDriverKind::GrokAcp
+        ProviderDriverKind::CodexAppServer => &[
+            "CODEX_ACCESS_TOKEN",
+            "OPENAI_IDENTITY_TOKEN_FILE",
+            "OPENAI_IDENTITY_TOKEN_SOURCE",
+            "OPENAI_FEDERATION_RULE_ID",
+            "OPENAI_ORGANIZATION",
+            "OPENAI_PROJECT",
+        ],
+        ProviderDriverKind::GrokAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot

@@ -118,6 +118,8 @@ pub(super) async fn handle_fork_provider<B: AcpBackend>(
 
 /// A dashboard sign-in the installation starts. Never logged: it may carry a key.
 pub struct LoginLaunch {
+    /// Save a local client login only. No provider is published.
+    pub local_account: Option<liftgate_local_accounts::Login>,
     pub provider_id: ProviderId,
     /// The driver of a new instance, created only once its sign-in succeeds.
     pub new_driver: Option<ProviderDriverKind>,
@@ -182,6 +184,8 @@ pub(super) fn local_login_origin(headers: &HeaderMap) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
+    #[serde(default)]
+    local_account: Option<liftgate_local_accounts::Login>,
     /// The instance to sign in; with `driver`, a new one (a free ID when absent).
     #[serde(default)]
     provider_id: Option<String>,
@@ -281,6 +285,7 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         return forbidden_origin_response();
     }
     let loopback = local.is_some_and(|axum::Extension(LocalDashboard(local))| local);
+    let local_origin = loopback && local_login_origin(req.headers());
     let payload: Login = match read_authenticated_json_body(&state, req).await {
         Ok(p) => p,
         Err(e) => return e.into_openai_response(),
@@ -290,18 +295,39 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         Err(response) => return response,
     };
     let registry = state.telemetry.provider_registry();
-    let target = {
+    let target = if let Some(account) = &payload.local_account {
+        if !local_origin {
+            return forbidden_origin_response();
+        }
+        if requested.is_some()
+            || payload.driver != Some(account.client.driver())
+            || payload.api_key.is_some()
+            || payload.env_var.is_some()
+            || !matches!(
+                payload.method,
+                None | Some(LoginMethodKind::CliOauth | LoginMethodKind::CliDeviceCode)
+            )
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        if let Err(error) = account.client.check() {
+            return super::accounts::account_error(error);
+        }
+        (account.session_profile(), true)
+    } else {
         let registry = Arc::clone(&registry);
         let driver = payload.driver;
-        tokio::task::spawn_blocking(move || {
+        match tokio::task::spawn_blocking(move || {
             login_target(&registry, requested, driver).map_err(Box::new)
         })
+        .await
+        {
+            Ok(Ok(target)) => target,
+            Ok(Err(response)) => return *response,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
     };
-    let (profile, new_instance) = match target.await {
-        Ok(Ok(target)) => target,
-        Ok(Err(response)) => return *response,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+    let (profile, new_instance) = target;
 
     let clean_upstream = payload
         .upstream_provider
@@ -401,6 +427,7 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
     let status = LoginStatus::waiting(&profile.id, profile.driver, new_instance)
         .with_context(payload.method, effective_upstream.clone());
     let launch = LoginLaunch {
+        local_account: payload.local_account,
         provider_id: profile.id.clone(),
         new_driver: new_instance.then_some(profile.driver),
         session: session.clone(),

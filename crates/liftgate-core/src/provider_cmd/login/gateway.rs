@@ -158,8 +158,17 @@ impl<B: AcpBackend + 'static> GatewaySignIns<B> {
             guard,
             key: launch.api_key,
         };
-        if let Err(err) = sign_in(&host, &session, request, &mut surface).await {
-            session.conclude_failure(&err);
+        let local = launch.local_account.is_some();
+        let result = match launch.local_account {
+            Some(login) => sign_in_local(&host, &session, &request, login, &mut surface)
+                .await
+                .map(drop),
+            None => sign_in(&host, &session, request, &mut surface)
+                .await
+                .map(drop),
+        };
+        if let Err(err) = result {
+            session.conclude_failure(&err, local);
         }
     }
 }
