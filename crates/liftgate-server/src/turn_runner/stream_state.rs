@@ -132,10 +132,10 @@ pub(super) struct TurnStreamState {
     pub(super) saw_web_search: bool,
     pub(super) active_fetches: HashMap<String, ActiveWebFetch>,
     pub(super) seen_fetch_ids: HashSet<String>,
-    pub(super) seen_client_tools: HashSet<(String, String)>,
+    pub(super) xml_calls: XmlCalls,
     pub(super) active_streaming_tool: Option<StreamingClientToolState>,
     pub(super) commentary_idle_deadline: Option<Instant>,
-    pub(super) truncated_tool_abort: Option<String>,
+    pub(super) xml_failure: Option<(String, XmlIssue)>,
     pub(super) emitted_client_tool: bool,
     pub(super) halted_post_tool_runaway: bool,
     pub(super) tainted_session: bool,
@@ -212,12 +212,18 @@ impl TurnStreamState {
             .is_some_and(|active| active.emitted_start)
     }
 
-    pub(super) fn take_open_streamed_tool_name(&mut self) -> Option<String> {
-        if self.has_open_streamed_tool() {
-            self.active_streaming_tool.take().map(|active| active.name)
-        } else {
-            None
+    /// Keep the active item until the failure is classified. Its start
+    /// may already have been published to the client.
+    pub(super) fn interrupt_open_tool(&mut self) -> bool {
+        if let Some(active) = self
+            .active_streaming_tool
+            .as_ref()
+            .filter(|a| a.emitted_start)
+        {
+            self.xml_failure = Some((active.name.clone(), XmlIssue::Truncated));
+            return true;
         }
+        false
     }
 
     pub(super) fn should_abort_on_banner_signal(

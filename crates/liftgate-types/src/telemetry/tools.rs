@@ -95,6 +95,9 @@ pub struct ToolCallRecord {
     pub step_index: u32,
     /// Detected harness profile (`codex`, `claude-code`, `opencode`, `omp`, `generic`).
     pub harness_profile: String,
+    /// Client tool channel of the originating request, retained after task eviction.
+    #[serde(default)]
+    pub tool_transport: ClientToolTransport,
     #[serde(default)]
     pub orchestrator_mode: Option<String>,
     pub model_id: String,

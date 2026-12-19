@@ -64,6 +64,24 @@ that label even when the image exceeded the capture preview limit.
 
 ## Reported tool activity
 
+The dashboard snapshot and event stream expose `tool_transport` on each
+active and recent task. Tool call records retain the same field. It describes
+how the request exposed client tools, even if the model only returned text.
+
+| `tool_transport.kind` | Meaning |
+| --- | --- |
+| `mcp` | A loopback MCP session or a Grok Bot desktop MCP plugin, including resumed calls |
+| `xml_fallback` | XML instructions and nonce-delimited calls. The accompanying `reason` can be `mcp_disabled`, `listener_unavailable`, `desktop_plugin_unsupported`, `desktop_plugin_failed`, `session_without_plugin` or `unknown` |
+| `native` | The provider's built-in interface for client tools |
+| `none` | The request exposed no client tools |
+| `unknown` or missing | The request ended before selection or the record predates this field |
+
+XML tasks include `xml_fallback` counters. The gateway totals appear in
+`metrics.xml_fallback`. The counters track `turns`, `calls`, `duplicates`,
+`truncations`, `recovered_envelopes`, `dropped_tails`, `corrections` and
+`aborts`. The `calls` count includes distinct valid calls parsed before a
+batch was withheld. Use the tool call records to check actual delivery.
+
 A task may include `orchestrator_mode` even when the model made no orchestrator call. In `GET /api/telemetry/tool-calls`, `route: "provider_hosted"` describes work the provider performed itself. Repeated progress, result and completion frames update the same record within the turn. A provider that omits start time or result content can leave the duration or output absent. A pending call left without a final report becomes `abandoned` when the turn ends. The gateway only keeps selected display fields under the normal retention limits.
 
 For recognized CodeMode scripts, `nested_tool_sites` maps tool names to static call-site counts. The field is optional. These counts are separate from the calls that reached the gateway.

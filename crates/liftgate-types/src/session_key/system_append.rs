@@ -650,34 +650,31 @@ pub fn build_session_system_append_with_sink<S: TruncationSpillSink>(
         );
     }
 
-    let has_custom_tools = client_tools
-        .iter()
-        .any(|t| matches!(t.kind, CanonicalToolKind::Custom { .. }));
     append_hosted_fetch_rule(&mut out, web_cfg);
     if !client_tools.is_empty() {
-        append_xml_invocation_bridge_rules(&mut out, &open_tag, &close_tag, has_custom_tools);
+        append_xml_invocation_bridge_rules(&mut out, tool_nonce, client_tools);
 
-        if !client_tools.is_empty() {
-            out.push_str("<client_tools>\n");
-            let mut any_tool_compacted = false;
-            for tool in client_tools {
-                if render_compact_client_tool(tool, &mut out, spill) {
-                    any_tool_compacted = true;
-                }
+        out.push_str("<client_tools>\n");
+        let mut any_tool_compacted = false;
+        for tool in client_tools {
+            if render_compact_client_tool(tool, &mut out, spill) {
+                any_tool_compacted = true;
             }
-            if any_tool_compacted {
-                let refs: Vec<&CanonicalToolSpec> = client_tools.iter().collect();
-                if let Some(catalog_path) = spill.spill_truncated_content(
-                    "client tools catalog",
-                    &serialize_full_client_tools_catalog(&refs),
-                ) {
-                    out.push_str(&format!(
-                        "  # Full lossless client tool descriptions & JSON schemas saved locally at `{catalog_path}`.\n"
-                    ));
-                }
-            }
-            out.push_str("</client_tools>\n");
         }
+        if any_tool_compacted {
+            let refs: Vec<&CanonicalToolSpec> = client_tools.iter().collect();
+            if let Some(catalog_path) = spill.spill_truncated_content(
+                "client tools catalog",
+                &serialize_full_client_tools_catalog(&refs),
+            ) {
+                use std::fmt::Write as _;
+                let _ = writeln!(
+                    out,
+                    "  # Full lossless client tool descriptions & JSON schemas saved locally at `{catalog_path}`."
+                );
+            }
+        }
+        out.push_str("</client_tools>\n");
     }
     out.push_str("</api_gateway_bridge_rules>\n");
 
@@ -693,40 +690,12 @@ pub fn build_session_system_append_with_sink<S: TruncationSpillSink>(
     out
 }
 
-fn append_xml_invocation_bridge_rules(
-    out: &mut String,
-    open_tag: &str,
-    close_tag: &str,
-    has_custom_tools: bool,
-) {
-    out.push_str(
-        "- Batch independent read-only searches, ranged reads, or checks as parallel XML blocks in ONE turn \
-         (avoid serial single-tool turns), and never retry identical rejected arguments.\n\
-         - To invoke XML-bridged tools below, optionally write a brief one-sentence status note before the \
-         first XML block, emit one XML block per call in this EXACT format (no XML attributes, \
-         NEVER wrap in backticks/code fences, JSON-escape `\\`, `\"`, `\\n` inside strings), \
-         and END YOUR TURN IMMEDIATELY with ZERO trailing text or native function calls after the \
-         final closing tag — NEVER fabricate tool outputs before `[Client Tool Result ...]`:\n",
-    );
-    out.push_str(open_tag);
-    out.push('\n');
-    out.push_str("{\"name\": \"<exact_tool_name>\", \"arguments\": { ... }}\n");
-    out.push_str(close_tag);
-    if has_custom_tools {
-        out.push_str(
-            "\n  (For `apply_patch`, emit the raw multi-line patch directly inside the XML block \
-             WITHOUT JSON-escaping — starting with `*** Begin Patch` and ending with `*** End Patch`, \
-             keeping `@@` hunks surgical with 1-3 exact unchanged context lines per edit, splitting \
-             distant edits into separate `@@` hunks, and re-reading exact target lines first if prior \
-             output showed `[...omitted ...]`. For Code Mode `exec`, pass `{\"name\": \"exec\", \"input\": \
-             \"<JSON-escaped JS source>\"}` or start a bare JS block with `// @exec:`.)\n",
-        );
-    } else {
-        out.push_str(
-            "\n  (For `apply_patch`, emit raw multi-line `*** Begin Patch ... *** End Patch` directly \
-             inside the XML block with 1-3 exact context lines per `@@` hunk, or pass `\"input\"`.)\n",
-        );
-    }
+fn append_xml_invocation_bridge_rules(out: &mut String, nonce: &str, tools: &[CanonicalToolSpec]) {
+    liftgate_xml_tools::append_invocation_rules(out, nonce, |name| {
+        tools
+            .iter()
+            .any(|t| t.name == name && matches!(t.kind, CanonicalToolKind::Custom { .. }))
+    });
 }
 
 fn append_hosted_fetch_rule(out: &mut String, config: WebToolBridgeConfig) {
@@ -829,12 +798,7 @@ pub fn build_session_system_append_with_spill_sink<S: TruncationSpillSink>(
     if let Some(base_prefix) = header.strip_suffix("</api_gateway_bridge_rules>\n") {
         let mut bounded = String::with_capacity(MAX_SYSTEM_APPEND_BYTES);
         bounded.push_str(base_prefix);
-        let open_tag = format!("<agy_tool_call_{tool_nonce}>");
-        let close_tag = format!("</agy_tool_call_{tool_nonce}>");
-        let has_custom_tools = client_tools
-            .iter()
-            .any(|t| matches!(t.kind, CanonicalToolKind::Custom { .. }));
-        append_xml_invocation_bridge_rules(&mut bounded, &open_tag, &close_tag, has_custom_tools);
+        append_xml_invocation_bridge_rules(&mut bounded, tool_nonce, client_tools);
 
         let close_rules = "</client_tools>\n</api_gateway_bridge_rules>\n";
         let mut inline_count = 0usize;

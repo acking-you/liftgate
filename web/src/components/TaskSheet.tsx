@@ -1,3 +1,4 @@
+import { TransportBadge } from "@/components/TransportBadge";
 import * as React from "react";
 import {
   ArrowRight,
@@ -384,6 +385,7 @@ export function TaskSheet({
             items={[
               [t.model, <ModelRoute key="m" task={task} />],
               [t.harness, <HarnessBadge key="h" id={task.harness_profile} />],
+              [m.overview.transport.label, <TransportBadge key="channel" transport={task.tool_transport} counts={task.xml_fallback} detail />],
               [
                 t.session,
                 task.session_id ? (

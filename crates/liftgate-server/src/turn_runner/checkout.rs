@@ -539,6 +539,17 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     };
                     return Ok((guard, true, false, prompt_blocks, combined, route_meta));
                 }
+            } else if let Some(id) = req.previous_response_id.as_deref()
+                && let Some(history) = pool.acp_replay_history(&provider_id, id)
+                && !liftgate_provider_registry::is_self_contained_continuation(&req.messages)
+            {
+                // A repaired call has a client-visible history but no reusable ACP lease.
+                req.prepend_history_with_slots(
+                    history.messages.clone(),
+                    history.developer_slots.clone(),
+                );
+                req.detected_harness = req.detected_harness.or(history.harness);
+                task_guard.refresh_live_history(&[], &req.messages);
             }
 
             let routing = compute_routing_plan(
@@ -936,6 +947,19 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
 
     let worker_resp_id = response_id.clone();
     let acp_mode = cfg.acp_mode.clone();
+    task_guard.set_tool_transport(if req.client_tools.is_empty() {
+        ClientToolTransport::None
+    } else if lease.mcp_handle().is_some() {
+        ClientToolTransport::Mcp
+    } else {
+        ClientToolTransport::XmlFallback {
+            reason: if mcp_enabled {
+                FallbackReason::ListenerUnavailable
+            } else {
+                FallbackReason::McpDisabled
+            },
+        }
+    });
     let worker = if lease.mcp_handle().is_some() {
         tokio::spawn(run_mcp_session_driver(
             cfg.mcp_server.clone(),

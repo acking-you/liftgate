@@ -360,6 +360,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         resolved_model.as_str(),
     );
     if let Some(handle) = step_lease.mcp_handle() {
+        task_guard.set_tool_transport(ClientToolTransport::Mcp);
         let catalog = handle.catalog();
         task_guard.set_tool_context(
             catalog.profile_id,

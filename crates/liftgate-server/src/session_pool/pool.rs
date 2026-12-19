@@ -920,10 +920,18 @@ impl SessionPool {
 
     /// Stores a completed OpenAI `ResponseObject` for `GET /v1/responses/{id}` inspection.
     pub fn store_response(&self, response: ResponseObject) {
+        self.store_response_with_replay(&response, None);
+    }
+
+    pub(crate) fn store_response_with_replay(
+        &self,
+        response: &ResponseObject,
+        replay: Option<Arc<AcpReplayHistory>>,
+    ) {
         if !response.store {
             return;
         }
-        let Ok(serialized) = serde_json::to_vec(&response) else {
+        let Ok(serialized) = serde_json::to_vec(response) else {
             return;
         };
         let raw_json = Bytes::from(serialized);
@@ -933,6 +941,18 @@ impl SessionPool {
         if resp_bytes > self.max_stored_response_bytes {
             return;
         }
+        // Both parts share the existing count and byte budgets. Preserve
+        // GET response lookup even if the full replay exceeds the limit.
+        let total = resp_bytes.saturating_add(
+            replay
+                .as_deref()
+                .map_or(0, AcpReplayHistory::retained_bytes),
+        );
+        let (resp_bytes, replay) = if total <= self.max_stored_response_bytes {
+            (total, replay)
+        } else {
+            (resp_bytes, None)
+        };
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -952,10 +972,31 @@ impl SessionPool {
         }
         guard.retained_response_bytes = guard.retained_response_bytes.saturating_add(resp_bytes);
         guard.stored_responses.push_back(StoredResponseEntry {
-            id: response.id,
+            id: response.id.clone(),
+            replay,
             retained_bytes: resp_bytes,
             raw_json,
         });
+    }
+
+    pub(crate) fn acp_replay_history(
+        &self,
+        provider_id: &str,
+        response_id: &str,
+    ) -> Option<Arc<AcpReplayHistory>> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .stored_responses
+            .iter()
+            .rev()
+            .find(|entry| entry.id == response_id)?
+            .replay
+            .as_ref()
+            .filter(|history| history.provider_id == provider_id)
+            .cloned()
     }
 
     #[must_use]

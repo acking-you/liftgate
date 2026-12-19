@@ -254,11 +254,8 @@ pub fn build_client_tools_delta_xml_with_spill<S: TruncationSpillSink>(
     }
 
     if prev_tools.is_empty() {
-        let open_tag = format!("<agy_tool_call_{tool_nonce}>");
-        let close_tag = format!("</agy_tool_call_{tool_nonce}>");
-        out.push_str(&format!(
-            "External `<client_tools>` are now enabled. Invoke them ONLY via `{open_tag}\n{{\"name\": \"<exact_tool_name>\", \"arguments\": {{ ... }}}}\n{close_tag}` (or `\"input\"` for custom freeform tools) and stop immediately after the closing tag:\n"
-        ));
+        out.push_str("External <client_tools> are now enabled.\n");
+        append_xml_invocation_bridge_rules(&mut out, tool_nonce, next_tools);
     }
 
     let added_or_changed: Vec<&CanonicalToolSpec> = next_tools

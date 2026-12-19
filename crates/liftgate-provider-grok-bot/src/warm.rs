@@ -20,13 +20,41 @@ pub(crate) struct TranscriptPosition {
     pub(crate) seq: u64,
 }
 
+/// The desktop plugin is attached once, so a warm turn inherits the
+/// original reason even if another bot has since attached successfully.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Bridge {
+    DesktopMcp,
+    WithoutPlugin(liftgate_xml_tools::FallbackReason),
+}
+
+impl Bridge {
+    pub(crate) fn native(self) -> bool {
+        matches!(self, Self::DesktopMcp)
+    }
+
+    pub(crate) fn transport(
+        self,
+        has_tools: bool,
+    ) -> liftgate_types::telemetry::ClientToolTransport {
+        use liftgate_types::telemetry::ClientToolTransport;
+        if !has_tools {
+            return ClientToolTransport::None;
+        }
+        match self {
+            Self::DesktopMcp => ClientToolTransport::Mcp,
+            Self::WithoutPlugin(reason) => ClientToolTransport::XmlFallback { reason },
+        }
+    }
+}
+
 /// A session's bot between turns.
 #[derive(Debug)]
 pub(crate) struct WarmSession {
     pub(crate) agent_id: String,
     /// liftgate's id for the session, which routes its desktop MCP calls.
     pub(crate) session_id: String,
-    pub(crate) native_mcp: bool,
+    pub(crate) bridge: Bridge,
     /// System instructions, native chat and the tool-id protocol the bot was set up with.
     pub(crate) fingerprint: u64,
     pub(crate) tools_fingerprint: u64,
@@ -60,7 +88,7 @@ impl WarmSession {
     pub(crate) fn new(
         agent_id: String,
         session_id: String,
-        native_mcp: bool,
+        bridge: Bridge,
         fingerprint: u64,
         tools_fingerprint: u64,
         conversation: &[CanonicalMessage],
@@ -74,7 +102,7 @@ impl WarmSession {
         Self {
             agent_id,
             session_id,
-            native_mcp,
+            bridge,
             fingerprint,
             tools_fingerprint,
             conversation_len: conversation.len(),

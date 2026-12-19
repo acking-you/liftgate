@@ -16,7 +16,6 @@ use liftgate_types::{
     error::format_error_chain,
     harness_prompt::detect_harness_by_tools,
     model::{resolve_model_id, select_fastest_gemini_model},
-    parser::{IncrementalToolParser, ParsedStreamItem, ParsedToolCall},
     provider::OptimizationPolicy,
     session_key::{
         ConversationHash, MAX_ACP_PROMPT_TEXT_BYTES, WebToolBridgeConfig,
@@ -30,8 +29,13 @@ use liftgate_types::{
         scrub_terminal_control_noise, strip_billing_noise, truncate_head_tail_lines_with_spill,
     },
     telemetry::{
-        LowCacheRoutingStrategy, TaskProtocol, ToolCallErrorKind, ToolCallRoute, ToolCallStatus,
+        ClientToolTransport, LowCacheRoutingStrategy, TaskProtocol, ToolCallErrorKind,
+        ToolCallRoute, ToolCallStatus,
     },
+};
+use liftgate_xml_tools::{
+    CheckedCall, Delivery, FallbackReason, IncrementalToolParser, ParsedStreamItem, Recovery,
+    ToolKind, XmlCalls, XmlEvent, XmlIssue,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -53,10 +57,10 @@ use crate::{
         SEARCH_CLIENT_TOOLS_MCP_NAME, detect_harness, strip_call_prefix,
     },
     session_pool::{
-        CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry, McpDriverCommand,
-        McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession, ResumableSessionConfig,
-        ResumableSessionRecord, SessionLeaseGuard, SessionPool, SuspendedCheckoutGuard,
-        SuspendedMcpTurn,
+        AcpReplayHistory, CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry,
+        McpDriverCommand, McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession,
+        ResumableSessionConfig, ResumableSessionRecord, SessionLeaseGuard, SessionPool,
+        SuspendedCheckoutGuard, SuspendedMcpTurn,
     },
     spill_store::SpillStore,
     telemetry::{
@@ -126,6 +130,8 @@ pub enum TurnEvent {
         is_custom: bool,
     },
     Completed {
+        /// Private replay state for a successfully repaired XML response.
+        replay: Option<Arc<AcpReplayHistory>>,
         usage: AcpUsage,
         stop_reason: String,
     },

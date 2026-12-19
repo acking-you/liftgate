@@ -411,6 +411,7 @@ impl ToolCallStore {
                 turn_index: ctx.turn_index,
                 step_index,
                 harness_profile: ctx.harness_profile.to_owned(),
+                tool_transport: ctx.tool_transport,
                 orchestrator_mode: ctx.orchestrator_mode.map(str::to_owned),
                 model_id: capped_label(&ctx.model_id),
                 route,

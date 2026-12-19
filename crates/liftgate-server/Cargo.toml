@@ -68,6 +68,7 @@ axum = { workspace = true, features = ["query"] }
 bytes = { workspace = true }
 http-body-util = { workspace = true }
 serde = { workspace = true }
+liftgate-xml-tools.workspace = true
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "fs", "signal"] }

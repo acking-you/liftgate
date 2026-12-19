@@ -40,6 +40,7 @@ use liftgate_tool_virtualizer::{
     VirtualizedCallDecision, VirtualizerBudget, VirtualizerPlanConfig, normalize_mcp_object_schema,
     partition_tools_with_config,
 };
+use liftgate_types::telemetry::ClientToolTransport;
 use liftgate_types::{
     acp::{AcpUsage, AvailableModel},
     canonical::{

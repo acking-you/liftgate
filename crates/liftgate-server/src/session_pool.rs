@@ -263,8 +263,43 @@ struct ActiveLeaseMeta {
     mcp_handle: Option<Arc<McpSessionHandle>>,
 }
 
+/// A repaired XML reply can be replayed but the original ACP worker
+/// cannot be reused. Keep the canonical turn only with its stored response.
+pub struct AcpReplayHistory {
+    pub(crate) provider_id: String,
+    pub(crate) messages: Vec<CanonicalMessage>,
+    pub(crate) developer_slots: Vec<ProtocolDeveloperSlot>,
+    pub(crate) harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
+}
+
+impl std::fmt::Debug for AcpReplayHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpReplayHistory")
+            .field("messages", &self.messages.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AcpReplayHistory {
+    fn retained_bytes(&self) -> usize {
+        self.messages
+            .iter()
+            .map(CanonicalMessage::estimated_heap_bytes)
+            .chain(
+                self.developer_slots
+                    .iter()
+                    .map(ProtocolDeveloperSlot::estimated_heap_bytes),
+            )
+            .fold(
+                std::mem::size_of::<Self>() + self.provider_id.len(),
+                usize::saturating_add,
+            )
+    }
+}
+
 struct StoredResponseEntry {
     id: String,
+    replay: Option<Arc<AcpReplayHistory>>,
     retained_bytes: usize,
     raw_json: Bytes,
 }

@@ -30,7 +30,7 @@ fn parses_split_chunks_across_tag_boundaries() {
                 panic!("function arguments object should not stream raw deltas: {delta}");
             }
             ParsedStreamItem::ToolCall(call) => calls.push(call),
-            ParsedStreamItem::ToolCallAborted { name } => {
+            ParsedStreamItem::ToolCallAborted { name, .. } => {
                 panic!("unexpected aborted tool call: {name}");
             }
         }
@@ -73,7 +73,7 @@ fn streams_bare_patch_and_exec_bodies_and_aborts_truncated_calls() {
             ParsedStreamItem::ToolCallDelta(d) => streamed.push_str(&d),
             ParsedStreamItem::ToolCall(c) => call = Some(c),
             ParsedStreamItem::TextDelta(t) => panic!("unexpected text: {t}"),
-            ParsedStreamItem::ToolCallAborted { name } => panic!("unexpected abort: {name}"),
+            ParsedStreamItem::ToolCallAborted { name, .. } => panic!("unexpected abort: {name}"),
         }
     }
     let call = call.expect("bare patch call");
@@ -101,6 +101,7 @@ fn streams_bare_patch_and_exec_bodies_and_aborts_truncated_calls() {
             },
             ParsedStreamItem::ToolCallDelta("*** Begin Patch\n+half".to_owned()),
             ParsedStreamItem::ToolCallAborted {
+                error: FrameError::Truncated,
                 name: "apply_patch".to_owned(),
             },
         ]

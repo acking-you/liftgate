@@ -103,6 +103,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
     let mut last_step_started_ms: u64;
     let mut last_suppressed_banners: Vec<String>;
     let last_turn_error: Option<String>;
+    let repaired_xml;
 
     'attempt_loop: loop {
         last_step_started_ms = unix_timestamp_ms();
@@ -110,7 +111,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
         state.post_tool_spill_buf.clear();
         state.active_streaming_tool = None;
         state.commentary_idle_deadline = None;
-        state.truncated_tool_abort = None;
+        state.xml_failure = None;
 
         let first_activity_budget = acp_first_activity_budget(
             session_reused,
@@ -158,6 +159,10 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     let can_recycle_warm = req.auxiliary_task.is_none()
                         && !retire_after_turn
                         && !state.tainted_session
+                        // A disconnect can win the race with the final XML checks.
+                        && state.xml_failure.is_none()
+                        && parser.recovered_envelopes() == 0
+                        && !parser.awaiting_frame()
                         && state.seen_fetch_ids.is_empty()
                         && backend.cancel_prompt_for_reuse(&session_id);
                     if can_recycle_warm
@@ -279,14 +284,13 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                         ).await {
                             return;
                         }
-                        if state.truncated_tool_abort.is_some() {
+                        if state.xml_failure.is_some() {
                             break;
                         }
                         if banner_filter.take_malformed_retry()
                             || banner_filter.take_transient_retry()
                         {
-                            if let Some(open_name) = state.take_open_streamed_tool_name() {
-                                state.truncated_tool_abort = Some(open_name);
+                            if state.interrupt_open_tool() {
                                 break;
                             }
                             if state.emitted_client_tool {
@@ -307,10 +311,9 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                             state.halted_post_tool_runaway = true;
                         }
                         if state.halted_post_tool_runaway
-                            && let Some(open_name) = state.take_open_streamed_tool_name()
+                            && state.interrupt_open_tool()
                         {
                             state.halted_post_tool_runaway = false;
-                            state.truncated_tool_abort = Some(open_name);
                             break;
                         }
                         if state.halted_post_tool_runaway {
@@ -390,7 +393,10 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
             }
         }
 
-        if !first_activity_timed_out && upstream_abort.is_none() && !state.halted_post_tool_runaway
+        if !first_activity_timed_out
+            && upstream_abort.is_none()
+            && !state.halted_post_tool_runaway
+            && state.xml_failure.is_none()
         {
             while let Ok(upd) = acp_rx.try_recv() {
                 if !forward_acp_update(
@@ -408,12 +414,11 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 {
                     return;
                 }
-                if state.truncated_tool_abort.is_some() {
+                if state.xml_failure.is_some() {
                     break;
                 }
                 if banner_filter.take_malformed_retry() || banner_filter.take_transient_retry() {
-                    if let Some(open_name) = state.take_open_streamed_tool_name() {
-                        state.truncated_tool_abort = Some(open_name);
+                    if state.interrupt_open_tool() {
                         break;
                     }
                     if state.emitted_client_tool {
@@ -433,11 +438,8 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     state.tainted_session = true;
                     state.halted_post_tool_runaway = true;
                 }
-                if state.halted_post_tool_runaway
-                    && let Some(open_name) = state.take_open_streamed_tool_name()
-                {
+                if state.halted_post_tool_runaway && state.interrupt_open_tool() {
                     state.halted_post_tool_runaway = false;
-                    state.truncated_tool_abort = Some(open_name);
                     break;
                 }
                 if state.halted_post_tool_runaway {
@@ -585,24 +587,87 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
             return;
         }
 
-        if let Some(aborted_tool) = state.truncated_tool_abort.take() {
-            if let Some(old_lease) = lease.take() {
-                old_lease.finish_ephemeral();
+        // Drain a successful prompt before deciding how to end it. A malformed
+        // block during feed, an interruption or an upstream error must never
+        // be converted to success by the EOF recovery path.
+        let mut clean_eof = false;
+        if let Some(Ok(result)) = &prompt_outcome
+            && !state.halted_post_tool_runaway
+            && state.xml_failure.is_none()
+        {
+            if !filter_out.is_empty() {
+                state.parsed_buf.clear();
+                parser.feed(&filter_out, &mut state.parsed_buf);
+                if !emit_parsed_items(&req, &task_guard, &mut state, &events_tx, &cancel).await {
+                    return;
+                }
             }
-            let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
-            tracing::error!(error = ?err, "aborting turn immediately due to corrupted in-progress XML tool call");
-            task_guard.fail_with_context(
-                format_error_chain(&err),
-                Some(turn_diagnostics(
-                    &route_meta,
-                    &req,
-                    web_cfg,
-                    &initial_acp_blocks,
-                    &full_messages,
-                )),
-            );
-            let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
-            return;
+            if state.xml_failure.is_none() && !state.halted_post_tool_runaway {
+                state.parsed_buf.clear();
+                clean_eof = !matches!(
+                    result.stop_reason.as_str(),
+                    "cancelled" | "canceled" | "refusal" | "error" | "failed"
+                ) && result
+                    .error
+                    .as_ref()
+                    .is_none_or(|raw| matches!(raw.get().trim(), "" | "null" | "{}"));
+                if clean_eof {
+                    parser.finish(&mut state.parsed_buf);
+                } else {
+                    parser.finish_framed(&mut state.parsed_buf);
+                }
+                if !emit_parsed_items(&req, &task_guard, &mut state, &events_tx, &cancel).await
+                    || !flush_pending_grounding_text(
+                        &req,
+                        &task_guard,
+                        &mut state,
+                        &events_tx,
+                        &cancel,
+                    )
+                    .await
+                {
+                    return;
+                }
+            }
+        }
+        if has_xml_tools {
+            task_guard.record_xml(state.xml_calls.report(&parser));
+        }
+        let mut dropped_tail = false;
+        if let Some((tool, issue)) = state.xml_failure.take() {
+            let recovery = issue.recovery(Delivery::Streaming {
+                clean_eof,
+                delivered: state.emitted_client_tool,
+                exposed: state.has_open_streamed_tool(),
+            });
+            task_guard.record_xml(XmlEvent::Rejected { issue, recovery });
+            if recovery == Recovery::KeepDelivered {
+                tracing::warn!("discarding unpublished XML tail and retiring the session");
+                dropped_tail = true;
+            } else {
+                if let Some(old_lease) = lease.take() {
+                    old_lease.finish_ephemeral();
+                }
+                let tool = if req.client_tools.iter().any(|spec| spec.name == tool) {
+                    tool
+                } else {
+                    "unknown".to_owned()
+                };
+                let err = AcpError::CorruptedToolCallStream { tool };
+                tracing::error!(?issue, "aborting invalid XML tool call");
+                task_guard.fail_with_context(
+                    format_error_chain(&err),
+                    Some(turn_diagnostics(
+                        &route_meta,
+                        &req,
+                        web_cfg,
+                        &initial_acp_blocks,
+                        &full_messages,
+                    )),
+                );
+                let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
+                return;
+            }
         }
 
         match prompt_outcome {
@@ -612,63 +677,15 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     .as_ref()
                     .map(|raw| raw.get().trim().to_owned())
                     .filter(|s| !s.is_empty() && s != "null" && s != "{}");
-
-                if !state.halted_post_tool_runaway {
-                    if !filter_out.is_empty() && state.truncated_tool_abort.is_none() {
-                        state.parsed_buf.clear();
-                        parser.feed(&filter_out, &mut state.parsed_buf);
-                        if !emit_parsed_items(&req, &task_guard, &mut state, &events_tx, &cancel)
-                            .await
-                        {
-                            return;
-                        }
-                    }
-
-                    if state.truncated_tool_abort.is_none() {
-                        state.parsed_buf.clear();
-                        parser.finish(&mut state.parsed_buf);
-                        if !emit_parsed_items(&req, &task_guard, &mut state, &events_tx, &cancel)
-                            .await
-                        {
-                            return;
-                        }
-                        if !flush_pending_grounding_text(
-                            &req,
-                            &task_guard,
-                            &mut state,
-                            &events_tx,
-                            &cancel,
-                        )
-                        .await
-                        {
-                            return;
-                        }
-                    }
-                }
-
-                if let Some(aborted_tool) = state.truncated_tool_abort.take() {
-                    if let Some(old_lease) = lease.take() {
-                        old_lease.finish_ephemeral();
-                    }
-                    let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
-                    tracing::error!(error = ?err, "aborting turn due to truncated in-progress XML tool call");
-                    task_guard.fail_with_context(
-                        format_error_chain(&err),
-                        Some(turn_diagnostics(
-                            &route_meta,
-                            &req,
-                            web_cfg,
-                            &initial_acp_blocks,
-                            &full_messages,
-                        )),
-                    );
-                    let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
-                    return;
-                }
-
                 accumulate_usage(&mut cumulative_usage, turn_res.usage);
                 context_usage = turn_res.usage;
-                if !turn_res.stop_reason.is_empty() {
+                // ACP retains the model's incomplete XML. Caching that worker under
+                // the canonical reply hash would silently reuse a different history.
+                repaired_xml = dropped_tail || parser.recovered_envelopes() > 0;
+                state.tainted_session |= repaired_xml;
+                if state.emitted_client_tool && repaired_xml {
+                    final_stop_reason = "tool_use".to_owned();
+                } else if !turn_res.stop_reason.is_empty() {
                     final_stop_reason = turn_res.stop_reason;
                 }
             }
@@ -762,8 +779,14 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
     let req_reasoning_effort = req.reasoning_effort;
     let req_sys_inst = req.system_instructions.clone();
 
+    let mut replay = None;
     if let Some(final_lease) = lease.take() {
         if retire_after_turn || req.auxiliary_task.is_some() || state.tainted_session {
+            let replay_provider = (repaired_xml
+                && req.retain_response_history
+                && !retire_after_turn
+                && req_auxiliary.is_none())
+            .then(|| final_lease.provider_id().to_owned());
             final_lease.finish_ephemeral();
             let diag = TurnCompletionDiagnostics {
                 routing_strategy: route_meta.routing_strategy,
@@ -791,6 +814,18 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 cumulative_usage,
                 req_auxiliary.is_none().then_some(diag),
             );
+            if let Some(provider_id) = replay_provider {
+                full_messages.push(CanonicalMessage {
+                    role: CanonicalRole::Assistant,
+                    parts: state.assistant_parts,
+                });
+                replay = Some(Arc::new(AcpReplayHistory {
+                    provider_id,
+                    messages: full_messages,
+                    developer_slots: req.developer_slots,
+                    harness: req.detected_harness,
+                }));
+            }
         } else {
             let pre_reply_len = full_messages.len();
             let assistant_msg = CanonicalMessage {
@@ -893,6 +928,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
 
     let _ = events_tx
         .send(TurnEvent::Completed {
+            replay,
             usage: context_usage,
             stop_reason: final_stop_reason,
         })

@@ -1,6 +1,29 @@
 import type * as React from "react";
 
 const zh = {
+  transport: {
+    label: "客户端工具通道",
+    all: "全部工具通道",
+    kinds: { mcp: "MCP", xml_fallback: "XML 回退", native: "原生工具", none: "无客户端工具", unknown: "未记录" },
+    hints: {
+      mcp: "通过 MCP 向模型提供客户端工具",
+      native: "通过上游原生接口提供客户端工具",
+      none: "本轮没有挂载客户端工具",
+      unknown: "尚未选择工具通道，或网关未记录",
+    },
+    reasons: {
+      mcp_disabled: "已关闭 MCP 桥接",
+      listener_unavailable: "本地 MCP 监听不可用",
+      desktop_plugin_unsupported: "Grok Bot 不支持桌面 MCP 插件",
+      desktop_plugin_failed: "Grok Bot 桌面 MCP 插件挂载失败",
+      session_without_plugin: "此会话创建时未挂载桌面 MCP 插件",
+      unknown: "未记录回退原因",
+    },
+    counts: {
+      calls: "解析成功", duplicates: "重复", truncations: "截断", recovered_envelopes: "已恢复",
+      dropped_tails: "丢弃尾部", corrections: "请求纠错", aborts: "中止",
+    },
+  },
   elastic: {
     title: "弹性 I/O",
     orchestrated: "编排器 / Shell 聚合调用",
@@ -172,6 +195,29 @@ const zh = {
 export type OverviewMessages = typeof zh;
 
 const en: OverviewMessages = {
+  transport: {
+    label: "Client tool transport",
+    all: "All tool transports",
+    kinds: { mcp: "MCP", xml_fallback: "XML fallback", native: "Native tools", none: "No client tools", unknown: "Unrecorded" },
+    hints: {
+      mcp: "Client tools exposed over MCP",
+      native: "Client tools exposed through the upstream native interface",
+      none: "No client tools were attached to this turn",
+      unknown: "Transport selection is pending or was not recorded",
+    },
+    reasons: {
+      mcp_disabled: "MCP bridge disabled",
+      listener_unavailable: "Local MCP listener unavailable",
+      desktop_plugin_unsupported: "Grok Bot does not support the desktop MCP plugin",
+      desktop_plugin_failed: "Grok Bot could not attach the desktop MCP plugin",
+      session_without_plugin: "Session created without the desktop MCP plugin",
+      unknown: "Fallback reason unavailable",
+    },
+    counts: {
+      calls: "Parsed", duplicates: "Duplicates", truncations: "Truncations", recovered_envelopes: "Recovered",
+      dropped_tails: "Dropped tails", corrections: "Corrections requested", aborts: "Aborted",
+    },
+  },
   elastic: {
     title: "Elastic I/O",
     orchestrated: "Orchestrator / shell batched calls",

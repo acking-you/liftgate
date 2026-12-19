@@ -95,11 +95,7 @@ async fn emit_parsed_items_inner(
                 state.commentary_idle_deadline = None;
                 state.post_tool_spill_buf.clear();
 
-                let already_seen_name = state
-                    .seen_client_tools
-                    .iter()
-                    .any(|(seen_name, _)| seen_name == &name);
-                if already_seen_name {
+                if state.xml_calls.saw_name(&name) {
                     state.active_streaming_tool = Some(StreamingClientToolState {
                         name,
                         call_id: String::new(),
@@ -114,10 +110,15 @@ async fn emit_parsed_items_inner(
                 }
                 state.flush_text_part();
                 let matched_spec = req.client_tools.iter().find(|t| t.name == name);
-                let is_custom = match matched_spec {
-                    Some(spec) => matches!(spec.kind, CanonicalToolKind::Custom { .. }),
-                    None => is_raw_input,
+                let Some(spec) = matched_spec else {
+                    state.xml_failure = Some((name, XmlIssue::Unavailable));
+                    break;
                 };
+                let is_custom = matches!(spec.kind, CanonicalToolKind::Custom { .. });
+                if !is_custom && is_raw_input && matches!(name.as_str(), "apply_patch" | "exec") {
+                    state.xml_failure = Some((name, XmlIssue::InvalidArguments));
+                    break;
+                }
                 task_guard.record_client_tool(&name);
                 let call_id = format!("call_{}", generate_short_nonce());
                 state.active_streaming_tool = Some(StreamingClientToolState {
@@ -161,30 +162,36 @@ async fn emit_parsed_items_inner(
                     }
                 }
             }
-            ParsedStreamItem::ToolCall(ParsedToolCall {
-                name,
-                arguments,
-                is_raw_input,
-            }) => {
-                let active_stream = state.active_streaming_tool.take();
-                // Valid parallel tool call arrived before any runaway marker -> clear bridge spill
+            ParsedStreamItem::ToolCall(mut call) => {
                 state.post_tool_spill_buf.clear();
-
-                let matched_spec = req.client_tools.iter().find(|t| t.name == name);
-                let wire_arguments = arguments.clone();
-                let arguments =
-                    apply_claude_edit_default(req.detected_harness, matched_spec, arguments);
-                let canonical_args = canonicalize_tool_args(&arguments);
-                if !state
-                    .seen_client_tools
-                    .insert((name.clone(), canonical_args))
-                {
-                    tracing::warn!(
-                        tool = %name,
-                        "suppressed duplicate client tool call emitted during internal ACP retry"
-                    );
-                    continue;
-                }
+                let matched_spec = req.client_tools.iter().find(|t| t.name == call.name);
+                let kind = match matched_spec.map(|spec| &spec.kind) {
+                    Some(CanonicalToolKind::Custom { .. }) => ToolKind::Custom,
+                    Some(CanonicalToolKind::Function { .. }) => ToolKind::Function,
+                    None => ToolKind::Unavailable,
+                };
+                let wire_arguments = call.arguments.clone();
+                call.arguments =
+                    apply_claude_edit_default(req.detected_harness, matched_spec, call.arguments);
+                let CheckedCall {
+                    name,
+                    arguments,
+                    object,
+                } = match state.xml_calls.accept(call, kind) {
+                    Ok(Some(call)) => call,
+                    Ok(None) => {
+                        state.active_streaming_tool = None;
+                        continue;
+                    }
+                    Err(issue) => {
+                        let name = matched_spec
+                            .map(|spec| spec.name.clone())
+                            .unwrap_or_default();
+                        state.xml_failure = Some((name, issue));
+                        break;
+                    }
+                };
+                let active_stream = state.active_streaming_tool.take();
 
                 if !flush_pending_grounding_text(req, task_guard, state, events_tx, cancel).await {
                     return false;
@@ -198,16 +205,15 @@ async fn emit_parsed_items_inner(
                     (active.call_id, active.is_custom)
                 } else {
                     task_guard.record_client_tool(&name);
-                    let is_custom = match matched_spec {
-                        Some(spec) => matches!(spec.kind, CanonicalToolKind::Custom { .. }),
-                        None => is_raw_input,
-                    };
-                    (format!("call_{}", generate_short_nonce()), is_custom)
+                    (
+                        format!("call_{}", generate_short_nonce()),
+                        kind == ToolKind::Custom,
+                    )
                 };
                 let arguments = normalize_emitted_tool_arguments(
                     arguments,
+                    object,
                     is_custom,
-                    is_raw_input,
                     matched_spec,
                     &req.client_tools,
                 );
@@ -248,9 +254,8 @@ async fn emit_parsed_items_inner(
                     return false;
                 }
             }
-            ParsedStreamItem::ToolCallAborted { name } => {
-                state.active_streaming_tool = None;
-                state.truncated_tool_abort = Some(name);
+            ParsedStreamItem::ToolCallAborted { name, error } => {
+                state.xml_failure = Some((name, error.into()));
                 break;
             }
         }
@@ -258,19 +263,15 @@ async fn emit_parsed_items_inner(
     true
 }
 
-pub(super) fn normalize_emitted_tool_arguments(
+fn normalize_emitted_tool_arguments(
     arguments: String,
+    object: Option<serde_json::Map<String, serde_json::Value>>,
     is_custom: bool,
-    is_raw_input: bool,
-    matched_spec: Option<&liftgate_types::canonical::CanonicalToolSpec>,
-    active_tools: &[liftgate_types::canonical::CanonicalToolSpec],
+    matched_spec: Option<&CanonicalToolSpec>,
+    active_tools: &[CanonicalToolSpec],
 ) -> String {
     if is_custom {
-        let unwrapped = (!is_raw_input)
-            .then(|| {
-                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&arguments).ok()
-            })
-            .flatten()
+        let unwrapped = object
             .and_then(|mut map| {
                 ["code", "input", "patch", "diff"]
                     .into_iter()
@@ -280,9 +281,6 @@ pub(super) fn normalize_emitted_tool_arguments(
                     })
             })
             .unwrap_or(arguments);
-        if matched_spec.is_some_and(|s| s.name == "apply_patch") {
-            return liftgate_types::parser::normalize_apply_patch_text(&unwrapped);
-        }
         if matched_spec.is_some_and(|s| {
             liftgate_types::session_key::is_codex_exec_orchestrator_tool(s)
                 || liftgate_types::session_key::is_opencode_execute_orchestrator_tool(s)
@@ -297,23 +295,20 @@ pub(super) fn normalize_emitted_tool_arguments(
         return unwrapped;
     }
 
-    if !is_raw_input {
-        let trimmed = arguments.trim();
-        if trimmed.is_empty() || trimmed == "null" {
-            return "{}".to_owned();
-        }
-        if let Ok(serde_json::Value::Object(mut map)) =
-            serde_json::from_str::<serde_json::Value>(trimmed)
+    if let Some(mut map) = object {
+        if let Some(CanonicalToolSpec {
+            kind: CanonicalToolKind::Function { parameters_json },
+            ..
+        }) = matched_spec
+            && liftgate_tool_virtualizer::coerce_stringified_container_fields(
+                &mut map,
+                parameters_json,
+            )
+            && let Ok(reserialized) = serde_json::to_string(&map)
         {
-            if let Some(spec) = matched_spec
-                && let CanonicalToolKind::Function { parameters_json } = &spec.kind
-                && coerce_stringified_container_fields(&mut map, parameters_json)
-                && let Ok(reserialized) = serde_json::to_string(&serde_json::Value::Object(map))
-            {
-                return reserialized;
-            }
-            return arguments;
+            return reserialized;
         }
+        return arguments;
     }
 
     let fallback_key = matched_spec
@@ -379,13 +374,6 @@ pub(super) fn apply_claude_edit_default(
     Value::Object(input).to_string()
 }
 
-fn coerce_stringified_container_fields(
-    map: &mut serde_json::Map<String, serde_json::Value>,
-    parameters_json: &str,
-) -> bool {
-    liftgate_tool_virtualizer::coerce_stringified_container_fields(map, parameters_json)
-}
-
 fn single_required_string_param(parameters_json: &str) -> Option<String> {
     let schema: serde_json::Value = serde_json::from_str(parameters_json).ok()?;
     let req_arr = schema.get("required")?.as_array()?;
@@ -437,15 +425,6 @@ fn find_inline_runaway_cut(prev: &str, delta: &str) -> Option<usize> {
         return Some(0);
     }
     None
-}
-
-fn canonicalize_tool_args(raw: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
-        && let Ok(compact) = serde_json::to_string(&val)
-    {
-        return compact;
-    }
-    raw.trim().to_owned()
 }
 
 #[derive(Deserialize)]

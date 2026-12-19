@@ -146,6 +146,7 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
     backend.resume_enabled.store(true, Ordering::SeqCst);
     let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
     let mut messages = vec![json!({"role":"user","content":"Ready?"})];
+    let hub = Arc::clone(&state.telemetry);
     let mut send = async |messages: &[Value],
                           choice: Value|
            -> Result<_, Box<dyn std::error::Error>> {
@@ -172,6 +173,10 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
         Ok(status)
     };
     assert_eq!(send(&messages, json!("none")).await?, StatusCode::OK);
+    assert_eq!(
+        hub.snapshot_tasks().3[0].tool_transport,
+        liftgate_types::telemetry::ClientToolTransport::None
+    );
     messages.extend([
         json!({"role":"assistant","content":"OK"}),
         json!({"role":"user","content":"Get the code"}),
@@ -179,6 +184,10 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
     let named = json!({"type":"function","function":{"name":"lookup.code"}});
     // The text-only mock must still be rejected on a required step.
     assert_eq!(send(&messages, named).await?, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        hub.snapshot_tasks().3[0].tool_transport,
+        liftgate_types::telemetry::ClientToolTransport::Mcp
+    );
     let resumes = backend.recorded_resumes.lock().unwrap();
     let [(_, append, servers)] = resumes.as_slice() else {
         panic!("expected one session/resume")
@@ -675,7 +684,16 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     };
     assert_ne!(first[0].name, second[0].name);
     let records = state.telemetry.tool_calls(None).records;
-    use liftgate_types::telemetry::{ToolCallRoute, ToolCallStatus};
+    use liftgate_types::telemetry::{ClientToolTransport, ToolCallRoute, ToolCallStatus};
+    let (metrics, _, _, recent) = state.telemetry.snapshot_tasks();
+    assert_eq!(metrics.xml_fallback.turns, 0);
+    assert_eq!(recent.len(), 6);
+    assert!(
+        recent
+            .iter()
+            .all(|task| task.tool_transport == ClientToolTransport::Mcp
+                && task.xml_fallback.is_none())
+    );
     assert_eq!(records.len(), 5);
     assert_eq!(
         records
@@ -691,6 +709,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             continue;
         }
         assert_eq!(record.route, ToolCallRoute::ClientRoundtrip);
+        assert_eq!(record.tool_transport, ClientToolTransport::Mcp);
         let (_, servers) = sessions
             .iter()
             .find(|(sid, _)| Some(sid) == record.session_id.as_ref())

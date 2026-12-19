@@ -92,6 +92,10 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
         .find(|item| item["type"] == "function_call")
         .unwrap_or_else(|| panic!("a function call: {first}"));
     assert_eq!(call["name"], "read_file");
+    use liftgate_types::telemetry::ClientToolTransport;
+    let (metrics, _, _, recent) = native.snapshot_tasks();
+    assert_eq!(metrics.xml_fallback.turns, 0);
+    assert_eq!(recent[0].tool_transport, ClientToolTransport::Mcp);
 
     let (status, second) = post(
         &router,
@@ -168,16 +172,76 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{partial}");
     assert_eq!(partial["error"]["code"], "upstream_error");
     assert_eq!(mock.sent().len(), 3);
+    // A warm bot created without a catalog cannot mount a plugin retroactively.
+    // Its next request can still use XML, even on a plugin-capable account.
+    mock.reply([
+        Reply::Text("Ready.".into()),
+        Reply::XmlReply {
+            first: String::new(),
+            template: r#"<agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"later"}</agy_tool_call_$nonce>"#.into(),
+        },
+        Reply::Text("Result received.".into()),
+    ]);
+    let (status, plain) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto", "input":"Start without tools.", "stream":false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let (status, later) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto","input":"Now read a file.","tools":tools,
+            "previous_response_id":plain["id"],"stream":false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{later}");
+    assert_eq!(later["output"][0]["name"], "read_file");
+    // Replay the canonical call on a clean bot after repairing the JSON.
+    // With tools present at startup this bot can now choose desktop MCP.
+    let (status, replay) = post(&router, "/p/grok-bot/v1/responses", json!({
+        "model":"grok-bot-auto","tools":tools,"previous_response_id":later["id"],"stream":false,
+        "input":[{"type":"function_call_output","call_id":later["output"][0]["call_id"],"output":"hello from the client"}],
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert!(
+        mock.sent()
+            .last()
+            .is_some_and(|message| message.text.contains("Start without tools.")
+                && message.text.contains("hello from the client"))
+    );
+    let (_, _, _, tasks) = native.snapshot_tasks();
+    let by_id = |id: &Value| tasks.iter().find(|t| t.task_id == *id).unwrap();
+    let plain = by_id(&plain["id"]);
+    let later = by_id(&later["id"]);
+    let replay = by_id(&replay["id"]);
+    assert_eq!(plain.session_id, later.session_id);
+    assert_ne!(replay.session_id, later.session_id);
+    assert_eq!(replay.tool_transport, ClientToolTransport::Mcp);
+    assert_eq!(later.xml_fallback.unwrap().recovered_envelopes, 1);
+    assert_eq!(plain.tool_transport, ClientToolTransport::None);
+    assert_eq!(
+        later.tool_transport,
+        ClientToolTransport::XmlFallback {
+            reason: liftgate_xml_tools::FallbackReason::SessionWithoutPlugin,
+        }
+    );
     native.context_captures_written().await;
 
-    // A bot without the desktop plugin replies with text and two adjacent XML calls.
+    // An unavailable plugin selects XML. Recover a missing envelope brace
+    // inside an intact frame and suppress the replay of that call.
     // In the first call the JS contains literal newlines and unescaped regex quotes.
     let xml = MockGrokBot::start().await;
     xml.without_plugins();
     xml.reply([Reply::XmlReply { first: "准备检查。".into(), template:r#"我来看看。<agy_tool_call_$nonce>
 {"name":"exec","arguments":{"code":"const rows = await tools.read_file({path:'a'});
 text(rows.match(/"[a-z_]+":/g).join('\\n'));"}}
-</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"b"}}</agy_tool_call_$nonce>"#.into()}]);
+</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"b"}</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"b"}}</agy_tool_call_$nonce>"#.into()}]);
     let (router, telemetry) =
         build_test_router(grok_bot_registry(&[("grok-bot", &xml)]), Some(dir.clone()));
     let (status, turn) = post(
@@ -214,6 +278,24 @@ text(rows.match(/"[a-z_]+":/g).join('\n'));"#
     );
     assert_eq!(read["name"], "read_file");
     assert_eq!(read["arguments"], r#"{"path":"b"}"#);
+    let (metrics, _, _, recent) = telemetry.snapshot_tasks();
+    let transport = ClientToolTransport::XmlFallback {
+        reason: liftgate_xml_tools::FallbackReason::DesktopPluginUnsupported,
+    };
+    assert_eq!(recent[0].tool_transport, transport);
+    assert_eq!(metrics.xml_fallback.turns, 1);
+    let counts = recent[0].xml_fallback.unwrap();
+    assert_eq!(
+        (counts.calls, counts.duplicates, counts.recovered_envelopes),
+        (2, 1, 1)
+    );
+    let records = telemetry.tool_calls(None).records;
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .all(|record| record.tool_transport == transport)
+    );
 
     // Discard the whole malformed batch before asking the same bot for a
     // correction. Literal JS must preserve quotes, backslashes and fences.
@@ -290,6 +372,8 @@ text('missing closing tag')
         "{message}"
     );
     assert_eq!(xml.sent().len(), 5);
+    let counts = telemetry.snapshot_tasks().0.xml_fallback;
+    assert_eq!((counts.turns, counts.corrections, counts.aborts), (3, 2, 1));
 
     // The declared function schemas own their objects. A name alone cannot
     // turn a function into a literal Code Mode script or a freeform patch.

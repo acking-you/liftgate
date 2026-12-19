@@ -1,11 +1,16 @@
 import { percentile, taskHitBps, taskPromptTokens } from "@/lib/format";
 import type { ToolOutcomeCounts } from "@/lib/toolcalls";
-import type { TaskProtocol, TaskSnapshot } from "@/types/telemetry";
+import { TOOL_TRANSPORTS, type ToolTransportKind, type TaskProtocol, type TaskSnapshot } from "@/types/telemetry";
 
 /** Filter key for turns whose harness is not (yet) attributed. */
 export const UNKNOWN_HARNESS = "unknown";
 
+export function transportKind(value?: string): ToolTransportKind {
+  return TOOL_TRANSPORTS.find((kind) => kind === value) ?? "unknown";
+}
+
 export interface TaskFilter {
+  transport: "all" | ToolTransportKind;
   protocol: "all" | TaskProtocol;
   /** Upstream provider id (`agy`, `openai`, `anthropic`, …) or `"all"`. */
   provider: string;
@@ -24,6 +29,7 @@ export interface TaskFilter {
 }
 
 export const EMPTY_TASK_FILTER: TaskFilter = {
+  transport: "all",
   protocol: "all",
   provider: "all",
   harness: "all",
@@ -59,6 +65,7 @@ export function isTaskLowCache(task: TaskSnapshot, thresholdBps: number): boolea
 
 export function isTaskFilterActive(filter: TaskFilter): boolean {
   return (
+    filter.transport !== "all" ||
     filter.protocol !== "all" ||
     filter.provider !== "all" ||
     filter.harness !== "all" ||
@@ -71,6 +78,7 @@ export function isTaskFilterActive(filter: TaskFilter): boolean {
 }
 
 export function matchesTaskFilter(task: TaskSnapshot, filter: TaskFilter, ctx: TaskFilterContext): boolean {
+  if (filter.transport !== "all" && transportKind(task.tool_transport?.kind) !== filter.transport) return false;
   if (filter.protocol !== "all" && task.protocol !== filter.protocol) return false;
   if (filter.provider !== "all" && taskProvider(task) !== filter.provider) return false;
   if (filter.harness !== "all" && taskHarness(task) !== filter.harness) return false;
@@ -180,6 +188,7 @@ export function loadTaskFilter(): TaskFilter {
       typeof rec[key] === "string" ? (rec[key] as string) : (EMPTY_TASK_FILTER[key] as string);
     const protocol = str("protocol");
     return {
+      transport: TOOL_TRANSPORTS.find((kind) => kind === rec.transport) ?? "all",
       protocol: protocol === "openai_responses" || protocol === "anthropic_messages" ? protocol : "all",
       provider: str("provider") || "all",
       harness: str("harness"),

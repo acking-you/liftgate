@@ -1,0 +1,13 @@
+[package]
+name = "liftgate-xml-tools"
+description = "XML client tool fallback, validation, delivery and recovery policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-tool-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
