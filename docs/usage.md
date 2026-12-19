@@ -175,6 +175,73 @@ lg agy mcp -- --help                    # forwards to `agy mcp ...` (any subcomm
   (rolling back automatically if the new binary fails ACP handshake), and
   resumes serving without dropping configuration.
 
+## Local accounts
+
+To run a client directly on its own subscription, open **Local accounts** on
+the loopback dashboard (`#/accounts`). Add a login, name it and complete the
+official sign-in. Choose the login for the next launch, then **Open** the
+desktop app or copy the terminal command. **⌘K** (Windows/Linux **Ctrl+K**)
+finds a client and login together. Type `codex cli work` and press Enter.
+
+You can do this with the gateway stopped. The first login you add for a
+client becomes its selection. The CLI and App each keep their own choice.
+They can share a login or use different ones.
+
+```sh
+lg account add codex work
+lg account add codex-app personal
+lg cx --native                          # work
+lg cxa --native                         # personal
+lg account use codex personal
+lg cx --native                          # personal
+lg cx --native-account work             # one launch only
+lg account use codex work
+lg cx --native                          # work again
+lg account list                         # * marks the next launch
+```
+
+| Local client | Name for `lg account` | Launch |
+| --- | --- | --- |
+| Codex CLI | `codex` | `lg cx --native` |
+| Codex App | `codex-app` | `lg cxa --native [DIR]` |
+| Antigravity CLI | `agy` | `lg native agy` |
+| Antigravity App | `agy-app` | `lg native agy-app` |
+| Grok Build | `grok` | `lg native grok` |
+| CodeBuddy Code | `codebuddy` | `lg native codebuddy` |
+| Pi | `pi` | `lg native pi` |
+| Oh My Pi | `omp` | `lg native omp` |
+
+Use `lg native <client> --account <name>` for a single launch. For a CLI, put
+its arguments after `--`. For Pi and Oh My Pi, choose an upstream at login
+with `--upstream` (for example `lg account add pi work --upstream anthropic`).
+CodeBuddy accepts a sign-in site there. `--no-browser` requests a device or
+manual flow where supported.
+
+[Antigravity shares sign-in across surfaces](https://antigravity.google/docs/learn/choosing-a-surface/).
+Sign in once with `lg account add agy work`, then run `lg account use agy-app work`
+and `lg native agy-app`. The App uses the same isolated home and its own
+desktop data directory. Install both the official CLI and the App. For a
+custom installation set `AGY_APP_BIN` to the desktop executable.
+Grok Bot's desktop login stays in its app.
+
+Each new login gets a fresh home, including its own client settings and
+history. Use a current Codex CLI with `--no-daemon` support. Native launches
+leave gateway settings, regular `lg cx` / `lg cxa` behavior and already open
+windows unchanged. Liftgate does not import credentials from existing apps.
+
+### Optional API instance
+
+In **Providers**, add an instance of the matching driver and choose **Use
+a local account**. The terminal equivalent is `lg account link codex work cx-work`.
+The new instance follows ordinary provider routing. It stays bound to that
+login even when the next local launch uses another account. The login and
+quota are shared. Signing out in the official client also affects linked instances.
+
+`lg account forget codex work` removes the login from both Codex selectors.
+The files and linked instances remain. Reusing the name creates a new login.
+To end a login, sign out in the corresponding official client before removing
+it from the list.
+
 ## Zero-side-effect launch (`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd` / `lg wb`)
 
 Run Codex CLI, Claude Code, **OpenCode**, **Oh My Pi (`omp`)**, **Pi (`pi`)**, **DeepSeek Harness (`dsh`)**, **Codex App**, or **Claude Desktop**

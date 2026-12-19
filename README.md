@@ -179,6 +179,10 @@ Open [Host](docs/remote.md#host-monitor-and-terminal) in the dashboard to see CP
 memory, swap, disk and network activity. A shell runs as the gateway account and
 requires a separate, temporary `lg terminal grant` on that machine.
 
+To switch [local accounts](docs/usage.md#local-accounts), run `lg account add codex work`
+and `lg cx --native`. Codex and Antigravity each have independent CLI and App
+selections. These launches also work with the gateway stopped.
+
 To draw in chat, run `lg cx -P agy` or `lg cxa -P agy` and ask for a picture.
 Use `--image-provider agy` to keep a different provider for chat.
 See [image options](docs/api.md#images) and [harness setup](docs/usage.md#generate-images-in-chat).
