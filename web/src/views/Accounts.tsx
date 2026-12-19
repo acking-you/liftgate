@@ -36,7 +36,7 @@ const clients: Record<LocalClient, string> = {
 };
 
 const command = (client: LocalClient): string =>
-  client === "codex" ? "lg cx --native" : client === "codex-app" ? "lg cxa --native" : `lg native ${client}`;
+  client === "codex" ? "cx --native" : client === "codex-app" ? "cxa --native" : `native ${client}`;
 
 function accountLabel(book: AccountBook, login: LocalLogin): string {
   const owner = book.clients.find((c) => c.driver === login.driver);
@@ -260,9 +260,14 @@ export default function AccountsView({
       {page && (
         <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-col gap-1">
+            <div className="flex min-w-0 flex-col gap-1">
               <h2 className="m-0 text-[17px] font-semibold tracking-tight">{t.title}</h2>
               <p className="lg-hint m-0">{t.hint}</p>
+              {book?.command_prefix && book.command_prefix !== "lg" && (
+                <code className="truncate text-xs text-fg-3" title={book.command_prefix}>
+                  {book.command_prefix}
+                </code>
+              )}
             </div>
             {api && (
               <div className="flex items-center gap-2">
@@ -300,7 +305,7 @@ export default function AccountsView({
           {book && api && (
             <>
               <section className="lg-card overflow-hidden" aria-label={t.next}>
-                <div className="hidden grid-cols-[1fr_1fr_1fr] items-center gap-6 bg-sunken px-5 py-2.5 text-xs font-medium text-fg-3 md:grid">
+                <div className="hidden grid-cols-[1fr_1fr_1fr] items-center gap-6 bg-sunken py-2.5 pr-[32px] pl-5 text-xs font-medium text-fg-3 md:grid">
                   <span>{t.client}</span>
                   <span>{t.next}</span>
                   <span>{t.command}</span>
@@ -308,13 +313,15 @@ export default function AccountsView({
                 {book.clients.map((row) => {
                   const logins = book.accounts.filter((a) => a.driver === row.driver);
                   const name = clients[row.client];
-                  const launch = command(row.client);
+                  const prefix = book.command_prefix ?? "lg";
+                  const args = command(row.client);
+                  const launch = `${prefix} ${args}`;
                   const selected = logins.find((a) => a.id === row.selected && a.available);
                   return (
                     <div
                       key={row.client}
                       data-client={row.client}
-                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-line px-4 py-4 not-first:border-t md:grid-cols-[1fr_1fr_1fr] md:gap-x-6 md:px-5"
+                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-line py-4 pr-[32px] pl-4 not-first:border-t md:grid-cols-[1fr_1fr_1fr] md:gap-x-6 md:pl-5"
                     >
                       <div className="flex min-w-0 items-center gap-2.5 text-[13px] font-medium text-fg">
                         {logo(row, 23)}
@@ -365,7 +372,9 @@ export default function AccountsView({
                         {selected ? (
                           <>
                             <div className="flex max-w-full items-center gap-1 rounded-lg bg-sunken pr-0.5 pl-2.5">
-                              <code className="lg-num truncate text-[12.5px] text-fg-2">{launch}</code>
+                              <code className="lg-num truncate text-[12.5px] text-fg-2" title={launch}>
+                                {prefix === "lg" ? launch : `lg … ${args}`}
+                              </code>
                               <CopyButton value={launch} title={`${m.common.copy} ${launch}`} />
                             </div>
                             {row.can_launch && (
@@ -408,7 +417,7 @@ export default function AccountsView({
                     const uses = book.clients.filter((c) => c.selected === a.id).map((c) => clients[c.client]);
                     const label = accountLabel(book, a);
                     return (
-                      <div key={a.id} className="flex items-center gap-3 border-t border-line px-4 py-2.5 text-[13px]">
+                      <div key={a.id} className="flex items-center gap-3 border-t border-line py-2.5 pr-[32px] pl-4 text-[13px]">
                         {logo(a, 20)}
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-medium">{label}</div>

@@ -264,8 +264,10 @@ pub struct Accounts {
 }
 
 fn private_dir(path: &Path) -> Result<(), Error> {
-    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir()) {
-        return Err(Error::BadHome);
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !instances::plain_directory(&meta) => return Err(Error::BadHome),
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+        Ok(_) | Err(_) => {}
     }
     instances::ensure_instance_dir(path)?;
     Ok(())

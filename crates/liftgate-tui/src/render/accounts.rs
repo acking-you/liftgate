@@ -9,11 +9,12 @@ use liftgate_core::{
 
 pub async fn run_account(paths: &StatePaths, command: AccountCommand) -> Result<(), CliError> {
     let root = paths.root();
+    let prefix = paths.command_prefix();
     match command {
         AccountCommand::List => {
             let index = Accounts::read(root)?;
             if index.iter().next().is_none() {
-                println!("No local accounts. Start with: lg account add codex work");
+                println!("No local accounts. Start with `{prefix} account add codex work`.");
             }
             for client in Client::ALL {
                 let choices: Vec<_> = index
@@ -35,7 +36,7 @@ pub async fn run_account(paths: &StatePaths, command: AccountCommand) -> Result<
                     .collect();
                 if !choices.is_empty() {
                     println!(
-                        "{:<14} {}   ·   lg native {}",
+                        "{:<14} {}   ·   {prefix} native {}",
                         client.slug(),
                         choices.join("  "),
                         client.slug()
@@ -43,7 +44,7 @@ pub async fn run_account(paths: &StatePaths, command: AccountCommand) -> Result<
                 }
             }
             if index.iter().next().is_some() {
-                println!("* Next launch. Choose with lg account use <client> <name>.");
+                println!("* Next launch. Choose with {prefix} account use <client> <name>.");
             }
         }
         AccountCommand::Add {
@@ -58,7 +59,7 @@ pub async fn run_account(paths: &StatePaths, command: AccountCommand) -> Result<
             };
             let added = add_local_account(paths, login, no_browser, upstream).await?;
             println!(
-                "Saved local login '{}'. Open with lg native {client} --account {}",
+                "Saved local login '{}'. Open with {prefix} native {client} --account {}",
                 added.name(),
                 added.name()
             );
@@ -68,7 +69,7 @@ pub async fn run_account(paths: &StatePaths, command: AccountCommand) -> Result<
             let index = Accounts::read(root)?;
             let account = index.find(target, Some(&name))?;
             Accounts::select(root, target, account.id(), Some(index.revision()))?;
-            println!("Next lg native {client} → {name}. Running clients keep their login.");
+            println!("Next {prefix} native {client} → {name}. Running clients keep their login.");
         }
         AccountCommand::Forget { client, name } => {
             let index = Accounts::read(root)?;

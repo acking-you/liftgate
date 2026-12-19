@@ -8,18 +8,22 @@ type Launch =
     dyn Fn(Client, Account) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
 
 #[derive(Clone)]
-pub(super) struct LocalApps(Arc<Launch>);
+pub(super) struct LocalApps {
+    open: Arc<Launch>,
+    command_prefix: Arc<str>,
+}
 
 /// The host owns executable discovery. An embedded server without a launcher
 /// can still manage accounts and copy commands.
-pub fn with_account_launcher<F, Fut>(router: Router, launch: F) -> Router
+pub fn with_account_launcher<F, Fut>(router: Router, command_prefix: String, launch: F) -> Router
 where
     F: Fn(Client, Account) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = bool> + Send + 'static,
 {
-    router.layer(axum::Extension(LocalApps(Arc::new(
-        move |client, account| Box::pin(launch(client, account)),
-    ))))
+    router.layer(axum::Extension(LocalApps {
+        open: Arc::new(move |client, account| Box::pin(launch(client, account))),
+        command_prefix: command_prefix.into(),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -87,8 +91,9 @@ pub(super) async fn list<B: AcpBackend>(
     let snapshot = tokio::task::spawn_blocking(move || {
         let index = Accounts::read(&root)?;
         let links = registry.linked_instances();
-        // Deliberately project public fields only. Never send a home, future
-        // index extension, command, login response or credential to the page.
+        // The same launcher prefix as Connect. Never return login homes,
+        // future index extensions, login responses or credentials.
+        let prefix = apps.as_ref().map(|app| app.command_prefix.as_ref());
         let accounts: Vec<_> = index
             .iter()
             .map(|a| {
@@ -109,7 +114,7 @@ pub(super) async fn list<B: AcpBackend>(
             })
             .collect();
         Ok::<_, Error>(
-            json!({"revision": index.revision(), "accounts": accounts, "clients":clients}),
+            json!({"revision": index.revision(), "accounts": accounts, "clients": clients, "command_prefix": prefix}),
         )
     })
     .await;
@@ -197,7 +202,7 @@ pub(super) async fn change<B: AcpBackend>(
     match action {
         Applied::Saved => Json(json!({"ok":true})).into_response(),
         Applied::Open(client, account) => {
-            let Some(axum::Extension(LocalApps(open))) = apps else {
+            let Some(axum::Extension(LocalApps { open, .. })) = apps else {
                 return StatusCode::NOT_IMPLEMENTED.into_response();
             };
             if open(client, account).await {

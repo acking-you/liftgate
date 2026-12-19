@@ -112,13 +112,28 @@ pub fn local_account_dir(
     Some(root.join("accounts").join(client).join(id.as_str()))
 }
 
+/// Only plain directories are safe for a login. On Windows a directory
+/// junction can be a reparse point without being a symbolic link.
+#[must_use]
+pub fn plain_directory(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
+}
+
 /// Fail closed if a home or any of its parents below the state root was
 /// removed or replaced by a link. Never recreate a missing sign-in at launch.
 #[must_use]
 pub fn account_dir_available(dir: &Path) -> bool {
     dir.ancestors()
         .take(3)
-        .all(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+        .all(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| plain_directory(&meta)))
 }
 
 /// The profile starts the gateway's own executable with default arguments in a state location
@@ -192,12 +207,28 @@ enum DirArg<'a> {
     Inline(&'a str),
 }
 
+/// Recognize directory overrides in both legacy and current CLI spellings.
+#[must_use]
+pub fn agy_state_dir_flag(flag: &str) -> bool {
+    let Some(name) = flag.strip_prefix("--").or_else(|| flag.strip_prefix('-')) else {
+        return false;
+    };
+    matches!(
+        name,
+        "gemini-dir"
+            | "gemini_dir"
+            | "app-data-dir"
+            | "app_data_dir"
+            | "cli_dir_name"
+            | "cli-dir-name"
+    )
+}
+
 fn dir_arg(arg: &str) -> Option<DirArg<'_>> {
     let (flag, value) = arg
         .split_once('=')
         .map_or((arg, None), |(flag, value)| (flag, Some(value)));
-    matches!(flag, "--gemini-dir" | "--gemini_dir")
-        .then(|| value.map_or(DirArg::Next, DirArg::Inline))
+    agy_state_dir_flag(flag).then(|| value.map_or(DirArg::Next, DirArg::Inline))
 }
 
 /// Whether the CLI arguments override the login directory, including relative paths.
@@ -284,6 +315,59 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
     }
 }
 
+/// A new local process must not attach to the caller's gateway or desktop tool session.
+/// The launcher's own settings, if any, are applied after these names are removed.
+pub const PARENT_SESSION_VARS: &[&str] = &[
+    // A CLI can also start other clients or tools. Do not pass a sibling
+    // client's ambient login through an isolated launch.
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "GROK_API_KEY",
+    "CODEBUDDY_API_KEY",
+    "CODEBUDDY_AUTH_TOKEN",
+    "AGY_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OMP_AUTH_BROKER_TOKEN",
+    "PI_GATEWAY_API_KEY",
+    "LIFTGATE_SHUTDOWN_TOKEN",
+    "LIFTGATE_PI_API_KEY",
+    "LIFTGATE_DSH_API_KEY",
+    "LG_ASSISTANT_SEGMENT",
+    "AGY_REMOTE",
+    "CODEX_HOME",
+    "CODEX_SQLITE_HOME",
+    "CODEX_ACCESS_TOKEN",
+    "CODEX_API_KEY",
+    "AGY_GATEWAY_API_KEY",
+    "LIFTGATE_IMAGE_PROVIDER",
+    "LIFTGATE_LAUNCH_ID",
+    "CODEX_APP_SERVER_URL",
+    "LIFTGATE_API_KEY",
+    "LIFTGATE_REMOTE",
+    "LIFTGATE_URL",
+    "LIFTGATE_CODEX_SOURCE_HOME",
+    "CODEX_ELECTRON_USER_DATA_PATH",
+    "LIFTGATE_APP_CLI",
+    "LIFTGATE_APP_HOST",
+    "LIFTGATE_APP_SYNC",
+    "LIFTGATE_APP_PIPE",
+    "CODEX_APP_TOOLS_PIPE_PATH",
+    "CODEX_APP_TOOLS_TOKEN",
+    "CODEX_APP_TOOLS_CALLER_HOST_ID",
+    "CODEX_MCP_PARENT_PID",
+    "CODEX_MCP_PARENT_BINDING",
+    "CODEX_MCP_PARENT_BINDING_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CODEX_CLI_PATH",
+    "CODEX_APP_RUNTIME_CLI_PATH",
+    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+];
+
 /// The variables an instance in a state directory of its own runs without, because they would
 /// point its CLI back at the user's own state. A Codex child must not attach to the
 /// launching thread's App Server, tool pipe or MCP parent. Apply explicit instance settings
@@ -293,58 +377,33 @@ pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'st
     match driver {
         ProviderDriverKind::CodeBuddyAcp => &[
             "WORKBUDDY_CONFIG_DIR",
+            "CODEBUDDY_BASE_URL",
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "CFFIXED_USER_HOME",
             "HOMEDRIVE",
             "HOMEPATH",
         ],
-        ProviderDriverKind::OmpRpc => &[
+        ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => &[
+            "PI_CODING_AGENT_SESSION_DIR",
+            "PI_CONFIG_DIR",
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_BASE_URL",
             "OMP_PROFILE",
             "OMP_AUTH_BROKER_URL",
-            "OMP_AUTH_BROKER_TOKEN",
             "OMP_AUTH_BROKER_ACCOUNT_POOL_FILE",
             "PI_CONFIG_FILES",
-            "PI_GATEWAY_API_KEY",
         ],
         ProviderDriverKind::CodexAppServer => &[
-            "CODEX_ACCESS_TOKEN",
             "OPENAI_IDENTITY_TOKEN_FILE",
             "OPENAI_IDENTITY_TOKEN_SOURCE",
             "OPENAI_FEDERATION_RULE_ID",
             "OPENAI_ORGANIZATION",
             "OPENAI_PROJECT",
             "OPENAI_BASE_URL",
-            "AGY_API_KEY",
-            "AGY_GATEWAY_API_KEY",
-            "LIFTGATE_IMAGE_PROVIDER",
-            "LIFTGATE_LAUNCH_ID",
-            "CODEX_APP_SERVER_URL",
-            "LIFTGATE_API_KEY",
-            "LIFTGATE_REMOTE",
-            "LIFTGATE_URL",
-            "LIFTGATE_CODEX_SOURCE_HOME",
-            "CODEX_ELECTRON_USER_DATA_PATH",
-            "LIFTGATE_APP_CLI",
-            "LIFTGATE_APP_HOST",
-            "LIFTGATE_APP_SYNC",
-            "LIFTGATE_APP_PIPE",
-            "CODEX_APP_TOOLS_PIPE_PATH",
-            "CODEX_APP_TOOLS_TOKEN",
-            "CODEX_APP_TOOLS_CALLER_HOST_ID",
-            "CODEX_MCP_PARENT_PID",
-            "CODEX_MCP_PARENT_BINDING",
-            "CODEX_MCP_PARENT_BINDING_ID",
-            "CODEX_THREAD_ID",
-            "CODEX_SESSION_ID",
-            "CODEX_TOOL_CALL_ID",
-            "CODEX_CLI_PATH",
-            "CODEX_APP_RUNTIME_CLI_PATH",
-            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
         ],
-        ProviderDriverKind::GrokAcp
-        | ProviderDriverKind::PiRpc
-        | ProviderDriverKind::AgyAcp
+        ProviderDriverKind::GrokAcp => &["XAI_BASE_URL"],
+        ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -356,8 +415,9 @@ pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'st
 pub fn isolated_login_remove_vars(
     driver: ProviderDriverKind,
 ) -> impl Iterator<Item = &'static str> {
-    state_dir_remove_vars(driver)
+    PARENT_SESSION_VARS
         .iter()
+        .chain(state_dir_remove_vars(driver))
         .chain(driver.credential_envs())
         .copied()
 }
@@ -472,6 +532,9 @@ pub fn agy_sign_in(
 ) -> AgySignIn {
     if let Some(home) = agy_home(profile, data_dir, state_root) {
         return AgySignIn::Own(home);
+    }
+    if profile.local_account.is_some() {
+        return AgySignIn::Unavailable;
     }
     let apart =
         data_dir.is_some() || has_agy_state_dir_arg(profile) || profile.uses_default_isolated_dir();

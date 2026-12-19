@@ -60,8 +60,11 @@ pub(crate) fn inherited_key_envs(
             .map(str::to_owned)
             .collect();
     }
-    liftgate_provider_instances::state_dir_remove_vars(profile.driver)
+    liftgate_provider_instances::PARENT_SESSION_VARS
         .iter()
+        .chain(liftgate_provider_instances::state_dir_remove_vars(
+            profile.driver,
+        ))
         .map(|&name| name.to_owned())
         .collect()
 }
@@ -243,7 +246,12 @@ pub(crate) async fn resolve_agy_instance<B: AcpBackend>(
     profile: &ProviderProfileConfig,
     proxy: Option<&ProxyUrl>,
 ) -> Result<Arc<B>, AcpError> {
-    let data_dir = registry.resolved_data_dir(profile);
+    let data_dir =
+        registry
+            .checked_data_dir(profile)
+            .map_err(|err| AcpError::UpstreamAgentTerminated {
+                detail: err.to_string(),
+            })?;
     agy_backends
         .resolve(profile, data_dir.as_deref(), proxy)
         .await
@@ -460,6 +468,9 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
         fallback: Arc<B>,
     ) -> Result<Arc<B>, GatewayError> {
         match (&self.agy_backends, resolved.profile.driver) {
+            (None, ProviderDriverKind::AgyAcp) if resolved.profile.local_account.is_some() => {
+                Err(ProviderRegistryError::LocalAccountUnavailable.into())
+            }
             (Some(agy_backends), ProviderDriverKind::AgyAcp) => Ok(resolve_agy_instance(
                 agy_backends,
                 &self.telemetry.provider_registry(),

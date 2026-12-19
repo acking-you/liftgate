@@ -43,8 +43,8 @@ fn strings(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Vec<S
 }
 
 /// Runs the CLI's own sign-in, then asks the CLI whether it is signed in: `codex login status`,
-/// `grok whoami`, `pi auth check`, the models `omp models` lists, or for agy, which has no such
-/// command, `agy usage`. CodeBuddy Code has no login command: it signs in over ACP
+/// `grok whoami`, `pi auth check`, the models `omp models` lists, or `agy login --status`
+/// (`agy usage` on older clients). CodeBuddy Code has no login command: it signs in over ACP
 /// (`authenticate`), and a session it then opens confirms it.
 pub(super) async fn cli_sign_in<H: SignInHost>(
     run: &LoginRun<'_, H>,
@@ -58,6 +58,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
     let on_page = !surface.is_terminal();
     match profile.driver {
         ProviderDriverKind::AgyAcp => {
+            use crate::agy_manager::{AgyLoginCheck, agy_flags, prepare_agy_home};
             let state_paths = run.host.state_paths();
             let settings = state_paths.read_settings()?;
             // As the gateway runs it: the profile's binary, else the gateway's own.
@@ -82,6 +83,24 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             if serial {
                 run.host.prepare_agy_login(&turn).await?;
             }
+            let [status, manual] = if let Some(home) = &home {
+                prepare_agy_home(home).await?;
+                agy_flags(
+                    &agy_bin,
+                    proxy.as_ref(),
+                    home,
+                    &["help", "login"],
+                    ["--status", "--no-browser"],
+                )
+                .await
+            } else {
+                [false; 2]
+            };
+            let check = if status {
+                AgyLoginCheck::Status
+            } else {
+                AgyLoginCheck::Legacy
+            };
             // A new, empty home must start signed out: proof that agy keeps a sign-in in the home
             // it runs in here, so this one cannot reach the user's own.
             let shared = || {
@@ -89,6 +108,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                     state_paths,
                     &agy_bin,
                     proxy.as_ref(),
+                    check,
                 )
             };
             if home.is_some() && shared().await? {
@@ -102,12 +122,15 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 .collect();
             let mut env_remove: Vec<String> = child.remove.iter().map(|&k| k.to_owned()).collect();
             if let Some(home) = &home {
-                crate::agy_manager::prepare_agy_home(home).await?;
                 let (set, remove) = home.env_overrides();
                 env_set.extend(set);
                 env_remove.extend(remove);
             }
-            let mut args = vec!["acp".to_owned(), "--login".to_owned()];
+            let mut args = if options.no_browser && !on_page && manual {
+                strings(["login", "--no-browser"])
+            } else {
+                strings(["acp", "--login"])
+            };
             args.extend(liftgate_provider_instances::build_agy_extra_args(
                 profile, dir, root,
             ));
@@ -129,8 +152,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             }
             // An empty home still signed out (the new sign-in stayed in its own home), and the
             // instance's home signed in. Never overlap the two CLIs on small hosts.
-            let signed_in =
-                crate::agy_manager::agy_usage_answers(&agy_bin, proxy.as_ref(), home.as_ref());
+            let signed_in = check.signed_in(&agy_bin, proxy.as_ref(), home.as_ref());
             let (leaked, signed_in) = if serial && home.is_some() {
                 (shared().await?, signed_in.await)
             } else if home.is_some() {
@@ -534,7 +556,13 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
     let opened = tokio::time::timeout(CODEBUDDY_ANSWER_TIMEOUT, opened)
         .await
         .map_err(|_| timed_out())?;
-    Ok(opened.is_ok())
+    // An ACP success without a session ID cannot establish a usable login.
+    Ok(opened.is_ok_and(|reply| {
+        reply
+            .get("sessionId")
+            .and_then(|id| id.as_str())
+            .is_some_and(|id| !id.trim().is_empty())
+    }))
 }
 
 fn elapsed_ms(since: Instant) -> u64 {

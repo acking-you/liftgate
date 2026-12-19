@@ -18,6 +18,11 @@ fn build_agy_login_target_from_profile(
     explicit_agy_bin: Option<PathBuf>,
     explicit_cli_proxy: Option<Option<ProxyUrl>>,
 ) -> Result<AgyProviderLoginTarget, CliError> {
+    if profile.local_account.is_some() {
+        return Err(CliError::ProviderRegistry {
+            source: liftgate_server::provider_runtime::ProviderRegistryError::LocalAccountBinding,
+        });
+    }
     let data_dir = reg.resolved_data_dir(profile);
     // `agy acp --login` here signs in the user's own `agy`: an instance with a sign-in of its
     // own signs in through `lg provider login`, and one without would replace the user's.

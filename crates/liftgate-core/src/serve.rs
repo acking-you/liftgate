@@ -531,14 +531,18 @@ async fn serve_inner(
             sign_ins.start(launch, running)
         });
     let local_paths = state_paths.clone();
-    let router = liftgate_server::routes::with_account_launcher(router, move |client, account| {
-        let paths = local_paths.clone();
-        async move {
-            crate::harness::open_local_app(&paths, client, &account)
-                .await
-                .is_ok()
-        }
-    });
+    let router = liftgate_server::routes::with_account_launcher(
+        router,
+        state_paths.command_prefix(),
+        move |client, account| {
+            let paths = local_paths.clone();
+            async move {
+                crate::harness::open_local_app(&paths, client, &account)
+                    .await
+                    .is_ok()
+            }
+        },
+    );
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut bg_tasks = JoinSet::new();
     let snapshots = liftgate_server::scheduler::SnapshotWorker::start(

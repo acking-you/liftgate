@@ -104,6 +104,7 @@ test -d "$CODEX_HOME"
 test "$CODEX_SQLITE_HOME" = "$CODEX_HOME"
 test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_ACCESS_TOKEN-}${OPENAI_BASE_URL-}"
 test -z "${CODEX_APP_TOOLS_TOKEN-}${CODEX_MCP_PARENT_PID-}${CODEX_APP_SERVER_URL-}${CODEX_THREAD_ID-}"
+test -z "${XAI_API_KEY-}${CODEBUDDY_AUTH_TOKEN-}${AGY_API_KEY-}"
 case "$CODEX_HOME" in "$HOME"/accounts/codex/*) ;; *) exit 21;; esac
 case "$1" in
   login)
@@ -148,6 +149,9 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
             "CODEX_APP_SERVER_URL",
             "CODEX_THREAD_ID",
             "OPENAI_BASE_URL",
+            "XAI_API_KEY",
+            "CODEBUDDY_AUTH_TOKEN",
+            "AGY_API_KEY",
         ] {
             cmd.env(var, "test-credential-marker");
         }
@@ -159,13 +163,22 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
     };
     success(run(&["account", "add", "codex", "work"], "A"));
     success(run(&["account", "add", "codex-app", "home"], "B"));
-    assert!(
-        !run(&["account", "add", "codex", "bad"], "failed")
-            .status
-            .success()
-    );
+    let list = success(run(&["account", "list"], ""));
+    let commands = String::from_utf8(list.stdout).unwrap();
+    assert!(commands.contains("--state-dir") && commands.contains("native codex-app"));
+    let failure = run(&["account", "add", "codex", "bad"], "failed");
+    assert!(!failure.status.success());
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(error.contains("account add codex bad") && !error.contains("native-"));
     assert!(!run(&["cx", "--native-account", "bad"], "").status.success());
     assert!(!run(&["cx", "--native", "-P", "agy"], "").status.success());
+    for flag in [
+        "--remote=other",
+        "-csqlite_home='other'",
+        "-cprofiles.work.sqlite_home='other'",
+    ] {
+        assert!(!run(&["cx", "--native", "--", flag], "").status.success());
+    }
     let ok = |args: &[&str]| {
         success(run(args, ""));
     };

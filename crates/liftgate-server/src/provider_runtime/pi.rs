@@ -202,7 +202,7 @@ impl ProviderRuntimeRegistry {
     ) -> Result<(PathBuf, Vec<PiRpcModelDescriptor>), ProviderProbeError> {
         let provider_id = || profile.id.as_str().to_owned();
         let program = require_cli(PiCli::Pi, profile).await?;
-        let data_dir = self.core.resolved_data_dir(profile);
+        let data_dir = self.core.checked_data_dir(profile)?;
         let mut args = StatefulDialect::PiRpc.default_args();
         args.push("--offline".to_owned());
         let spawn = StdioSpawnConfig {

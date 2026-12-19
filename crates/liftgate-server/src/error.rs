@@ -136,6 +136,11 @@ impl From<liftgate_agy_instances::AgyBackendResolveError<Self>> for AcpError {
     fn from(err: liftgate_agy_instances::AgyBackendResolveError<Self>) -> Self {
         match err {
             liftgate_agy_instances::AgyBackendResolveError::Factory(inner) => inner,
+            liftgate_agy_instances::AgyBackendResolveError::LocalAccountUnavailable => {
+                Self::UpstreamAgentTerminated {
+                    detail: err.to_string(),
+                }
+            }
             liftgate_agy_instances::AgyBackendResolveError::Invalidated { provider_id } => {
                 Self::UpstreamAgentTerminated {
                     detail: format!(

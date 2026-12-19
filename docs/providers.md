@@ -88,6 +88,10 @@ and quota. The next native launch choice is independent of every API route.
 The provider stores an opaque login ID. You can edit its models and proxy.
 To use other credentials or a custom executable, create another instance.
 Removing a linked provider, even with `--purge`, leaves the native login in place.
+If its login directory disappears or points to a symbolic link, requests,
+model probes and quota checks stop. Restore the original directory or link
+a new verified login. Reusing an instance ID for a new login starts a fresh
+client process, including when a previous turn was still running.
 
 ## One account under another name: fork
 

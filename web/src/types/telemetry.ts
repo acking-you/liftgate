@@ -323,6 +323,7 @@ export interface ClientChoice {
   selected: string | null;
 }
 export interface AccountBook {
+  command_prefix?: string | null;
   accounts: LocalLogin[];
   clients: ClientChoice[];
   revision: number;

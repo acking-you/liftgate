@@ -8,9 +8,7 @@ use super::{
 use crate::cli::{CodexAppArgs, NativeArgs};
 use crate::error::CliError;
 use crate::state::{StatePaths, resolve_effective_agy_bin};
-use liftgate_harness::codex::{
-    conflicts_with_codex_gateway, has_explicit_codex_config_key, toml_inline_string,
-};
+use liftgate_harness::codex::{conflicts_with_native_codex, toml_inline_string};
 use liftgate_local_accounts::{Account, Accounts, Client};
 use liftgate_provider_instances::{AgyHome, isolated_login_remove_vars, state_dir_vars};
 use std::path::{Path, PathBuf};
@@ -65,14 +63,24 @@ async fn agy_env(
     paths: &StatePaths,
     home: &Path,
     command: &mut tokio::process::Command,
+    standalone: bool,
 ) -> Result<(), CliError> {
     let isolated = AgyHome::new(home);
     crate::agy_manager::prepare_agy_home(&isolated).await?;
     let proxy = paths.resolve_effective_default_proxy(None, &paths.read_settings()?)?;
-    crate::agy_manager::configure_agy_env(command, proxy.as_ref(), Some(&isolated));
-    for key in crate::desktop::codex_parent_env().chain(["AGY_REMOTE", "LG_ASSISTANT_SEGMENT"]) {
-        command.env_remove(key);
+    if standalone
+        && let [true] = crate::agy_manager::agy_flags(
+            Path::new(command.as_std().get_program()),
+            proxy.as_ref(),
+            &isolated,
+            &["--help"],
+            ["--no-server"],
+        )
+        .await
+    {
+        command.arg("--no-server");
     }
+    crate::agy_manager::configure_agy_env(command, proxy.as_ref(), Some(&isolated));
     Ok(())
 }
 
@@ -110,7 +118,7 @@ async fn launch_antigravity_app(
     let home = account.home(paths.root())?;
     let data = account.desktop_dir(paths.root())?;
     let mut command = tokio::process::Command::new(&executable);
-    agy_env(paths, &home, &mut command).await?;
+    agy_env(paths, &home, &mut command, false).await?;
     // Keep Chromium storage and its single-instance lock separate from
     // every other account, including the user's normal desktop session.
     let mut flag = std::ffi::OsString::from("--user-data-dir=");
@@ -143,6 +151,36 @@ fn direct(program: impl Into<PathBuf>) -> ResolvedCommand {
     }
 }
 
+/// The selected account owns authentication, history and any connection to
+/// a background server. Keep the client's own prompt and model flags intact.
+fn check_native_args(client: Client, args: &[String]) -> Result<(), CliError> {
+    let flags = liftgate_harness::args_util::slice_before_double_dash(args);
+    let conflicts = flags.iter().any(|arg| {
+        let key = arg.split_once('=').map_or(arg.as_str(), |(key, _)| key);
+        match client {
+            Client::Agy if liftgate_provider_instances::agy_state_dir_flag(key) => true,
+            Client::Agy if key.starts_with('-') => match key.trim_start_matches('-') {
+                "cloud_code_endpoint" | "cloud-code-endpoint" | "server" => true,
+                "no-server" => arg.contains('='),
+                _ => false,
+            },
+            Client::Grok => key == "--leader-socket",
+            Client::Pi | Client::Omp => {
+                matches!(key, "--agent-dir" | "--session-dir" | "--api-key")
+                    || (client == Client::Omp && key == "--profile")
+            }
+            Client::Codex => key == "--remote-auth-token-env",
+            Client::CodeBuddy | Client::CodexApp | Client::Agy | Client::AgyApp => false,
+        }
+    });
+    if conflicts || (client == Client::Codex && conflicts_with_native_codex(args)) {
+        return Err(CliError::NativeLaunch(
+            "the selected login owns its credentials, storage and server connection. Remove the conflicting client option",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn launch_cli(
     paths: &StatePaths,
     client: Client,
@@ -150,6 +188,7 @@ pub(super) async fn launch_cli(
     explicit: Option<&Path>,
     args: &[String],
 ) -> Result<i32, CliError> {
+    check_native_args(client, args)?;
     let index = Accounts::read(paths.root())?;
     let account = index.find(client, name)?;
     let home = account.home(paths.root())?;
@@ -174,15 +213,7 @@ pub(super) async fn launch_cli(
     };
     let mut command = tokio::process::Command::new(&resolved.program);
     command.args(&resolved.prefix_args);
-    for key in isolated_login_remove_vars(driver).chain([
-        "LIFTGATE_API_KEY",
-        "LIFTGATE_URL",
-        "LIFTGATE_REMOTE",
-        "LIFTGATE_IMAGE_PROVIDER",
-        "AGY_GATEWAY_API_KEY",
-        "AGY_REMOTE",
-        "LG_ASSISTANT_SEGMENT",
-    ]) {
+    for key in isolated_login_remove_vars(driver) {
         command.env_remove(key);
     }
     for key in state_dir_vars(driver) {
@@ -191,13 +222,6 @@ pub(super) async fn launch_cli(
     let flags = liftgate_harness::args_util::slice_before_double_dash(args);
     match client {
         Client::Codex => {
-            if conflicts_with_codex_gateway(args)
-                || has_explicit_codex_config_key(args, "sqlite_home")
-            {
-                return Err(CliError::NativeLaunch(
-                    "a native account owns the Codex sign-in, endpoint and SQLite home",
-                ));
-            }
             // A shared daemon can belong to a different login. A trusted
             // project's sqlite_home would otherwise override the environment.
             if !flags.iter().any(|arg| arg == "--no-daemon") {
@@ -211,15 +235,8 @@ pub(super) async fn launch_cli(
                 .arg(format!("sqlite_home={}", toml_inline_string(path)));
         }
         Client::Agy => {
-            if flags
-                .iter()
-                .any(|a| matches!(a.split('=').next(), Some("--gemini-dir" | "--gemini_dir")))
-            {
-                return Err(CliError::NativeLaunch(
-                    "the selected account owns agy's home",
-                ));
-            }
-            agy_env(paths, &home, &mut command).await?;
+            let standalone = !flags.iter().any(|arg| arg == "--no-server");
+            agy_env(paths, &home, &mut command, standalone).await?;
         }
         Client::Grok
         | Client::Pi

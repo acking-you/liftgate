@@ -672,7 +672,7 @@ impl ProviderRuntimeRegistry {
                 // A key-backed instance must not borrow the desktop subscription's
                 // catalog. The normal turn signs it in with its own ephemeral key.
                 if profile.auth == ApiKeySource::None && api_key.is_none() {
-                    let home = self.core.resolved_data_dir(&profile);
+                    let home = self.core.checked_data_dir(&profile)?;
                     let query =
                         discover_codex_models(&profile, &found, proxy.as_ref(), home.as_deref());
                     if let Ok(Ok(models)) =

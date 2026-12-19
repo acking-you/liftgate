@@ -260,6 +260,9 @@ impl RegistryInner {
     }
 
     fn auth_configured(&self, profile: &ProviderProfileConfig) -> bool {
+        if profile.local_account.is_some() {
+            return self.check_local_account(profile).is_ok();
+        }
         match &profile.auth {
             // A CLI or Grok Bot.app keeps its own sign-in, which is only asked when used. Any
             // other Grok Bot instance needs a sign-in of its own.
@@ -382,9 +385,12 @@ impl RegistryInner {
             .unwrap_or_else(|_| clean_lexical_path(explicit))
     }
 
-    fn check_local_account(&self, p: &ProviderProfileConfig) -> Result<(), ProviderRegistryError> {
+    fn check_local_account(
+        &self,
+        p: &ProviderProfileConfig,
+    ) -> Result<Option<PathBuf>, ProviderRegistryError> {
         if p.local_account.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         if !p.driver.uses_isolated_state_dir()
             || p.cli_default_state
@@ -397,16 +403,16 @@ impl RegistryInner {
         {
             return Err(ProviderRegistryError::LocalAccountBinding);
         }
+        let dir = self.resolved_data_dir(p);
         if (p.driver == ProviderDriverKind::AgyAcp
             && !liftgate_provider_instances::ISOLATES_SIGN_IN)
-            || !self
-                .resolved_data_dir(p)
+            || !dir
                 .as_deref()
                 .is_some_and(liftgate_provider_instances::account_dir_available)
         {
             return Err(ProviderRegistryError::LocalAccountUnavailable);
         }
-        Ok(())
+        Ok(dir)
     }
 
     fn resolved_data_dir(&self, profile: &ProviderProfileConfig) -> Option<PathBuf> {
@@ -835,6 +841,19 @@ impl ProviderRegistry {
         self.read_guard().resolved_data_dir(profile)
     }
 
+    /// Resolve at launch time. A moved or replaced local login must never be
+    /// recreated as a blank home or silently fall back to the system login.
+    pub fn checked_data_dir(
+        &self,
+        profile: &ProviderProfileConfig,
+    ) -> Result<Option<PathBuf>, ProviderRegistryError> {
+        let guard = self.read_guard();
+        if profile.local_account.is_some() {
+            return guard.check_local_account(profile);
+        }
+        Ok(guard.resolved_data_dir(profile))
+    }
+
     #[must_use]
     pub fn effective_proxy_for(&self, profile: &ProviderProfileConfig) -> Option<ProxyUrl> {
         self.read_guard().effective_proxy(profile)
@@ -1213,11 +1232,13 @@ impl ProviderRegistry {
                     && (old.is_some_and(|p| p.driver != profile.driver) || secret.is_some()))
                 || next.state_root().is_some_and(|root| {
                     let accounts = root.join("accounts");
-                    profile
-                        .explicit_data_dir()
-                        .is_some_and(|dir| dir.starts_with(&accounts))
+                    let reserved = |dir: &Path| {
+                        dir.starts_with(&accounts)
+                            || canonical_path(dir).starts_with(canonical_path(&accounts))
+                    };
+                    profile.explicit_data_dir().is_some_and(reserved)
                         || liftgate_provider_instances::absolute_agy_state_dirs(&profile)
-                            .any(|dir| clean_lexical_path(dir).starts_with(&accounts))
+                            .any(|dir| reserved(&clean_lexical_path(dir)))
                 })
             {
                 return Err(ProviderRegistryError::LocalAccountBinding);
@@ -2295,6 +2316,23 @@ mod tests {
         );
         let home = reg.resolved_data_dir(&linked).unwrap();
         std::fs::create_dir_all(&home).unwrap();
+        let mut alias = agy_instance("agy-alias");
+        alias.command_args = vec![format!("--app-data-dir={}", home.display())];
+        assert!(matches!(
+            reg.upsert_provider(alias, None),
+            Err(ProviderRegistryError::LocalAccountBinding)
+        ));
+        #[cfg(unix)]
+        {
+            let mut other = agy_instance("agy-indirect");
+            let indirect = root.join("alias");
+            std::os::unix::fs::symlink(&home, &indirect).unwrap();
+            other.data_dir = Some(indirect.join("new"));
+            assert!(matches!(
+                reg.upsert_provider(other, None),
+                Err(ProviderRegistryError::LocalAccountBinding)
+            ));
+        }
         assert!(matches!(
             reg.upsert_provider(linked.clone(), None),
             Err(ProviderRegistryError::LocalAccountBinding)
@@ -2311,9 +2349,26 @@ mod tests {
         let fork_id = reg.fork_provider(&linked.id, None, None).unwrap().unwrap();
         let fork = reg.profile(&fork_id).unwrap();
         assert_eq!(
-            reg.resolved_data_dir(&fork).as_deref(),
+            reg.checked_data_dir(&fork).unwrap().as_deref(),
             Some(home.as_path())
         );
+        // A link stays pinned even when its login vanishes between a
+        // successful lookup and a subsequent quota read or model probe.
+        let moved = home.with_extension("moved");
+        std::fs::rename(&home, &moved).unwrap();
+        assert!(matches!(
+            reg.checked_data_dir(&linked),
+            Err(ProviderRegistryError::LocalAccountUnavailable)
+        ));
+        assert!(reg.probe_target(&fork_id).is_err());
+        assert!(!home.exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&moved, &home).unwrap();
+            assert!(reg.checked_data_dir(&fork).is_err());
+            std::fs::remove_file(&home).unwrap();
+        }
+        std::fs::rename(&moved, &home).unwrap();
         assert!(remove(&linked, true).is_none());
         assert!(remove(&fork, true).is_none());
         assert!(home.is_dir());

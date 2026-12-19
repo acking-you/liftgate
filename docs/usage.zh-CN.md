@@ -153,6 +153,10 @@ lg agy mcp -- --help                    # 透传任意官方子命令（`mcp`、
 网关未启动时也能在终端操作。首次为某个客户端添加账号，会自动选中该账号。
 CLI 与 App 各自保存选择，可以共用登录，也可以分别使用不同账号。
 
+每个 Liftgate 状态目录都有独立的账号和选择。如果网关使用自定义目录，
+从这个网关的页面复制命令即可保留 `--state-dir`。手动输入时记得为每一步
+指定相同的目录，例如 `lg --state-dir ~/work-lg account list`。
+
 ```sh
 lg account add codex work
 lg account add codex-app personal
@@ -178,6 +182,8 @@ lg account list                         # 星号标记下次使用的账号
 | Oh My Pi | `omp` | `lg native omp` |
 
 临时指定账号用 `lg native <客户端> --account <名称>`。客户端的命令行参数放在 `--` 后。
+模型和提示词选项照常传递。会改用其他登录、会话目录或服务的参数会被拒绝。
+例如，启动 Pi 时用 `lg native pi --account work` 选择账号，省去 `--agent-dir`。
 Pi 和 Oh My Pi 可用 `--upstream` 选择上游，如 `lg account add pi work --upstream anthropic`。
 CodeBuddy 可用同一选项指定登录站点。支持设备码或手动登录的客户端可以加 `--no-browser`。
 

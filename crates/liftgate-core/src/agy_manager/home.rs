@@ -1,5 +1,5 @@
 //! The CLI's own `agy` runs for an isolated instance: making its home ready, running `agy` in it,
-//! and asking `agy usage` whether a home is signed in.
+//! and asking the CLI whether a home is signed in.
 
 use liftgate_provider_instances::AgyHome;
 
@@ -39,13 +39,83 @@ pub fn configure_agy_env(cmd: &mut Command, proxy: Option<&ProxyUrl>, home: Opti
     }
 }
 
+/// Only use an optional flag when the installed CLI advertises it. In
+/// particular, never try an unknown flag on a command that starts a login.
+pub(crate) async fn agy_flags<const N: usize>(
+    bin: &Path,
+    proxy: Option<&ProxyUrl>,
+    home: &AgyHome,
+    help: &[&str],
+    flags: [&str; N],
+) -> [bool; N] {
+    let mut cmd = Command::new(bin);
+    cmd.args(help)
+        .current_dir(session_cwd())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_agy_env(&mut cmd, proxy, Some(home));
+    suppress_windows_console(&mut cmd);
+    let Ok((true, stdout, stderr)) =
+        probe::run_command_bounded(&mut cmd, Duration::from_secs(5)).await
+    else {
+        return [false; N];
+    };
+    flags.map(|flag| {
+        stdout
+            .lines()
+            .chain(stderr.lines())
+            .any(|line| line.split_whitespace().next() == Some(flag))
+    })
+}
+
+/// Use the same probe for the empty-home controls and the login itself.
+/// A transient quota-service failure is not evidence of being signed out.
+#[derive(Clone, Copy)]
+pub(crate) enum AgyLoginCheck {
+    Status,
+    Legacy,
+}
+
+impl AgyLoginCheck {
+    pub(crate) async fn signed_in(
+        self,
+        bin: &Path,
+        proxy: Option<&ProxyUrl>,
+        home: Option<&AgyHome>,
+    ) -> Result<bool, CliError> {
+        if matches!(self, Self::Legacy) {
+            return agy_usage_answers(bin, proxy, home).await;
+        }
+        let home = home.ok_or(CliError::AgyUsageNoAnswer)?;
+        prepare_agy_home(home).await?;
+        let _slot = liftgate_resource_budget::WorkerPermit::acquire()
+            .map_err(|_| CliError::AgyMemoryBusy)?;
+        let mut cmd = Command::new(bin);
+        cmd.args(["login", "--status"])
+            .current_dir(session_cwd())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        configure_agy_env(&mut cmd, proxy, Some(home));
+        suppress_windows_console(&mut cmd);
+        match timeout(USAGE_TIMEOUT, cmd.status()).await {
+            Ok(Ok(status)) if status.success() => Ok(true),
+            Ok(Ok(status)) if status.code() == Some(1) => Ok(false),
+            _ => Err(CliError::AgyUsageNoAnswer),
+        }
+    }
+}
+
 /// Small hosts use the official ACP catalog in the same home to avoid the
 /// extra CLI processes that a signed-in usage query starts.
 /// On other hosts this reports what `agy usage --json` says of the sign-in in `home`, or in the user's own state: `true`
 /// signed in (it answers with the quota), `false` signed out (it says so, or fails without a
 /// verdict, as it does at once in an empty home), and an error when it answers neither way: it
-/// did not start or finish, or reported another failure. agy has no sign-in status command, and
-/// this is the check that never starts a sign-in: `agy -p /usage` opens one when signed out.
+/// did not start or finish, or reported another failure. Older clients lack
+/// `login --status`. Never use `agy -p /usage`, which opens a login when signed out.
 pub async fn agy_usage_answers(
     agy_bin: &Path,
     proxy: Option<&ProxyUrl>,
@@ -107,16 +177,19 @@ pub async fn agy_usage_answers(
 /// Whether `agy` finds a sign-in in a new, empty home made ready like an instance's. It must
 /// not: that is what shows, for this computer and this `agy`, that a sign-in stays in the home
 /// it was made in, and that the user's own sign-in is out of an instance's reach.
-pub async fn a_new_agy_home_is_signed_in(
+pub(crate) async fn a_new_agy_home_is_signed_in(
     state_paths: &StatePaths,
     agy_bin: &Path,
     proxy: Option<&ProxyUrl>,
+    check: AgyLoginCheck,
 ) -> Result<bool, CliError> {
     let dir = state_paths
         .root()
         .join("tmp")
         .join(format!("agy-home-check-{}", Uuid::new_v4().simple()));
-    let answered = agy_usage_answers(agy_bin, proxy, Some(&AgyHome::new(&dir))).await;
+    let answered = check
+        .signed_in(agy_bin, proxy, Some(&AgyHome::new(&dir)))
+        .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     answered
 }

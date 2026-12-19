@@ -15,7 +15,7 @@ pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String,
     cmd.envs(env.iter().map(|(key, value)| (key, value)));
 }
 
-pub(crate) fn codex_parent_env() -> impl Iterator<Item = &'static str> {
+fn codex_parent_env() -> impl Iterator<Item = &'static str> {
     liftgate_provider_instances::isolated_login_remove_vars(
         liftgate_types::provider::ProviderDriverKind::CodexAppServer,
     )

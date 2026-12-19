@@ -533,16 +533,41 @@ for raw in sys.stdin:
             "Turn 3 did not send clean delta on warm session for {route_prefix}: {b3}"
         );
         last_response_id = b3["id"].as_str().unwrap().to_owned();
+        if route_prefix == "/p/codex-app-server/v1/responses" {
+            // A late check-in from a removed login can leave a live peer in
+            // the pool under the newly bound provider's ID.
+            let spawns = || {
+                std::fs::read_to_string(&codex_spawns)
+                    .unwrap()
+                    .lines()
+                    .count()
+            };
+            assert_eq!(spawns(), 1, "all three turns must reuse the same login");
+            registry.invalidate_catalog(&ProviderId::try_new("codex-app-server").unwrap());
+            let next = router
+                .clone()
+                .oneshot(
+                    Request::post(route_prefix)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "model": model_name,
+                                "previous_response_id": last_response_id,
+                                "input": "Continue with the new account",
+                                "tools": tool_decl
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(next.status(), StatusCode::OK);
+            let _ = to_bytes(next.into_body(), 64 * 1024).await.unwrap();
+            assert_eq!(spawns(), 2, "a continuation may not resume the old login");
+        }
     }
 
-    assert_eq!(
-        std::fs::read_to_string(&codex_spawns)
-            .unwrap()
-            .lines()
-            .count(),
-        1,
-        "codex-app-server must spawn exactly 1 child process across all 3 turns"
-    );
     assert_eq!(
         std::fs::read_to_string(&grok_spawns)
             .unwrap()

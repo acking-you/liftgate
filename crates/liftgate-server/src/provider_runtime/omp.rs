@@ -51,7 +51,7 @@ impl ProviderRuntimeRegistry {
         proxy: Option<&ProxyUrl>,
         args: Vec<String>,
     ) -> Result<StdioSpawnConfig, ProviderProbeError> {
-        let data_dir = self.core.resolved_data_dir(profile);
+        let data_dir = self.core.checked_data_dir(profile)?;
         Ok(StdioSpawnConfig {
             program: require_cli(PiCli::Omp, profile).await?,
             args,

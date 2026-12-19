@@ -321,6 +321,13 @@ pub enum CliError {
     #[error("{0}")]
     NativeLaunch(&'static str),
 
+    #[error("Could not save the {client} login '{name}'. {reason}")]
+    LocalSignIn {
+        client: &'static str,
+        name: String,
+        reason: &'static str,
+    },
+
     #[error("could not start the async runtime")]
     RuntimeInit(#[source] std::io::Error),
 
@@ -951,6 +958,9 @@ impl From<HarnessError> for CliError {
 #[must_use]
 pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
     match err {
+        CliError::LocalSignIn { client, name, .. } => Some(format!(
+            "Retry with `{bin} account add {client} {name}` and your sign-in options."
+        )),
         CliError::AgyBinaryNotFound => Some(format!(
             "Run `{bin} agy install`, then open `{bin} up --open` and sign in under Providers."
         )),

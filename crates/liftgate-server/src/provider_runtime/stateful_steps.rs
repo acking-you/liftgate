@@ -393,6 +393,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     spawn_cfg: &StdioSpawnConfig,
     dialect: StatefulDialect,
     provider_id: &str,
+    account_generation: u64,
     model: &str,
     effort: Option<liftgate_types::canonical::ReasoningEffort>,
     system_instructions: Option<&str>,
@@ -718,6 +719,7 @@ where
 
     let session = Box::new(PooledDialectSession::new(
         provider_id.to_owned(),
+        account_generation,
         dialect,
         peer,
         handle,

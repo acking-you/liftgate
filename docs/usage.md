@@ -187,6 +187,11 @@ You can do this with the gateway stopped. The first login you add for a
 client becomes its selection. The CLI and App each keep their own choice.
 They can share a login or use different ones.
 
+Each Liftgate state directory has its own list and selections. If the gateway
+uses a custom directory, copy the command from that dashboard to include
+its `--state-dir`. In a terminal, use the same prefix for every step, for
+example `lg --state-dir ~/work-lg account list`.
+
 ```sh
 lg account add codex work
 lg account add codex-app personal
@@ -216,6 +221,10 @@ its arguments after `--`. For Pi and Oh My Pi, choose an upstream at login
 with `--upstream` (for example `lg account add pi work --upstream anthropic`).
 CodeBuddy accepts a sign-in site there. `--no-browser` requests a device or
 manual flow where supported.
+
+Pass model and prompt options as usual. Options that replace the selected
+login, its session directory or its server are rejected. For example, use
+`lg native pi --account work` to select a login and leave out `--agent-dir`.
 
 [Antigravity shares sign-in across surfaces](https://antigravity.google/docs/learn/choosing-a-surface/).
 Sign in once with `lg account add agy work`, then run `lg account use agy-app work`

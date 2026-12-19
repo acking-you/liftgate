@@ -60,6 +60,9 @@ pub type AgyBackendFactory<B, E> = Arc<
 /// Failure returned by [`AgyBackendPool::resolve`].
 #[derive(Debug, Error)]
 pub enum AgyBackendResolveError<E> {
+    /// A linked login may only run on its own backend.
+    #[error("the linked account requires a dedicated agy backend and home")]
+    LocalAccountUnavailable,
     /// The backend factory failed to spawn or initialize the instance.
     #[error(transparent)]
     Factory(E),
@@ -294,12 +297,15 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         profile: &ProviderProfileConfig,
     ) -> Option<Arc<B>> {
         let proxy = registry.effective_proxy_for(profile);
-        let data_dir = registry.resolved_data_dir(profile);
+        let data_dir = registry.checked_data_dir(profile).ok()?;
         if self
             .factory_for(profile, data_dir.as_deref(), proxy.as_ref())
             .is_none()
         {
-            return Some(Arc::clone(&self.default_backend));
+            return profile
+                .local_account
+                .is_none()
+                .then(|| Arc::clone(&self.default_backend));
         }
         let revision = launch_revision(profile, proxy.as_ref());
         lock_inner(&self.inner)
@@ -321,6 +327,12 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         data_dir: Option<&Path>,
         proxy: Option<&ProxyUrl>,
     ) -> Result<Arc<B>, AgyBackendResolveError<E>> {
+        if profile.local_account.is_some()
+            && (self.factory.is_none()
+                || !data_dir.is_some_and(liftgate_provider_instances::account_dir_available))
+        {
+            return Err(AgyBackendResolveError::LocalAccountUnavailable);
+        }
         let Some(factory) = self.factory_for(profile, data_dir, proxy) else {
             return Ok(Arc::clone(&self.default_backend));
         };

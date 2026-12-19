@@ -112,8 +112,9 @@ pub(super) async fn execute_stateful_dialect_turn(
 
     let data_dir = telemetry
         .provider_registry()
-        .resolved_data_dir(&resolved.profile);
-    if let Some(ref dir) = data_dir
+        .checked_data_dir(&resolved.profile)?;
+    if resolved.profile.local_account.is_none()
+        && let Some(ref dir) = data_dir
         && let Err(err) = crate::agy_instances::ensure_instance_dir(dir)
     {
         tracing::warn!(
@@ -432,6 +433,7 @@ pub(super) async fn execute_stateful_dialect_turn(
             .stateful_pool()
             .checkout(StatefulLookup {
                 provider_id: &provider_id_str,
+                account_generation: resolved.catalog_generation,
                 dialect,
                 model: resolved_model.as_str(),
                 request: &req,
@@ -684,6 +686,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     &spawn_cfg,
                     dialect,
                     &provider_id_for_run,
+                    resolved.catalog_generation,
                     &model_str_for_run,
                     effort_for_run,
                     joined_system_instructions.as_deref(),
@@ -1201,8 +1204,10 @@ pub(super) async fn execute_stateful_dialect_turn(
             fin.session.conversation_len = committed_conv.len();
             fin.session.conversation_hash = hash_conversation_prefix(&committed_conv);
 
-            if req.auxiliary_task.is_none() {
-                let registry = telemetry_for_worker.provider_registry();
+            let registry = telemetry_for_worker.provider_registry();
+            if req.auxiliary_task.is_none()
+                && registry.catalog_generation(&resolved.profile.id) == resolved.catalog_generation
+            {
                 let pool = registry.stateful_pool();
                 // Leave at most one completed idle CLI after the parent
                 // finishes. Suspended calls continue to pin their sessions.

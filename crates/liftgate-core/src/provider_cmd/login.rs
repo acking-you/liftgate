@@ -230,20 +230,7 @@ impl Session {
         // The page has no hint line: what to install is part of what it shows.
         let message = match err {
             CliError::LocalAccount(error) => error.to_string(),
-            // Never include the staging directory, a CLI diagnostic or a
-            // synthetic provider ID in the local account's status or metrics.
-            CliError::AgyBinaryNotFound
-            | CliError::HarnessNotFound { .. }
-            | CliError::HarnessSpawn { .. }
-            | CliError::ProviderCliUnusable { .. }
-                if local =>
-            {
-                "Check that the official CLI is installed on this computer and try again."
-                    .to_owned()
-            }
-            _ if local => {
-                "The official client did not confirm sign-in. No login was saved.".to_owned()
-            }
+            _ if local => local_failure(err).to_owned(),
             CliError::ProviderCliUnusable { id, cli, setup } => {
                 format!("{}. {}", err.display_chain(), setup.hint(*cli, "lg", id))
             }
@@ -368,6 +355,31 @@ pub(super) async fn login_provider(
     outcome
 }
 
+/// Local logins use a temporary correlation ID. A retry must never direct
+/// the user to sign into that non-existent provider or reveal the staging path.
+fn local_failure(error: &CliError) -> &'static str {
+    match error {
+        CliError::LoginCancelled { .. } => "Sign-in was cancelled.",
+        CliError::SignInCheckTimedOut { .. } => "The sign-in check timed out.",
+        CliError::AgyBinaryNotFound
+        | CliError::HarnessNotFound { .. }
+        | CliError::HarnessSpawn { .. }
+        | CliError::ProviderCliUnusable { .. } => {
+            "Check that the official CLI is installed and up to date."
+        }
+        CliError::InvalidPiProvider { .. } | CliError::InvalidOmpProvider { .. } => {
+            "Choose a supported provider with `--upstream`."
+        }
+        CliError::AgySignInUnavailable { .. } | CliError::AgySignInShared { .. } => {
+            "Antigravity cannot keep sign-ins separate here. Sign-in stopped."
+        }
+        CliError::AgySignInLeaked { .. } => {
+            "Antigravity shared this login with another home. Check your default Antigravity account."
+        }
+        _ => "The official client did not confirm sign-in. No login was saved.",
+    }
+}
+
 /// Native account creation never loads a provider vault, prepares a remote
 /// gateway, changes a route or tests a chat model.
 pub async fn add_local_account(
@@ -418,7 +430,20 @@ pub async fn add_local_account(
         secret: None,
         on_browser_login: None,
     };
-    sign_in_local(&host, &session, &request, login, &mut surface).await
+    let client = login.client.slug();
+    let name = login.name.as_str().to_owned();
+    sign_in_local(&host, &session, &request, login, &mut surface)
+        .await
+        .map_err(|error| match error {
+            CliError::LocalAccount(_) | CliError::AgyMemoryBusy | CliError::AgyUsageNoAnswer => {
+                error
+            }
+            _ => CliError::LocalSignIn {
+                client,
+                name,
+                reason: local_failure(&error),
+            },
+        })
 }
 
 /// Both UI surfaces run the existing CLI adapter and its own verification.
