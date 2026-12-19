@@ -8,7 +8,26 @@ Liftgate offers its operations as MCP tools.
 One HTTP batch accepts up to `channel_capacity` messages including notifications.
 An oversized batch returns HTTP 413 before any tool runs. Replies arrive in order
 as a JSON array. Check for partial effects before retrying an interrupted batch.
-The stdio bridge stops on an input line over 8 MiB including the newline.
+The stdio bridge accepts up to 8 MiB per input line including the newline.
+Single image calls can carry up to 17 MiB per line.
+
+## Generate images
+
+Start `lg mcp --images-only --image-route agy` to expose only
+`liftgate_generate_image`. Discovery follows `GET /v1/images/models`.
+A drawing needs a `prompt`. Pass requested controls as separate arguments,
+for example `{"prompt":"Origami crane","size":"512x512","background":"transparent"}`.
+Use `tools/list` for all settings. Generation consumes quota and may take
+several minutes. Check an interrupted call before repeating it.
+
+The tool returns text and image blocks. Send one tool call per stdio line
+to save a copy on the client. Follow the display instructions in the result
+and reuse the original path in `reference_images` for a variation.
+HTTP and JSON-RPC batches use inline image data in both directions.
+The full stdio bridge rejects local reference paths in batches before
+forwarding any calls. Use `n` to request several images in one tool call.
+
+## Tools and resources
 
 Tools are named `liftgate_<operation id>` (`GET /api/guide` lists them). Arguments are the operation's path and query parameters plus the fields of its JSON body (`body` for whole documents). A tool's result is the operation's JSON answer; refusals come back as tool errors carrying the API's error envelope.
 

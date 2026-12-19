@@ -24,6 +24,10 @@ pub struct ClaudeArgs {
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
 
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
+
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
     pub opt: Option<String>,
@@ -82,6 +86,7 @@ impl ClaudeArgs {
             remote: None,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             mcp: false,
             model: None,
@@ -120,6 +125,10 @@ pub struct ClaudeDesktopArgs {
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
 
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
+
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
     pub opt: Option<String>,
@@ -157,6 +166,7 @@ impl ClaudeDesktopArgs {
             remote: None,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             model: None,
             restart_app: false,
@@ -191,6 +201,10 @@ pub struct CodexArgs {
     /// Provider for this session only (`openai`, `anthropic@passthrough`, ...); see `lg provider`.
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
+
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
 
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
@@ -279,6 +293,7 @@ impl CodexArgs {
             local: false,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             mcp: false,
             model: None,
@@ -327,6 +342,10 @@ pub struct CodexAppArgs {
     /// Provider for this session only (`openai`, `anthropic@passthrough`, ...); see `lg provider`.
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
+
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
 
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
@@ -406,6 +425,7 @@ impl From<CodexArgs> for CodexAppArgs {
             resume: args.resume,
             api_key: args.api_key,
             provider: args.provider,
+            image_provider: args.image_provider,
             opt: args.opt,
             model: args.model,
             gateway_info: args.gateway_info,
@@ -435,6 +455,7 @@ impl CodexAppArgs {
             local: false,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             model: None,
             resume: None,
@@ -488,6 +509,10 @@ pub struct WorkBuddyArgs {
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
 
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
+
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
     pub opt: Option<String>,
@@ -519,6 +544,7 @@ impl WorkBuddyArgs {
             remote: None,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             build: None,
             restart: false,
@@ -575,6 +601,10 @@ pub struct OpencodeArgs {
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
 
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
+
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
     pub opt: Option<String>,
@@ -629,6 +659,7 @@ impl OpencodeArgs {
             remote: None,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             mcp: false,
             model: None,
@@ -662,6 +693,10 @@ pub struct OmpArgs {
     /// Provider for this session only (`openai`, `anthropic@passthrough`, ...); see `lg provider`.
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
+
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
 
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
@@ -713,6 +748,7 @@ impl OmpArgs {
             remote: None,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             model: None,
             fast_model: None,
@@ -745,6 +781,10 @@ pub struct PiArgs {
     /// Provider for this session only (`openai`, `anthropic@passthrough`, ...); see `lg provider`.
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
+
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
 
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
@@ -788,6 +828,7 @@ impl PiArgs {
             remote: None,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             model: None,
             fast_model: None,
@@ -819,6 +860,10 @@ pub struct DshArgs {
     /// Provider for this session only (`openai`, `anthropic@passthrough`, ...); see `lg provider`.
     #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
     pub provider: Option<String>,
+
+    /// Send only image generation to this provider or route (e.g. agy). Defaults to the chat route.
+    #[arg(long, env = "LIFTGATE_IMAGE_PROVIDER", value_name = "PROVIDER")]
+    pub image_provider: Option<String>,
 
     /// Optimization preset for this session only (`optimized` or `passthrough`).
     #[arg(long, value_name = "MODE")]
@@ -862,6 +907,7 @@ impl DshArgs {
             remote: None,
             api_key: None,
             provider: None,
+            image_provider: None,
             opt: None,
             model: None,
             fast_model: None,

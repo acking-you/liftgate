@@ -273,6 +273,7 @@ pub async fn run_claude_cli(state_paths: &StatePaths, args: ClaudeArgs) -> Resul
                 remote: args.remote,
                 api_key: args.api_key,
                 provider: args.provider,
+                image_provider: args.image_provider,
                 opt: args.opt,
                 model: args.model,
                 restart_app: args.restart_app,

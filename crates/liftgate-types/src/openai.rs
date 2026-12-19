@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+/// The planner can supply a prompt, never a file path, provider or output count.
+pub const HOSTED_IMAGE_TOOL: &str = "liftgate_hosted_image";
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 
@@ -302,6 +305,10 @@ fn response_format_directive(text_cfg: Option<&ResponseTextFormatConfig>) -> Opt
 pub struct ResponseToolSpec {
     #[serde(rename = "type")]
     pub tool_type: String,
+    /// Validated on the image path only. Do not retain arbitrary extension
+    /// fields (including possible credentials) on unrelated tool types.
+    #[serde(flatten, default, skip_deserializing)]
+    pub image_options: Option<Box<serde_json::Map<String, Value>>>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]

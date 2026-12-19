@@ -252,7 +252,9 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     return;
                 }
                 () = sleep_until_opt(state.commentary_idle_deadline), if state.commentary_idle_deadline.is_some() => {
-                    if !emit_commentary_boundary_if_needed(&task_guard, &mut state, &events_tx, &cancel).await {
+                    state.commentary_idle_deadline = None;
+                    if ends_at_commentary_boundary(&state.text_accumulator)
+                        && !emit_commentary_boundary_if_needed(&task_guard, &mut state, &events_tx, &cancel).await {
                         return;
                     }
                 }

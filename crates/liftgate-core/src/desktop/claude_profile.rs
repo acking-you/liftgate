@@ -24,6 +24,7 @@ pub fn build_claude_desktop_3p_profile(
 
 pub(super) fn snapshot_claude_desktop_path_sets(
     path_sets: &[ClaudeDesktopPathSet],
+    image_server: Option<&Value>,
 ) -> Result<Vec<ClaudePathSetBackup>, CliError> {
     let mut backups = Vec::with_capacity(path_sets.len());
     for paths in path_sets {
@@ -64,7 +65,15 @@ pub(super) fn snapshot_claude_desktop_path_sets(
             None
         };
 
+        let (_, existing) = read_optional_json_key(&paths.threep_config_path, "mcpServers")?;
+        let can_install = existing.as_ref().is_none_or(|servers| {
+            servers
+                .as_object()
+                .is_some_and(|table| !table.contains_key("liftgate_images"))
+        });
         backups.push(ClaudePathSetBackup {
+            image_server: image_server.filter(|_| can_install).cloned(),
+            had_mcp_servers: existing.is_some(),
             paths: paths.clone(),
             normal_dir_existed,
             threep_dir_existed,
@@ -84,7 +93,7 @@ pub(super) fn snapshot_claude_desktop_path_sets(
 }
 
 pub(super) fn apply_claude_desktop_3p_profile(
-    path_sets: &[ClaudeDesktopPathSet],
+    backups: &[ClaudePathSetBackup],
     profile_doc: &Value,
 ) -> Result<(), CliError> {
     let mut profile_bytes =
@@ -94,7 +103,8 @@ pub(super) fn apply_claude_desktop_3p_profile(
         })?;
     profile_bytes.push(b'\n');
 
-    for paths in path_sets {
+    for backup in backups {
+        let paths = &backup.paths;
         patch_json_key_atomic(
             &paths.normal_config_path,
             "deploymentMode",
@@ -107,6 +117,20 @@ pub(super) fn apply_claude_desktop_3p_profile(
             Some(json!("3p")),
             false,
         )?;
+
+        if let Some(server) = &backup.image_server {
+            let mut config = read_json_object_or_empty(&paths.threep_config_path)?;
+            if let Some(servers) = config
+                .entry("mcpServers")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+            {
+                servers
+                    .entry("liftgate_images")
+                    .or_insert_with(|| server.clone());
+                write_json_object_atomic(&paths.threep_config_path, &config, true)?;
+            }
+        }
 
         let mut meta_obj = read_json_object_or_empty(&paths.meta_path)?;
         let mut entries = meta_obj
@@ -186,6 +210,18 @@ pub(super) fn restore_claude_desktop_backups(backups: &[ClaudePathSetBackup]) {
 
         if !backup.config_library_existed {
             let _ = remove_dir_if_empty(&backup.paths.config_library_dir);
+        }
+
+        if let Some(server) = &backup.image_server
+            && let Ok(mut config) = read_json_object_or_empty(&backup.paths.threep_config_path)
+            && let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut)
+            && servers.get("liftgate_images") == Some(server)
+        {
+            servers.remove("liftgate_images");
+            if servers.is_empty() && !backup.had_mcp_servers {
+                config.remove("mcpServers");
+            }
+            let _ = write_json_object_atomic(&backup.paths.threep_config_path, &config, true);
         }
 
         // Claude writes conversations and preferences here even on a first launch.

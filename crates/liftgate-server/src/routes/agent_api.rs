@@ -9,6 +9,7 @@ use tokio_stream::{self as stream, StreamExt as _};
 use tower::ServiceExt as _;
 
 use super::*;
+use crate::provider_runtime::{HEADER_OPTIMIZATION_MODE, HEADER_PROVIDER_ID};
 
 /// The largest answer a tool returns.
 const MAX_TOOL_ANSWER_BYTES: usize = 4 * 1024 * 1024;
@@ -116,10 +117,12 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         );
     }
     let caller = host::Caller::from_request(&req);
-    let forwarded: Vec<(header::HeaderName, HeaderValue)> = [
+    let forwarded: HeaderMap = [
         header::AUTHORIZATION,
         header::HeaderName::from_static("x-api-key"),
         header::HeaderName::from_static(crate::provider_runtime::HEADER_LAUNCH),
+        header::HeaderName::from_static(HEADER_PROVIDER_ID),
+        header::HeaderName::from_static(HEADER_OPTIMIZATION_MODE),
         header::HOST,
     ]
     .into_iter()
@@ -145,7 +148,11 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         }
     };
     drop(raw);
-    let terminals = if packet.requests_tools() {
+    let listing = packet.requests_tools();
+    let images = !listing
+        || images::model_ids(&state, "/v1/images/models", &forwarded)
+            .is_ok_and(|ids| !ids.is_empty());
+    let terminals = if listing {
         match &caller {
             Some(caller) => caller.can_list_terminals(&state.config).await,
             None => false,
@@ -159,6 +166,7 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         caller,
         forwarded,
         terminals,
+        images,
     };
     let mut response = match packet {
         Packet::Single(message) => match transport.reply(&message).await {
@@ -183,8 +191,9 @@ fn element(prefix: u8, reply: &Value) -> Result<Bytes, serde_json::Error> {
 struct Transport {
     router: Router,
     caller: Option<host::Caller>,
-    forwarded: Vec<(header::HeaderName, HeaderValue)>,
+    forwarded: HeaderMap,
     terminals: bool,
+    images: bool,
 }
 
 impl Transport {
@@ -219,6 +228,7 @@ impl Transport {
 
     async fn reply(&self, message: &Value) -> Option<Value> {
         match liftgate_mcp_gateway::handle_visible(message, version(), |op| match op.tag {
+            _ if op.path == liftgate_mcp_gateway::IMAGE_PATH => self.images,
             liftgate_api_catalog::Tag::Host => self.caller.is_some(),
             liftgate_api_catalog::Tag::Terminal => self.terminals,
             _ => true,
@@ -245,10 +255,10 @@ impl Transport {
 
 async fn run_operation(
     router: &Router,
-    forwarded: &[(header::HeaderName, HeaderValue)],
+    forwarded: &HeaderMap,
     call: &liftgate_mcp_gateway::ApiCall,
     caller: Option<&host::Caller>,
-) -> (u16, Vec<u8>) {
+) -> (u16, Bytes) {
     let mut builder = axum::http::Request::builder()
         .method(call.method.as_str())
         .uri(&call.path_and_query)
@@ -266,6 +276,11 @@ async fn run_operation(
         builder = builder.extension(device.clone());
     }
     for (name, value) in forwarded {
+        if matches!(name.as_str(), HEADER_PROVIDER_ID | HEADER_OPTIMIZATION_MODE)
+            && call.path_and_query != liftgate_mcp_gateway::IMAGE_PATH
+        {
+            continue;
+        }
         builder = builder.header(name, value);
     }
     let body = match &call.body {
@@ -276,18 +291,23 @@ async fn run_operation(
         None => axum::body::Body::empty(),
     };
     let Ok(request) = builder.body(body) else {
-        return (400, br#"{"error":{"code":"invalid_request","message":"the tool's arguments make no valid request"}}"#.to_vec());
+        return (400, Bytes::from_static(br#"{"error":{"code":"invalid_request","message":"the tool's arguments make no valid request"}}"#));
     };
     let response = match router.clone().oneshot(request).await {
         Ok(response) => response,
         Err(never) => match never {},
     };
     let status = response.status().as_u16();
-    match axum::body::to_bytes(response.into_body(), MAX_TOOL_ANSWER_BYTES).await {
-        Ok(bytes) => (status, bytes.to_vec()),
+    let limit = if call.path_and_query == liftgate_mcp_gateway::IMAGE_PATH {
+        liftgate_types::config::MAX_IMAGE_RESPONSE_BYTES
+    } else {
+        MAX_TOOL_ANSWER_BYTES
+    };
+    match axum::body::to_bytes(response.into_body(), limit).await {
+        Ok(bytes) => (status, bytes),
         Err(_) => (
             502,
-            br#"{"error":{"code":"answer_too_large","message":"the operation's answer is larger than a tool result may be"}}"#.to_vec(),
+            Bytes::from_static(br#"{"error":{"code":"answer_too_large","message":"the operation's answer is larger than a tool result may be"}}"#),
         ),
     }
 }

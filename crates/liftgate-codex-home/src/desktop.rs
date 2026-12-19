@@ -151,6 +151,17 @@ impl DesktopConfig<'_> {
     /// Project the native settings into a private file. Editing a parsed table keeps
     /// TOML examples in multi-line instructions and quoted keys intact.
     pub fn write(&self, native: Option<&Path>, home: &Path) -> Result<(), CodexHomeError> {
+        self.write_with_images(native, home, None)
+    }
+
+    /// The managed app connects only through its loopback bridge. Forward
+    /// environment variable names, never their values or upstream credentials.
+    pub fn write_with_images(
+        &self,
+        native: Option<&Path>,
+        home: &Path,
+        images: Option<(&str, &[String])>,
+    ) -> Result<(), CodexHomeError> {
         let template = desktop_template(native, home)?;
         let profile = match (native, template.get("profile").and_then(Value::as_str)) {
             (Some(dir), Some(name)) if is_profile_file_stem(name) => {
@@ -160,6 +171,27 @@ impl DesktopConfig<'_> {
         };
         let mut config = self.merge(template, profile.as_ref());
         project_session_tools(&mut config, home, native);
+        if let Some((program, args)) = images
+            && let Some(servers) = child_table(&mut config, "mcp_servers")
+        {
+            servers.entry("liftgate_images").or_insert_with(|| {
+                Value::Table(Table::from_iter([
+                    ("command".into(), Value::from(program)),
+                    (
+                        "args".into(),
+                        Value::Array(args.iter().cloned().map(Value::String).collect()),
+                    ),
+                    (
+                        "env_vars".into(),
+                        Value::Array(vec![
+                            Value::from("LIFTGATE_URL"),
+                            Value::from("LIFTGATE_API_KEY"),
+                        ]),
+                    ),
+                    ("tool_timeout_sec".into(), Value::Integer(1800)),
+                ]))
+            });
+        }
         write_config(&home.join(CONFIG_FILE), &config)
     }
 

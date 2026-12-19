@@ -139,18 +139,18 @@ pub(super) async fn build_opencode_invocation(
         == Some(false);
 
     merged_opencode_config_into(&mut cfg_map, &sync_params, v2_runtime);
-    if args.mcp {
+    if let Some((server, program, mcp_args)) =
+        target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
+    {
         // Liftgate's MCP tools for this session only, beside any MCP servers already configured.
-        let (program, mcp_args) = target.mcp_command(state_paths);
         let mut command = vec![Value::String(program)];
         command.extend(mcp_args.into_iter().map(Value::String));
         let servers = cfg_map
             .entry("mcp".to_owned())
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(servers) = servers.as_object_mut() {
-            servers.insert(
-                "liftgate".to_owned(),
-                serde_json::json!({ "type": "local", "command": command, "enabled": true }),
+            servers.entry(server).or_insert_with(||
+                serde_json::json!({ "type": "local", "command": command, "enabled": true, "timeout": super::DEFAULT_REQUEST_TIMEOUT_MS })
             );
         }
     }

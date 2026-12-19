@@ -92,7 +92,6 @@ pub(super) async fn execute_grok_bot_turn(
     task_guard.set_provider_and_optimization(&provider_id, resolved.route, opt_mode);
     task_guard.bind_session(&format!("grok-bot:{provider_id}:{model}"), false, &model);
 
-    let raw_system_bytes = system_slot_bytes(&req.messages);
     let raw_tool_count = req.client_tools.len();
     let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
     // Native chat keeps Grok Bot's own tools and none of the harness's.
@@ -155,7 +154,6 @@ pub(super) async fn execute_grok_bot_turn(
     } else {
         req.render_messages_for_outbound(0, None)
     };
-    let distilled_caller_system_bytes = system_slot_bytes(&rendered);
     let (mut sys_blocks, conv_msgs, indices) = split_system_and_conversation_messages(
         &rendered,
         resolved.optimization.strip_billing_noise,
@@ -192,9 +190,7 @@ pub(super) async fn execute_grok_bot_turn(
             .iter()
             .map(String::as_str)
     };
-    let forwarded_system_bytes = injected()
-        .map(str::len)
-        .fold(distilled_caller_system_bytes, usize::saturating_add);
+    let forwarded_system_bytes = injected().map(str::len).fold(0, usize::saturating_add);
     if task_guard.captures_context() {
         let forwarded = match &catalog {
             Some(cat) => forwarded_tools_from_description(&cat.routing_table.describe(cat)),
@@ -208,7 +204,7 @@ pub(super) async fn execute_grok_bot_turn(
             wire_protocol: resolved.capabilities.wire_protocol,
             optimization_mode: opt_mode,
             isomorphic_wire: false,
-            raw_system_bytes,
+            raw_system_bytes: 0,
             forwarded_system_bytes,
             raw_tool_count,
             raw_tool_bytes,

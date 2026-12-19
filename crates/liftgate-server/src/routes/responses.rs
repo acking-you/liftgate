@@ -194,7 +194,7 @@ pub(super) async fn create_response<B: AcpBackend>(
     req_uri_path: String,
     req_headers: HeaderMap,
     raw_body: Vec<u8>,
-    req: CreateResponseRequest,
+    mut req: CreateResponseRequest,
     tool_constraints: Option<Arc<liftgate_types::canonical::ToolCallConstraints>>,
     render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
@@ -281,7 +281,7 @@ pub(super) async fn create_response<B: AcpBackend>(
         );
         (selected, turn)
     });
-    let turn = match turn {
+    let mut turn = match turn {
         Ok(turn) => turn,
         Err(err) => {
             record_unroutable_turn(
@@ -308,6 +308,26 @@ pub(super) async fn create_response<B: AcpBackend>(
     // Carry the translated family through ordinary picks and re-normalization.
     if let Some(model) = selected {
         normalized.requested_model = Some(model);
+    }
+    let host = match response_images::Host::prepare(
+        &state,
+        &turn.resolved,
+        &raw_body,
+        &mut req,
+        &normalized,
+    )
+    .await
+    {
+        Ok(host) => host,
+        Err(err) => {
+            turn.abandon(&registry, &err);
+            return err.into_openai_response();
+        }
+    };
+    // An enabled hosted image tool binds generation to the planner's
+    // instance. Do not move the prompt to another account after validation.
+    if host.is_some() {
+        turn.pick.can_fail_over = false;
     }
     // Kept only to save requests that fail before normalization; free it before the turn runs.
     drop(raw_body);
@@ -428,6 +448,10 @@ pub(super) async fn create_response<B: AcpBackend>(
         }
     };
     base_resp.model = turn_stream.resolved_model.as_str().to_owned();
+    let turn_stream = response_images::ResponseTurn {
+        stream: turn_stream,
+        host,
+    };
 
     if is_stream {
         stream_openai_responses(
@@ -509,8 +533,8 @@ fn openai_rollover_response(
     sse_body_response(sse_rx)
 }
 
-async fn collect_openai_response(
-    mut turn: ActiveTurnStream,
+async fn collect_openai_response<B: AcpBackend>(
+    mut turn: response_images::ResponseTurn<B>,
     mut resp: ResponseObject,
     opts: OpenAiRenderOptions,
     pool: &SessionPool,
@@ -528,7 +552,7 @@ async fn collect_openai_response(
     let mut final_stop_reason = String::new();
     let mut replay_history = None;
 
-    while let Some(ev) = turn.rx.recv().await {
+    while let Some(ev) = turn.recv().await {
         match ev {
             TurnEvent::ThoughtDelta(delta) => thought_text.push_str(&delta),
             TurnEvent::WebSearch {
@@ -719,6 +743,13 @@ async fn collect_openai_response(
         });
     }
 
+    if turn.has_image() {
+        let id = format!("ig_{}", generate_short_nonce());
+        match turn.generate(id, &mut final_usage).await {
+            Ok(item) => tool_items.push(item),
+            Err(err) => return images::generation_error(err),
+        }
+    }
     let trimmed_for_check = msg_text.trim();
     if !trimmed_for_check.is_empty() || tool_items.is_empty() {
         let final_text = if tool_items.is_empty() {

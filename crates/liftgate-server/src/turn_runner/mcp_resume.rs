@@ -195,20 +195,6 @@ pub(super) fn sync_and_build_warm_tools_delta<
     with_tool_choice(directive, mcp_handle.map(Arc::as_ref), req)
 }
 
-/// System bytes of a turn's prompt: the `<developer_instructions>` slots of the messages it was
-/// rendered from and the tools or compaction directive leading it. Counted only for a turn that
-/// keeps a full-context capture, the one place it is read.
-pub(super) fn captured_prompt_system_bytes(
-    task_guard: &ActiveTaskGuard,
-    rendered: &[CanonicalMessage],
-    directive: Option<&str>,
-) -> Option<usize> {
-    task_guard.captures_context().then(|| {
-        liftgate_types::harness_prompt::system_slot_bytes(rendered)
-            .saturating_add(directive.map_or(0, str::len))
-    })
-}
-
 /// Keeps what an `agy` turn (cold, warm or resumed) forwarded in its full-context capture: the
 /// wire summary, the `lg` tools with the MCP server's instructions, and how `agy`'s own host prompt
 /// met the session prompt. Does nothing when the turn keeps no capture.
@@ -226,7 +212,6 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
     lease: &SessionLeaseGuard<B>,
     session_reused: bool,
     req: &NormalizedTurnRequest,
-    full_messages: &[CanonicalMessage],
     route_meta: &TurnRoutingMetadata,
     web_cfg: WebToolBridgeConfig,
     optimization: &OptimizationPolicy,
@@ -246,12 +231,10 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
     let sent_mcp_instructions = mcp_handle
         .filter(|_| opens_session)
         .map(|_| AGY_MCP_INSTRUCTIONS);
-    let sent_messages = full_messages
-        .get(route_meta.delta_start_index..)
-        .unwrap_or_default();
     let forwarded_system_bytes = route_meta
-        .prompt_system_bytes
-        .unwrap_or_default()
+        .tools_delta_xml
+        .as_deref()
+        .map_or(0, str::len)
         .saturating_add(sent_session_prompt.len())
         .saturating_add(sent_mcp_instructions.map_or(0, str::len));
     let catalog = mcp_handle.map(|handle| handle.catalog());
@@ -261,7 +244,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
         wire_protocol: liftgate_types::provider::UpstreamWireProtocol::AcpSession,
         optimization_mode: optimization.mode(),
         isomorphic_wire: false,
-        raw_system_bytes: liftgate_types::harness_prompt::system_slot_bytes(sent_messages),
+        raw_system_bytes: 0,
         forwarded_system_bytes,
         raw_tool_count: req.client_tools.len(),
         raw_tool_bytes: crate::provider_runtime::estimate_raw_tool_bytes(&req.client_tools),
@@ -382,8 +365,6 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         acp_system_append: None,
         tools_delta_xml: tools_delta.clone(),
         distill_harness,
-        // MCP replies omit developer slots; only the tools directive is sent.
-        prompt_system_bytes: captured_prompt_system_bytes(&task_guard, &[], tools_delta.as_deref()),
     };
     record_agy_turn_context_trace(
         &task_guard,
@@ -391,7 +372,6 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         &step_lease,
         true,
         &req,
-        &full_messages,
         &route_meta,
         web_cfg,
         &optimization,

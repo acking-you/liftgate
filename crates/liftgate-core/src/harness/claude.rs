@@ -29,6 +29,7 @@ pub async fn run_claude(state_paths: &StatePaths, args: ClaudeArgs) -> Result<i3
                 remote: args.remote,
                 api_key: args.api_key,
                 provider: args.provider,
+                image_provider: args.image_provider,
                 opt: args.opt,
                 model: args.model,
                 restart_app: args.restart_app,
@@ -217,13 +218,14 @@ pub(super) async fn build_claude_invocation(
     });
 
     // Liftgate's MCP tools for this session only (`--mcp-config` takes the JSON inline).
-    let mcp_config = args.mcp.then(|| {
-        let (program, mcp_args) = target.mcp_command(state_paths);
-        serde_json::json!({
-            "mcpServers": { "liftgate": { "type": "stdio", "command": program, "args": mcp_args } }
+    let mcp_config = target
+        .harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
+        .map(|(server, program, mcp_args)| {
+            serde_json::json!({
+            "mcpServers": { (server): { "type": "stdio", "command": program, "args": mcp_args } }
         })
         .to_string()
-    });
+        });
     let mut full_args: Vec<OsString> = resolved_cmd
         .prefix_args
         .iter()

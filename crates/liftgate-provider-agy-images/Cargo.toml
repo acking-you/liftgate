@@ -1,0 +1,19 @@
+[package]
+name = "liftgate-provider-agy-images"
+description = "Image generation through the official Antigravity CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-image-files.workspace = true
+liftgate-images.workspace = true
+liftgate-process-group.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt"] }
+uuid = { workspace = true, features = ["serde"] }

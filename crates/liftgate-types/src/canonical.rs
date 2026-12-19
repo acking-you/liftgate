@@ -331,6 +331,26 @@ pub struct CanonicalToolSpec {
     pub kind: CanonicalToolKind,
 }
 
+/// Harnesses qualify the same launch-scoped tool with different separators.
+/// Match only Liftgate's registrations, never a suffix on an unrelated tool.
+#[must_use]
+pub fn is_liftgate_image_tool(name: &str) -> bool {
+    let Some(prefix) = name.strip_suffix("liftgate_generate_image") else {
+        return false;
+    };
+    matches!(
+        prefix,
+        "" | "mcp__liftgate."
+            | "mcp__liftgate_images."
+            | "mcp__liftgate__"
+            | "mcp__liftgate_images__"
+            | "liftgate_"
+            | "liftgate_images_"
+            | "liftgate."
+            | "liftgate_images."
+    )
+}
+
 impl CanonicalToolSpec {
     /// Estimates structural plus heap bytes retained by this tool specification.
     #[must_use]
@@ -465,6 +485,9 @@ impl HostedWebPolicy {
     reason = "explicit orthogonal protocol capability flags normalized from OpenAI & Anthropic wire formats"
 )]
 pub struct NormalizedTurnRequest {
+    /// This turn owns a hosted Responses image call. An ordinary function of
+    /// the same name must stay a caller tool.
+    pub hosted_image_tool: bool,
     /// Codex's own thread, excluding aliases shared by a parent and its children.
     pub codex_thread: Option<std::sync::Arc<str>>,
     /// Consecutive typed agent_message items at the end of the Responses input.

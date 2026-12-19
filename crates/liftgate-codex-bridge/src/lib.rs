@@ -43,6 +43,9 @@ pub struct Route {
     pub ssh: Option<SshTarget>,
     pub launch: String,
     pub provider: Option<String>,
+    /// An explicit selection for image requests only. A pinned turn always keeps its owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_provider: Option<String>,
     pub model: String,
     /// Rebuild the same default Effort after --restart-app, even though
     /// the official model slug intentionally lacks the effort suffix.
@@ -222,14 +225,19 @@ fn prepare(
             return Err(StatusCode::UPGRADE_REQUIRED);
         }
         (&Method::GET, "/api/sessions/self" | "/healthz") => String::new(),
-        (&Method::GET, "/v1/models" | "/v1/codex-models")
-        | (&Method::POST, "/v1/responses" | "/v1/responses/compact") => {
+        (&Method::GET, "/v1/models" | "/v1/codex-models" | "/v1/images/models")
+        | (&Method::POST, "/v1/responses" | "/v1/responses/compact" | "/v1/images/generations") => {
             let mut prefix = format!("/l/{}", route.launch);
-            if let Some(spec) = &route.provider {
+            let provider = if path.starts_with("/v1/images/") && selected.is_none() {
+                route.image_provider.as_ref().or(route.provider.as_ref())
+            } else {
+                route.provider.as_ref()
+            };
+            if let Some(spec) = provider {
                 prefix.push_str("/p/");
                 prefix.push_str(spec);
             }
-            if request.method() == Method::POST
+            if (request.method() == Method::POST || path == "/v1/images/models")
                 && let Some(instance) = selected
             {
                 // An older gateway must fail closed instead of silently

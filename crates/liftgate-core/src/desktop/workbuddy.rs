@@ -105,8 +105,11 @@ pub async fn launch_workbuddy(
         args.opt.as_deref(),
         true,
     )
-    .await?
-    .with_launch(LAUNCH_HARNESS);
+    .await?;
+    // WorkBuddy trusts a specific command. Keep the random launch id out of
+    // its saved arguments. The child inherits it below through launch_env.
+    let image_server = target.desktop_image_server(state_paths, args.image_provider.as_deref())?;
+    let target = target.with_launch(LAUNCH_HARNESS);
     let entries = gateway_entries(&target).await?;
     let endpoint = target.client.scoped_base_url(target.route_spec.as_deref());
     let home = liftgate_workbuddy_home::prepare(&HomeSpec {
@@ -126,6 +129,7 @@ pub async fn launch_workbuddy(
         }
     }
     let synced = sync_models(&home.home, &entries.sync())?;
+    let registered = liftgate_workbuddy_home::sync_image_server(&home.home, image_server.as_ref())?;
 
     let mut env = vec![
         (
@@ -155,7 +159,7 @@ pub async fn launch_workbuddy(
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(DesktopLaunchOutcome {
+    let mut outcome = DesktopLaunchOutcome {
         kind,
         headline: format!(
             "{} launched via Liftgate (persistent config home)",
@@ -182,7 +186,14 @@ pub async fn launch_workbuddy(
         restored_sessions: None,
         waited_foreground: false,
         watcher_fallback_warn: false,
-    })
+    };
+    if registered {
+        outcome.rows.push((
+            "Image tool",
+            "On first use, trust liftgate_images in Connectors → Custom connectors, then start a new task.".into(),
+        ));
+    }
+    Ok(outcome)
 }
 
 fn already_running(build: Build, pids: &[u32]) -> CliError {

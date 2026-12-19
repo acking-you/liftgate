@@ -663,3 +663,32 @@ pub(crate) fn price_body() -> Value {
 pub(crate) fn any_object() -> Value {
     json!({ "type": "object", "additionalProperties": true })
 }
+
+pub(crate) fn image_generation() -> Value {
+    json!({
+        "type":"object",
+        "required":["prompt"],
+        "properties":{
+            "prompt":{"type":"string","minLength":1,"maxLength":32000,"description":"Describe the picture, composition and exact text to draw. Prompt, style and negative_prompt share a 32,000-byte budget."},
+            "model":{"type":"string","default":"auto","description":"Image model from /v1/images/models. Auto selects the route's default (Nano Banana on agy)."},
+            "n":{"type":"integer","minimum":1,"maximum":10,"default":1,"description":"Number of independent images. Each consumes quota. At most 16,777,216 pixels total."},
+            "size":{"type":"string","default":"auto","description":"WIDTHxHEIGHT, e.g. 1536x1024, 64–4096 pixels per side, or auto."},
+            "aspect_ratio":{"type":"string","default":"auto","description":"W:H such as 16:9, 9:16, 3:2, 1:1 or 21:9, up to 8:1. Must agree with size."},
+            "image_size":{"type":"string","enum":["auto","512px","1K","2K","4K"],"default":"auto","description":"Set the delivered long edge to 512, 1024, 2048 or 4096 pixels. Native resolution depends on the provider."},
+            "fit":{"type":"string","enum":["cover","contain","stretch"],"default":"cover","description":"For a different aspect ratio, center crop, pad, or rescale the entire image."},
+            "style":{"type":"string","description":"Optional style direction, e.g. watercolor, vivid or natural."},
+            "negative_prompt":{"type":"string","description":"Describe elements to avoid. This is a prompt hint."},
+            "reference_images":{"type":"array","items":{"type":"string"},"maxItems":14,"description":"Inline base64 or data URLs for PNG, JPEG or WebP references. Up to 16 MiB encoded and 16,777,216 pixels total. The stdio bridge also accepts its own saved image paths."},
+            "quality":{"type":"string","enum":["auto","low","medium","high"],"default":"auto","description":"Requested visual detail. A prompt hint for agy."},
+            "background":{"type":"string","enum":["auto","opaque","transparent"],"default":"auto","description":"Set opacity here and describe the background color in prompt. Transparent requires PNG or WebP and a provider result with alpha."},
+            "output_format":{"type":"string","enum":["png","jpeg","webp"],"default":"png"},
+            "output_compression":{"type":"integer","minimum":0,"maximum":100,"description":"JPEG or WebP encoding quality, default 100. WebP at 100 is lossless."},
+            "response_format":{"type":"string","enum":["b64_json"],"default":"b64_json"},
+            "stream":{"type":"boolean","default":false,"description":"Emit one image_generation.completed event per output."},
+            "partial_images":{"type":"integer","enum":[0],"default":0},
+            "moderation":{"type":"string","enum":["auto"],"default":"auto"},
+            "user":{"type":"string","description":"Optional client identifier. Not sent to agy."}
+        },
+        "additionalProperties":false
+    })
+}

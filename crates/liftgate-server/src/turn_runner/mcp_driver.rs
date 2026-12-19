@@ -42,6 +42,8 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
 
     let mut cur_cancel = initial_cancel;
     let mut cur_timeout_secs = initial_timeout_secs;
+    // One clock for this user turn, including its parked client tools.
+    let mut last_progress = Instant::now();
     let mut step = McpStep {
         lease: initial_lease,
         task_guard: initial_task_guard,
@@ -298,12 +300,8 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                             first_activity_deadline = None;
                             queued_at_deadline = Some(acp_rx.len());
                         }
-                        () = sleep_until_opt(state.commentary_idle_deadline), if state.commentary_idle_deadline.is_some() => {
-                            if !emit_commentary_boundary_if_needed(&step.task_guard, &mut state, &step.events_tx, &cur_cancel).await {
-                                step.lease.finish_ephemeral();
-                                return;
-                            }
-                        }
+                        // MCP announces tool activity explicitly. A pause after
+                        // the answer can just be ACP finishing the request.
                         maybe_call = call_rx_guard.recv() => {
                             if let Some(first_call) = maybe_call {
                                 first_activity_deadline = None;
@@ -827,6 +825,14 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     role: CanonicalRole::Assistant,
                     parts: state.assistant_parts,
                 };
+                if assistant_msg.parts.iter().any(
+                    |part| matches!(part, CanonicalPart::Text(text) if !text.trim().is_empty()),
+                ) {
+                    last_progress = Instant::now();
+                }
+                let workspace_step = matches!(pending_infos.as_slice(), [call] if matches!(
+                    call.client_name.as_str(), "exec_command" | "write_stdin" | "apply_patch" | "exec" | "wait"
+                ));
                 let post_turn_hash = hash_conversation_with_reply(
                     step.req.system_instructions.as_deref(),
                     &step.req.client_tools,
@@ -857,6 +863,26 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     telemetry_step_usage,
                     step.req.auxiliary_task.is_none().then_some(diag),
                 );
+
+                if step.req.hosted_image_tool
+                    && pending_infos
+                        .iter()
+                        .any(|info| info.client_name == liftgate_types::openai::HOSTED_IMAGE_TOOL)
+                {
+                    // A hosted call has no client tool_result continuation.
+                    // Release the planner before the image CLI needs its slot.
+                    drop(parked_replies);
+                    step.lease.finish_ephemeral();
+                    let _ = step
+                        .events_tx
+                        .send(TurnEvent::Completed {
+                            replay: None,
+                            usage: wire_step_usage,
+                            stop_reason: "tool_use".to_owned(),
+                        })
+                        .await;
+                    return;
+                }
 
                 let codex_wait = liftgate_types::session_key::CodexWait::pending(
                     &step.req,
@@ -917,7 +943,10 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                         biased;
                         cmd_res = &mut cmd_rx => {
                             match cmd_res {
-                                Ok(McpDriverCommand::ResumeStep(next_step)) => {
+                                Ok(McpDriverCommand::ResumeStep(mut next_step)) => {
+                                    if workspace_step {
+                                        remind_codex_progress(&mut next_step, &mut last_progress);
+                                    }
                                     let McpResumedStepInput {
                                         protocol: next_protocol,
                                         raw_lease,

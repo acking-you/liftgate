@@ -21,8 +21,8 @@ struct ResponseItems {
     finalized_items: Vec<ResponseOutputItem>,
 }
 
-pub(super) fn stream_openai_responses(
-    mut turn: ActiveTurnStream,
+pub(super) fn stream_openai_responses<B: AcpBackend>(
+    mut turn: response_images::ResponseTurn<B>,
     mut resp: ResponseObject,
     opts: OpenAiRenderOptions,
     pool: Arc<SessionPool>,
@@ -73,7 +73,7 @@ pub(super) fn stream_openai_responses(
             let ev = tokio::select! {
                 biased;
                 () = sse_tx.closed() => return,
-                maybe_ev = turn.rx.recv() => match maybe_ev {
+                maybe_ev = turn.recv() => match maybe_ev {
                     Some(ev) => ev,
                     None => break,
                 },
@@ -884,7 +884,7 @@ pub(super) fn stream_openai_responses(
             &mut stream.finalized_items,
         )
         .await;
-        let terminal_phase = if emitted_client_tool_item || rollover.is_some() {
+        let terminal_phase = if emitted_client_tool_item || turn.has_image() || rollover.is_some() {
             "commentary"
         } else {
             "final_answer"
@@ -924,8 +924,18 @@ pub(super) fn stream_openai_responses(
             }));
         }
 
-        if let Some(acp_err) = failed_err {
-            let gw_err = GatewayError::SharedAcp { source: acp_err };
+        let failure = if let Some(source) = failed_err {
+            Some(GatewayError::SharedAcp { source })
+        } else if turn.has_image() {
+            tokio::select! {
+                biased;
+                () = sse_tx.closed() => return,
+                result = stream.image(&sse_tx,turn,&mut final_usage) => result.err(),
+            }
+        } else {
+            None
+        };
+        if let Some(gw_err) = failure {
             tracing::error!(error = ?gw_err, "OpenAI Responses SSE stream failed");
             let (_, code) = gw_err.stable_kind();
             resp.status = Cow::Borrowed("failed");
@@ -994,17 +1004,93 @@ pub(super) fn stream_openai_responses(
             pool.store_response_with_replay(&resp, replay_history);
         }
 
+        #[derive(serde::Serialize)]
+        struct Terminal<'a> {
+            r#type: &'static str,
+            sequence_number: u64,
+            response: &'a ResponseObject,
+        }
         let _ = send_sse_frame(
             &sse_tx,
             terminal_event,
-            &json!({
-                "type": terminal_event,
-                "sequence_number": next_seq(&mut stream.seq),
-                "response": &resp,
-            }),
+            &Terminal {
+                r#type: terminal_event,
+                sequence_number: next_seq(&mut stream.seq),
+                response: &resp,
+            },
         )
         .await;
     });
 
     sse_body_response(sse_rx)
+}
+
+impl ResponseItems {
+    async fn image<B: AcpBackend>(
+        &mut self,
+        tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+        turn: response_images::ResponseTurn<B>,
+        usage: &mut AcpUsage,
+    ) -> Result<(), GatewayError> {
+        let id = format!("ig_{}", generate_short_nonce());
+        let index = self.output_index;
+        let added = "response.output_item.added";
+        send_sse_frame(
+            tx,
+            added,
+            &json!({
+                "type":added, "sequence_number":next_seq(&mut self.seq), "output_index":index,
+                "item":{"id":id,"type":"image_generation_call","status":"in_progress","result":null}
+            }),
+        )
+        .await;
+        for event in [
+            "response.image_generation_call.in_progress",
+            "response.image_generation_call.generating",
+        ] {
+            send_sse_frame(tx,event,&json!({
+                "type":event, "sequence_number":next_seq(&mut self.seq), "output_index":index,"item_id":id,
+            })).await;
+        }
+        // Once announced, the item must close at the same output index even
+        // when the enclosing response fails. Only a success has image data.
+        let (item, outcome) = match turn.generate(id.clone(), usage).await {
+            Ok(item) => {
+                let event = "response.image_generation_call.completed";
+                send_sse_frame(
+                    tx,
+                    event,
+                    &json!({
+                        "type":event, "sequence_number":next_seq(&mut self.seq),
+                        "output_index":index, "item_id":id,
+                    }),
+                )
+                .await;
+                (item, Ok(()))
+            }
+            Err(err) => (liftgate_response_images::failed(id), Err(err)),
+        };
+        #[derive(serde::Serialize)]
+        struct Done<'a> {
+            r#type: &'static str,
+            sequence_number: u64,
+            output_index: usize,
+            item: &'a ResponseOutputItem,
+        }
+        let done = "response.output_item.done";
+        send_sse_frame(
+            tx,
+            done,
+            &Done {
+                r#type: done,
+                sequence_number: next_seq(&mut self.seq),
+                output_index: index,
+                item: &item,
+            },
+        )
+        .await;
+        self.finalized_items.push(item);
+        self.output_index += 1;
+        outcome
+    }
 }

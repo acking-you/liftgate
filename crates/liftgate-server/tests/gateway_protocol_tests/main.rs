@@ -150,6 +150,7 @@ struct RecordedPrompt {
 }
 
 struct MockAcpBackend {
+    launch: Option<liftgate_server::acp_client::AgyLaunch>,
     catalog: Vec<AvailableModel>,
     slow_catalog_calls: Option<AtomicUsize>,
     next_session_num: AtomicUsize,
@@ -168,11 +169,13 @@ struct MockAcpBackend {
     recorded_prompts: Mutex<Vec<RecordedPrompt>>,
     scripts: Mutex<VecDeque<MockScript>>,
     immediate_result: PromptTurnResult,
+    completion_delay: Option<std::time::Duration>,
 }
 
 impl MockAcpBackend {
     fn new(scripts: Vec<MockScript>) -> Self {
         Self {
+            launch: None,
             catalog: mock_available_models(),
             slow_catalog_calls: None,
             next_session_num: AtomicUsize::new(1),
@@ -190,6 +193,7 @@ impl MockAcpBackend {
             recorded_models: Mutex::new(Vec::new()),
             recorded_prompts: Mutex::new(Vec::new()),
             scripts: Mutex::new(VecDeque::from(scripts)),
+            completion_delay: None,
             immediate_result: PromptTurnResult {
                 stop_reason: "end_turn".to_owned(),
                 usage: mock_acp_usage(100, 25, 10),
@@ -212,6 +216,10 @@ impl MockAcpBackend {
 impl liftgate_server::agy_instances::ManagedAgyBackend for MockAcpBackend {}
 
 impl AcpBackend for MockAcpBackend {
+    fn agy_launch(&self) -> Option<liftgate_server::acp_client::AgyLaunch> {
+        self.launch.clone()
+    }
+
     fn available_models(&self) -> Vec<AvailableModel> {
         if self.slow_catalog_calls.is_some() {
             return Vec::new();
@@ -419,6 +427,9 @@ impl AcpBackend for MockAcpBackend {
                             },
                         })
                         .await;
+                }
+                if let Some(delay) = self.completion_delay {
+                    tokio::time::sleep(delay).await;
                 }
                 Ok(self.immediate_result.clone())
             }
@@ -808,6 +819,9 @@ fn test_app(backend: Arc<MockAcpBackend>, timeout_secs: u64) -> axum::Router {
 mod protocol_sessions;
 
 mod gateway_admin;
+
+#[cfg(unix)]
+mod images;
 
 mod request_limits;
 

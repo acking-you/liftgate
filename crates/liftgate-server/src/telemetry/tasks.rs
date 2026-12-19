@@ -121,8 +121,8 @@ impl ActiveTaskGuard {
         self.hub.notify_change();
     }
 
-    /// Attaches Stage-3 upstream wire delivery metrics for full-context 3-stage comparison; a turn
-    /// that keeps no capture drops them.
+    /// Providers supply only their own additions in `forwarded_system_bytes`.
+    /// Capture completion adds the caller's slots once their rewrites are known.
     pub fn set_upstream_wire_summary(&self, summary: UpstreamWireSummary) {
         if !self.captures_context() {
             return;
@@ -177,6 +177,28 @@ impl ActiveTaskGuard {
         buf.forwarded_tools = forwarded_tools;
         buf.injected_system = injected_system;
         buf.structure_truncated |= truncated;
+    }
+
+    /// The parked driver owns the progress clock. Its reminder is known only
+    /// after this turn's catalog and wire summary have been recorded.
+    pub(crate) fn record_progress_reminder(&self, text: &'static str) {
+        let Some(capture) = self.text_capture.as_ref() else {
+            return;
+        };
+        let block = CapturedInjectedBlock {
+            kind: InjectedBlockKind::ProgressReminder,
+            text: text.to_owned(),
+            bytes: text.len(),
+        };
+        capture
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .injected_system
+            .push(block);
+        let mut wire = self.upstream_wire.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(wire) = wire.as_mut() {
+            wire.forwarded_system_bytes = wire.forwarded_system_bytes.saturating_add(text.len());
+        }
     }
 
     /// Keeps how a stateful CLI's own host prompt met this turn, with the session prompt the

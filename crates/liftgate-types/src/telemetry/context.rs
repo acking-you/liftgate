@@ -370,6 +370,8 @@ pub enum InjectedBlockKind {
     /// The loopback `lg` MCP server's `initialize` instructions, which the ACP host shows in its
     /// `<mcp_servers>` prompt section.
     McpServerInstructions,
+    /// A separate text item alongside the result of a long Codex workspace step.
+    ProgressReminder,
     #[serde(other)]
     Unknown,
 }
@@ -383,11 +385,22 @@ pub struct CapturedInjectedBlock {
     pub bytes: usize,
 }
 
+/// Built-in catalog templates for comparison only. Neither is evidence of a
+/// rewrite on this turn. The captured request and its rewrites are authoritative.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PromptTemplateReference {
+    pub previous: Cow<'static, str>,
+    pub current: Cow<'static, str>,
+}
+
 /// Response served by `GET /api/telemetry/context-captures/{task_id}`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ContextCaptureDetailResponse {
     pub record: ContextCaptureRecord,
     pub payload: FullContextPayload,
+    /// Added when reading a capture, never stored in it or in routing traces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_reference: Option<PromptTemplateReference>,
 }
 
 /// One budget decision. Never carries payloads, caller-provided names, paths or tool arguments.

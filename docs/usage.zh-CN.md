@@ -219,6 +219,24 @@ lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy
 - Codex CLI 与 Claude Code 默认开启全自动免确认模式（Codex CLI 传 `--dangerously-bypass-approvals-and-sandbox`，Claude Code 传 `--dangerously-skip-permissions`）；加 `--no-bypass`（或显式传入权限/沙箱参数）即可保留常规权限确认。
 - 原生子命令与选项无需额外写 `--`：本地管理/查询类子命令（如 `lg cx queue|archive|delete|mcp|plugin|features|-V`、`lg cx resume --help`、`lg cc logs|attach|stop|rm|mcp|plugin|purge|-v`、`lg cc agents --json`）会保持原生子命令位置并直接离线秒开（无需拉起网关）；Liftgate 自身参数（`-m`、`--no-bypass`、`--no-code-mode`、`--code-mode-only` 等）放在原生子命令前或后均可识别。如需完全禁用别名转换并原样透传参数（如查看完整原生帮助 `lg cx -- --help` / `lg cc -- --help`），显式加上 `--` 即可。
 
+### 在对话中生图
+
+用 `lg agy login` 登录后，任选一条命令开启新对话。
+
+```bash
+lg cx -P agy                         # Codex CLI
+lg cxa -P agy                        # Codex App
+lg cd -P agy                         # Claude Desktop 的 Cowork 模式
+lg wba -P agy                        # WorkBuddy AI，国内版用 lg wb
+lg cc -P grok --image-provider agy   # 用 Grok 对话，单独交给 agy 画图
+```
+
+试试说“画一个 512×512 的红色折纸鹤图标，背景透明，输出 PNG”。想继续修改时，可以说“把刚才的文件作为参考图，改成蓝色，保留构图”。工具会返回图片，并在运行客户端的机器上保存到 `<state-dir>/images/`。使用远端网关时，提示词和参考图像素会发送给所选网关及 provider。
+
+生图默认沿用本次启动的路由，可用 `--image-provider` 或 `LIFTGATE_IMAGE_PROVIDER` 单独指定。每张图都会消耗额度，审批沿用客户端设置。已打开的 Codex App 如果看不到工具，先保存工作，再用 `lg cxa -P agy --restart-app` 重启。
+
+首次使用 WorkBuddy 时，先在 **Connectors → Custom connectors** 中确认信任 `liftgate_images`，再新建任务。各客户端的图片展示方式、手动接入 MCP 和关闭方法见[生图工具](harness-tools.zh-CN.md#生图工具)。完整参数和默认值见[图片 API](api.md#images)。
+
 ### Codex App
 
 **在原有窗口保留现有会话。** 运行 `lg cxa --gateway-info -P agy`（也可用 `lg cx --app --gateway-info`），按[官方接入说明](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway?gateway-auth=api-key)在 Settings → Model Providers & Gateways → Add → Gateway or custom provider 填入名称与 Base URL。地址包含 `/v1` 和所选路由，例如 `http://127.0.0.1:8787/p/agy/v1`。不要复制某次启动专用的 `/l/codex/…` 地址。切换默认提供商后新建对话验证，已存在的会话可能仍沿用原提供商。
@@ -427,6 +445,12 @@ wire_api = "responses"
 
 **Code Mode（`exec` + `wait`）**：Liftgate 已完整适配最新 Codex Code Mode（完整保留 `exec` 内嵌的 `declare const tools` TypeScript 类型声明，超过 16 KB `systemPrompt.append` 上限时无损溢出至首轮 `<client_tools_update>`，流式下发带 `call_id` 的 `response.custom_tool_call_input.delta`，支持 `wait` 异步单元轮询、图文/音频输出、`tool_search`、`configuration_update` 热切换推理强度，并将 Guardian 嵌套安全审查分流至极速临时 Flash 会话）。可直接用 `lg cx --code-mode`（混合模式）或 `lg cx --code-mode-only`（纯 Code Mode）启动，也可手动传 `-c features.code_mode=true`（导出 `/v1/codex-models` 时还支持可选参数 `?tool_mode=code_mode`）。
 
+**在 Codex App 和 CLI 中查看进度。** Liftgate 会提示外部模型用你的语言简述第一步，在有新发现或遇到阻碍时更新进展。多步任务可以通过 `update_plan` 显示原生计划，前提是当前模式允许使用该工具。你要求保持安静或只输出指定格式时，模型会收到优先遵守该要求的指令。
+
+等待外部任务时，模型可以用 `clock.sleep` 暂停，并在应用提供 `update_up_next` 时显示下一次检查的安排。已有命令进程用 `write_stdin` 加原会话 ID 和 `chars=""` 查询。暂停的 JavaScript 单元用 `wait` 和原单元 ID 继续。
+
+在 agy 交互会话中，如果距上次对话进展或提醒已满一分钟，网关可在工作区操作完成时附上一条提醒，请模型在有变化时告诉你。原生休眠、仍在运行的命令和等待续接的代码单元会跳过提醒。在对应请求的**系统提示词 → 长任务进度提醒**中可以查看原文。
+
 ## Claude Code
 
 推荐使用 `lg cc` 获取逐模型设置。下列手工示例对所有模型采用保守的 110k 自动压缩窗口，仅作用于当前终端：
@@ -590,6 +614,8 @@ OpenAI Responses 客户端指向 `http://127.0.0.1:8787/v1`，Anthropic Messages
 - **总览**按请求显示 TTFT、总耗时、费用或积分和工具明细。CodeMode 标识表示当前启用的编排模式，工具名旁的次数来自调用记录。脚本内另列可识别的调用位置，循环、分支和动态调用会影响实际运行次数。
 - 在**总览 → 最近的请求 → 筛选**中，按**客户端工具通道**查看 MCP、XML 回退、原生工具、无客户端工具或未记录的请求。即使模型只回复文字，标识也会显示该请求挂载工具的方式。点开 XML 回退的请求，可以查看回退原因以及恢复、去重、丢弃残缺尾部和请求纠错的次数。
 - **实时对话**可以搜索会话、定位某一轮、向上滚动暂停跟随，或回到最新一轮。点开 Provider 内置工具可查看查询词、结果和上游返回的来源。查看不会自动开启完整上下文捕获。
+- 在**路由 → 轨迹**里点开请求，选择**系统提示词**。也可以从**完整上下文**或 `#/context/<task_id>:prompts` 直接查看。**等待说明**单独对比 Codex 的长任务规则，**完整差异**展示整段改动，**并排**可以分别查看和复制客户端原文与网关改写结果。若客户端已经带入内置模板且网关原样保留，可用**模板对比**查看上版与当前版的差异。
+- 对比需要已保存的上下文。路由记录只保留任务关联，打开轨迹不会自动开启捕获。agy 复用会话时，字节数只统计本轮发送的内容，已有指令另标为**历史上下文**或**会话复用**。
 - 在 **Provider** 实例详情中点“发起对话”，直接用该实例开始一次独立的网页对话。右下角的助手可拖动，也可用方向键移动。点开小窗再展开，即可管理本机客户端、模型、记忆和会话记录。详见[控制台与助手](assistant-console.zh-CN.md)。
 - 打开侧栏的**自动更新**（`#/updates`）可单独管理各客户端的开关、设置检查间隔、查看最近结果和等待原因。可以直接跳到后台调度中的对应任务。手动运行也会检查是否空闲。
 

@@ -258,18 +258,15 @@ Use this tool to create and manage a structured task list for your current codin
 
 Code Mode 将原本暴露给模型的数十个离散 JSON 工具收敛为一个图灵完备的轻量级代码执行器（如 `Codex` 的裸 V8 隔离沙箱 `exec`、`omp` 的持久化 `eval` 内核、`Liftgate` 的 `mcp_lg_exec`）。
 
-在 `codex-cli` 内置的 `exec` 工具提示词与 `Liftgate` 的 `orchestrator_contract_rules`（`crates/liftgate-types/src/session_key/system_append.rs:116`）中，契约直接把所有嵌套工具挂载到沙箱全局对象 `tools` 上：
+Liftgate 在 Codex 模型目录和网关转发的工作区提示中说明了进度的展示方式。模型第一次调用工具前，用用户的语言说一句准备检查什么、为什么。后续在有新发现、遇到阻碍或需要长时间等待时，说明已确认的事实和下一步。普通助手文本写在工具调用之前，`exec` 内的 `text(...)` 只返回脚本结果。用户要求静默或限定输出格式时，优先遵守这些要求。
 
-```markdown
-Run JavaScript code to orchestrate/compose tool calls
-- Evaluates the provided JavaScript code in a fresh V8 isolate as an async module.
-- All nested tools are available on the global `tools` object, for example `await tools.exec_command(...)`.
-- Global helpers: `text(value)`, `store(key, value)`, `load(key)`, `yield_control()`.
+多阶段任务可使用 Codex 提供的 `update_plan`，同一时间至多一个步骤处于 `in_progress`。Plan Mode 下遵守该模式的限制。下例适用于 `exec` 明确暴露 `tools.update_plan` 的会话。如果客户端只提供顶层工具，就直接调用该工具。
 
-# Liftgate 0-RTT Plan & Commentary Contract (system_append.rs)
-- Emit a concise 1-sentence progress commentary (ending with `.` / `。`, no pleasantries or filler) in the same turn right before calling `mcp_lg_exec`.
-- For multi-step work (3+ steps), maintain live step status at 0-RTT via `await tools.update_plan({ explanation, plan })` inside `mcp_lg_exec`, keeping at most one `in_progress` step and marking all steps `completed` when done without repeating the checklist in prose.
-```
+需要等待时根据实际任务选择工具。
+
+- 正在运行的命令用 `write_stdin(session_id)` 继续读取，暂停的代码单元用 `wait(cell_id)` 继续执行。
+- 检查外部任务且暂时没有其他工作时，优先用客户端提供的 `clock.sleep`。如果 App 提供 `update_up_next`，睡眠前设置下一次检查的说明，恢复工作时用 `status=null` 清空。
+- 在持久模式下，成果可交付且只剩监控时，先在对话中交付成果。仅在随后的第一次等待前设置 `result_ready=true`，并在 `history_summary` 里说明结果和下一次检查。
 
 在这一模型下，Agent 在单个回合内只需输出 **1 句微观 `commentary` + 1 段异步 JS 编排脚本**，就能在本地 V8 沙箱内一次性完成“标记步骤开始 → 并发执行多路检索 → 根据输出条件分支 → 原地勾选步骤完成并缓存大文本”：
 
@@ -322,11 +319,9 @@ text(authSrc.output + "\n---\n" + retryRefs.output.slice(0, 1200));
 
 上游 ACP 协议中的普通文本块没有任何 `commentary` 或 `final_answer` 标记，网关必须自己判断一段文本是工具调用前的进展说明，还是最终回答。
 
-`crates/liftgate-server/src/turn_runner.rs` 与 `crates/liftgate-server/src/routes.rs` 实现了一个流式状态机：
+网关通过 `response.output_text.delta` 边接收边转发正文。在 agy 的 MCP 路径上，工具调用、网页操作或新的推理步骤会结束前一段进度说明，标记为 `commentary`。回答结束时，即使最后一个字与完成事件之间有停顿，末段仍标记为 `final_answer`。这样 Codex 折叠过程记录时会保留最终结论。
 
-1. **文本照常逐块下发**：`output_text.delta` 实时流向 CLI，用户不会看到空白卡顿；
-2. **只在真实边界闭合 `commentary`**：只有当后面确实跟着工具调用、网页搜索/抓取或新的推理步骤时，状态机才闭合当前 `msg_<turn>_c<n>`（标记 `phase: "commentary"`）。句末标点后空闲 `450ms` 提前闭合的死线（让 Codex TUI 在慢速生成工具调用期间恢复 `Working` 指示）自 v0.3.4 起只对交互式 Codex 界面生效（`originator` 为 `codex-tui` / `codex_vscode` / `Codex …` 且非子代理）。其他客户端（`codex exec`、SDK、Hermes 等）在模型停顿时若也提前闭合，会把普通回答误标成 `commentary`，导致 `codex exec` 只打印最后一段、Hermes 重复输出并自动续写（#41），因此它们只在真实边界闭合；Gemini 在回答之后才以元数据上报的 grounding 搜索与 URL Context 页面读取也不再把回答闭合为 `commentary`；
-3. **终态自动归位**：当全部工具循环结束、模型输出最终总结时，网关将其封装为 `msg_<turn>`（`phase: "final_answer"`），精准触发 `Codex CLI` 的 `─ Worked for Xs ─` 折叠收束。
+交互式 Codex 在 XML 回退路径仍会在句末停顿 450 毫秒后提前结束进度说明，让界面在生成较长的工具参数时恢复 `Working` 指示。`codex exec`、SDK 和子代理没有这项提前结束行为。
 
 ### 6.2 Code Mode V8 沙箱 `0-RTT` 预检自愈（`liftgate-codemode-js`）
 
@@ -365,4 +360,4 @@ text(authSrc.output + "\n---\n" + retryRefs.output.slice(0, 1200));
 | **`pi` / `omp`（Stage 2 同代路线）** | 零废话主提示词 + 工具参数 `intent` 字段 + **严禁 `todo` 独占回合** | 输入框上方树状脊柱 `TODO` HUD | 内嵌于工具参数 / 卡片头 | **圆角卡片完整展示源码行、输出尾行与毫秒耗时** | 同回合并行搭载 **`~0` 独立 RTT**（单独调用则 `+1 RTT`） | 保留高密度透明工具卡片流 |
 | **新版 `Codex CLI`（Stage 3 & 4，`>= v0.152.0`）** | `## Intermediary updates` 路由至 `commentary` 通道（每 ~30s / 编辑前播报） | **默认禁用 `update_plan`**（由 `encrypted_content` 维持内部记忆） | Responses API `phase: "commentary"` | 聚合为 `Explored` / `Edited` 摘要 | **`0`**（默认不挂载计划工具） | `phase: "final_answer"` 触发 `─ Worked for Xs ─` 分隔 / 折叠 |
 | **`Claude Code`** | 精简前导说明 + 3 步以上强制 `TodoWrite` 状态流转 | `TodoWrite` / `Update Todos` 动态清单 | 同回合 `text` 块 `●` 单句说明 | `⎿` 缩进摘要与内联 Diff 片段 | 并行打包可摊薄；跨结果更新仍需 **`+1 RTT`** | 保留滚动轨迹与最终结论 |
-| **Code Mode 编排（`exec` / `eval` / `lg cx`）** | 单句句末标点 `commentary` + V8 沙箱异步模块编排契约 | 沙箱内 `await tools.update_plan(...)` 本地 IPC 刷新 | 原生或网关在工具调用前合成 `phase: "commentary"`（交互式 Codex 界面另有 `450ms` 空闲闭合） | 单一 `Ran JS` / `Eval` 聚合编排 + `store()` 隔离大输出 | **`~0 RTT`（沙箱进程内异步调用，支持先读结果再原地打勾）** | `─ Worked for Xs ─` 分隔收束 + `SessionPool` 双哈希热复用 |
+| **Code Mode 编排（`exec` / `eval` / `lg cx`）** | 单句句末标点 `commentary` + V8 沙箱异步模块编排契约 | 沙箱内 `await tools.update_plan(...)` 本地 IPC 刷新 | 原生或网关在工具调用前合成 `phase: "commentary"`（仅交互式 Codex 的 XML 回退路径有 `450ms` 空闲闭合） | 单一 `Ran JS` / `Eval` 聚合编排 + `store()` 隔离大输出 | **`~0 RTT`（沙箱进程内异步调用，支持先读结果再原地打勾）** | `─ Worked for Xs ─` 分隔收束 + `SessionPool` 双哈希热复用 |

@@ -104,6 +104,8 @@ impl RequestScope {
         });
         let delegate = uri_path
             .strip_suffix("/v1/responses")
+            .or_else(|| uri_path.strip_suffix("/v1/images/generations"))
+            .or_else(|| uri_path.strip_suffix("/v1/images/models"))
             .and_then(|path| path.rsplit_once("/delegate/"))
             .map(|(_, owner)| ProviderId::try_new(owner).map_err(|_| invalid(owner)))
             .transpose()?;
@@ -322,6 +324,7 @@ pub struct GatewayDirectory<'a> {
     /// Plan quota as last read: `quota` pools rank by it, quota cooldowns end at its reset.
     quota: Option<&'a liftgate_provider_quota::QuotaCache>,
     catalogs: RefCell<HashMap<ProviderId, Arc<[String]>>>,
+    image_catalog: bool,
 }
 
 impl<'a> GatewayDirectory<'a> {
@@ -339,7 +342,21 @@ impl<'a> GatewayDirectory<'a> {
             telemetry,
             quota: None,
             catalogs: RefCell::new(HashMap::new()),
+            image_catalog: false,
         }
+    }
+
+    /// Select on image capability without adding image IDs to any chat model menu.
+    pub(crate) fn for_images(&self) -> Self {
+        Self {
+            image_catalog: true,
+            quota: self.quota,
+            ..Self::new(self.registry, self.live, self.telemetry)
+        }
+    }
+
+    fn image_driver(&self, id: &ProviderId) -> Option<super::images::Driver> {
+        super::images::Driver::for_profile(self.registry, &self.registry.profile(id)?)
     }
 
     /// Expand a Codex family before graph matching, using only the same
@@ -412,6 +429,7 @@ impl InstanceDirectory for GatewayDirectory<'_> {
 
     fn ready(&self, id: &ProviderId) -> bool {
         self.registry.readiness(id) == Some(ProviderReadiness::Ready)
+            && (!self.image_catalog || self.image_driver(id).is_some())
     }
 
     fn stateful(&self, id: &ProviderId) -> bool {
@@ -423,6 +441,19 @@ impl InstanceDirectory for GatewayDirectory<'_> {
     fn models(&self, id: &ProviderId) -> Arc<[String]> {
         if let Some(cached) = self.catalogs.borrow().get(id) {
             return Arc::clone(cached);
+        }
+        if self.image_catalog {
+            let models = self
+                .image_driver(id)
+                .map_or(&[][..], super::images::Driver::models);
+            let catalog = models
+                .iter()
+                .map(|model| model.id.to_owned())
+                .collect::<Arc<[_]>>();
+            self.catalogs
+                .borrow_mut()
+                .insert(id.clone(), Arc::clone(&catalog));
+            return catalog;
         }
         let models: Arc<[String]> = self
             .live

@@ -20,6 +20,30 @@ use crate::error::{CliError, GatewayTransportError};
 mod framing;
 
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A full-resolution base64 image may exceed the control-plane response cap.
+/// Only callers dispatching an image (directly or in an MCP batch) opt in.
+pub struct RequestLimits {
+    timeout: Duration,
+    response_bytes: u64,
+}
+
+impl RequestLimits {
+    pub const IMAGES: Self = Self {
+        timeout: Duration::from_secs(liftgate_types::config::DEFAULT_TURN_TIMEOUT_SECS),
+        response_bytes: liftgate_types::config::MAX_IMAGE_RESPONSE_BYTES as u64,
+    };
+}
+
+impl From<Duration> for RequestLimits {
+    fn from(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            response_bytes: MAX_RESPONSE_BYTES,
+        }
+    }
+}
+
 const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 /// How long an ordinary control-plane request may take.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -506,7 +530,7 @@ impl GatewayClient {
         path_and_query: &str,
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
-        timeout_dur: Duration,
+        limits: impl Into<RequestLimits>,
     ) -> Result<(u16, Vec<u8>), CliError> {
         let auth = self.api_key.as_ref().map(|key| format!("Bearer {key}"));
         let mut all: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 2);
@@ -517,7 +541,7 @@ impl GatewayClient {
             all.push(("Content-Type", "application/json"));
         }
         all.extend_from_slice(headers);
-        self.raw_request_with_body(method, path_and_query, &all, body, timeout_dur)
+        self.raw_request_with_body(method, path_and_query, &all, body, limits.into())
             .await
     }
 
@@ -582,8 +606,14 @@ impl GatewayClient {
         extra_headers: &[(&str, &str)],
         timeout_dur: Duration,
     ) -> Result<(u16, Vec<u8>), CliError> {
-        self.raw_request_with_body(method, path_and_query, extra_headers, None, timeout_dur)
-            .await
+        self.raw_request_with_body(
+            method,
+            path_and_query,
+            extra_headers,
+            None,
+            timeout_dur.into(),
+        )
+        .await
     }
 
     async fn raw_request_with_body(
@@ -592,10 +622,10 @@ impl GatewayClient {
         path_and_query: &str,
         extra_headers: &[(&str, &str)],
         body: Option<&[u8]>,
-        timeout_dur: Duration,
+        limits: RequestLimits,
     ) -> Result<(u16, Vec<u8>), CliError> {
         let full_url = format!("{}{path_and_query}", self.base_url());
-        let deadline = Instant::now() + timeout_dur;
+        let deadline = Instant::now() + limits.timeout;
         let body_slice = body.unwrap_or(&[]);
 
         let mut req_buf = String::with_capacity(256);
@@ -613,6 +643,7 @@ impl GatewayClient {
         }
         req_buf.push_str("\r\n");
 
+        let max_response = limits.response_bytes;
         let io_fut = async {
             let (mut stream, _tunnel) =
                 liftgate_codex_bridge::connect(&self.endpoint, self.ssh.as_ref()).await?;
@@ -621,13 +652,10 @@ impl GatewayClient {
                 stream.write_all(body_slice).await?;
             }
             let mut raw = Vec::with_capacity(4096);
-            let bytes = stream
-                .take(MAX_RESPONSE_BYTES + 1)
-                .read_to_end(&mut raw)
-                .await?;
-            if bytes as u64 > MAX_RESPONSE_BYTES {
+            let bytes = stream.take(max_response + 1).read_to_end(&mut raw).await?;
+            if bytes as u64 > max_response {
                 return Err(GatewayTransportError::ResponseTooLarge {
-                    max_bytes: MAX_RESPONSE_BYTES,
+                    max_bytes: max_response,
                 });
             }
             framing::finish(raw, method)

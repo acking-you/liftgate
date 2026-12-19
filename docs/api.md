@@ -1,6 +1,6 @@
 # API
 
-Liftgate serves OpenAI Responses, OpenAI Chat Completions and Anthropic Messages
+Liftgate serves OpenAI Responses, Images, Chat Completions and Anthropic Messages
 at `http://127.0.0.1:8787` by default. Every `/v1/...` route also answers
 without the `/v1` prefix, and every client route also answers under
 `/p/<spec>/...` to pin a provider (see [Providers](#providers)).
@@ -8,6 +8,8 @@ without the `/v1` prefix, and every client route also answers under
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/responses` | OpenAI Responses, streamed (SSE) or not |
+| `GET /v1/images/models` | Image models available to this route, separate from the chat catalog |
+| `POST /v1/images/generations` | [Generate images](#images) from text and optional reference images |
 | `POST /delegate/<owner>/v1/responses` | Codex task within one catalog owner. Preserves the outer route and its model mappings. Fails if the owner leaves the graph or cannot serve the request. |
 | `POST /v1/chat/completions` | [OpenAI Chat Completions](#openai-chat-completions) over Responses, streamed (SSE) or not |
 | `GET /v1/responses/{id}` | a completed response, kept in memory (16, 64 or 256 by [machine capacity](resources.md)) |
@@ -29,7 +31,7 @@ without the `/v1` prefix, and every client route also answers under
 | `GET /api/telemetry/tool-calls[?since=<revision>]`, `GET /api/telemetry/tool-calls/{call_id}` | per-call tool I/O from a bounded in-memory ring buffer (route, status, timing, sizes, wire vs. forwarded arguments, output blocks); `since` returns only records changed after that revision |
 | `GET /api/telemetry/sessions/{id}/tool-catalog` | how a pooled MCP session's client tools were virtualized: tier per tool, client vs. wire definitions, wire tools, bridge rules, and the latest context composition |
 | `GET /api/telemetry/live-conversations`, `GET /api/telemetry/live-conversations/{task_id}[?history=false]` | the dashboard's **Live** page. The list opens (or renews) a 30-second watch and answers `watching_until_unix_ms` and the turns kept while it lasts, newest first. While a watch holds, each main-agent turn that starts keeps a bounded in-memory copy of its conversation (newest messages first, up to 512 KiB of text counting copied names and IDs, 768 KiB of images, 400 messages and 1,000 parts; longer parts cut in the middle) and of its answer and reasoning as they stream (the last 128 KiB each); at most 12 turns, of which 6 finished. One turn's answer includes `messages` unless `history=false` (poll with it once `history_revision` is unchanged) and renews the watch too; `404` when the turn is not kept. Nothing is written to disk; once the watch lapses, the next turn that starts, or the next watch, drops every copy. Same origin and auth checks as the other telemetry reads, `no-store` |
-| `GET /api/telemetry/context-captures`, `GET /api/telemetry/context-captures/{task_id}` | full-context and failed-turn captures (newest first) and one captured turn. Both quotas discard the oldest completed turn first, regardless of outcome |
+| `GET /api/telemetry/context-captures`, `GET /api/telemetry/context-captures/{task_id}` | full-context and failed-turn captures (newest first) and one captured turn. Use a trace's `task` to look up its capture. `payload.rewrites` holds observed changes. The optional top-level `prompt_reference` holds the gateway's previous and current Codex catalog templates for comparison only. Both quotas discard the oldest completed turn first, regardless of outcome |
 | `GET /api/telemetry/usage[?from=<ms>&to=<ms>]`, `POST /api/telemetry/usage/reset` | per-model token usage (uncached input, cached input, cache write, output) and its USD cost, costliest first: everything since the last reset, or only `[from, to)` when both bounds (unix ms) are given; each entry of `providers` lists the `models` that instance served; reset starts counting again |
 | `GET /api/telemetry/usage/series?bounds=<t0,t1,…>` | usage per interval between consecutive bounds (2 to 400 strictly ascending unix-ms instants): calls, tokens, cost, cache savings, and unpriced calls. Usage is kept in quarter-hour buckets counted toward the interval their start falls in, so passing local midnights yields local days in any time zone; `history_from_unix_ms` says where bucketed history starts |
 | `GET /api/telemetry/scheduler` | Scheduler snapshot. `now`, event `at` and job `due` are monotonic milliseconds since the scheduler started; `wheel.cursor` is an absolute tick (the first level's current slot is `cursor` modulo `config.slots`) and `wheel.levels` counts allocated rings (rings above the first have 64 slots). A job's `bucket` is null or a physical `[level, slot]` (level from 1, slot from 0); cascade and expiry events carry optional `from` and `to` addresses, and events with `seq` below `geometry_seq` predate the current wheel size. `initial` and `retry` mark first-run and busy-retry deadlines; a deferred attempt does not increment `completed`. A finished event's `details`, and a job's latest, carry `reason` (why the run failed or was deferred, at most 200 characters) and per-target `{target, outcome, reason}`; a job's `last_at` is when its latest result arrived. `updates` counts auto-update `attempts`, `deferred` sweeps and `updated_targets` since the gateway started (a partially deferred sweep still counts the targets it updated). Uses the quota endpoint's origin and auth checks and `no-store` |
@@ -86,6 +88,11 @@ batch was withheld. Use the tool call records to check actual delivery.
 A task may include `orchestrator_mode` even when the model made no orchestrator call. In `GET /api/telemetry/tool-calls`, `route: "provider_hosted"` describes work the provider performed itself. Repeated progress, result and completion frames update the same record within the turn. A provider that omits start time or result content can leave the duration or output absent. A pending call left without a final report becomes `abandoned` when the turn ends. The gateway only keeps selected display fields under the normal retention limits.
 
 For recognized CodeMode scripts, `nested_tool_sites` maps tool names to static call-site counts. The field is optional. These counts are separate from the calls that reached the gateway.
+
+In a captured agy turn, `payload.injected_system` can include a
+`progress_reminder` alongside an MCP result. Its bytes count toward
+`payload.upstream_wire.forwarded_system_bytes`. The client tool output and
+`tools_delta_xml` keep their original contents.
 
 ## Local dashboard assistant
 
@@ -177,7 +184,9 @@ including notifications. Larger batches return HTTP 413 before any call runs.
 The gateway sends replies in order as one JSON array, one result at a time.
 A batch of notifications alone returns HTTP 202. If the connection breaks,
 check the state before retrying any operation that changes it. The stdio
-bridge stops on an input line longer than 8 MiB, including the newline.
+bridge accepts up to 8 MiB per line, or 17 MiB for a single image call, including
+the newline. JSON-RPC batches use inline images only. For local files, send a
+single tool call per line. A single call can generate several images with `n`.
 
 ## Authentication
 
@@ -258,6 +267,109 @@ updated status. Restart the service when idle to apply it.
 At capacity, generation requests return HTTP 503 with `gateway_busy` (OpenAI)
 or `overloaded_error` (Messages).
 
+## Images
+
+Use a signed-in Antigravity CLI with image generation enabled.
+`GET /p/agy/v1/images/models` lists `nano-banana` when the instance can serve
+images. This checks routing and configuration. Account access and capacity
+are checked by the official CLI when it runs. The installed CLI selects the
+[Nano Banana version](https://antigravity.google/blog/nano-banana-3/).
+
+Only `prompt` is required. This example uses the local gateway with no key
+configured. For other gateways see [Authentication](#authentication).
+The gateway sends `x-should-retry: false` on HTTP errors after image
+dispatch, including hosted calls in Responses. Turn off SDK retries as well.
+A lost connection can hide a generation that already used quota.
+
+```python
+import base64
+from pathlib import Path
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/p/agy/v1",
+                api_key="local-agy", max_retries=0)
+result = client.images.generate(
+    model="nano-banana",
+    prompt="A small white sailboat at dawn on a teal sea",
+    quality="high",
+    output_format="webp",
+    output_compression=88,
+    extra_body={"aspect_ratio": "16:9", "image_size": "1K",
+                "style": "woodblock print", "negative_prompt": "lettering"},
+)
+Path("sailboat.webp").write_bytes(base64.b64decode(result.data[0].b64_json))
+```
+
+The Images endpoint accepts JSON. The same image controls are available on
+the [local image tool](harness-tools.md#image-generation).
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `prompt` | required | Include composition, exact text, colors and font names. The prompt, style and negative prompt share 32,000 UTF-8 bytes. |
+| `model` | `auto` | Choose an image model from the route. On agy, `gpt-image-1`, `gpt-image-1.5` and `gpt-image-2` are compatibility aliases for `nano-banana`. |
+| `n` | `1` | 1–10 independent generations on the same instance. Limit of 16,777,216 delivered pixels per request. |
+| `size` | `auto` | Exact output in `WIDTHxHEIGHT`, 64–4096 per side and at most 8:1 in either direction. |
+| `aspect_ratio` | `auto` | `W:H`, e.g. `16:9`, `9:16` or `3:2`. Also accepts `aspectRatio`. |
+| `image_size` | `auto` | Long edge of `512px`, `1K`, `2K` or `4K` (512, 1024, 2048, 4096 pixels). Aliases include `imageSize` and `resolution`. |
+| `fit` | `cover` | Center crop with `cover`, pad with `contain`, or rescale the whole picture with `stretch`. |
+| `reference_images` | empty | Up to 14 inline PNG, JPEG or WebP images as base64 strings or data URLs, 16 MiB encoded and 16,777,216 pixels total. No file reads or URL fetching through HTTP. |
+| `style`, `negative_prompt` | omitted | Free text describing the visual style and elements to avoid. |
+| `quality` | `auto` | Requested detail level, `low`, `medium` or `high`. Also accepts `standard` and `hd`. |
+| `background` | `auto` | `opaque` flattens onto white. `transparent` requires actual transparency in the output and PNG or WebP. |
+| `output_format` | `png` | `png`, `jpeg` (also `jpg`) or `webp`. |
+| `output_compression` | `100` | JPEG or WebP encoding quality, 0–100. WebP at 100 is lossless. JPEG uses a minimum quality of 1. |
+| `response_format` | `b64_json` | Inline output only. |
+| `stream`, `partial_images` | `false`, `0` | SSE with `stream: true` sends one `image_generation.completed` per finished image. Incremental previews are unavailable. |
+| `moderation`, `user` | `auto`, omitted | The provider's moderation applies. The optional client identifier is ignored. |
+
+Explicit dimensions, aspect ratio and long edge must agree. Automatic
+dimensions follow the source within the batch pixel budget. The gateway
+passes composition, style, detail and references to agy as guidance. It
+enforces final pixel dimensions and encoding locally. Upscaling cannot
+add native detail. Unknown options such as `seed`, URLs for output and
+unsupported combinations fail with HTTP 400.
+
+JSON returns `created`, `data[].b64_json`, `size`, `background`, `output_format`
+and reported token `usage`. Capacity and quota failures recognized by the CLI
+surface as HTTP 503 and 429 respectively, or an error event on an open stream.
+A batch stops on failure. Streamed images arrive as each one finishes, with
+its own `output_index` and usage. An error after an image does not revoke
+that result. Check usage before resubmitting.
+
+### Images in Responses
+
+Declare `image_generation` on an image-capable chat route. The chat model
+chooses whether to draw and supplies the prompt. To require a picture, send
+the following body to `POST /p/agy/v1/responses` with an available chat model.
+
+```json
+{
+  "model": "gemini-4-carbon-high",
+  "input": "Draw a red origami crane icon.",
+  "tools": [{"type": "image_generation", "size": "512x512", "background": "transparent"}],
+  "tool_choice": {"type": "image_generation"}
+}
+```
+
+Read the base64 `result` on the `output` item of type `image_generation_call`.
+Streaming includes the in-progress, generating and completed events plus
+`response.output_item.done`. If generation fails after the item was added,
+`response.output_item.done` closes the same ID and output index with
+`status: "failed"` and `result: null`. The final `response.failed` includes
+that item and the error. Set `stream` at the request level. The tool
+accepts image model, visual and encoding controls. A hosted call generates
+one image, separately from other tool calls. Use Images for batches.
+
+With `action: "auto"` (default), the last user message's inline `input_image`
+parts are references. If absent, an explicit `previous_response_id` can
+supply the last image from a [stored response](#openai-responses) still in
+the gateway's memory. Use `action: "edit"` to require a reference, or
+`"generate"` to ignore references. Edits rely on reference-guided generation.
+References follow the Images API format and pixel limits. Invalid references
+return HTTP 400 before the gateway calls either model.
+The planner and generator run on the same instance. For a separate
+image provider in a chat client, use [the launcher](usage.md#generate-images-in-chat).
+
 ## OpenAI Responses
 
 Base URL `http://127.0.0.1:8787/v1`.
@@ -272,8 +384,8 @@ print(reply.output_text)
 
 - Tools: `function`, `custom` and `namespace` tools, plus Codex `local_shell`
   and `apply_patch`; the client runs them and sends the results back.
-- Built in: `web_search`, and server-side page fetching for the `open_page`
-  action.
+- Hosted tools include `web_search`, server-side page fetching for `open_page`
+  and [image generation](#images-in-responses) on supported routes.
 - Reasoning: the model's thoughts stream as reasoning summary events. When a
   client asks for `reasoning.encrypted_content`, it gets a fixed placeholder;
   the thoughts themselves are only in the summary.

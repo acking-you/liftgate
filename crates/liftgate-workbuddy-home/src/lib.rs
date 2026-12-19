@@ -31,6 +31,58 @@ use thiserror::Error;
 
 mod models;
 
+/// Only the separate launch home receives this registration. Remember exactly
+/// what we wrote so a replacement or an edited definition stays user-owned.
+/// Report whether the configured entry belongs to this launch.
+pub fn sync_image_server(
+    home: &Path,
+    server: Option<&serde_json::Value>,
+) -> Result<bool, WorkBuddyHomeError> {
+    use liftgate_state_file::{read_json_bounded, remove_if_exists, write_json_private};
+    use serde_json::{Map, Value, json};
+
+    let path = home.join("mcp.json");
+    let record = home.join("liftgate-images.json");
+    if is_redirected(&[home, &path, &record]) {
+        return Err(WorkBuddyHomeError::RedirectedHome {
+            path: home.to_owned(),
+        });
+    }
+    let previous = read_json_bounded::<Value>(&record, 64 * 1024)?;
+    if previous.is_none() && server.is_none() {
+        return Ok(false);
+    }
+    let mut config =
+        read_json_bounded::<Map<String, Value>>(&path, 4 * 1024 * 1024)?.unwrap_or_default();
+    let Some(servers) = config
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    else {
+        return Ok(false);
+    };
+    if servers
+        .get("liftgate_images")
+        .is_some_and(|entry| Some(entry) != previous.as_ref())
+    {
+        return Ok(false);
+    }
+    if let Some(next) = server {
+        if servers.get("liftgate_images") == Some(next) {
+            return Ok(true);
+        }
+        servers.insert("liftgate_images".into(), next.clone());
+        write_json_private(&path, &config)?;
+        write_json_private(&record, next)?;
+    } else {
+        if servers.remove("liftgate_images").is_some() {
+            write_json_private(&path, &config)?;
+        }
+        remove_if_exists(&record)?;
+    }
+    Ok(server.is_some())
+}
+
 pub use models::{
     CatalogModel, ModelsSync, REDACTED, SyncOutcome, VENDOR, preview_models, preview_removal,
     remove_models, sync_models,

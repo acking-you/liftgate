@@ -583,9 +583,18 @@ pub struct GuideArgs {
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct McpArgs {
+    /// Serve the image tool only, with no routing, host tools or resources.
+    #[arg(long, conflicts_with = "terminal_key_file")]
+    pub images_only: bool,
+    /// Pin image requests to an instance or route graph.
+    #[arg(long)]
+    pub image_route: Option<String>,
     /// The exact gateway chosen when the parent launched. No secrets in argv.
     #[arg(long, hide = true)]
     pub gateway: Option<String>,
+    /// Use only the authenticated loopback bridge of the current Codex App server.
+    #[arg(long, hide = true, requires = "images_only", conflicts_with_all = ["gateway", "image_route", "launch"])]
+    pub codex_app_bridge: bool,
     /// Explicitly allow terminal tools for this bridge using a private operator key file.
     /// Requires loopback or a paired HTTPS gateway. Disables inherited launch scope.
     #[arg(long, conflicts_with = "launch")]

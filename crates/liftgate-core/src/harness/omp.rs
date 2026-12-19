@@ -143,13 +143,14 @@ pub(super) async fn build_omp_invocation(
     };
     let mut provider_ts =
         build_omp_provider_extension_ts(&sync_params, Some(OMP_EPHEMERAL_API_KEY_ENV))?;
-    if args.mcp {
+    if let Some((server, program, mcp_args)) =
+        target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
+    {
         // Registered by the session's own extension (when this Oh My Pi offers
         // `pi.registerMcpServer`): `~/.omp/agent/mcp.json` and the project stay untouched.
-        let (program, mcp_args) = target.mcp_command(state_paths);
         provider_ts = liftgate_harness::pi::extension_with_mcp_server(
             &provider_ts,
-            "liftgate",
+            server,
             &program,
             &mcp_args,
         );

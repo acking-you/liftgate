@@ -44,6 +44,7 @@ export function AcpRequestView({
   const wireField = hostPrompt?.session_wire_field || "_meta.antigravity.systemPrompt.append";
   const mcpInstr =
     injectedSystem?.find((b) => b.kind === "mcp_server_instructions")?.text ?? null;
+  const reminder = injectedSystem?.find((b) => b.kind === "progress_reminder")?.text;
   const hasPrompt = (promptBlocks?.length ?? 0) > 0 || Boolean(promptExcerpt);
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -54,6 +55,7 @@ export function AcpRequestView({
         { label: t.bridge, field: wireField, code: sessionPrompt, bytes: sessionPromptBytes, warm: hostPrompt?.session_reused },
         { label: t.mcpInstructions, field: "initialize.result.instructions (# lg)", title: "initialize.result.instructions", code: mcpInstr, plain: true },
         { label: t.toolsDelta, field: "<client_tools_update>", code: toolsDelta },
+        { label: m.context.structure.kind.progress_reminder, field: "<progress_reminder>", code: reminder },
       ].map(({ label, field, title, code, bytes, warm, plain }) => code && (
         <Disclosure
           key={field}

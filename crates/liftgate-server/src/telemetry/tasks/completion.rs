@@ -459,11 +459,11 @@ impl ActiveTaskGuard {
             Ok(mut g) => g.take(),
             Err(p) => p.into_inner().take(),
         };
-        if let Some(ref mut wire) = upstream_wire
-            && wire.zero_rtt_continuations == 0
-            && zero_rtt_mcp_ops > 0
-        {
-            wire.zero_rtt_continuations = zero_rtt_mcp_ops;
+        if let Some(wire) = &mut upstream_wire {
+            account_prompt_slots(wire, diag, &rewrites);
+            if wire.zero_rtt_continuations == 0 && zero_rtt_mcp_ops > 0 {
+                wire.zero_rtt_continuations = zero_rtt_mcp_ops;
+            }
         }
         let mut payload = FullContextPayload {
             request,

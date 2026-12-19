@@ -310,6 +310,34 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
   arguments. Pass `--` (`lg cx -- --help`, `lg cc -- --help`) whenever you want
   verbatim raw argument forwarding.
 
+### Generate images in chat
+
+After signing in with `lg agy login`, start a new chat with one of these commands.
+
+```bash
+lg cx -P agy                         # Codex CLI
+lg cxa -P agy                        # Codex App
+lg cd -P agy                         # Claude Desktop (Cowork)
+lg wba -P agy                        # WorkBuddy AI (lg wb for WorkBuddy)
+lg cc -P grok --image-provider agy   # Grok for chat, Antigravity for pictures
+```
+
+Try “Draw a 512×512 red origami crane icon on a transparent background. Return a PNG.”
+For a variation, ask the agent to use the previous file as a reference.
+The tool returns the picture and saves a private copy under `<state-dir>/images/`
+on the harness computer, even with a remote gateway. Remote generation sends
+the prompt and reference pixels to the selected gateway and provider.
+
+The image tool follows the launch route. Use `--image-provider` or
+`LIFTGATE_IMAGE_PROVIDER` to select an image route independently. Each output
+uses provider quota. Existing approval settings still apply. For a running
+Codex App that has not loaded the tool, save work and relaunch with
+`lg cxa -P agy --restart-app`. In WorkBuddy, trust `liftgate_images` under
+**Connectors → Custom connectors** before starting the first image task.
+
+See [tool discovery](harness-tools.md#image-generation) for other harnesses,
+manual MCP setup and opt-out, and [Images](api.md#images) for the full parameter list.
+
 ### Codex App
 
 **Use your existing window and history.** Run `lg cxa --gateway-info -P agy` (also `lg cx --app --gateway-info`). In Settings → Model Providers & Gateways → Add → Gateway or custom provider, enter the name and Base URL as described in the [official setup guide](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway?gateway-auth=api-key). Keep the selected route and `/v1`, for example `http://127.0.0.1:8787/p/agy/v1`. Avoid copying a temporary `/l/codex/…` launch URL. Start a new chat to check the default. Existing threads can retain their provider.
@@ -593,6 +621,24 @@ security reviews to fast Flash ephemerally). Launch with `lg cx --code-mode`
 (hybrid) or `lg cx --code-mode-only` (strict), or pass `-c features.code_mode=true`
 (and optional `?tool_mode=code_mode` when exporting `/v1/codex-models`).
 
+**Progress in Codex App and CLI.** Liftgate asks external models for a short
+chat update before the first tool call and at meaningful milestones. For
+multi-step work, Codex can show a checklist when it offers `update_plan` and
+the current mode permits it. An explicit request for silence or a strict
+output format takes priority.
+
+When checking an external job, the model can use `clock.sleep` between checks
+and show the next check in the App's Up Next area with `update_up_next`.
+Liftgate keeps these controls directly available when Codex supplies them.
+A running shell command uses `write_stdin` with its session ID and `chars=""`
+to check progress. A yielded JavaScript cell uses `wait` with its cell ID.
+
+During interactive agy work, a minute without a chat update or reminder
+can trigger a short reminder alongside a completed workspace tool result.
+It asks the model to share a new finding or blocker if there is one.
+The gateway skips native sleeps, running command polls and yielded cells.
+Open **System prompt → Progress reminder** on that turn to read the text.
+
 ## Claude Code
 
 Prefer `lg cc` for model-specific settings. This manual example uses a
@@ -844,6 +890,8 @@ Messages client at `http://127.0.0.1:8787` ([API](api.md)).
 - **Overview** shows request latency, TTFT, price or credits and the tools each turn used. A CodeMode badge identifies the active contract. Counts beside a script's tools refer to recognizable call sites in the script. Loops, branches and dynamic calls can change what actually ran.
 - In **Overview → Recent requests**, open **Filters** and select **XML fallback** under **Client tool transport**. Open a request to see the reason and counts for recovered calls, discarded tails or corrections. The badge shows how the model received client tools, even on a text-only reply. You can also filter by **MCP**, **Native tools**, **No client tools** or **Unrecorded**.
 - In **Live conversations**, search for a conversation and pick a turn. Scroll up to pause following, then jump back to the latest turn. Expand a provider action to see its query, outcome and any sources the provider sent. Watching is read-only and does not enable full-context capture.
+- In **Routing → Traces**, open a request and select **System prompt**. The same comparison is available in **Full context** or at `#/context/<task_id>:prompts`. It shows the captured input, edits, removals and gateway additions. Use **Wait rule** to isolate the Codex monitoring change or **Full diff** to see the entire instruction block. **Compare templates** shows the two built-in catalog versions separately when the client already supplied one unchanged.
+- The comparison needs a saved capture. Routing traces contain only the task reference. Viewing a trace leaves capture settings unchanged. On a reused agy session the byte counts cover this turn's delivery, while the comparison also marks instructions carried over from earlier turns.
 - Open **Providers** and choose **Chat** on an instance to start an independent browser chat with that endpoint. The assistant is available across the dashboard. Drag her or focus her and use the arrow keys to move her. Open the mini window and expand it to manage the local harness, model, history and memory.
 - **Auto-update** (`#/updates`) lets you enable individual clients, set the check interval and see the last outcome. The link to **Scheduler** opens the corresponding job. A manual run still respects the idle checks.
 

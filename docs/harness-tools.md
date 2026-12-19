@@ -12,6 +12,41 @@ For [Antigravity ACP](https://antigravity.google/docs/cli/acp/), each Liftgate M
 
 A restored session registers the tools allowed on the current turn. A previous `tool_choice: "none"` applies to that step only. Older optimized sessions with a fixed server in their prompt rebuild from the supplied conversation. `search_client_tools` queries the gateway catalog. The harness still handles its own deferred tools. After a tool failure, check permissions and the actual state of each affected file before retrying an edit.
 
+## Image generation
+
+On a route with an [image model](api.md#images), a fresh launch registers
+`liftgate_generate_image` for drawing and reference-guided changes. Use
+`--image-provider agy` to choose the image instance separately from chat.
+Tool approvals stay with the harness.
+
+- Codex CLI and App use the `liftgate_images` MCP server. In Code Mode the
+  tool may appear inside the execution tool. On success the client can
+  display the returned absolute path as a Markdown image. A turn started
+  with `lg cxs start` uses its own provider and gateway for image calls.
+  Start the turn in the App if a tool requires interactive approval.
+- Claude Code, OpenCode and DeepSeek Harness use their session MCP settings.
+  Check deferred tools or the harness's tool namespace if needed.
+- Claude Desktop's temporary 3P profile adds the tool to Cowork. Allow
+  the image call when prompted. For a native preview, Claude copies the
+  result into the session's `outputs` directory and calls `present_files`
+  on the copy. A Markdown link to the original file can show a broken image.
+- WorkBuddy uses its managed home. On first use, open **Connectors →
+  Custom connectors**, check the `liftgate_images` command, choose **Trust**
+  and start a new task. WorkBuddy can call `present_files` on the saved
+  image directly. A different gateway or executable can require fresh trust.
+- Pi and Oh My Pi register the image tool in the launch extension so it is
+  available on the first prompt.
+- Other MCP clients can launch `lg mcp --images-only --image-route agy`.
+  This server exposes just the generator when available. Launchers with
+  `--mcp` use the full server where supported. Set `LIFTGATE_IMAGES=off`
+  to disable automatic image registration on the next launch.
+
+The stdio tool saves files in `<state-dir>/images/` on the client.
+`reference_images` accepts inline image data or an original path from that store.
+For follow-up edits keep the original even if the client displays a copy.
+Only the image data crosses the network. For your own files, use inline
+image data. A direct HTTP MCP call returns image content only.
+
 ## Codex App
 
 In [either setup](usage.md#codex-app), local Codex owns the threads. History, tool arguments and results supplied to the model can reach the remote gateway. Check the intended host, thread and user authorization before reading or sending. Forwarded text cannot grant permission.

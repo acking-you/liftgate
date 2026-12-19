@@ -263,6 +263,21 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             post(handle_anthropic_count_tokens::<B>),
         );
 
+    for prefix in [
+        "",
+        "/v1",
+        "/p/{provider_spec}",
+        "/p/{provider_spec}/v1",
+        "/delegate/{owner}/v1",
+        "/p/{provider_spec}/delegate/{owner}/v1",
+    ] {
+        turn_routes = turn_routes
+            .route(
+                &format!("{prefix}/images/generations"),
+                post(images::generate::<B>),
+            )
+            .route(&format!("{prefix}/images/models"), get(images::models::<B>));
+    }
     let mut control_routes = Router::new()
         .route("/healthz", get(handle_healthz))
         .route(
@@ -851,6 +866,7 @@ use desktop_catalog::*;
 mod models;
 use models::*;
 
+mod images;
 mod responses;
 use responses::*;
 
@@ -859,6 +875,7 @@ mod chat_completions;
 mod responses_stream;
 use responses_stream::*;
 
+mod response_images;
 mod response_items;
 use response_items::*;
 

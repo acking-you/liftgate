@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.52] - 2026-12-20
+
+### Added
+
+- Generate and edit images with Antigravity's Nano Banana in Codex CLI, Codex App, Claude Desktop, WorkBuddy and other supported harnesses. Use `--image-provider agy` with a different chat provider and reuse saved pictures as references.
+- Discover models with `GET /v1/images/models`, call `POST /v1/images/generations` or declare `image_generation` in Responses. The image tool and API share controls for composition, dimensions, transparency, quality and encoding.
+- Compare the original system prompt with the instructions Liftgate sent in the dashboard's Traces and Context views. Inspect the Codex wait rule, tool instructions and progress reminders separately.
+
+### Changed
+
+- Codex prompts for external models now ask for a short opening update and meaningful progress in chat. Long tasks use the client's plan, command and sleep tools when available. In Persistent mode the model delivers the result before starting follow-up monitoring.
+
 ## [0.3.51] - 2026-12-19
 
 ### Fixed

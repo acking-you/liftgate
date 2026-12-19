@@ -88,7 +88,6 @@ pub(super) async fn execute_stateful_dialect_turn(
     let sess_label = format!("stateful:{}:{}", provider_id_str, resolved_model.as_str());
     task_guard.bind_session(&sess_label, false, resolved_model.as_str());
 
-    let raw_system_bytes = system_slot_bytes(&req.messages);
     let raw_tool_count = req.client_tools.len();
     let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
     let detected_harness = req
@@ -96,7 +95,6 @@ pub(super) async fn execute_stateful_dialect_turn(
         .or_else(|| detect_harness_by_tools(&req.client_tools));
 
     let rendered = req.render_messages_for_outbound(0, None);
-    let distilled_caller_system_bytes = system_slot_bytes(&rendered);
     let (mut sys_blocks, conv_msgs, indices) = split_system_and_conversation_messages(
         &rendered,
         resolved.optimization.strip_billing_noise,
@@ -418,7 +416,7 @@ pub(super) async fn execute_stateful_dialect_turn(
     }
     let forwarded_system_bytes = injected_system_blocks()
         .map(str::len)
-        .fold(distilled_caller_system_bytes, usize::saturating_add);
+        .fold(0, usize::saturating_add);
 
     let joined_system_instructions = (!sys_blocks.is_empty()).then(|| sys_blocks.join("\n\n"));
     let system_fp = hash_system_instructions(
@@ -499,7 +497,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         wire_protocol: resolved.capabilities.wire_protocol,
         optimization_mode: opt_mode,
         isomorphic_wire: false,
-        raw_system_bytes,
+        raw_system_bytes: 0,
         forwarded_system_bytes,
         raw_tool_count,
         raw_tool_bytes,

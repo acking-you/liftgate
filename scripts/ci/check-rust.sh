@@ -18,7 +18,14 @@ fi
 case "$1" in
   fmt)    exec forge fmt "${fmt_scope[@]}" -- --check ;;
   clippy) exec forge clippy "${cargo_scope[@]}" --all-targets --all-features --locked -- -D warnings ;;
-  test)   exec forge test --fast "${cargo_scope[@]}" --all-features --locked ;;
+  test)
+    # As in release.yml, let Cargo use response files on Windows. Forge
+    # expands the server integration test's dependency paths past the
+    # process command-line limit before rustc can start.
+    if [[ "${RUNNER_OS:-}" == Windows ]]; then
+      exec cargo test "${cargo_scope[@]}" --all-features --locked
+    fi
+    exec forge test --fast "${cargo_scope[@]}" --all-features --locked ;;
   doc)    exec forge doc "${cargo_scope[@]}" --no-deps --locked ;;
   *) echo "Unknown Rust check: $1" >&2; exit 2 ;;
 esac

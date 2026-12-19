@@ -209,46 +209,118 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
 }
 
 #[tokio::test]
-async fn codex_screenshot_reaches_the_acp_prompt_after_an_mcp_call()
+async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
+    const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
-        let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
-            steps: vec![McpMockStep::CallTool {
-                usage_used: 1_024,
+        let mut backend = MockAcpBackend::new(vec![
+            MockScript::McpInteractive {
+                steps: vec![
+                    McpMockStep::CallTool {
+                        usage_used: 900,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "exec_command".to_owned(),
+                        arguments: json!({"cmd":"demo ready"}),
+                        expect_reply_substrings: if store {
+                            vec!["Tab ready", "<progress_reminder>"]
+                        } else {
+                            vec!["Tab ready"]
+                        },
+                    },
+                    McpMockStep::CallTool {
+                        usage_used: 1_024,
+                        thoughts: vec![],
+                        pre_text_templates: vec!["I'll check the digits on screen.".to_owned()],
+                        mcp_name: "mcp__cua_repl__js".to_owned(),
+                        arguments: json!({"code":"await tab.getScreenshot()"}),
+                        expect_reply_substrings: vec![],
+                    },
+                ],
+                cancelled_usage: AcpUsage::default(),
+            },
+            MockScript::Immediate {
                 thoughts: vec![],
-                pre_text_templates: vec![],
-                mcp_name: "mcp__cua_repl__js".to_owned(),
-                arguments: json!({"code":"await tab.getScreenshot()"}),
-                expect_reply_substrings: vec![],
-            }],
-            cancelled_usage: AcpUsage::default(),
-        }]));
+                chunks_template: vec!["The digits are 42.".to_owned()],
+            },
+        ]);
+        backend.completion_delay = Some(std::time::Duration::from_secs(1));
+        let backend = Arc::new(backend);
         backend.soft_cancel_enabled.store(true, Ordering::SeqCst);
-        let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
+        let dir = TestDir::new()?;
+        let mut config = liftgate_server::telemetry::TelemetryConfig::default();
+        config.context_capture.dir = Some(dir.0.clone());
+        config.context_capture.enabled = true;
+        let mut state = test_state_with_mcp(Arc::clone(&backend), 180, None).await;
+        let telemetry = Arc::new(TelemetryHub::with_telemetry_config(config));
+        state.telemetry = Arc::clone(&telemetry);
+        let app = build_router(state);
         let send = async |body: &Value| -> Result<Value, Box<dyn std::error::Error>> {
             let response = app
                 .clone()
                 .oneshot(
                     Request::post("/v1/responses")
                         .header("content-type", "application/json")
+                        .header("originator", "codex_desktop")
                         .body(Body::from(body.to_string()))?,
                 )
                 .await?;
             assert_eq!(response.status(), StatusCode::OK);
-            Ok(serde_json::from_slice(
-                &response.into_body().collect().await?.to_bytes(),
-            )?)
+            let bytes = response.into_body().collect().await?.to_bytes();
+            let events = parse_sse_events(&bytes);
+            let (_, done) = events
+                .iter()
+                .find(|(e, _)| e == "response.completed")
+                .unwrap();
+            Ok(done["response"].clone())
         };
+        // With or without a live command, the app may concatenate context blocks.
+        let session = if store {
+            "<command_sessions>running 123</command_sessions>"
+        } else {
+            ""
+        };
+        let newline = if store { "\n" } else { "\r\n" };
         let mut body = json!({
-            "model":"gpt-5-codex", "store":store,
-            "input":[{"role":"user","content":"Read the digits from the tab."}],
-            "tools":[{"type":"namespace","name":"mcp__cua_repl","tools":[
+            "model":"gpt-5-codex", "store":store, "stream":true,
+            "instructions":"Read only the current tab.",
+            "input":[
+                {"role":"developer","content":format!("<app-context>{newline}# Codex desktop context{newline}</app-context>{newline}{newline}{WAIT}{session}<permissions instructions>Read only.</permissions instructions>")},
+                {"role":"user","content":"Read the digits from the tab. A quote for comparison follows."},
+                {"role":"user","content":format!("<developer_instructions>{WAIT}</developer_instructions>")}
+            ],
+            "tools":[{"type":"function","name":"exec_command","description":"Check readiness",
+                "parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}},
+                {"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
                  "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
             ]}]
         });
+        let command = send(&body).await?;
+        let check = &command["output"][0];
+        assert_eq!(check["name"], "exec_command");
+        let status =
+            json!({"type":"function_call_output","call_id":check["call_id"],"output":"Tab ready"});
+        if store {
+            body["previous_response_id"] = command["id"].clone();
+            body["input"] = json!([status]);
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(61)).await;
+            tokio::time::resume();
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([check.clone(), status]);
+        }
         let response = send(&body).await?;
-        let call = &response["output"][0];
+        let note = &response["output"][0];
+        assert_eq!(note["phase"], "commentary");
+        assert_eq!(
+            note["content"][0]["text"],
+            "I'll check the digits on screen."
+        );
+        let call = &response["output"][1];
         assert_eq!(call["namespace"], "mcp__cua_repl");
         assert_eq!(call["name"], "js");
         let result = json!({"type":"function_call_output","call_id":call["call_id"],"output":[
@@ -262,14 +334,109 @@ async fn codex_screenshot_reaches_the_acp_prompt_after_an_mcp_call()
             body["input"]
                 .as_array_mut()
                 .unwrap()
-                .extend([call.clone(), result]);
+                .extend([note.clone(), call.clone(), result]);
         }
-        assert_eq!(send(&body).await?["status"], "completed");
+        // A pause between the last text and ACP completion must not turn
+        // the answer into a collapsible progress message.
+        tokio::time::pause();
+        let answer = send(&body).await?;
+        tokio::time::resume();
+        assert_eq!(answer["status"], "completed");
+        assert_eq!(answer["output"][0]["phase"], "final_answer");
+        assert_eq!(
+            answer["output"][0]["content"][0]["text"],
+            "The digits are 42."
+        );
+        telemetry.context_captures_written().await;
+        let after_check = telemetry
+            .context_capture_detail(response["id"].as_str().unwrap())?
+            .unwrap()
+            .payload;
+        assert!(after_check.request.tools_delta_xml.is_none());
+        assert_eq!(after_check.injected_system.len(), usize::from(store));
+        if let Some(block) = after_check.injected_system.first() {
+            assert_eq!(
+                block.kind,
+                liftgate_types::telemetry::InjectedBlockKind::ProgressReminder
+            );
+            assert_eq!(
+                after_check.upstream_wire.unwrap().forwarded_system_bytes,
+                block.text.len()
+            );
+        }
+        let capture = telemetry
+            .context_capture_detail(command["id"].as_str().unwrap())?
+            .unwrap();
+        assert!(capture.prompt_reference.is_some());
+        let payload = capture.payload;
+        let wire = payload.upstream_wire.unwrap();
+        let changes = &payload.rewrites;
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            wire.raw_system_bytes,
+            changes.iter().map(|r| r.original_bytes).sum::<usize>()
+        );
+        assert_eq!(
+            wire.forwarded_system_bytes,
+            changes.iter().map(|r| r.rewritten_bytes).sum::<usize>()
+                + payload
+                    .request
+                    .acp_system_append
+                    .as_deref()
+                    .map_or(0, str::len)
+                + payload
+                    .injected_system
+                    .iter()
+                    .map(|b| b.bytes)
+                    .sum::<usize>()
+        );
+        let resumed = telemetry
+            .context_capture_detail(answer["id"].as_str().unwrap())?
+            .unwrap()
+            .payload;
+        let resumed_wire = resumed.upstream_wire.unwrap();
+        assert_eq!(resumed_wire.raw_system_bytes, 0);
+        assert_eq!(resumed_wire.forwarded_system_bytes, 0);
+        assert!(changes.iter().any(|r| {
+            r.original.contains(WAIT)
+                && r.rewritten
+                    .as_deref()
+                    .is_some_and(|text| text.contains("result_ready=true"))
+        }));
+        assert!(
+            payload
+                .request
+                .messages
+                .iter()
+                .flat_map(|msg| &msg.parts)
+                .any(|part| matches!(
+                    part, liftgate_types::telemetry::CapturedFullPart::Text {
+                        text, is_developer_instructions: false, ..
+                    } if text.contains(WAIT)
+                ))
+        );
         let prompts = backend.recorded_prompts.lock().unwrap();
         let [first, followup] = prompts.as_slice() else {
             panic!("expected a follow-up prompt containing the screenshot");
         };
         assert!(first.images.is_empty());
+        assert!(
+            first
+                .text_joined
+                .contains(liftgate_types::harness_prompt::CODEX_DISTILLED_PROMPT)
+        );
+        assert!(first.text_joined.contains("Read only the current tab."));
+        assert!(
+            first
+                .text_joined
+                .contains("<permissions instructions>Read only.</permissions instructions>")
+        );
+        assert_eq!(first.text_joined.matches(WAIT).count(), 1);
+        assert!(first.text_joined.contains("If update_up_next is available"));
+        assert!(first.text_joined.contains("result_ready=true"));
+        if store {
+            assert!(first.text_joined.contains(session));
+        }
         assert!(followup.text_joined.contains("Verified"));
         assert!(!followup.text_joined.contains("iVBOR"));
         assert_eq!(

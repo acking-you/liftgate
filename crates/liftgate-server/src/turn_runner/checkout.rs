@@ -535,11 +535,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         &mut observed_spill,
                     )?;
                     observed_spill.finish();
-                    let prompt_system_bytes = captured_prompt_system_bytes(
-                        &task_guard,
-                        &outbound_delta,
-                        tools_delta.as_deref(),
-                    );
                     let (mut guard, mut combined, mut combined_slots) =
                         checkout.into_lease_guard(combined_len);
                     let session_idle_ms = guard.idle_before_checkout_ms();
@@ -585,7 +580,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         acp_system_append: None,
                         tools_delta_xml: tools_delta,
                         distill_harness: req.distillation_harness_with(outbound_harness),
-                        prompt_system_bytes,
                     };
                     return Ok((guard, true, false, prompt_blocks, combined, route_meta));
                 }
@@ -713,11 +707,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         &mut observed_spill,
                     )?;
                     observed_spill.finish();
-                    let prompt_system_bytes = captured_prompt_system_bytes(
-                        &task_guard,
-                        &outbound_delta,
-                        tools_delta.as_deref(),
-                    );
                     let (mut guard, _, _) = checkout.into_lease_guard(req.messages.len());
                     guard.refresh_mcp_summary(req.client_tools.len());
                     let session_idle_ms = guard.idle_before_checkout_ms();
@@ -752,7 +741,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         acp_system_append: None,
                         tools_delta_xml: tools_delta,
                         distill_harness: req.distillation_harness_with(outbound_harness),
-                        prompt_system_bytes,
                     };
                     return Ok((
                         guard,
@@ -816,11 +804,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     &mut observed_spill,
                 )?;
                 observed_spill.finish();
-                let prompt_system_bytes = captured_prompt_system_bytes(
-                    &task_guard,
-                    &retained_delta,
-                    directive.as_deref(),
-                );
                 let (mut guard, _, _) = checkout.into_lease_guard(req.messages.len());
                 guard.refresh_mcp_summary(req.client_tools.len());
                 let session_idle_ms = guard.idle_before_checkout_ms();
@@ -860,7 +843,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     acp_system_append: None,
                     tools_delta_xml: directive,
                     distill_harness: None,
-                    prompt_system_bytes,
                 };
                 return Ok((
                     guard,
@@ -977,7 +959,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         &lease,
         session_reused,
         &req,
-        &base_messages,
         &route_meta,
         web_cfg,
         &optimization,
@@ -1288,7 +1269,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         )
     };
 
-    let (prompt_blocks, directive_xml, distill_harness, system_bytes) = if is_compaction_resume {
+    let (prompt_blocks, directive_xml, distill_harness) = if is_compaction_resume {
         let directive = build_compaction_directive_xml_with_spill(
             req.system_instructions.as_deref(),
             tools_delta.as_deref(),
@@ -1309,9 +1290,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             &mut observed_spill,
         )?;
         observed_spill.finish();
-        let prompt_system_bytes =
-            captured_prompt_system_bytes(task_guard, &retained_delta, directive.as_deref());
-        (blocks, directive, None, prompt_system_bytes)
+        (blocks, directive, None)
     } else {
         let outbound_harness =
             detect_harness_by_tools(&record.declared_tools).or(req.detected_harness);
@@ -1330,13 +1309,10 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             &mut observed_spill,
         )?;
         observed_spill.finish();
-        let prompt_system_bytes =
-            captured_prompt_system_bytes(task_guard, &outbound_delta, tools_delta.as_deref());
         (
             blocks,
             tools_delta,
             req.distillation_harness_with(outbound_harness),
-            prompt_system_bytes,
         )
     };
 
@@ -1367,7 +1343,6 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         acp_system_append: Some(record.system_append.to_string()),
         tools_delta_xml: directive_xml,
         distill_harness,
-        prompt_system_bytes: system_bytes,
     };
 
     Ok(Some((

@@ -34,8 +34,10 @@ export function sizeChange(before: number, after: number): { pct: string; shrank
 
 export function ThreeStagePipelineBanner({
   wire,
+  sessionReused = false,
 }: {
   wire: UpstreamWireSummary;
+  sessionReused?: boolean;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.context.rewrites;
@@ -65,7 +67,7 @@ export function ThreeStagePipelineBanner({
         <div className="flex flex-col justify-between gap-1.5 rounded-md border border-line bg-surface px-3 py-2">
           <span className="text-[11.5px] font-medium text-fg-3">{p.stage1}</span>
           <div className="lg-num text-[12.5px] text-fg">
-            <span className="text-fg-3">{p.systemPrompt}: </span>
+            <span className="text-fg-3">{p.systemPrompt} </span>
             <span className="font-semibold">{formatBytes(wire.raw_system_bytes)}</span>
           </div>
           <div className="lg-num text-[12px] text-fg-2">
@@ -134,6 +136,9 @@ export function ThreeStagePipelineBanner({
           </div>
         </div>
       </div>
+      {sessionReused && wire.driver === "agy_acp" && (
+        <p className="lg-hint m-0 mt-2">{p.reusedHint}</p>
+      )}
     </section>
   );
 }

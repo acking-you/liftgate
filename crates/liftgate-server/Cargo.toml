@@ -20,6 +20,9 @@ percent-encoding.workspace = true
 liftgate-codex-models.workspace = true
 liftgate-web-access.workspace = true
 liftgate-resource-budget.workspace = true
+liftgate-images.workspace = true
+liftgate-response-images.workspace = true
+liftgate-provider-agy-images.workspace = true
 liftgate-host-metrics.workspace = true
 liftgate-host-terminal.workspace = true
 liftgate-spill.workspace = true
@@ -90,6 +93,8 @@ windows-sys = { workspace = true, features = [
 libc = { workspace = true }
 
 [dev-dependencies]
+base64.workspace = true
+image.workspace = true
 liftgate-provider-grok-bot = { workspace = true, features = ["test-support"] }
 liftgate-grounding-redirect = { workspace = true, features = ["test-support"] }
 liftgate-types = { workspace = true, features = ["test-support"] }
