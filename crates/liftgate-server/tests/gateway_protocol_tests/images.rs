@@ -43,18 +43,23 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
 "#,
     )?;
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
-    let generate = || MockScript::McpInteractive {
+    let generate = |prompt: &str| MockScript::McpInteractive {
         steps: vec![McpMockStep::CallTool {
             usage_used: 128,
             thoughts: vec![],
             pre_text_templates: vec![],
             mcp_name: "liftgate_hosted_image".to_owned(),
-            arguments: json!({"prompt":"private-prompt"}),
+            arguments: json!({"prompt":prompt}),
             expect_reply_substrings: vec![],
         }],
         cancelled_usage: AcpUsage::default(),
     };
-    let mut backend = MockAcpBackend::new(vec![generate(), generate(), generate()]);
+    let mut backend = MockAcpBackend::new(vec![
+        generate("private-prompt"),
+        generate("private-prompt"),
+        generate("private-prompt"),
+        generate("at-capacity private-prompt"),
+    ]);
     backend.launch = Some(liftgate_server::acp_client::AgyLaunch {
         binary,
         proxy: None,
@@ -76,6 +81,15 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
                 .unwrap();
             let response = app.oneshot(req).await.unwrap();
             let status = response.status();
+            if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                assert_eq!(
+                    response
+                        .headers()
+                        .get("x-should-retry")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("false")
+                );
+            }
             let body = response.into_body().collect().await.unwrap().to_bytes();
             (status, body)
         }
@@ -246,6 +260,22 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         String::from_utf8_lossy(&bytes)
     );
     assert!(home.0.join("used-reference").exists());
+
+    // A failed hosted image must not cause an SDK to replay the planner and generator.
+    let (status, bytes) = send(
+        responses,
+        key,
+        json!({
+            "input":"Draw another icon","model":"gemini-4-carbon-high",
+            "tools":[{"type":"image_generation"}],"tool_choice":{"type":"image_generation"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?["error"]["code"],
+        "image_model_at_capacity"
+    );
 
     // Merely declaring a tool on an ordinary turn must never force a generation.
     let (status, bytes) = send(

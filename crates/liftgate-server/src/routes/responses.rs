@@ -745,7 +745,7 @@ async fn collect_openai_response<B: AcpBackend>(
         let id = format!("ig_{}", generate_short_nonce());
         match turn.generate(id, &mut final_usage).await {
             Ok(item) => tool_items.push(item),
-            Err(err) => return err.into_openai_response(),
+            Err(err) => return images::generation_error(err),
         }
     }
     let trimmed_for_check = msg_text.trim();

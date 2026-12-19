@@ -76,6 +76,16 @@ fn invalid(message: &str) -> Response {
     )
 }
 
+/// Once dispatch starts, replaying a 429 or 5xx could bill an earlier image
+/// in the same batch again. Make this explicit to SDKs that retry by default.
+pub(super) fn generation_error(err: GatewayError) -> Response {
+    let mut response = err.into_openai_response();
+    response
+        .headers_mut()
+        .insert("x-should-retry", HeaderValue::from_static("false"));
+    response
+}
+
 pub(super) async fn generate<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,
@@ -190,7 +200,7 @@ pub(super) async fn generate<B: AcpBackend>(
     } else {
         match work(None).await {
             Ok(image) => ([(header::CACHE_CONTROL, "no-store")], Json(image)).into_response(),
-            Err(err) => err.into_openai_response(),
+            Err(err) => generation_error(err),
         }
     }
 }
@@ -317,7 +327,8 @@ pub(super) async fn execute<B: AcpBackend>(
             .result
             .ok_or_else(|| ImageError::Unavailable.gateway_error()),
         Ok(Err(err)) => {
-            tracing::warn!(error=?err, "image generation failed");
+            // A malformed CLI frame may put provider text in the source error.
+            tracing::warn!(error=%err, "image generation failed");
             Err(err.gateway_error())
         }
         Err(_) => Err(GatewayError::from(AcpError::TurnTimeout {

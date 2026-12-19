@@ -275,7 +275,9 @@ are checked by the official CLI when it runs. The installed CLI selects the
 
 Only `prompt` is required. This example uses the local gateway with no key
 configured. For other gateways see [Authentication](#authentication).
-Turn off SDK retries because each generation may use quota.
+The gateway sends `x-should-retry: false` on HTTP errors after image
+dispatch, including hosted calls in Responses. Turn off SDK retries as well.
+A lost connection can hide a generation that already used quota.
 
 ```python
 import base64
