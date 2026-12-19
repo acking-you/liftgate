@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.51] - 2026-12-19
+
+### Fixed
+
+- Codex can request a longer wait on a delegated task, including the CLI's 60-second default. Each MCP call waits up to 30 seconds and returns the same receipt for further checks. The tool also accepts the receipt's `threadId` as an alias for `id`.
+
 ## [0.3.50] - 2026-12-19
 
 ### Added

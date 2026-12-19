@@ -49,7 +49,9 @@ With `lg cxs link --approvals delegate` the **original** profile also has three 
 | --- | --- | --- |
 | `list_models` | Optional `provider`, `search`, `refresh` and `offset` | Up to 40 visible models with one owner, native effort choices, defaults and `nextOffset` |
 | `delegate_task` | `model`, `task` and optional `provider` and `effort` | Persistent `threadId`, `messageId` and `turnId` in the managed profile |
-| `wait_task` | `id` (thread ID), `messageId` and optional `timeout` (0–30 seconds) | Status and up to 64 KiB of the matching completed answer, with a truncation flag |
+| `wait_task` | Use the receipt's `threadId` as `id`, keep its `messageId` and optionally set `timeout` in seconds | Status and up to 64 KiB of the matching completed answer, with a truncation flag |
+
+`wait_task` waits 15 seconds by default. Set `timeout` to 0 to check once. Even if you request 60 seconds, each call waits up to 30 seconds. If the task is still running, poll again with the same receipt to avoid duplicate work. The CLI's `lg cxs wait` still supports waits of up to 600 seconds.
 
 The worker obtains the sender's local project directory from App Server thread metadata, rechecks the native registration and starts a fresh managed thread. The local bridge preserves the active gateway, launch scope and SSH tunnel. Only the existing App token enters the managed CLI's environment. Task text travels over a private pipe after the worker verifies the selected model and returns a thread ID. It uses `thread/start` followed by `turn/start` with a client message ID. A background worker cannot approve interactive client requests. It interrupts its own turn after an hour. Reopen the thread in the desktop for subsequent work. The original App remains signed in.
 
