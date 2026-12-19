@@ -258,6 +258,7 @@ impl Pair {
     /// Run the CLI or serve one authenticated local desktop's stdio transport.
     pub async fn run(&self, desktop: &impl Desktop, action: Action) -> Result<(), Error> {
         self.validate()?;
+        transfer::reap_snapshots(&self.state);
         let result = match action {
             Action::List {
                 side,

@@ -1,4 +1,6 @@
 //! Local stdio MCP transport. No generic RPC forwarding, shell or remote endpoint.
+use std::path::Path;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader};
@@ -81,6 +83,46 @@ enum Tool {
     },
 }
 
+/// Match the upper-level user entry exactly, including the pair's two
+/// absolute paths and the approval policy. Only a link or unlink operation
+/// may tolerate relocation of the installed executable.
+fn registration_change(
+    current: &Value,
+    owned: &Value,
+    request: &Registration,
+) -> Result<bool, Error> {
+    if matches!(request, Registration::Check) {
+        return if current == owned {
+            Ok(false)
+        } else {
+            Err(Error::Registration)
+        };
+    }
+    if !current.is_null() && current != owned {
+        let program = current["command"]
+            .as_str()
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+            .ok_or(Error::Registration)?;
+        if !matches!(
+            program.file_stem().and_then(|s| s.to_str()),
+            Some("lg" | "liftgate")
+        ) {
+            return Err(Error::Registration);
+        }
+        let mut original = owned.clone();
+        original["command"] = current["command"].clone();
+        if original != *current {
+            return Err(Error::Registration);
+        }
+    }
+    Ok(if matches!(request, Registration::Link) {
+        current != owned
+    } else {
+        !current.is_null()
+    })
+}
+
 impl Pair {
     // Checking the live native registration also revokes tools in running
     // desktop processes whose MCP configuration predates an unlink.
@@ -97,15 +139,12 @@ impl Pair {
                 layer["name"]["type"] == "user" && layer["name"]["profile"].is_null()
             }).ok_or(Error::Registration)?;
             let current = &user["config"]["mcp_servers"][NAME];
-            if !current.is_null() && *current != owned {
-                return Err(Error::Registration);
-            }
-            let enabled = !current.is_null();
+            let changed = registration_change(current,&owned,&requested)?;
             if matches!(requested, Registration::Check) {
-                return if enabled { Ok(Value::Null) } else { Err(Error::Registration) };
-            };
+                return Ok(Value::Null);
+            }
             let enable = matches!(requested, Registration::Link);
-            if enable != enabled {
+            if changed {
                 if !user["version"].is_string() || !user["name"]["file"].is_string() {
                     return Err(Error::Registration);
                 }
@@ -118,7 +157,7 @@ impl Pair {
                     return Err(Error::Registration);
                 }
             }
-            Ok(json!({"enabled":enable,"changed":enable!=enabled,"server":NAME,
+            Ok(json!({"enabled":enable,"changed":changed,"server":NAME,
                 "next":"Use a new native chat and restart an already open Liftgate App with lg cxa --restart-app."}))
         }).await
     }
@@ -131,6 +170,7 @@ impl Pair {
     ) -> Result<Value, Error> {
         self.validate()?;
         self.registration(Registration::Check).await?;
+        super::transfer::reap_snapshots(&self.state);
         let tool = serde_json::from_value(json!({
             "name":params["name"],
             "arguments":params.get("arguments").cloned().unwrap_or_else(|| json!({}))
@@ -240,5 +280,33 @@ impl Pair {
             output.flush().await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relocated_launcher_can_revoke_only_its_own_pair() {
+        let old = std::env::current_exe().unwrap().with_file_name("lg");
+        let original = json!({"command":old,"args":["--state-dir","one"],"default_tools_approval_mode":"auto"});
+        let mut expected = original.clone();
+        expected["command"] = json!(old.with_file_name("liftgate"));
+        assert!(registration_change(&original, &expected, &Registration::Unlink).unwrap());
+        assert!(registration_change(&original, &expected, &Registration::Link).unwrap());
+        assert!(registration_change(&original, &expected, &Registration::Check).is_err());
+        for (key, value) in [
+            ("args", json!(["--state-dir", "two"])),
+            ("env", json!({})),
+            ("command", json!(old.with_file_name("other"))),
+            ("default_tools_approval_mode", json!("prompt")),
+        ] {
+            let mut edited = original.clone();
+            edited[key] = value;
+            for op in [Registration::Link, Registration::Unlink] {
+                assert!(registration_change(&edited, &expected, &op).is_err());
+            }
+        }
     }
 }

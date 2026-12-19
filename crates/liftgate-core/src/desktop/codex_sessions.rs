@@ -3,6 +3,27 @@ use super::*;
 use crate::cli::{CodexSessionAction, CodexSessionsArgs, CodexSide};
 use liftgate_codex_sessions::{Desktop, Error, Pair};
 
+/// The normal macOS instance can acknowledge a secondary Electron process
+/// without actually receiving its URL. Use Launch Services for the existing
+/// signed-in bundle. Without a native owner, only start the native profile.
+#[cfg(target_os = "macos")]
+fn active_native_bundle(bin: &DesktopAppBinary) -> Option<&Path> {
+    let DesktopAppBinary::Direct { executable, .. } = bin;
+    let macos = executable.parent()?;
+    if !macos.ends_with("Contents/MacOS") {
+        return None;
+    }
+    let bundle = macos.parent()?.parent()?;
+    if bundle.extension()? != "app" {
+        return None;
+    }
+    let profile = user_home_dir()
+        .ok()?
+        .join("Library/Application Support/Codex");
+    electron_lock_owner(&profile).filter(|&pid| is_pid_alive(pid))?;
+    Some(bundle)
+}
+
 struct Profiles<'a> {
     state: &'a StatePaths,
     native: &'a Path,
@@ -22,6 +43,29 @@ impl Desktop for Profiles<'_> {
                     ("CODEX_HOME".into(), home.clone()),
                     ("CODEX_SQLITE_HOME".into(), home),
                 ];
+                #[cfg(target_os = "macos")]
+                if let Some(bundle) = active_native_bundle(&bin) {
+                    let mut cmd = std::process::Command::new("/usr/bin/open");
+                    cmd.arg("-a")
+                        .arg(bundle)
+                        .args(&args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    apply_desktop_env(&mut cmd, &env);
+                    let status = tokio::time::timeout(
+                        Duration::from_secs(8),
+                        tokio::process::Command::from(cmd)
+                            .kill_on_drop(true)
+                            .status(),
+                    )
+                    .await??;
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(Error::Open)
+                    };
+                }
                 spawn_desktop_application(
                     self.state,
                     DesktopKind::CodexApp,

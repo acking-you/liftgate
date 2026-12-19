@@ -2,11 +2,12 @@
 //! original path is not portable across SQLite homes. The public fork API
 //! reads this snapshot and owns all writes to the receiving thread store.
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use liftgate_home_links::{home_id, is_redirected};
 use liftgate_state_file::{
-    create_private_dir_all, read_json_bounded, write_json_private, write_private,
+    create_private_dir_all, read_json_bounded, remove_if_exists, write_json_private,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,9 +27,75 @@ struct Continuation {
 }
 
 struct Snapshot(PathBuf);
+
+impl Snapshot {
+    // The source lock is held from before creation through the fork. Write
+    // directly to a private, exclusively created file so even a process killed
+    // in the middle of a write leaves only a recoverable snapshot.
+    fn create(dir: &Path, name: &str, id: Uuid, data: &[u8]) -> Result<Self, Error> {
+        let pending = dir.join("pending");
+        let path = pending.join(format!("rollout-{name}-{id}.jsonl"));
+        if is_redirected(&[&pending, &path]) {
+            return Err(Error::Overlap);
+        }
+        create_private_dir_all(&pending)?;
+        remove_if_exists(&path)?;
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)?;
+        let snapshot = Self(path);
+        file.write_all(data)?;
+        Ok(snapshot)
+    }
+}
+
 impl Drop for Snapshot {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Recover after abnormal termination. The small pending directory contains
+/// no continuation records. Taking the same source lock protects a concurrent
+/// writer regardless of elapsed time, clock skew or PID reuse.
+pub(super) fn reap_snapshots(state: &Path) {
+    let dir = state.join("codex-handoffs");
+    let pending = dir.join("pending");
+    if is_redirected(&[&dir, &pending]) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(pending) else {
+        return;
+    };
+    for entry in entries.take(32).flatten() {
+        let filename = entry.file_name();
+        let Some((name, id)) = filename.to_str().and_then(|s| {
+            s.strip_prefix("rollout-")?
+                .strip_suffix(".jsonl")?
+                .split_once('-')
+        }) else {
+            continue;
+        };
+        if name.len() != 32
+            || !name.bytes().all(|b| b.is_ascii_hexdigit())
+            || id.len() != 36
+            || Uuid::try_parse(id).is_err()
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        let lock = dir.join(format!("{name}.lock"));
+        if !is_redirected(&[&lock])
+            && let Ok(owner) = File::options().read(true).write(true).open(&lock)
+            && owner.try_lock().is_ok()
+        {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -237,8 +304,7 @@ impl Pair {
                     .map(|t| t.skipped_attachments)
                     .sum::<usize>()
             );
-            let snapshot = Snapshot(dir.join(format!("rollout-{}-{id}.jsonl", Uuid::new_v4())));
-            write_private(&snapshot.0, &history.encode()?)?;
+            let snapshot = Snapshot::create(&dir, &name, id, &history.encode()?)?;
             let target = self
                 .with_client(dest, async |c| {
                     let fork = c
@@ -324,5 +390,28 @@ mod tests {
         for text in ["visible question", "visible answer"] {
             assert_eq!(snapshot.matches(text).count(), 2);
         }
+
+        // Simulate a killed owner by retaining the file past the lock. A
+        // sweep must leave the active snapshot intact and reclaim it later.
+        let root = std::env::temp_dir().join(format!("lg-snapshot-{}", Uuid::new_v4()));
+        let dir = root.join("codex-handoffs");
+        create_private_dir_all(&dir).unwrap();
+        let key = home_id(&[b"test"]);
+        let lock = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(dir.join(format!("{key}.lock")))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let saved =
+            Snapshot::create(&dir, &key, transcript.thread.id, snapshot.as_bytes()).unwrap();
+        reap_snapshots(&root);
+        assert!(saved.0.exists());
+        drop(lock);
+        reap_snapshots(&root);
+        assert!(!saved.0.exists());
+        drop(saved);
+        fs::remove_dir_all(root).unwrap();
     }
 }
