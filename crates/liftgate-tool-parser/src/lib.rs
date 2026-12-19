@@ -324,6 +324,8 @@ impl IncrementalToolParser {
                         out.push(ParsedStreamItem::ToolCallDelta(rem.to_owned()));
                     }
                     out.push(ParsedStreamItem::ToolCall(call));
+                } else if let Some(call) = Self::salvage_open_buffered_call(&leftover, &progress) {
+                    out.push(ParsedStreamItem::ToolCall(call));
                 } else if let Some(started_name) = progress.started_name() {
                     out.push(ParsedStreamItem::ToolCallAborted {
                         name: started_name.to_owned(),
@@ -339,6 +341,18 @@ impl IncrementalToolParser {
                 }
             }
         }
+    }
+
+    /// A buffered object payload keeps its whole body in `buffer`, so an upstream stream that
+    /// stopped mid-JSON can still yield the call the model had already written.
+    fn salvage_open_buffered_call(
+        raw_body: &str,
+        progress: &InTagProgress,
+    ) -> Option<ParsedToolCall> {
+        let InTagProgress::StartedBuffered { name } = progress else {
+            return None;
+        };
+        salvage_truncated_buffered_call(raw_body, name)
     }
 
     fn emit_text_delta(&mut self, text: String, out: &mut Vec<ParsedStreamItem>) {

@@ -136,6 +136,9 @@ pub(super) struct TurnStreamState {
     pub(super) active_streaming_tool: Option<StreamingClientToolState>,
     pub(super) commentary_idle_deadline: Option<Instant>,
     pub(super) truncated_tool_abort: Option<String>,
+    /// True when the client already received `ClientToolCallStart` for the truncated
+    /// call, so the stream published an output item that still owes a terminal event.
+    pub(super) truncated_tool_exposed: bool,
     pub(super) emitted_client_tool: bool,
     pub(super) halted_post_tool_runaway: bool,
     pub(super) tainted_session: bool,
@@ -218,6 +221,33 @@ impl TurnStreamState {
         } else {
             None
         }
+    }
+
+    /// Records a tool call cut off before its closing tag. `exposed` is true when the
+    /// client already saw `ClientToolCallStart` for it.
+    pub(super) fn record_truncated_tool_abort(&mut self, name: String, exposed: bool) {
+        self.truncated_tool_abort = Some(name);
+        self.truncated_tool_exposed = exposed;
+    }
+
+    /// Decide whether a truncated in-progress XML tool call can be dropped as a tail
+    /// instead of failing the whole turn. That is only safe when the client never saw
+    /// the tail start (an exposed call already has an output item that still needs a
+    /// terminal event) and at least one complete client tool call was delivered, because
+    /// the harness can already act on those calls; the incomplete trailing call is
+    /// discarded and the session is tainted so its corrupted transcript is never reused.
+    pub(super) fn salvage_truncated_tool_call(&mut self, aborted_tool: &str) -> bool {
+        if !self.emitted_client_tool || self.truncated_tool_exposed {
+            return false;
+        }
+        tracing::warn!(
+            tool = %aborted_tool,
+            "discarding truncated in-progress XML tool call tail after delivering earlier client tool calls"
+        );
+        self.truncated_tool_abort = None;
+        self.tainted_session = true;
+        self.halted_post_tool_runaway = true;
+        true
     }
 
     pub(super) fn should_abort_on_banner_signal(
@@ -412,5 +442,37 @@ pub(super) fn turn_diagnostics<'a>(
         client_tools: &req.client_tools,
         distill_harness: route_meta.distill_harness,
         developer_slots: &req.developer_slots,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_tool_abort_is_only_salvaged_when_it_was_never_exposed() {
+        let mut state = TurnStreamState::default();
+        state.record_truncated_tool_abort("web_search".to_owned(), false);
+
+        // Nothing was delivered yet, so there is no earlier tool call to keep the turn alive.
+        assert!(!state.salvage_truncated_tool_call("web_search"));
+        assert_eq!(state.truncated_tool_abort.as_deref(), Some("web_search"));
+        assert!(!state.tainted_session);
+        assert!(!state.halted_post_tool_runaway);
+
+        // A tail the client already saw as a started item must keep failing the turn.
+        state.emitted_client_tool = true;
+        state.record_truncated_tool_abort("web_search".to_owned(), true);
+        assert!(!state.salvage_truncated_tool_call("web_search"));
+        assert_eq!(state.truncated_tool_abort.as_deref(), Some("web_search"));
+        assert!(!state.tainted_session);
+        assert!(!state.halted_post_tool_runaway);
+
+        // An unseen tail after a delivered call can be dropped.
+        state.record_truncated_tool_abort("web_search".to_owned(), false);
+        assert!(state.salvage_truncated_tool_call("web_search"));
+        assert!(state.truncated_tool_abort.is_none());
+        assert!(state.tainted_session);
+        assert!(state.halted_post_tool_runaway);
     }
 }

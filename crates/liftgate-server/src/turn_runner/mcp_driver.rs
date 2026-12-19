@@ -353,7 +353,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                         || banner_filter.take_transient_retry()
                                     {
                                         if let Some(open_name) = state.take_open_streamed_tool_name() {
-                                            state.truncated_tool_abort = Some(open_name);
+                                            state.record_truncated_tool_abort(open_name, true);
                                             break;
                                         }
                                         if state.emitted_client_tool
@@ -375,7 +375,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                         && let Some(open_name) = state.take_open_streamed_tool_name()
                                     {
                                         state.halted_post_tool_runaway = false;
-                                        state.truncated_tool_abort = Some(open_name);
+                                        state.record_truncated_tool_abort(open_name, true);
                                         break;
                                     }
                                     if state.halted_post_tool_runaway {
@@ -458,7 +458,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                             || banner_filter.take_transient_retry()
                         {
                             if let Some(open_name) = state.take_open_streamed_tool_name() {
-                                state.truncated_tool_abort = Some(open_name);
+                                state.record_truncated_tool_abort(open_name, true);
                                 break;
                             }
                             if state.emitted_client_tool {
@@ -684,20 +684,35 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 }
 
                 if let Some(aborted_tool) = state.truncated_tool_abort.take() {
-                    step.lease.finish_ephemeral();
-                    let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
-                    step.task_guard.fail_with_context(
-                        format_error_chain(&err),
-                        Some(turn_diagnostics(
-                            &step.route_meta,
-                            &step.req,
-                            step.web_cfg,
-                            &step.outbound_blocks,
-                            &step.full_messages,
-                        )),
-                    );
-                    let _ = step.events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
-                    return;
+                    if state.salvage_truncated_tool_call(&aborted_tool) {
+                        let stop_reason = "tool_use".to_owned();
+                        prompt_outcome = Some(match prompt_outcome.take() {
+                            Some(Ok(mut res)) => {
+                                res.stop_reason = stop_reason;
+                                Ok(res)
+                            }
+                            _ => Ok(PromptTurnResult {
+                                stop_reason,
+                                usage: AcpUsage::default(),
+                                error: None,
+                            }),
+                        });
+                    } else {
+                        step.lease.finish_ephemeral();
+                        let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
+                        step.task_guard.fail_with_context(
+                            format_error_chain(&err),
+                            Some(turn_diagnostics(
+                                &step.route_meta,
+                                &step.req,
+                                step.web_cfg,
+                                &step.outbound_blocks,
+                                &step.full_messages,
+                            )),
+                        );
+                        let _ = step.events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
+                        return;
+                    }
                 }
 
                 if state.tainted_session {

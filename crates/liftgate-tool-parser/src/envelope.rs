@@ -658,3 +658,80 @@ pub(super) fn take_quoted_json_string(input: &str) -> Option<(String, &str)> {
     }
     None
 }
+
+/// Closes the outer envelope of a buffered call when the stream stopped right after the
+/// arguments value had already closed on the wire.
+///
+/// Anything cut deeper than the envelope (inside a string, a number, or the arguments
+/// object itself) returns `None`. Appending delimiters there would change the value the
+/// model wrote — `"limit": 1` cut from `10` parses fine and dispatches the wrong call —
+/// so those bodies keep aborting.
+fn close_truncated_envelope(input: &str) -> Option<String> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in input.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    if in_string || depth != 1 {
+        return None;
+    }
+    let mut closed = String::with_capacity(input.len() + 1);
+    closed.push_str(input);
+    closed.push('}');
+    Some(closed)
+}
+
+/// Recovers a buffered call whose envelope lost its closing brace when the upstream stream
+/// ended, but whose arguments object had already closed on the wire.
+///
+/// The envelope must carry an `arguments` or `input` value: a body cut before the model
+/// wrote any arguments is not a call. Truncated raw bodies (`exec` JavaScript,
+/// `apply_patch`) are never recovered here: half a script or half a patch must not
+/// execute, so those keep aborting the turn.
+pub(super) fn salvage_truncated_buffered_call(
+    raw_body: &str,
+    expected_name: &str,
+) -> Option<ParsedToolCall> {
+    let cleaned = strip_optional_code_fence(raw_body);
+    if !cleaned.trim_start().starts_with('{') {
+        return None;
+    }
+    let closed = close_truncated_envelope(cleaned)?;
+    let repaired = repair_llm_json(&closed);
+    for candidate in [closed.as_str(), repaired.as_str()] {
+        let Ok(fields) = framed_fields(candidate) else {
+            continue;
+        };
+        if !fields.contains_key("arguments") && !fields.contains_key("input") {
+            continue;
+        }
+        let Ok(Some(call)) = parse_candidate::<false>(candidate) else {
+            continue;
+        };
+        if call.name != expected_name || call.is_raw_input {
+            continue;
+        }
+        if call.arguments.starts_with('{')
+            && serde_json::from_str::<Distinct>(&call.arguments).is_ok()
+        {
+            return Some(call);
+        }
+    }
+    None
+}

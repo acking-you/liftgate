@@ -699,3 +699,164 @@ async fn snapshot_burst_preserves_clears_and_drains_the_final_turn()
     assert_eq!(after["evaluated_turns"], 2);
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn openai_responses_sse_fails_when_a_started_tool_call_is_truncated_after_a_complete_one() {
+    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::Immediate {
+        thoughts: vec![],
+        chunks_template: vec![
+            "<agy_tool_call_{NONCE}>{\"name\":\"shell\",\"arguments\":{\"cmd\":\"cargo check\"}}</agy_tool_call_{NONCE}>\n"
+                .to_owned(),
+            "<agy_tool_call_{NONCE}>{\"name\":\"read_file\",\"arguments\":{\"path\":\"Cargo.toml\""
+                .to_owned(),
+        ],
+    }]));
+    let app = test_app(Arc::clone(&backend), 30);
+
+    let req_body = json!({
+        "model": "gpt-5-codex",
+        "stream": true,
+        "instructions": "You are Codex.",
+        "input": [{ "role": "user", "content": "Run cargo check, then read Cargo.toml" }],
+        "tools": [
+            {
+                "type": "function",
+                "name": "shell",
+                "description": "Execute command",
+                "parameters": { "type": "object", "properties": { "cmd": { "type": "string" } } }
+            },
+            {
+                "type": "function",
+                "name": "read_file",
+                "description": "Read a file",
+                "parameters": { "type": "object", "properties": { "path": { "type": "string" } } }
+            }
+        ]
+    });
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw_sse = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    let events = mcp_protocol::parse_sse_events(&raw_sse);
+
+    // The complete call was delivered and closed properly.
+    assert!(
+        events.iter().any(
+            |(ty, event)| ty == "response.output_item.done" && event["item"]["name"] == "shell"
+        ),
+        "the complete call must still reach the client: {events:?}"
+    );
+
+    // The second call was already published as a started item when its arguments were cut
+    // off, so the stream owes that item a terminal event. Failing is the honest ending;
+    // completing here would leave an open function_call item in the response.
+    assert!(
+        events
+            .iter()
+            .any(|(ty, event)| ty == "response.output_item.added"
+                && event["item"]["name"] == "read_file"),
+        "the trailing call was expected to be published before it was truncated: {events:?}"
+    );
+    assert!(
+        events.iter().any(|(ty, _)| ty == "response.failed"),
+        "a truncated tool call whose start reached the client must fail the response: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|(ty, _)| ty == "response.completed"),
+        "the response must not complete with an output item that never closed: {events:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn openai_responses_sse_completes_when_the_truncated_tail_was_never_published() {
+    // The second call reuses the tool name of the first one, so liftgate never sends a
+    // ClientToolCallStart for it and the client has no output item waiting on it.
+    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::Immediate {
+        thoughts: vec![],
+        chunks_template: vec![
+            "<agy_tool_call_{NONCE}>{\"name\":\"shell\",\"arguments\":{\"cmd\":\"cargo check\"}}</agy_tool_call_{NONCE}>\n"
+                .to_owned(),
+            "<agy_tool_call_{NONCE}>{\"name\":\"shell\",\"arguments\":{\"cmd\":\"cargo test\""
+                .to_owned(),
+        ],
+    }]));
+    let app = test_app(Arc::clone(&backend), 30);
+
+    let req_body = json!({
+        "model": "gpt-5-codex",
+        "stream": true,
+        "instructions": "You are Codex.",
+        "input": [{ "role": "user", "content": "Run cargo check, then cargo test" }],
+        "tools": [{
+            "type": "function",
+            "name": "shell",
+            "description": "Execute command",
+            "parameters": { "type": "object", "properties": { "cmd": { "type": "string" } } }
+        }]
+    });
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw_sse = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    let events = mcp_protocol::parse_sse_events(&raw_sse);
+
+    let added: Vec<&Value> = events
+        .iter()
+        .filter(|(ty, _)| ty == "response.output_item.added")
+        .map(|(_, event)| event)
+        .collect();
+    assert_eq!(
+        added.len(),
+        1,
+        "only the complete call should ever be published: {events:?}"
+    );
+    let completed = events
+        .iter()
+        .find(|(ty, _)| ty == "response.completed")
+        .map(|(_, event)| event)
+        .expect("an unseen truncated tail must not fail the turn");
+    assert_eq!(completed["response"]["status"], "completed");
+    let output = completed["response"]["output"].as_array().unwrap();
+    assert_eq!(
+        output.len(),
+        1,
+        "the dropped tail is not an output item: {events:?}"
+    );
+    assert_eq!(output[0]["name"], "shell");
+    assert!(
+        !events.iter().any(|(ty, _)| ty == "response.failed"),
+        "the dropped tail was never exposed, so nothing was left open: {events:?}"
+    );
+}

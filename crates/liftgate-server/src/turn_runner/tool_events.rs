@@ -249,8 +249,11 @@ async fn emit_parsed_items_inner(
                 }
             }
             ParsedStreamItem::ToolCallAborted { name } => {
-                state.active_streaming_tool = None;
-                state.truncated_tool_abort = Some(name);
+                let exposed = state
+                    .active_streaming_tool
+                    .take()
+                    .is_some_and(|active| active.emitted_start);
+                state.record_truncated_tool_abort(name, exposed);
                 break;
             }
         }

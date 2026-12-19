@@ -286,7 +286,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                             || banner_filter.take_transient_retry()
                         {
                             if let Some(open_name) = state.take_open_streamed_tool_name() {
-                                state.truncated_tool_abort = Some(open_name);
+                                state.record_truncated_tool_abort(open_name, true);
                                 break;
                             }
                             if state.emitted_client_tool {
@@ -310,7 +310,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                             && let Some(open_name) = state.take_open_streamed_tool_name()
                         {
                             state.halted_post_tool_runaway = false;
-                            state.truncated_tool_abort = Some(open_name);
+                            state.record_truncated_tool_abort(open_name, true);
                             break;
                         }
                         if state.halted_post_tool_runaway {
@@ -413,7 +413,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 }
                 if banner_filter.take_malformed_retry() || banner_filter.take_transient_retry() {
                     if let Some(open_name) = state.take_open_streamed_tool_name() {
-                        state.truncated_tool_abort = Some(open_name);
+                        state.record_truncated_tool_abort(open_name, true);
                         break;
                     }
                     if state.emitted_client_tool {
@@ -437,7 +437,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     && let Some(open_name) = state.take_open_streamed_tool_name()
                 {
                     state.halted_post_tool_runaway = false;
-                    state.truncated_tool_abort = Some(open_name);
+                    state.record_truncated_tool_abort(open_name, true);
                     break;
                 }
                 if state.halted_post_tool_runaway {
@@ -586,23 +586,38 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
         }
 
         if let Some(aborted_tool) = state.truncated_tool_abort.take() {
-            if let Some(old_lease) = lease.take() {
-                old_lease.finish_ephemeral();
+            if state.salvage_truncated_tool_call(&aborted_tool) {
+                let stop_reason = "tool_use".to_owned();
+                prompt_outcome = Some(match prompt_outcome.take() {
+                    Some(Ok(mut res)) => {
+                        res.stop_reason = stop_reason;
+                        Ok(res)
+                    }
+                    _ => Ok(PromptTurnResult {
+                        stop_reason,
+                        usage: AcpUsage::default(),
+                        error: None,
+                    }),
+                });
+            } else {
+                if let Some(old_lease) = lease.take() {
+                    old_lease.finish_ephemeral();
+                }
+                let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
+                tracing::error!(error = ?err, "aborting turn immediately due to corrupted in-progress XML tool call");
+                task_guard.fail_with_context(
+                    format_error_chain(&err),
+                    Some(turn_diagnostics(
+                        &route_meta,
+                        &req,
+                        web_cfg,
+                        &initial_acp_blocks,
+                        &full_messages,
+                    )),
+                );
+                let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
+                return;
             }
-            let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
-            tracing::error!(error = ?err, "aborting turn immediately due to corrupted in-progress XML tool call");
-            task_guard.fail_with_context(
-                format_error_chain(&err),
-                Some(turn_diagnostics(
-                    &route_meta,
-                    &req,
-                    web_cfg,
-                    &initial_acp_blocks,
-                    &full_messages,
-                )),
-            );
-            let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
-            return;
         }
 
         match prompt_outcome {
@@ -646,29 +661,39 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     }
                 }
 
-                if let Some(aborted_tool) = state.truncated_tool_abort.take() {
-                    if let Some(old_lease) = lease.take() {
-                        old_lease.finish_ephemeral();
+                let salvaged_truncated_tool = if let Some(aborted_tool) =
+                    state.truncated_tool_abort.take()
+                {
+                    if state.salvage_truncated_tool_call(&aborted_tool) {
+                        true
+                    } else {
+                        if let Some(old_lease) = lease.take() {
+                            old_lease.finish_ephemeral();
+                        }
+                        let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
+                        tracing::error!(error = ?err, "aborting turn due to truncated in-progress XML tool call");
+                        task_guard.fail_with_context(
+                            format_error_chain(&err),
+                            Some(turn_diagnostics(
+                                &route_meta,
+                                &req,
+                                web_cfg,
+                                &initial_acp_blocks,
+                                &full_messages,
+                            )),
+                        );
+                        let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
+                        return;
                     }
-                    let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
-                    tracing::error!(error = ?err, "aborting turn due to truncated in-progress XML tool call");
-                    task_guard.fail_with_context(
-                        format_error_chain(&err),
-                        Some(turn_diagnostics(
-                            &route_meta,
-                            &req,
-                            web_cfg,
-                            &initial_acp_blocks,
-                            &full_messages,
-                        )),
-                    );
-                    let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
-                    return;
-                }
+                } else {
+                    false
+                };
 
                 accumulate_usage(&mut cumulative_usage, turn_res.usage);
                 context_usage = turn_res.usage;
-                if !turn_res.stop_reason.is_empty() {
+                if salvaged_truncated_tool {
+                    final_stop_reason = "tool_use".to_owned();
+                } else if !turn_res.stop_reason.is_empty() {
                     final_stop_reason = turn_res.stop_reason;
                 }
             }
