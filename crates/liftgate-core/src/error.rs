@@ -890,6 +890,9 @@ pub enum CliError {
     CodexHome(#[from] liftgate_codex_home::CodexHomeError),
 
     #[error(transparent)]
+    CodexSessions(#[from] liftgate_codex_sessions::Error),
+
+    #[error(transparent)]
     WorkBuddyHome(#[from] liftgate_workbuddy_home::WorkBuddyHomeError),
 
     /// The error of a command whose engine lives in a crate of its own, with the hint it gives.

@@ -60,13 +60,13 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         Some(AuxiliaryTaskKind::SessionTitleOrTopic) => {
             crate::title_model::title_model(cfg.title_model_file.as_deref()).await
         }
-        Some(_) => select_fastest_gemini_model(&available, &cfg.default_model.get()),
-        None => resolve_model_id(
+        None | Some(AuxiliaryTaskKind::CodexGuardian) => resolve_model_id(
             req.requested_model.as_deref(),
             req.model_selection_effort(),
             &available,
             &cfg.default_model.get(),
         ),
+        Some(_) => select_fastest_gemini_model(&available, &cfg.default_model.get()),
     };
     if let Some(kind) = req.auxiliary_task {
         tracing::debug!(auxiliary_task = ?kind, %resolved_model, "routing harness auxiliary request");

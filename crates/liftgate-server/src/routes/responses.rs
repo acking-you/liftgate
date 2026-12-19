@@ -242,13 +242,21 @@ pub(super) async fn create_response<B: AcpBackend>(
         };
     // Native gateway setup has no /l/codex launch prefix. A minimal turn
     // can still identify the desktop UI through the official originator.
-    let interactive_codex_ui = is_interactive_codex_ui(&req_headers);
+    let subagent = TurnKeys::subagent(&req_headers, &req);
+    let interactive_codex_ui = subagent.is_none() && is_interactive_codex_ui(&req_headers);
+    let guardian = subagent == Some("guardian");
     let codex = scope
         .harness(normalized.detected_harness)
-        .map_or(interactive_codex_ui, |h| h == "codex");
-    if codex {
-        normalized.detected_harness = Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
-    }
+        .map_or(interactive_codex_ui || guardian, |h| h == "codex");
+    let apply_codex = |turn: &mut NormalizedTurnRequest| {
+        if codex {
+            turn.detected_harness = Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
+        }
+        if guardian {
+            turn.auxiliary_task = Some(liftgate_types::canonical::AuxiliaryTaskKind::CodexGuardian);
+        }
+    };
+    apply_codex(&mut normalized);
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
     let keys = TurnKeys::responses(&req_headers, &req, conv_anchor.as_deref());
@@ -288,10 +296,7 @@ pub(super) async fn create_response<B: AcpBackend>(
         )
     {
         normalized = renorm;
-        if codex {
-            normalized.detected_harness =
-                Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
-        }
+        apply_codex(&mut normalized);
     }
     // A direct pick only supplies a model override for graph mappings.
     // Carry the translated family through ordinary picks and re-normalization.

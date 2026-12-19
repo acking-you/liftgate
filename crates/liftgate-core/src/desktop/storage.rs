@@ -22,7 +22,7 @@ pub(crate) fn launcher_storage(
     };
     add(
         "cxa",
-        sessions.join(DEFAULT_CODEX_PROFILE).join("codex-home"),
+        liftgate_launcher_history::default_codex_home(state.root()),
     );
     add("cx", native_codex_home()?);
     // One managed home per build, config home and gateway, all under this directory.

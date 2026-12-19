@@ -415,6 +415,9 @@ pub use watch::*;
 mod codex_route;
 pub use codex_route::codex_ssh_target;
 
+mod codex_sessions;
+pub use codex_sessions::codex_sessions;
+
 mod codex_profile;
 pub use codex_profile::*;
 

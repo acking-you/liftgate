@@ -67,6 +67,7 @@ members = [
     "crates/liftgate-codex-bridge",
     "crates/liftgate-codex-home",
     "crates/liftgate-codex-models",
+    "crates/liftgate-codex-sessions",
     "crates/liftgate-workbuddy-home",
     "crates/liftgate-harness",
     "crates/liftgate-launcher-history",
@@ -89,7 +90,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.43"
+version = "0.3.44"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -170,6 +171,7 @@ liftgate-home-links = { path = "crates/liftgate-home-links" }
 liftgate-codex-bridge = { path = "crates/liftgate-codex-bridge" }
 liftgate-codex-home = { path = "crates/liftgate-codex-home" }
 liftgate-codex-models = { path = "crates/liftgate-codex-models" }
+liftgate-codex-sessions = { path = "crates/liftgate-codex-sessions" }
 liftgate-workbuddy-home = { path = "crates/liftgate-workbuddy-home" }
 liftgate-harness = { path = "crates/liftgate-harness", default-features = false }
 liftgate-package-manager = { path = "crates/liftgate-package-manager" }
@@ -219,6 +221,7 @@ sysinfo = { version = "0.40.5", default-features = false }
 tar = { version = "0.4.46", default-features = false }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 toml = { version = "1.2.0", default-features = false, features = ["std", "serde", "parse", "display"] }
+time = { version = "0.3.55", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
 tokio-stream = { version = "0.1.19", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }

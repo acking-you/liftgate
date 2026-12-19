@@ -350,6 +350,8 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
             if is_desktop_mode {
                 &[
                     "--no-bypass",
+                    "--approve-for-me",
+                    "--full-access",
                     "--code-mode",
                     "--code-mode-only",
                     "--no-code-mode",
@@ -366,6 +368,8 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
                 &[
                     "--mcp",
                     "--no-bypass",
+                    "--approve-for-me",
+                    "--full-access",
                     "--code-mode",
                     "--code-mode-only",
                     "--no-code-mode",
@@ -376,6 +380,8 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
             "--local",
             "--gateway-info",
             "--no-bypass",
+            "--approve-for-me",
+            "--full-access",
             "--code-mode",
             "--code-mode-only",
             "--no-code-mode",

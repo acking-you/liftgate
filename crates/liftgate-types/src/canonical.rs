@@ -83,6 +83,9 @@ impl ReasoningEffort {
 #[serde(rename_all = "snake_case")]
 pub enum AuxiliaryTaskKind {
     AutoModeClassifier,
+    /// Codex picked its own reviewer and effort. Give it a fresh session,
+    /// without overriding that choice with the provider's fast default.
+    CodexGuardian,
     WebSearchSubrequest,
     WebFetchExtractor,
     SessionTitleOrTopic,

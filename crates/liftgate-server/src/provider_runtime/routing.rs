@@ -143,6 +143,16 @@ pub struct TurnKeys {
 }
 
 impl TurnKeys {
+    pub(crate) fn subagent<'a>(
+        headers: &'a HeaderMap,
+        request: &'a CreateResponseRequest,
+    ) -> Option<&'a str> {
+        headers
+            .get("x-openai-subagent")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| request.client_metadata.as_ref()?.subagent.as_deref())
+    }
+
     /// A spawned worker has its own conversation. Its session ID, parent ID and
     /// prompt cache key all point into the same tree, so adopting any of those
     /// aliases would merge siblings and move the parent's route on failover.
@@ -154,9 +164,13 @@ impl TurnKeys {
     ) -> Self {
         let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
         let client = request.client_metadata.as_ref();
-        if header("x-openai-subagent").or_else(|| client?.subagent.as_deref())
-            == Some("collab_spawn")
-        {
+        let agent = Self::subagent(headers, request);
+        if agent == Some("guardian") {
+            // A review can carry its parent's thread ID and prompt cache key.
+            // It must never move the parent's route or inherit its conversation.
+            return Self::default();
+        }
+        if agent == Some("collab_spawn") {
             let mut keys = Vec::new();
             for thread in [
                 header("thread-id"),

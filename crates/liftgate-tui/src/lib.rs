@@ -231,6 +231,7 @@ async fn dispatch(
         }
         Some(Commands::Codex(args)) => render::run_codex_cli(&state_paths, args).await,
         Some(Commands::CodexApp(args)) => render::run_codex_app_cli(&state_paths, args).await,
+        Some(Commands::CodexSessions(args)) => desktop::codex_sessions(&state_paths, args).await,
         Some(Commands::WorkBuddy(args)) => {
             render::run_workbuddy_cli(&state_paths, args, WorkBuddyBuild::Cn).await
         }

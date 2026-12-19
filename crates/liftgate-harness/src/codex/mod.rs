@@ -193,6 +193,7 @@ pub fn merge_isolated_codex_app_config_toml(
         primary_model,
         catalog_path,
         no_bypass,
+        approve_for_me: false,
         no_code_mode,
         code_mode_only,
     }

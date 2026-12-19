@@ -75,6 +75,30 @@ pub fn seed_codex_home(
     no_code_mode: bool,
     code_mode_only: bool,
 ) -> Result<(), CliError> {
+    seed_desktop_profile(
+        codex_home,
+        source_codex_dir,
+        auth_token,
+        catalog_bytes,
+        liftgate_codex_home::DesktopConfig {
+            gateway_base_url,
+            primary_model,
+            catalog_path: &codex_home.join("agy-models.json"),
+            no_bypass,
+            approve_for_me: false,
+            no_code_mode,
+            code_mode_only,
+        },
+    )
+}
+
+pub(super) fn seed_desktop_profile(
+    codex_home: &Path,
+    source_codex_dir: Option<&Path>,
+    auth_token: &str,
+    catalog_bytes: &[u8],
+    settings: liftgate_codex_home::DesktopConfig<'_>,
+) -> Result<(), CliError> {
     fs::create_dir_all(codex_home).map_err(|source| CliError::StateIo {
         path: codex_home.to_path_buf(),
         source,
@@ -89,12 +113,8 @@ pub fn seed_codex_home(
     write_file_atomic(&catalog_path, catalog_bytes, false)?;
 
     liftgate_codex_home::DesktopConfig {
-        gateway_base_url,
-        primary_model,
         catalog_path: &catalog_path,
-        no_bypass,
-        no_code_mode,
-        code_mode_only,
+        ..settings
     }
     .write(source_codex_dir, &codex_home)?;
 
@@ -244,6 +264,30 @@ pub(super) fn control_socket(journal: &Path, id: &str) -> PathBuf {
     journal.with_file_name(format!("{}.sock", key.get(..16).unwrap_or(&key)))
 }
 
+pub(super) fn bundled_codex_cli(app: &DesktopAppBinary) -> Option<PathBuf> {
+    let executable = match app {
+        DesktopAppBinary::Direct { executable, .. } => executable,
+        #[cfg(windows)]
+        DesktopAppBinary::WindowsMsix {
+            executable_full, ..
+        } => executable_full,
+    };
+    let dir = executable.parent()?;
+    let resources = if dir.ends_with("Contents/MacOS") {
+        dir.parent()?.join("Resources")
+    } else {
+        dir.join("resources")
+    };
+    let cli = format!("codex{}", std::env::consts::EXE_SUFFIX);
+    [
+        resources.join("codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+        resources.join("codex-cli").join(&cli),
+        resources.join(cli),
+    ]
+    .into_iter()
+    .find(|path| is_executable_file(path))
+}
+
 #[cfg(unix)]
 pub(super) fn install_catalog_refresh(
     env: &mut Vec<(String, String)>,
@@ -253,20 +297,7 @@ pub(super) fn install_catalog_refresh(
 ) -> Result<(), CliError> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let DesktopAppBinary::Direct { executable, .. } = app;
-    let resources = executable
-        .parent()
-        .filter(|p| p.ends_with("Contents/MacOS"))
-        .and_then(Path::parent)
-        .map(|p| p.join("Resources"));
-    let bundled = resources.as_ref().and_then(|p| {
-        [
-            p.join("codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-            p.join("codex"),
-        ]
-        .into_iter()
-        .find(|path| is_executable_file(path))
-    });
+    let bundled = bundled_codex_cli(app);
     let Some(program) = cli.or(bundled.as_deref()) else {
         return Ok(());
     };

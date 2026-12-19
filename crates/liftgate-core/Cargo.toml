@@ -12,6 +12,7 @@ default = []
 
 [dependencies]
 liftgate-codex-models.workspace = true
+liftgate-codex-sessions.workspace = true
 liftgate-remotes.workspace = true
 liftgate-web-access.workspace = true
 liftgate-host-terminal.workspace = true

@@ -172,6 +172,7 @@ impl Selection {
         port: u16,
         cli_bin: Option<PathBuf>,
         no_bypass: bool,
+        approve_for_me: bool,
     ) -> Result<(Route, Vec<u8>), CliError> {
         let route = Route {
             session_id,
@@ -189,7 +190,8 @@ impl Selection {
             model_alias: self.model_alias,
             cli_bin,
             tool_mode: self.mode,
-            no_bypass,
+            no_bypass: no_bypass || approve_for_me,
+            approve_for_me,
         };
         Ok((route, self.catalog))
     }
