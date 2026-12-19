@@ -107,6 +107,8 @@ pub(super) struct CatalogEntry {
     pub(super) order: u32,
     /// The instance of a `model@instance` entry.
     pub(super) instance: Option<ProviderId>,
+    /// Only a single-instance entry can be selected by provider for delegation.
+    single: bool,
 }
 
 impl CatalogEntry {
@@ -120,6 +122,7 @@ impl CatalogEntry {
             listed: true,
             order: 0,
             instance: None,
+            single: true,
         }
     }
 
@@ -431,6 +434,7 @@ pub(super) async fn catalog_view<B: AcpBackend>(
             listed: model.listed,
             order,
             instance: model.qualified.then(|| serve.instance.clone()),
+            single: !model.group && model.served_by.iter().all(|s| s.instance == serve.instance),
         };
         pending.push(Pending {
             entry,
@@ -483,6 +487,19 @@ async fn request_catalog_view<B: AcpBackend>(
     headers: &HeaderMap,
 ) -> Result<CatalogView, GatewayError> {
     let scope = RequestScope::from_request(uri.path(), headers)?;
+    if uri.path().ends_with("/codex-models") {
+        let registry = state.telemetry.provider_registry();
+        if let Some(instance) = scope.instance() {
+            registry.await_cli_catalogs(|id| id == instance).await;
+        } else if let Ok(graph) = registry
+            .routing()
+            .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
+        {
+            registry
+                .await_cli_catalogs(|id| graph.instances().contains(id))
+                .await;
+        }
+    }
     catalog_view(state, &scope, headers).await
 }
 
@@ -651,6 +668,7 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
                     CodexCatalogModel {
                         limits,
                         via: entry.via.clone(),
+                        provider: entry.single.then(|| entry.profile.id.as_str().to_owned()),
                         listed: entry.listed,
                         order: entry.order,
                         // A graph may already have a bare model on an entirely

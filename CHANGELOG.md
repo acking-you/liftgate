@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.46] - 2026-12-19
+
+### Added
+
+- Grok Build publishes its per-account ACP models, context windows and Effort presets to the Codex App and CLI. The same picker understands CodeBuddy configuration options, Pi thinking maps and Oh My Pi level lists. Providers sharing a model can offer different levels and defaults.
+
+### Fixed
+
+- Keep native ACP levels such as `none`, `minimal` and `max` intact across model changes. Verify the selection when the CLI reports it. A cold Codex picker briefly waits for in-flight CLI discovery, and Grok Build receives its own MCP instructions for Codex collaboration.
+
 ## [0.3.45] - 2026-12-19
 
 ### Fixed

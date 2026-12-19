@@ -130,7 +130,26 @@ pub(super) fn models_to_entries(
                 32_768
             },
             supports_reasoning: model.reasoning,
-            native_efforts: None,
+            native_efforts: (driver == ProviderDriverKind::PiRpc || model.thinking.is_some()).then(
+                || {
+                    let mut levels = Vec::new();
+                    let fallback = ["high", "medium", "low", "minimal", "off", "xhigh", "max"];
+                    for level in model.default_level().into_iter().chain(fallback) {
+                        if model.supports_level(level)
+                            && let Some(value) =
+                                ReasoningEffort::from_effort_str(if level == "off" {
+                                    "none"
+                                } else {
+                                    level
+                                })
+                            && !levels.contains(&value)
+                        {
+                            levels.push(value);
+                        }
+                    }
+                    levels
+                },
+            ),
             supports_vision: model.supports_images(),
             harness_context_window_tokens: None,
             harness_auto_compact_token_limit: None,
@@ -145,6 +164,21 @@ pub(super) fn signed_in_providers(models: &[PiRpcModelDescriptor]) -> Vec<String
     providers.sort();
     providers.dedup();
     providers
+}
+
+pub(super) async fn rpc_models(
+    spawn: &StdioSpawnConfig,
+) -> Result<Vec<PiRpcModelDescriptor>, StatefulRpcError> {
+    let peer = StdioRpcPeer::spawn(spawn)?;
+    let listed = tokio::time::timeout(
+        PI_LIST_TIMEOUT,
+        peer.pi_command("get_available_models", &json!({})),
+    )
+    .await
+    .map_err(|_| StatefulRpcError::Timeout {
+        elapsed_ms: u64::try_from(PI_LIST_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+    })??;
+    listed_models(&listed)
 }
 
 impl ProviderRuntimeRegistry {
@@ -174,19 +208,7 @@ impl ProviderRuntimeRegistry {
             provider_id: provider_id(),
             source,
         };
-        let peer = StdioRpcPeer::spawn(&spawn).map_err(pi_error)?;
-        let listed = tokio::time::timeout(
-            PI_LIST_TIMEOUT,
-            peer.pi_command("get_available_models", &json!({})),
-        )
-        .await
-        .map_err(|_| {
-            pi_error(StatefulRpcError::Timeout {
-                elapsed_ms: u64::try_from(PI_LIST_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-            })
-        })?
-        .map_err(pi_error)?;
-        let models = listed_models(&listed).map_err(pi_error)?;
+        let models = rpc_models(&spawn).await.map_err(pi_error)?;
         Ok((program, routable_models(models)))
     }
 

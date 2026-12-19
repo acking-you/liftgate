@@ -136,7 +136,29 @@ impl ProviderRuntimeRegistry {
         proxy: Option<&ProxyUrl>,
         report: &mut ProviderProbeReport,
     ) -> Result<(), ProviderProbeError> {
-        let (program, models) = self.list_omp_models(profile, api_key, proxy).await?;
+        // The RPC catalog also carries defaultLevel. A signed-out or old
+        // CLI can close its RPC pipe on startup, so retain the list fallback.
+        let mut spawn = self
+            .omp_command(
+                profile,
+                api_key,
+                proxy,
+                StatefulDialect::OmpRpc.default_args(),
+            )
+            .await?;
+        spawn.max_line_bytes = usize::try_from(OMP_LIST_MAX_BYTES).unwrap_or(usize::MAX);
+        let (program, models) = match super::pi::rpc_models(&spawn).await {
+            Ok(models) => (spawn.program, routable_models(models)),
+            Err(StatefulRpcError::ChannelClosed | StatefulRpcError::Rpc { .. }) => {
+                self.list_omp_models(profile, api_key, proxy).await?
+            }
+            Err(source) => {
+                return Err(ProviderProbeError::Omp {
+                    provider_id: profile.id.as_str().to_owned(),
+                    source,
+                });
+            }
+        };
         if models.is_empty() {
             return Err(ProviderProbeError::OmpSignedOut {
                 provider_id: profile.id.as_str().to_owned(),

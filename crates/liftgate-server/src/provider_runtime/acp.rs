@@ -1,32 +1,33 @@
-//! CodeBuddy (`codebuddy --acp`) as the gateway reads its models: the catalog entries they
-//! become, and the probe that opens a session to list them.
-
+//! Catalog discovery through ACP session/new. Never send a prompt, register
+//! tools or change the CLI's selected model during a probe.
+use liftgate_acp_catalog::Model;
 use liftgate_provider_stateful::adapters::start_dialect_session;
-use liftgate_provider_stateful::codebuddy::{CodeBuddyModel, codebuddy_default_args};
 use liftgate_provider_stateful::stdio_rpc::RpcFraming;
 use liftgate_types::provider::{CODEBUDDY_DEFAULT_MODEL, ModelContextLimits};
 
 use super::pi::session_cwd;
 use super::*;
 
-/// How long opening a `codebuddy --acp` session to read its models may take.
-const CODEBUDDY_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long opening an ACP session to read its models may take.
+const ACP_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// The largest line the session may answer with (its model list rides in one).
-const CODEBUDDY_PROBE_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+const ACP_PROBE_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Catalog entries for the models CodeBuddy listed, with the limits it gave (its `maxInputTokens`
-/// as the window, a smaller `defaultContextWindow` as what a harness is told), led by
-/// `codebuddy-default` with the limits of `cli_model`, the model the CLI has selected.
-fn codebuddy_models_to_entries(
-    models: &[CodeBuddyModel],
+/// Use the account's actual input limit and any smaller harness default.
+/// CodeBuddy also needs a stand-in for its CLI's selected model.
+fn entries(
+    driver: ProviderDriverKind,
+    models: &[Model],
     cli_model: Option<&str>,
 ) -> Vec<ProviderModelEntry> {
     let mut entries: Vec<ProviderModelEntry> = Vec::with_capacity(models.len().saturating_add(1));
     for model in models {
-        if entries.iter().any(|e| e.id.eq_ignore_ascii_case(&model.id)) {
+        if (driver == ProviderDriverKind::GrokAcp && model.id == "default")
+            || entries.iter().any(|e| e.id.eq_ignore_ascii_case(&model.id))
+        {
             continue;
         }
-        let known = ModelContextLimits::for_model(&model.id, ProviderDriverKind::CodeBuddyAcp, &[]);
+        let known = ModelContextLimits::for_model(&model.id, driver, &[]);
         let window = model.max_input_tokens.unwrap_or(known.context_window);
         let harness_window = model.default_context_window.filter(|&w| w < window);
         entries.push(ProviderModelEntry {
@@ -39,7 +40,7 @@ fn codebuddy_models_to_entries(
             auto_compact_token_limit: window.saturating_mul(85) / 100,
             max_output_tokens: known.max_output_tokens,
             supports_reasoning: model.supports_reasoning.unwrap_or(true),
-            native_efforts: None,
+            native_efforts: model.efforts.clone(),
             supports_vision: model.supports_images.unwrap_or(true),
             harness_context_window_tokens: harness_window,
             harness_auto_compact_token_limit: harness_window.map(|w| w.saturating_mul(85) / 100),
@@ -47,7 +48,8 @@ fn codebuddy_models_to_entries(
     }
     let is = |entry: &ProviderModelEntry, id: &str| entry.id.eq_ignore_ascii_case(id);
     let selected = cli_model.and_then(|cli| entries.iter().find(|e| is(e, cli.trim())));
-    if let Some(selected) = selected
+    if driver == ProviderDriverKind::CodeBuddyAcp
+        && let Some(selected) = selected
         && !entries.iter().any(|e| is(e, CODEBUDDY_DEFAULT_MODEL))
     {
         let stand_in = ProviderModelEntry {
@@ -60,28 +62,24 @@ fn codebuddy_models_to_entries(
     entries
 }
 
-/// Makes the models a CodeBuddy session listed the instance's catalog; none listed keeps the
-/// previous one.
-pub(super) fn publish_codebuddy_models(
-    telemetry: &TelemetryHub,
-    provider_id: &str,
-    models: &[CodeBuddyModel],
-    cli_model: Option<&str>,
-) {
-    if let Ok(id) = ProviderId::try_new(provider_id)
-        && !models.is_empty()
-    {
-        let entries = codebuddy_models_to_entries(models, cli_model);
-        telemetry
-            .provider_registry()
-            .set_discovered_models(&id, entries);
+/// A fresh session can refresh the picker as well as a standalone probe.
+/// A slow session from a replaced account must not publish into its replacement.
+pub(super) fn publish(
+    registry: &liftgate_provider_registry::ProviderRegistry,
+    profile: &ProviderProfileConfig,
+    models: &[Model],
+    current: Option<&str>,
+) -> usize {
+    let rows = entries(profile.driver, models, current);
+    let count = rows.len();
+    if count != 0 && registry.profile(&profile.id).as_ref() == Some(profile) {
+        registry.set_discovered_models(&profile.id, rows);
     }
+    count
 }
 
 impl ProviderRuntimeRegistry {
-    /// The CodeBuddy probe: a session opened as a turn opens it (`initialize`, `session/new`),
-    /// which a signed-out CLI refuses, and whose model list becomes the instance's catalog.
-    pub(super) async fn probe_codebuddy(
+    pub(super) async fn probe_acp(
         &self,
         profile: &ProviderProfileConfig,
         api_key: Option<&str>,
@@ -95,10 +93,22 @@ impl ProviderRuntimeRegistry {
                 source_label: profile.auth.summary_label(),
             });
         }
-        let binary = profile
-            .command
-            .as_ref()
-            .map_or_else(|| "codebuddy".to_owned(), |p| p.display().to_string());
+        let grok = profile.driver == ProviderDriverKind::GrokAcp;
+        let dialect = if grok {
+            StatefulDialect::GrokAcp
+        } else {
+            StatefulDialect::CodeBuddyAcp
+        };
+        let binary = profile.command.as_ref().map_or_else(
+            || {
+                profile
+                    .driver
+                    .default_binary_name()
+                    .unwrap_or_default()
+                    .to_owned()
+            },
+            |p| p.display().to_string(),
+        );
         let program = which_in_path(&binary).ok_or_else(|| ProviderProbeError::BinaryNotFound {
             provider_id: provider_id(),
             binary,
@@ -107,22 +117,32 @@ impl ProviderRuntimeRegistry {
         let spawn = StdioSpawnConfig {
             program: program.clone(),
             args: if profile.command_args.is_empty() {
-                codebuddy_default_args()
+                dialect.default_args_for_program(&program, false)
             } else {
                 profile.command_args.clone()
             },
             cwd: session_cwd(),
             env: stateful_child_env(profile, api_key, proxy, data_dir.as_deref()),
             env_remove: dispatch::inherited_key_envs(profile, api_key, data_dir.as_deref()),
-            max_line_bytes: CODEBUDDY_PROBE_MAX_LINE_BYTES,
+            max_line_bytes: ACP_PROBE_MAX_LINE_BYTES,
             framing: RpcFraming::JsonRpc,
         };
         let failed = |source| match source {
             StatefulRpcError::Upstream {
                 kind: UpstreamFailure::AuthRequired,
                 ..
+            } if grok => ProviderProbeError::AcpSignedOut {
+                provider_id: provider_id(),
+            },
+            StatefulRpcError::Upstream {
+                kind: UpstreamFailure::AuthRequired,
+                ..
             } => ProviderProbeError::CodeBuddySignedOut {
                 provider_id: provider_id(),
+            },
+            source if grok => ProviderProbeError::Acp {
+                provider_id: provider_id(),
+                source,
             },
             source => ProviderProbeError::CodeBuddy {
                 provider_id: provider_id(),
@@ -131,8 +151,8 @@ impl ProviderRuntimeRegistry {
         };
         let peer = StdioRpcPeer::spawn(&spawn).map_err(failed)?;
         let input = StatefulTurnInput {
-            dialect: StatefulDialect::CodeBuddyAcp,
-            model: CODEBUDDY_DEFAULT_MODEL.to_owned(),
+            dialect,
+            model: String::new(),
             effort: None,
             system_instructions: None,
             prompt_text: String::new(),
@@ -141,22 +161,19 @@ impl ProviderRuntimeRegistry {
             mcp_servers: Vec::new(),
             dynamic_tools: Vec::new(),
         };
-        let opened = start_dialect_session(&peer, &input, false, false);
-        let session = tokio::time::timeout(CODEBUDDY_PROBE_TIMEOUT, opened)
+        let opened =
+            start_dialect_session(&peer, &input, false, grok && is_grok_cli_program(&program));
+        let session = tokio::time::timeout(ACP_PROBE_TIMEOUT, opened)
             .await
             .map_err(|_| StatefulRpcError::Timeout {
-                elapsed_ms: u64::try_from(CODEBUDDY_PROBE_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                elapsed_ms: u64::try_from(ACP_PROBE_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
             })
             .flatten()
             .map_err(failed)?;
 
-        let (models, cli_model) = session.codebuddy_catalog();
+        let (models, cli_model) = session.acp_catalog();
         report.binary = Some(program.display().to_string());
-        report.models_discovered = Some(models.len());
-        if !models.is_empty() {
-            let entries = codebuddy_models_to_entries(models, cli_model);
-            self.core.set_discovered_models(&profile.id, entries);
-        }
+        report.models_discovered = Some(publish(&self.core, profile, models, cli_model));
         Ok(())
     }
 }

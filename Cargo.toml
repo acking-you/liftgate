@@ -8,6 +8,7 @@ members = [
     "crates/liftgate-assistant-inspection",
     "crates/liftgate-assistant-issues",
     "crates/liftgate-mcp-gateway",
+    "crates/liftgate-acp-catalog",
     "crates/liftgate-api-catalog",
     "crates/liftgate-process-group",
     "crates/liftgate-resource-budget",
@@ -90,7 +91,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.45"
+version = "0.3.46"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -111,6 +112,7 @@ liftgate-assistant-inspection = { path = "crates/liftgate-assistant-inspection" 
 liftgate-assistant-issues = { path = "crates/liftgate-assistant-issues" }
 getrandom = { version = "0.4.3", default-features = false }
 liftgate-mcp-gateway = { path = "crates/liftgate-mcp-gateway" }
+liftgate-acp-catalog = { path = "crates/liftgate-acp-catalog" }
 liftgate-api-catalog = { path = "crates/liftgate-api-catalog" }
 indexmap = { version = "2.14.2", features = ["serde"] }
 liftgate-process-group = { path = "crates/liftgate-process-group" }

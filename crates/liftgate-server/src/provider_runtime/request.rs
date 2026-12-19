@@ -11,32 +11,46 @@ pub(crate) fn codex_effort(
     if entry.is_some_and(|m| !m.supports_reasoning) {
         return Effort::Fixed;
     }
+    // A CLI's list describes one account, so even two instances of the
+    // same driver can advertise different choices for one model ID.
+    let custom = profile.codex_efforts.get(model);
+    let native = entry.and_then(|m| m.native_efforts.as_ref());
+    let configured = |allowed: Option<&[&str]>| {
+        custom.or(native).map(|levels| {
+            Effort::custom(
+                levels
+                    .iter()
+                    .copied()
+                    .filter(|level| native.is_none_or(|opts| opts.contains(level)))
+                    .map(ReasoningEffort::as_suffix)
+                    .filter(|s| allowed.is_none_or(|opts| opts.contains(s))),
+            )
+        })
+    };
+    let codec = |levels: &'static [&'static str]| {
+        configured(Some(levels)).unwrap_or_else(|| Effort::field(levels))
+    };
     match profile.driver {
         ProviderDriverKind::AgyAcp => Effort::Variants,
-        ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => Effort::Fixed,
-        ProviderDriverKind::AnthropicMessages => Effort::field(
+        ProviderDriverKind::GrokBot => Effort::Fixed,
+        ProviderDriverKind::AnthropicMessages => codec(
             liftgate_provider_http::codecs::anthropic_reasoning_levels(model),
         ),
-        ProviderDriverKind::GoogleGemini => Effort::field(
+        ProviderDriverKind::GoogleGemini => codec(
             liftgate_provider_http::codecs::gemini_reasoning_levels(model),
         ),
-        ProviderDriverKind::OpenAiResponses | ProviderDriverKind::CodexAppServer => {
-            if let Some(custom) = profile
-                .codex_efforts
-                .get(model)
-                .or_else(|| entry?.native_efforts.as_ref())
-            {
-                return Effort::custom(custom.iter().copied().map(ReasoningEffort::as_suffix));
-            }
-            if profile.driver == ProviderDriverKind::CodexAppServer {
-                liftgate_codex_models::app_server(model)
-            } else {
-                liftgate_codex_models::responses(model)
-            }
+        ProviderDriverKind::OpenAiResponses => {
+            configured(None).unwrap_or_else(|| liftgate_codex_models::responses(model))
         }
+        ProviderDriverKind::CodexAppServer => {
+            configured(None).unwrap_or_else(|| liftgate_codex_models::app_server(model))
+        }
+        ProviderDriverKind::GrokAcp => configured(None).unwrap_or(Effort::Fixed),
         ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
-        | ProviderDriverKind::OmpRpc => Effort::field(&liftgate_codex_models::LEVELS),
+        | ProviderDriverKind::OmpRpc => {
+            configured(None).unwrap_or_else(|| Effort::field(&liftgate_codex_models::LEVELS))
+        }
     }
 }
 

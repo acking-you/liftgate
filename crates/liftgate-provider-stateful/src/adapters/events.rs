@@ -544,117 +544,49 @@ fn acp_prompt_error(err: StatefulRpcError) -> StatefulRpcError {
     }
 }
 
-/// `(model id, display name)` of the models an ACP agent lists with a name
-/// (`models.availableModels[].name`).
-pub(super) fn extract_acp_model_names(val: &Value) -> Vec<(String, String)> {
-    let Some(arr) = val
-        .get("models")
-        .or_else(|| val.get("_meta").and_then(|m| m.get("modelState")))
-        .and_then(|state| state.get("availableModels"))
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
-    let mut named: Vec<(String, String)> = Vec::new();
-    for item in arr {
-        let id = item
-            .get("modelId")
-            .or_else(|| item.get("id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let name = item
-            .get("name")
-            .or_else(|| item.get("displayName"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let (Some(id), Some(name)) = (id, name)
-            && !named.iter().any(|(known, _)| known == id)
+/// Reject retired Grok Build IDs before inference. Its former fast alias
+/// can still be configured for session titles on an upgraded installation.
+pub(super) fn select_acp_target(
+    requested: &str,
+    catalog: &liftgate_acp_catalog::Models,
+    current: Option<&str>,
+    codebuddy: bool,
+) -> Result<String, StatefulRpcError> {
+    if !codebuddy
+        && !requested.trim().is_empty()
+        && !catalog.models.is_empty()
+        && catalog.get(requested).is_none()
+    {
+        if requested.eq_ignore_ascii_case("grok-4.7-build-fast")
+            && let Some(standard) = catalog.get("grok-4.7")
         {
-            named.push((id.to_owned(), name.to_owned()));
+            return Ok(standard.id.clone());
         }
+        return Err(StatefulRpcError::Upstream {
+            kind: crate::stdio_rpc::UpstreamFailure::ModelUnavailable,
+            message: "The ACP model is no longer listed. Refresh the provider catalog.".to_owned(),
+            refusal: None,
+        });
     }
-    named
+    Ok(select_supported_acp_model(requested, catalog, current))
 }
 
-pub(super) fn extract_acp_model_catalog(val: &Value) -> (Vec<String>, Option<String>) {
-    let state = val
-        .get("models")
-        .or_else(|| val.get("_meta").and_then(|m| m.get("modelState")));
-    let Some(state_obj) = state.and_then(Value::as_object) else {
-        return (Vec::new(), None);
-    };
-    let current = state_obj
-        .get("currentModelId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let mut ids = Vec::new();
-    if let Some(arr) = state_obj.get("availableModels").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(id) = item
-                .get("modelId")
-                .or_else(|| item.get("id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && !ids.iter().any(|existing: &String| existing == id)
-            {
-                ids.push(id.to_owned());
-            }
-        }
-    }
-    (ids, current)
-}
-
-pub(super) fn extract_acp_effort_options(val: &Value) -> Option<(&'static str, Vec<String>)> {
-    let arr = val
-        .get("configOptions")
-        .or_else(|| val.get("update").and_then(|u| u.get("configOptions")))
-        .and_then(Value::as_array)?;
-    for opt in arr {
-        let id = opt
-            .get("id")
-            .or_else(|| opt.get("configId"))
-            .and_then(Value::as_str);
-        let config_id = match id {
-            Some("reasoning_effort") => "reasoning_effort",
-            Some("thought_level") => "thought_level",
-            _ => continue,
-        };
-        let mut values = Vec::new();
-        if let Some(options) = opt.get("options").and_then(Value::as_array) {
-            for item in options {
-                if let Some(v) = item.get("value").and_then(Value::as_str) {
-                    values.push(v.to_owned());
-                }
-            }
-        }
-        return Some((config_id, values));
-    }
-    None
-}
-
+/// The empty request is a read-only model probe. Leave the CLI's selection alone.
 pub(super) fn select_supported_acp_model(
     requested: &str,
-    available_models: &[String],
+    catalog: &liftgate_acp_catalog::Models,
     fallback_current: Option<&str>,
 ) -> String {
     let trimmed = requested.trim();
     // CodeBuddy's stand-in id asks for whichever model the CLI has selected: nothing to set.
-    if trimmed == liftgate_types::provider::CODEBUDDY_DEFAULT_MODEL {
+    if trimmed.is_empty() || trimmed == liftgate_types::provider::CODEBUDDY_DEFAULT_MODEL {
         return String::new();
     }
-    if available_models.is_empty() {
+    if catalog.models.is_empty() {
         return trimmed.to_owned();
     }
-    if let Some(exact) = available_models
-        .iter()
-        .find(|m| m.eq_ignore_ascii_case(trimmed))
-    {
-        return exact.clone();
+    if let Some(exact) = catalog.get(trimmed) {
+        return exact.id.clone();
     }
     let lower = trimmed.to_ascii_lowercase();
     let wants_fast = lower.contains("fast")
@@ -664,45 +596,22 @@ pub(super) fn select_supported_acp_model(
         || lower.contains("luna")
         || lower.contains("hydrogen");
     if wants_fast
-        && let Some(fast_m) = available_models
+        && let Some(fast_m) = catalog
+            .models
             .iter()
-            .find(|m| m.to_ascii_lowercase().contains("fast"))
+            .find(|m| m.id.to_ascii_lowercase().contains("fast"))
     {
-        return fast_m.clone();
+        return fast_m.id.clone();
     }
-    if let Some(cur) = fallback_current.filter(|s| {
-        !s.trim().is_empty()
-            && available_models
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(s.trim()))
-    }) {
+    if let Some(cur) = fallback_current.filter(|s| !s.trim().is_empty() && catalog.get(s).is_some())
+    {
         return cur.trim().to_owned();
     }
-    available_models
+    catalog
+        .models
         .first()
-        .cloned()
+        .map(|model| model.id.clone())
         .unwrap_or_else(|| trimmed.to_owned())
-}
-
-pub(super) fn select_supported_acp_effort(requested: &str, allowed: &[String]) -> String {
-    if allowed.is_empty() || allowed.iter().any(|o| o.eq_ignore_ascii_case(requested)) {
-        return requested.to_owned();
-    }
-    let fallback_order: &[&str] = match requested {
-        "minimal" => &["low", "medium", "high"],
-        "xhigh" => &["high", "medium", "low"],
-        "low" => &["medium", "high"],
-        _ => &["high", "medium", "low"],
-    };
-    for candidate in fallback_order {
-        if let Some(found) = allowed.iter().find(|o| o.eq_ignore_ascii_case(candidate)) {
-            return found.clone();
-        }
-    }
-    allowed
-        .first()
-        .cloned()
-        .unwrap_or_else(|| requested.to_owned())
 }
 
 fn select_permission_option_id(params: &Value, allow: bool) -> String {

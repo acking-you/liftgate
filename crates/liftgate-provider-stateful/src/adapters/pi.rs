@@ -749,11 +749,18 @@ pub(super) fn tools_hash(tools: &[Value]) -> u64 {
 /// Sets the thinking level. A model without levels refuses it, and the turn runs as the model
 /// does, which is what the effort asks of it.
 pub(super) async fn set_thinking_level(peer: &StdioRpcPeer, effort: ReasoningEffort) {
+    let level = match effort {
+        ReasoningEffort::Off => "off",
+        ReasoningEffort::Persistent | ReasoningEffort::Ultra => "max",
+        ReasoningEffort::Minimal
+        | ReasoningEffort::Low
+        | ReasoningEffort::Medium
+        | ReasoningEffort::High
+        | ReasoningEffort::XHigh
+        | ReasoningEffort::Max => effort.as_suffix(),
+    };
     let _ = peer
-        .pi_command(
-            "set_thinking_level",
-            &json!({ "level": effort.variant().as_suffix() }),
-        )
+        .pi_command("set_thinking_level", &json!({ "level": level }))
         .await;
 }
 
