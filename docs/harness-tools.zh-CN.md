@@ -53,6 +53,7 @@ Liftgate 的 Codex 模型目录声明 `multi_agent_version = "v2"`。网关保�
 
 每个客户端的工具都面向另一侧。`list_sessions` 按标题查询，`read_session` 读取指定会话的文本，`continue_session` 在本侧新建或复用分支，`send_message` 向对侧排队发送消息，`message_status` 核对回执。发送和转移会话前应确认用户授权。MCP 默认不切换窗口，可设 `open` 为 true 打开目标线程。Codex 提供来源线程 ID 时，消息会附上它作为回信地址。收到消息本身不代表获得了执行操作或回信的授权。
 
+- 把委派返回的 `threadId` 作为 `parentId` 传给 `list_sessions`，查看直接子代理的 `agentPath`、`agentNickname`、`model` 和 `reasoningEffort`。用返回的 `id` 和同一个 `parentId` 调用 `read_session` 查看可见文字。两项操作都先确认本账号可见父会话，再用官方 [父会话筛选](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L1609-L1618) 查询 `subAgentThreadSpawn`，核对线程元数据和创建来源中的父子关系。跨窗口查询子代理仅限读取。需要追问时给原交互会话发消息，请父代理使用协作工具联系它。
 - 每个配置使用独立的官方 [App Server](https://learn.chatgpt.com/docs/app-server) 和 SQLite 目录，查询限定 `currentAccountOnly`。需要支持分页、排队和会话分支接口的新版 Codex。CLI 查询无需先注册 MCP。`list --archived` 可查归档。分页时沿用同一筛选条件或会话，通过 `--cursor` 传入上一页的 `nextCursor`。归档会话不能直接接收消息。
 - 跨提供商使用 `thread/resume` 可能返回 `modelProviderMismatch`。Liftgate 生成临时私有文本快照，通过 `thread/fork` 创建新线程，兼容分页存储的历史。创建分支后删除临时文件。若进程异常终止，下次使用会话工具时会在取得来源锁后回收残留快照。保留原工作目录路径，排除隐藏推理、开发者指令、工具原始记录、附件、登录凭据和审批。普通文字里的密钥只能尽力遮盖，分享前请核对内容。完整快照上限是 2,000 轮、8 MiB 文本。超限可用 `--last` 缩小范围。
 - 每条消息连同来源标识上限为 64 KiB。回执按 `clientUserMessageId` 与最近 50 轮的 `userMessage.clientId` 匹配。另一个进程可能暂时把尚未写入完成记录的轮次显示为中断，此时回执为 `delivered`。状态未知时先查看目标会话，工具不会自动重发。
