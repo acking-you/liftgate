@@ -298,12 +298,8 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                             first_activity_deadline = None;
                             queued_at_deadline = Some(acp_rx.len());
                         }
-                        () = sleep_until_opt(state.commentary_idle_deadline), if state.commentary_idle_deadline.is_some() => {
-                            if !emit_commentary_boundary_if_needed(&step.task_guard, &mut state, &step.events_tx, &cur_cancel).await {
-                                step.lease.finish_ephemeral();
-                                return;
-                            }
-                        }
+                        // MCP announces tool activity explicitly. A pause after
+                        // the answer can just be ACP finishing the request.
                         maybe_call = call_rx_guard.recv() => {
                             if let Some(first_call) = maybe_call {
                                 first_activity_deadline = None;

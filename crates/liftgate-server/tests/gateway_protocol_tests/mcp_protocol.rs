@@ -209,20 +209,29 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
 }
 
 #[tokio::test]
-async fn codex_screenshot_reaches_the_acp_prompt_after_an_mcp_call()
+async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
+    const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
-        let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
-            steps: vec![McpMockStep::CallTool {
-                usage_used: 1_024,
+        let mut backend = MockAcpBackend::new(vec![
+            MockScript::McpInteractive {
+                steps: vec![McpMockStep::CallTool {
+                    usage_used: 1_024,
+                    thoughts: vec![],
+                    pre_text_templates: vec!["I'll check the digits on screen.".to_owned()],
+                    mcp_name: "mcp__cua_repl__js".to_owned(),
+                    arguments: json!({"code":"await tab.getScreenshot()"}),
+                    expect_reply_substrings: vec![],
+                }],
+                cancelled_usage: AcpUsage::default(),
+            },
+            MockScript::Immediate {
                 thoughts: vec![],
-                pre_text_templates: vec![],
-                mcp_name: "mcp__cua_repl__js".to_owned(),
-                arguments: json!({"code":"await tab.getScreenshot()"}),
-                expect_reply_substrings: vec![],
-            }],
-            cancelled_usage: AcpUsage::default(),
-        }]));
+                chunks_template: vec!["The digits are 42.".to_owned()],
+            },
+        ]);
+        backend.completion_delay = Some(std::time::Duration::from_secs(1));
+        let backend = Arc::new(backend);
         backend.soft_cancel_enabled.store(true, Ordering::SeqCst);
         let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
         let send = async |body: &Value| -> Result<Value, Box<dyn std::error::Error>> {
@@ -231,24 +240,39 @@ async fn codex_screenshot_reaches_the_acp_prompt_after_an_mcp_call()
                 .oneshot(
                     Request::post("/v1/responses")
                         .header("content-type", "application/json")
+                        .header("originator", "codex_desktop")
                         .body(Body::from(body.to_string()))?,
                 )
                 .await?;
             assert_eq!(response.status(), StatusCode::OK);
-            Ok(serde_json::from_slice(
-                &response.into_body().collect().await?.to_bytes(),
-            )?)
+            let bytes = response.into_body().collect().await?.to_bytes();
+            let events = parse_sse_events(&bytes);
+            let (_, done) = events
+                .iter()
+                .find(|(e, _)| e == "response.completed")
+                .unwrap();
+            Ok(done["response"].clone())
         };
         let mut body = json!({
-            "model":"gpt-5-codex", "store":store,
-            "input":[{"role":"user","content":"Read the digits from the tab."}],
+            "model":"gpt-5-codex", "store":store, "stream":true,
+            "instructions":"Read only the current tab.",
+            "input":[
+                {"role":"developer","content":format!("<app-context>\n# Codex desktop context\n</app-context>\n\n{WAIT}\n<permissions instructions>Read only.</permissions instructions>")},
+                {"role":"user","content":format!("Read the digits from the tab. A quote for comparison follows.\n{WAIT}")}
+            ],
             "tools":[{"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
                  "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
             ]}]
         });
         let response = send(&body).await?;
-        let call = &response["output"][0];
+        let note = &response["output"][0];
+        assert_eq!(note["phase"], "commentary");
+        assert_eq!(
+            note["content"][0]["text"],
+            "I'll check the digits on screen."
+        );
+        let call = &response["output"][1];
         assert_eq!(call["namespace"], "mcp__cua_repl");
         assert_eq!(call["name"], "js");
         let result = json!({"type":"function_call_output","call_id":call["call_id"],"output":[
@@ -262,14 +286,37 @@ async fn codex_screenshot_reaches_the_acp_prompt_after_an_mcp_call()
             body["input"]
                 .as_array_mut()
                 .unwrap()
-                .extend([call.clone(), result]);
+                .extend([note.clone(), call.clone(), result]);
         }
-        assert_eq!(send(&body).await?["status"], "completed");
+        // A pause between the last text and ACP completion must not turn
+        // the answer into a collapsible progress message.
+        tokio::time::pause();
+        let answer = send(&body).await?;
+        tokio::time::resume();
+        assert_eq!(answer["status"], "completed");
+        assert_eq!(answer["output"][0]["phase"], "final_answer");
+        assert_eq!(
+            answer["output"][0]["content"][0]["text"],
+            "The digits are 42."
+        );
         let prompts = backend.recorded_prompts.lock().unwrap();
         let [first, followup] = prompts.as_slice() else {
             panic!("expected a follow-up prompt containing the screenshot");
         };
         assert!(first.images.is_empty());
+        assert!(
+            first
+                .text_joined
+                .contains(liftgate_types::harness_prompt::CODEX_DISTILLED_PROMPT)
+        );
+        assert!(first.text_joined.contains("Read only the current tab."));
+        assert!(
+            first
+                .text_joined
+                .contains("<permissions instructions>Read only.</permissions instructions>")
+        );
+        assert_eq!(first.text_joined.matches(WAIT).count(), 1);
+        assert!(first.text_joined.contains("result_ready=true"));
         assert!(followup.text_joined.contains("Verified"));
         assert!(!followup.text_joined.contains("iVBOR"));
         assert_eq!(

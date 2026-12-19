@@ -182,6 +182,11 @@ pub fn reports_apply_patch_failure(text: &str) -> bool {
 #[must_use]
 pub fn reports_command_launch_or_rejection(text: &str) -> Option<ToolCallErrorKind> {
     let head = text.trim_start();
+    // Codex can return a failed approval request without the error bit.
+    // A failed request does not establish that the user rejected it.
+    if head.trim_end() == "approval request failed" {
+        return Some(ToolCallErrorKind::ToolError);
+    }
     let prefix = clip_utf8(head, 600);
     // OMP --print can return plain text without an error bit when an
     // approval dialog is required. Match only the wrapper's first line.

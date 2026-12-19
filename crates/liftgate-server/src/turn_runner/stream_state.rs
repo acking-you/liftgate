@@ -15,10 +15,9 @@ pub(super) const MAX_POST_TOOL_BRIDGE_NON_WS_CHARS: usize = 120;
 
 const COMMENTARY_IDLE_FLUSH_DELAY: Duration = Duration::from_millis(450);
 
-/// Whether text that pauses after a sentence may be closed as `commentary` before the next
-/// event arrives. Only interactive Codex UIs get this: their working indicator returns only
-/// after a commentary message completes, which covers a slowly generated tool call. Anyone
-/// else would see a plain answer split or mislabeled (#41), so they wait for a real boundary.
+/// Only the XML fallback polls this deadline. Interactive Codex restores
+/// its working indicator when a message closes, even while a slow inline
+/// tool call is being generated. MCP has explicit tool events instead.
 pub(super) fn allows_idle_commentary(req: &NormalizedTurnRequest) -> bool {
     req.stream
         && req.interactive_codex_ui
@@ -32,7 +31,7 @@ pub(super) async fn sleep_until_opt(deadline: Option<Instant>) {
     }
 }
 
-fn ends_at_commentary_boundary(text: &str) -> bool {
+pub(super) fn ends_at_commentary_boundary(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return false;
@@ -297,11 +296,7 @@ impl TurnStreamState {
 
     pub(super) fn push_visible_text(&mut self, chunk: &str, allow_idle_flush: bool) {
         self.text_accumulator.push_str(chunk);
-        if allow_idle_flush
-            && !self.emitted_client_tool
-            && self.active_streaming_tool.is_none()
-            && ends_at_commentary_boundary(&self.text_accumulator)
-        {
+        if allow_idle_flush && !self.emitted_client_tool && self.active_streaming_tool.is_none() {
             self.commentary_idle_deadline = Some(Instant::now() + COMMENTARY_IDLE_FLUSH_DELAY);
         } else {
             self.commentary_idle_deadline = None;

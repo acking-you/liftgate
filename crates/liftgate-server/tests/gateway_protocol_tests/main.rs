@@ -169,6 +169,7 @@ struct MockAcpBackend {
     recorded_prompts: Mutex<Vec<RecordedPrompt>>,
     scripts: Mutex<VecDeque<MockScript>>,
     immediate_result: PromptTurnResult,
+    completion_delay: Option<std::time::Duration>,
 }
 
 impl MockAcpBackend {
@@ -192,6 +193,7 @@ impl MockAcpBackend {
             recorded_models: Mutex::new(Vec::new()),
             recorded_prompts: Mutex::new(Vec::new()),
             scripts: Mutex::new(VecDeque::from(scripts)),
+            completion_delay: None,
             immediate_result: PromptTurnResult {
                 stop_reason: "end_turn".to_owned(),
                 usage: mock_acp_usage(100, 25, 10),
@@ -425,6 +427,9 @@ impl AcpBackend for MockAcpBackend {
                             },
                         })
                         .await;
+                }
+                if let Some(delay) = self.completion_delay {
+                    tokio::time::sleep(delay).await;
                 }
                 Ok(self.immediate_result.clone())
             }
