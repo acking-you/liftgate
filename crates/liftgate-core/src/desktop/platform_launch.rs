@@ -62,7 +62,7 @@ pub(crate) fn spawn_desktop_command(
     Ok(child)
 }
 
-pub(super) async fn spawn_desktop_application(
+pub(super) async fn spawn_desktop_process(
     #[cfg_attr(
         not(windows),
         expect(
@@ -73,15 +73,10 @@ pub(super) async fn spawn_desktop_application(
     state_paths: &StatePaths,
     kind: DesktopKind,
     app_bin: &DesktopAppBinary,
-    explicit_bin: Option<&Path>,
     launch_args: &[String],
     extra_env: &[(String, String)],
-) -> Result<Vec<u32>, CliError> {
-    let pre_pids: BTreeSet<u32> = find_running_desktop_pids(kind, explicit_bin)
-        .into_iter()
-        .collect();
-
-    let direct_pid = match app_bin {
+) -> Result<Option<u32>, CliError> {
+    Ok(match app_bin {
         DesktopAppBinary::Direct { executable, .. } => {
             spawn_direct(kind, executable, launch_args, extra_env, false)?.id()
         }
@@ -105,7 +100,22 @@ pub(super) async fn spawn_desktop_application(
             )
             .await?
         }
-    };
+    })
+}
+
+pub(super) async fn spawn_desktop_application(
+    state_paths: &StatePaths,
+    kind: DesktopKind,
+    app_bin: &DesktopAppBinary,
+    explicit_bin: Option<&Path>,
+    launch_args: &[String],
+    extra_env: &[(String, String)],
+) -> Result<Vec<u32>, CliError> {
+    let pre_pids: BTreeSet<u32> = find_running_desktop_pids(kind, explicit_bin)
+        .into_iter()
+        .collect();
+    let direct_pid =
+        spawn_desktop_process(state_paths, kind, app_bin, launch_args, extra_env).await?;
 
     // Poll briefly so packaged activators (`Invoke-CommandInDesktopPackage`, wrapper scripts) have
     // materialized the target Electron main process PID.

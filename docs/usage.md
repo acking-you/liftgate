@@ -217,7 +217,9 @@ lg account list                         # * marks the next launch
 | Oh My Pi | `omp` | `lg native omp` |
 
 Use `lg native <client> --account <name>` for a single launch. For a CLI, put
-its arguments after `--`. For Pi and Oh My Pi, choose an upstream at login
+its arguments after `--`. For a desktop app, add `--wait` to wait until
+the selected profile closes, even when it was already running.
+For Pi and Oh My Pi, choose an upstream at login
 with `--upstream` (for example `lg account add pi work --upstream anthropic`).
 CodeBuddy accepts a sign-in site there. `--no-browser` requests a device or
 manual flow where supported.

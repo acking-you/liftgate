@@ -182,6 +182,7 @@ lg account list                         # 星号标记下次使用的账号
 | Oh My Pi | `omp` | `lg native omp` |
 
 临时指定账号用 `lg native <客户端> --account <名称>`。客户端的命令行参数放在 `--` 后。
+启动桌面应用时，加上 `--wait` 会等到所选账号的应用进程退出，即使它已经打开。
 模型和提示词选项照常传递。会改用其他登录、会话目录或服务的参数会被拒绝。
 例如，启动 Pi 时用 `lg native pi --account work` 选择账号，省去 `--agent-dir`。
 Pi 和 Oh My Pi 可用 `--upstream` 选择上游，如 `lg account add pi work --upstream anthropic`。

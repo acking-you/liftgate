@@ -122,7 +122,7 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
 "#).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let run = |args: &[&str], label: &str| {
+    let command = |args: &[&str], label: &str| {
         let (action, rest) = args.split_first().unwrap();
         let mut cmd = host.command(action);
         cmd.current_dir(dir)
@@ -155,7 +155,11 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
         ] {
             cmd.env(var, "test-credential-marker");
         }
-        let output = cmd.args(rest).output().unwrap();
+        cmd.args(rest);
+        cmd
+    };
+    let run = |args: &[&str], label: &str| {
+        let output = command(args, label).output().unwrap();
         for bytes in [&output.stdout, &output.stderr] {
             assert!(!String::from_utf8_lossy(bytes).contains("test-credential-marker"));
         }
@@ -191,8 +195,36 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
     ok(&["cxa", "--native", "--wait"]);
     ok(&["cx", "--native-account", "home"]);
     ok(&["cx", "--native"]);
-    assert_eq!(fs::read_to_string(events).unwrap(), "A\nB\nB\nA\nB\nB\nA\n");
+    assert_eq!(
+        fs::read_to_string(&events).unwrap(),
+        "A\nB\nB\nA\nB\nB\nA\n"
+    );
     assert!(!providers.exists() && host.state().is_none() && !dir.join("outside").exists());
+
+    // A second Electron opener exits after a handoff. The original profile
+    // still owns its lock, even when the CLI selected another login.
+    let app_dir = fs::read_dir(dir.join("accounts/desktop"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let lock = app_dir.join("SingletonLock");
+    std::os::unix::fs::symlink(format!("fixture-{}", std::process::id()), &lock).unwrap();
+    let mut waiter = command(&["cxa", "--native", "--wait"], "").spawn().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !fs::read_to_string(&events).unwrap().ends_with("A\nB\n") {
+        assert!(std::time::Instant::now() < until, "missing App handoff");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let exited = waiter.try_wait().unwrap();
+    fs::remove_file(lock).unwrap();
+    assert!(
+        exited.is_none(),
+        "--wait returned while the profile was active"
+    );
+    success(waiter.wait_with_output().unwrap());
 
     ok(&["account", "link", "codex", "work", "cx-work"]);
     let before = fs::read(&providers).unwrap();

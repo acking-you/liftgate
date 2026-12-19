@@ -139,6 +139,9 @@ async fn launch_antigravity_app(
                 path: executable,
                 source,
             })?;
+        if status.success() {
+            crate::desktop::wait_for_native_profile_exit(&data).await;
+        }
         return Ok(status.code().unwrap_or(1));
     }
     Ok(0)

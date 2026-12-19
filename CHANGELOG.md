@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 
 - Isolated clients and quota checks discard inherited API keys and parent tool connections. A missing or redirected login directory stops the request.
 - An in-flight response from a previous login can no longer return a reusable client process to an instance that has since changed accounts.
+- When a desktop app is already open, `--wait` follows the selected profile until it closes. Other profiles stay open.
 
 ## [0.3.52] - 2026-12-20
 

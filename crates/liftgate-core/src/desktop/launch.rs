@@ -47,7 +47,7 @@ pub(crate) async fn open_native_codex(
     let home = account.home(paths.root())?;
     let data = account.desktop_dir(paths.root())?;
     let binary = resolve_codex_app(args.codex_app_bin.as_deref())?;
-    let reuse = fs::symlink_metadata(data.join("SingletonLock")).is_ok();
+    let reuse = native_profile_running(&data);
     let flags = codex_open_args(&mut args, &data, reuse, open_cwd)?;
     let text = |p: &Path| {
         p.to_str()
@@ -89,19 +89,31 @@ pub(crate) async fn open_native_codex(
         }
         #[cfg(windows)]
         DesktopAppBinary::WindowsMsix { .. } => {
-            let pids = spawn_desktop_application(
-                paths,
-                kind,
-                &binary,
-                args.codex_app_bin.as_deref(),
-                &flags,
-                &env,
-            )
-            .await?;
-            while args.wait && pids.iter().any(|&pid| is_pid_alive(pid)) {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            let pid = spawn_desktop_process(paths, kind, &binary, &flags, &env).await?;
+            if args.wait {
+                // MSIX can return an activator PID or no PID. Never wait
+                // on an unrelated process discovered by application name.
+                if let Some(pid) = pid {
+                    while is_pid_alive(pid) {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                } else if !reuse {
+                    let acquired = async {
+                        while !native_profile_running(&data) {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(8), acquired)
+                        .await
+                        .map_err(|_| {
+                            CliError::NativeLaunch("could not track the selected Codex App profile")
+                        })?;
+                }
             }
         }
+    }
+    if args.wait {
+        wait_for_native_profile_exit(&data).await;
     }
     Ok(DesktopLaunchOutcome {
         kind,
@@ -111,6 +123,25 @@ pub(crate) async fn open_native_codex(
         waited_foreground: args.wait,
         watcher_fallback_warn: false,
     })
+}
+
+/// Only this profile's owner matters, even when other accounts are open.
+fn native_profile_running(data: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        electron_lock_owner(data).is_some_and(is_pid_alive)
+    }
+    #[cfg(windows)]
+    {
+        is_electron_profile_locked(data)
+    }
+}
+
+/// A second Electron launch can exit after handing off to the original one.
+pub(crate) async fn wait_for_native_profile_exit(data: &Path) {
+    while native_profile_running(data) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// A session tool knows the native profile that registered it. Its own
