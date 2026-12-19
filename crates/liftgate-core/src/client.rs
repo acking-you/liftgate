@@ -222,7 +222,10 @@ impl GatewayClient {
             None => format!("{prefix}/v1/codex-models?default_model={encoded}"),
         };
         let url = format!("{}{path}", self.base_url());
-        let (status, body) = self.authed_get(&path, DEFAULT_TIMEOUT).await?;
+        // A low-memory gateway serializes cold CLI model probes.
+        let deadline = Duration::from_secs(liftgate_resource_budget::limits().catalog_timeout_secs)
+            + DEFAULT_TIMEOUT;
+        let (status, body) = self.authed_get(&path, deadline).await?;
         if !(200..300).contains(&status) {
             return Err(CliError::gateway_http_status(url, status));
         }

@@ -8,7 +8,7 @@ use liftgate_types::{
     canonical::{CanonicalMessage, CanonicalToolSpec, ProtocolDeveloperSlot},
     config::{GatewayLimits, ModelId, SessionId},
     openai::ResponseObject,
-    session_key::ConversationHash,
+    session_key::{CodexWait, ConversationHash},
     telemetry::{
         PromptCacheWarmth, SessionMcpSummary, SessionPoolTelemetry, SessionSlotState,
         SessionSummary,
@@ -148,6 +148,8 @@ pub struct SuspendedMcpEntry {
     pub model_id: ModelId,
     pub mcp_handle: Arc<McpSessionHandle>,
     pub pending_calls: Vec<PendingMcpCallInfo>,
+    pub(crate) codex_wait: Option<CodexWait>,
+    pub(crate) codex_thread: Option<Arc<str>>,
     pub(crate) cmd_tx: oneshot::Sender<McpDriverCommand>,
     pub post_turn_hash: ConversationHash,
     pub post_turn_dialogue_hash: ConversationHash,
@@ -229,6 +231,8 @@ pub(crate) struct PromotedMcpSession {
 pub(crate) struct SuspendedMcpTurn {
     pub mcp_handle: Arc<McpSessionHandle>,
     pub pending_calls: Vec<PendingMcpCallInfo>,
+    pub codex_wait: Option<CodexWait>,
+    pub codex_thread: Option<Arc<str>>,
     pub cmd_tx: oneshot::Sender<McpDriverCommand>,
     pub post_turn_hash: ConversationHash,
     pub post_turn_dialogue_hash: ConversationHash,

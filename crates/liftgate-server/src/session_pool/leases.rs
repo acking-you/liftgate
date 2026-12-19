@@ -652,6 +652,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             model_id: self.model_id.clone(),
             mcp_handle: suspended.mcp_handle,
             pending_calls: suspended.pending_calls,
+            codex_wait: suspended.codex_wait,
+            codex_thread: suspended.codex_thread,
             cmd_tx: suspended.cmd_tx,
             post_turn_hash: suspended.post_turn_hash,
             post_turn_dialogue_hash: suspended.post_turn_dialogue_hash,

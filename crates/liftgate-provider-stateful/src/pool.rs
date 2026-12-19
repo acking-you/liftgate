@@ -12,7 +12,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
+use liftgate_types::canonical::{
+    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
+};
+use liftgate_types::session_key::CodexWait;
 
 use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
@@ -43,6 +46,8 @@ pub struct PooledDialectSession {
     pub turn_count: u64,
     pub last_response_id: Option<String>,
     pub pending_tool_call_ids: Vec<String>,
+    pub codex_wait: Option<CodexWait>,
+    pub codex_thread: Option<Arc<str>>,
     /// Bounded list of local history files issued to this live session.
     pub history_refs: Vec<String>,
     pub suspension: DialectTurnOutcome,
@@ -98,6 +103,8 @@ impl PooledDialectSession {
             turn_count: 0,
             last_response_id: None,
             pending_tool_call_ids: Vec::new(),
+            codex_wait: None,
+            codex_thread: None,
             history_refs: Vec::new(),
             suspension: DialectTurnOutcome::CompletedIdle,
             attached_state,
@@ -112,11 +119,23 @@ impl PooledDialectSession {
     }
 }
 
+/// Identity and rendered conversation used to look up a stateful session.
+pub struct StatefulLookup<'a> {
+    pub provider_id: &'a str,
+    pub dialect: StatefulDialect,
+    pub model: &'a str,
+    pub request: &'a NormalizedTurnRequest,
+    pub conv_msgs: &'a [CanonicalMessage],
+    pub system_fingerprint: u64,
+    pub tools_fingerprint: u64,
+}
+
 /// Result of matching an incoming conversation turn against [`StatefulSessionPool`].
 pub enum StatefulCheckout {
     /// Resumes an in-flight turn paused on `item/tool/call` or loopback MCP tool execution.
     ResumedSuspended {
         session: Box<PooledDialectSession>,
+        mail_reply: Option<CanonicalMessage>,
         delta_start: usize,
     },
     /// Reuses an idle warm session at a turn boundary, sending only new messages from `delta_start`.
@@ -175,15 +194,18 @@ impl StatefulSessionPool {
 
     /// Checks out either a suspended tool-continuation session or an idle prefix-matched warm session.
     #[must_use]
-    pub fn checkout(
-        &self,
-        provider_id: &str,
-        dialect: StatefulDialect,
-        previous_response_id: Option<&str>,
-        conv_msgs: &[CanonicalMessage],
-        system_fingerprint: u64,
-        tools_fingerprint: u64,
-    ) -> StatefulCheckout {
+    pub fn checkout(&self, lookup: StatefulLookup<'_>) -> StatefulCheckout {
+        let StatefulLookup {
+            provider_id,
+            dialect,
+            model,
+            request,
+            conv_msgs,
+            system_fingerprint,
+            tools_fingerprint,
+        } = lookup;
+        let previous_response_id = request.previous_response_id.as_deref();
+        let delivery = CodexWait::delivery(request, model);
         let now = Instant::now();
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
@@ -199,6 +221,7 @@ impl StatefulSessionPool {
         if let Some(idx) = guard.entries.iter().rposition(|entry| {
             entry.provider_id == provider_id
                 && entry.dialect == dialect
+                && entry.codex_thread == request.codex_thread
                 && entry.is_suspended()
                 && entry.system_fingerprint == system_fingerprint
                 && matches_suspended_entry(entry, previous_response_id, conv_msgs)
@@ -208,6 +231,30 @@ impl StatefulSessionPool {
             return StatefulCheckout::ResumedSuspended {
                 session,
                 delta_start,
+                mail_reply: None,
+            };
+        }
+
+        // A typed Codex mailbox notification can replace a single wait_agent
+        // round trip. Do not manufacture a tool call in the client's history.
+        if let Some(mail) = delivery
+            && let Some(delta_start) = conv_msgs.len().checked_sub(mail.message_count())
+            && let Some(idx) = guard.entries.iter().rposition(|entry| {
+                entry.provider_id == provider_id
+                    && entry.dialect == dialect
+                    && entry.is_suspended()
+                    && entry.system_fingerprint == system_fingerprint
+                    && entry.codex_wait.as_ref() == Some(&mail.key)
+                    && entry.pending_tool_call_ids.len() == 1
+            })
+            && let Some(session) = guard.entries.remove(idx)
+            && let [id] = session.pending_tool_call_ids.as_slice()
+        {
+            drop(guard);
+            return StatefulCheckout::ResumedSuspended {
+                mail_reply: Some(mail.reply(id)),
+                session,
+                delta_start,
             };
         }
 
@@ -215,6 +262,7 @@ impl StatefulSessionPool {
         if let Some(idx) = guard.entries.iter().rposition(|entry| {
             entry.provider_id == provider_id
                 && entry.dialect == dialect
+                && entry.codex_thread == request.codex_thread
                 && !entry.is_suspended()
                 && entry.system_fingerprint == system_fingerprint
                 && entry.tools_fingerprint == tools_fingerprint

@@ -426,14 +426,18 @@ pub(super) fn execute_stateful_dialect_turn(
     let checkout = if req.auxiliary_task.is_some() {
         StatefulCheckout::ColdNew
     } else {
-        telemetry.provider_registry().stateful_pool().checkout(
-            &provider_id_str,
-            dialect,
-            req.previous_response_id.as_deref(),
-            &conv_msgs,
-            system_fp,
-            tools_fp,
-        )
+        telemetry
+            .provider_registry()
+            .stateful_pool()
+            .checkout(StatefulLookup {
+                provider_id: &provider_id_str,
+                dialect,
+                model: resolved_model.as_str(),
+                request: &req,
+                conv_msgs: &conv_msgs,
+                system_fingerprint: system_fp,
+                tools_fingerprint: tools_fp,
+            })
     };
     // The matching warm or suspended session has already left the pool.
     // Release unrelated cold-start competitors before starting a new CLI.
@@ -444,6 +448,7 @@ pub(super) fn execute_stateful_dialect_turn(
         StatefulCheckout::ResumedSuspended {
             session,
             delta_start,
+            ..
         }
         | StatefulCheckout::WarmIdle {
             session,
@@ -1168,6 +1173,19 @@ pub(super) fn execute_stateful_dialect_turn(
             }
             fin.session.tools_fingerprint = tools_fp;
             fin.session.last_response_id = Some(response_id_for_store);
+            fin.session.codex_thread.clone_from(&req.codex_thread);
+            fin.session.codex_wait = if pending_ids.len() == 1 {
+                committed_conv.get(conv_msgs.len()).and_then(|reply| {
+                    liftgate_types::session_key::CodexWait::pending(
+                        &req,
+                        resolved_model_worker.as_str(),
+                        &req.messages,
+                        reply,
+                    )
+                })
+            } else {
+                None
+            };
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
             fin.session.conversation_len = committed_conv.len();

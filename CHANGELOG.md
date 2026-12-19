@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Resume a pending Codex `wait_agent` when the desktop supplies only a mailbox update. Bind suspended calls to their own threads so that identical sibling prompts cannot consume another worker’s reply.
+- Retire unrelated idle CLI processes before starting a model on single-turn low-memory hosts. Allow cold model menus to finish loading over SSH.
 - Honor CodeBuddy's per-model ACP efforts, hide signed-out Pi and Oh My Pi model lists, and reduce startup delays for multiple CLI catalogs on machines with spare capacity.
 
 ## [0.3.46] - 2026-12-19

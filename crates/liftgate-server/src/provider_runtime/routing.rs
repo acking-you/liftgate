@@ -151,6 +151,34 @@ pub struct TurnKeys {
 }
 
 impl TurnKeys {
+    /// Only thread identifiers distinguish collab siblings. Fail closed on
+    /// conflicting signals, including proxies rewriting just one header.
+    pub(crate) fn codex_thread(
+        headers: &HeaderMap,
+        request: &CreateResponseRequest,
+    ) -> Option<Arc<str>> {
+        let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
+        let turn = codex_turn_metadata(headers);
+        let mut ids = [
+            header("thread-id"),
+            header("thread_id"),
+            request
+                .client_metadata
+                .as_ref()
+                .and_then(|m| m.thread_id.as_deref()),
+            request
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("thread_id")?.as_str()),
+            turn.as_ref().and_then(|m| m.get("thread_id")?.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim);
+        let id = ids.next()?;
+        (!id.is_empty() && id.len() <= 256 && ids.all(|other| other == id)).then(|| Arc::from(id))
+    }
+
     pub(crate) fn subagent<'a>(
         headers: &'a HeaderMap,
         request: &'a CreateResponseRequest,
@@ -170,8 +198,6 @@ impl TurnKeys {
         request: &CreateResponseRequest,
         conv_anchor: Option<&str>,
     ) -> Self {
-        let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
-        let client = request.client_metadata.as_ref();
         let agent = Self::subagent(headers, request);
         if agent == Some("guardian") {
             // A review can carry its parent's thread ID and prompt cache key.
@@ -180,28 +206,8 @@ impl TurnKeys {
         }
         if agent == Some("collab_spawn") {
             let mut keys = Vec::new();
-            for thread in [
-                header("thread-id"),
-                header("thread_id"),
-                client.and_then(|meta| meta.thread_id.as_deref()),
-                request
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("thread_id")?.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                push_affinity_key(&mut keys, "sess:thread:", thread);
-                if !keys.is_empty() {
-                    break;
-                }
-            }
-            if keys.is_empty()
-                && let Some(meta) = codex_turn_metadata(headers)
-                && let Some(thread) = meta.get("thread_id").and_then(Value::as_str)
-            {
-                push_affinity_key(&mut keys, "sess:thread:", thread);
+            if let Some(thread) = Self::codex_thread(headers, request) {
+                push_affinity_key(&mut keys, "sess:thread:", &thread);
             }
             // A proxy might have dropped the worker ID. Even the conversation
             // anchor can be shared by siblings forked with the same history.

@@ -858,6 +858,12 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     step.req.auxiliary_task.is_none().then_some(diag),
                 );
 
+                let codex_wait = liftgate_types::session_key::CodexWait::pending(
+                    &step.req,
+                    step.lease.model_id().as_str(),
+                    &step.full_messages,
+                    &assistant_msg,
+                );
                 step.full_messages.push(assistant_msg);
                 let message_count = step.full_messages.len();
                 let (retained_messages, retained_slots) = if step.req.retain_response_history {
@@ -876,6 +882,8 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 step.lease.suspend_on_mcp(SuspendedMcpTurn {
                     mcp_handle: Arc::clone(&mcp_handle),
                     pending_calls: pending_infos,
+                    codex_wait,
+                    codex_thread: step.req.codex_thread.clone(),
                     cmd_tx,
                     post_turn_hash,
                     post_turn_dialogue_hash,

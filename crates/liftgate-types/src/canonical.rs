@@ -465,6 +465,10 @@ impl HostedWebPolicy {
     reason = "explicit orthogonal protocol capability flags normalized from OpenAI & Anthropic wire formats"
 )]
 pub struct NormalizedTurnRequest {
+    /// Codex's own thread, excluding aliases shared by a parent and its children.
+    pub codex_thread: Option<std::sync::Arc<str>>,
+    /// Consecutive typed agent_message items at the end of the Responses input.
+    pub trailing_agent_messages: usize,
     pub requested_model: Option<String>,
     pub system_instructions: Option<String>,
     pub messages: Vec<CanonicalMessage>,

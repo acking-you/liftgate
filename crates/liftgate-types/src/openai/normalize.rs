@@ -23,6 +23,7 @@ pub fn normalize_responses_request_with_options(
     let mut messages: Vec<CanonicalMessage> = Vec::new();
     let mut developer_slots: Vec<ProtocolDeveloperSlot> = Vec::new();
     let mut has_conversational_input = false;
+    let mut trailing_agent_messages = 0;
     let mut has_base_instructions_slot = false;
     let mut deferred_compaction_instructions: Option<String> = None;
     let mut latest_config_effort: Option<ReasoningEffort> = None;
@@ -81,9 +82,13 @@ pub fn normalize_responses_request_with_options(
         Some(ResponseInput::Items(items)) => {
             for item in items {
                 let kind = item.item_type.as_deref().unwrap_or("message");
+                if kind != "agent_message" {
+                    trailing_agent_messages = 0;
+                }
                 match kind {
                     "agent_message" => {
                         if let Some(mail) = agent_mail(item) {
+                            trailing_agent_messages += 1;
                             has_conversational_input = true;
                             messages.push(CanonicalMessage {
                                 role: CanonicalRole::User,
@@ -588,6 +593,8 @@ pub fn normalize_responses_request_with_options(
         .any(|i| i == "reasoning.encrypted_content");
 
     Ok(NormalizedTurnRequest {
+        codex_thread: None,
+        trailing_agent_messages,
         requested_model: req.model.clone(),
         system_instructions: None,
         messages,

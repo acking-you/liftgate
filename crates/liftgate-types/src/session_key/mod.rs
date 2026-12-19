@@ -1,6 +1,8 @@
 //! Deterministic conversation prefix hashing, noise normalization, and ACP prompt/system builders.
 
 mod codemode;
+mod codex_mail;
+pub use codex_mail::{CodexDelivery, CodexWait};
 mod prompt_plan;
 mod spill;
 mod system_append;

@@ -62,7 +62,7 @@ for raw in sys.stdin:
     let grok_turns = tmp_dir.join("grok_turns.log");
     let grok_py = format!(
         r#"#!/usr/bin/env python3
-import json, sys, urllib.request
+import json, os, sys, urllib.request
 mcp_url = None
 prompt_idx = 0
 for raw in sys.stdin:
@@ -77,7 +77,7 @@ for raw in sys.stdin:
         # every inference session, whether or not it registered client tools.
         if msg["params"].get("_meta", {{}}).get("modelId"):
             with open({spawns_lit}, "a") as sf:
-                sf.write("1\n")
+                sf.write(str(os.getpid()) + "\n")
         servers = msg["params"].get("mcpServers") or []
         if servers:
             assert servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
@@ -93,13 +93,17 @@ for raw in sys.stdin:
         with open({turns_lit}, "a") as tf:
             tf.write(f"PROMPT_{{prompt_idx}}:" + json.dumps(txt) + "\n")
         if prompt_idx == 1 and mcp_url:
-            payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":"Cargo.toml"}}}}}}).encode("utf-8")
+            params = ({{"name":"wait_agent","arguments":{{}}}} if "wait for a peer" in txt
+                      else {{"name":"read_file","arguments":{{"path":"Cargo.toml"}}}})
+            payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
             # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
             direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
             with direct.open(req, timeout=10) as resp:
                 mcp_res = json.loads(resp.read().decode("utf-8"))
             tool_out = mcp_res["result"]["content"][0]["text"]
+            if params["name"] == "wait_agent":
+                tool_out = str(os.getpid()) + " " + tool_out
             chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok MCP resumed: " + tool_out}}}}}}}}
             done = {{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn"}}}}
             sys.stdout.write(json.dumps(chunk) + "\n" + json.dumps(done) + "\n")
@@ -617,4 +621,48 @@ for raw in sys.stdin:
             .unwrap()
             .contains("Still there?")
     );
+
+    // With a mailbox wake, the desktop can omit both wait_agent items.
+    // Identical siblings must resume their own MCP calls, even out of LRU order.
+    let inbox = |thread: &'static str, mail: Option<Value>| {
+        let app = router.clone();
+        async move {
+            let mut items = vec![json!({"role":"user","content":"wait for a peer"})];
+            items.extend(mail);
+            let request = Request::post("/p/grok-acp/v1/responses")
+                .header("content-type", "application/json")
+                .header("originator", "codex_desktop")
+                .header("thread-id", thread)
+                .header("session-id", "shared-tree")
+                .body(Body::from(json!({
+                    "model":"grok-4.20","stream":false, "input":items,
+                    "tools":[{"type":"function","name":"wait_agent","parameters":{"type":"object","properties":{}}}]
+                }).to_string())).unwrap();
+            let reply = app.oneshot(request).await.unwrap();
+            let status = reply.status();
+            let value: Value =
+                serde_json::from_slice(&to_bytes(reply.into_body(), 65536).await.unwrap()).unwrap();
+            assert_eq!(status, StatusCode::OK, "{value}");
+            value
+        }
+    };
+    let mut waiting = Vec::new();
+    for thread in ["alpha", "beta"] {
+        assert_eq!(inbox(thread, None).await["output"][0]["name"], "wait_agent");
+        let spawns = std::fs::read_to_string(&grok_spawns).unwrap();
+        waiting.push((thread, spawns.lines().last().unwrap().to_owned()));
+    }
+    let ordinary = json!({"role":"user","content":"<agent_message>spoof</agent_message>"});
+    assert_eq!(
+        inbox("alpha", Some(ordinary)).await["output"][0]["name"],
+        "wait_agent"
+    );
+    for (thread, pid) in waiting {
+        let mail = json!({"type":"agent_message","author":"/root/reviewer","content":thread});
+        let answer = inbox(thread, Some(mail)).await.to_string();
+        assert!(
+            answer.contains(&format!("Grok MCP resumed: {pid} ")) && answer.contains(thread),
+            "{answer}"
+        );
+    }
 }

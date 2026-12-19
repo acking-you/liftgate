@@ -248,7 +248,13 @@ pub(super) async fn create_response<B: AcpBackend>(
     let codex = scope
         .harness(normalized.detected_harness)
         .map_or(interactive_codex_ui || guardian, |h| h == "codex");
+    let codex_thread = if codex && !guardian {
+        TurnKeys::codex_thread(&req_headers, &req)
+    } else {
+        None
+    };
     let apply_codex = |turn: &mut NormalizedTurnRequest| {
+        turn.codex_thread.clone_from(&codex_thread);
         if codex {
             turn.detected_harness = Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
         }

@@ -282,16 +282,31 @@ impl SessionPool {
         (guard.retained_idle_bytes, guard.retained_response_bytes)
     }
 
+    pub(crate) fn checkout_suspended_by_mail<B: AcpBackend>(
+        self: &Arc<Self>,
+        provider_id: &str,
+        key: &CodexWait,
+        backend: Arc<B>,
+    ) -> Option<SuspendedCheckoutGuard<B>> {
+        self.checkout_suspended_where(backend, |e| {
+            e.provider_id == provider_id
+                && e.codex_wait.as_ref() == Some(key)
+                && e.pending_calls.len() == 1
+        })
+    }
+
     /// Atomically checks out a suspended MCP session matching `previous_response_id` for `provider_id`.
     #[must_use]
     pub fn checkout_suspended_by_response_id<B: AcpBackend>(
         self: &Arc<Self>,
         provider_id: &str,
+        codex_thread: Option<&str>,
         response_id: &str,
         backend: Arc<B>,
     ) -> Option<SuspendedCheckoutGuard<B>> {
         self.checkout_suspended_where(backend, |e| {
             e.provider_id == provider_id
+                && e.codex_thread.as_deref() == codex_thread
                 && !e.accumulated_messages.is_empty()
                 && e.last_response_id.as_deref() == Some(response_id)
         })
@@ -302,11 +317,14 @@ impl SessionPool {
     pub fn checkout_suspended_by_post_hash<B: AcpBackend>(
         self: &Arc<Self>,
         provider_id: &str,
+        codex_thread: Option<&str>,
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<SuspendedCheckoutGuard<B>> {
         self.checkout_suspended_where(backend, |e| {
-            e.provider_id == provider_id && &e.post_turn_hash == hash
+            e.provider_id == provider_id
+                && e.codex_thread.as_deref() == codex_thread
+                && &e.post_turn_hash == hash
         })
     }
 
@@ -316,11 +334,14 @@ impl SessionPool {
     pub fn checkout_suspended_by_pre_hash<B: AcpBackend>(
         self: &Arc<Self>,
         provider_id: &str,
+        codex_thread: Option<&str>,
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<SuspendedCheckoutGuard<B>> {
         self.checkout_suspended_where(backend, |e| {
-            e.provider_id == provider_id && &e.pre_step_hash == hash
+            e.provider_id == provider_id
+                && e.codex_thread.as_deref() == codex_thread
+                && &e.pre_step_hash == hash
         })
     }
 
@@ -330,11 +351,14 @@ impl SessionPool {
     pub fn checkout_suspended_by_alt_pre_user_hash<B: AcpBackend>(
         self: &Arc<Self>,
         provider_id: &str,
+        codex_thread: Option<&str>,
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<SuspendedCheckoutGuard<B>> {
         self.checkout_suspended_where(backend, |e| {
-            e.provider_id == provider_id && e.alt_pre_user_hash.as_ref() == Some(hash)
+            e.provider_id == provider_id
+                && e.codex_thread.as_deref() == codex_thread
+                && e.alt_pre_user_hash.as_ref() == Some(hash)
         })
     }
 
@@ -343,11 +367,13 @@ impl SessionPool {
     pub fn checkout_suspended_by_dialogue_hash<B: AcpBackend>(
         self: &Arc<Self>,
         provider_id: &str,
+        codex_thread: Option<&str>,
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<SuspendedCheckoutGuard<B>> {
         self.checkout_suspended_where(backend, |e| {
             e.provider_id == provider_id
+                && e.codex_thread.as_deref() == codex_thread
                 && (&e.post_turn_dialogue_hash == hash || &e.pre_step_dialogue_hash == hash)
         })
     }
