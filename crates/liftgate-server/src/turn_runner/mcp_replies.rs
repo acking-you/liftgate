@@ -270,6 +270,42 @@ pub(super) struct BuiltMcpToolReplies {
     pub(super) spilled_results: usize,
 }
 
+/// A model inside one long ACP prompt cannot see the time spent on tools.
+/// Send a separate bridge directive only at a completed workspace step. Leave
+/// running polls, user follow-ups, native waits and existing directives alone.
+pub(super) fn remind_codex_progress(next: &mut McpResumedStepInput, last_progress: &mut Instant) {
+    const REMINDER: &str = "<progress_reminder>\n\
+        A minute or more has passed. If work continues and there is a new finding or blocker, \
+        briefly tell the user what changed and what comes next in their language before the next tool. \
+        Skip unchanged checks. Respect silence and exact output requests. \
+        If finished, give the final answer directly.\n</progress_reminder>";
+    if last_progress.elapsed() < Duration::from_secs(60)
+        || !next.req.interactive_codex_ui
+        || !next.req.stream
+        || next.route_meta.distill_harness
+            != Some(liftgate_types::harness_prompt::DetectedHarness::Codex)
+        || next.route_meta.tools_delta_xml.is_some()
+    {
+        return;
+    }
+    let [(_, reply)] = next.tool_replies.as_mut_slice() else {
+        return;
+    };
+    let [McpContentItem::Text { text }] = reply.content.as_slice() else {
+        return;
+    };
+    if text.contains("Process running with session ID")
+        || text.contains("Script running with cell ID")
+    {
+        return;
+    }
+    reply.content.push(McpContentItem::Text {
+        text: REMINDER.to_owned(),
+    });
+    next.task_guard.record_progress_reminder(REMINDER);
+    *last_progress = Instant::now();
+}
+
 pub(super) fn build_mcp_tool_replies_with_policy(
     pending_calls: &[PendingMcpCallInfo],
     delta_messages: &[CanonicalMessage],

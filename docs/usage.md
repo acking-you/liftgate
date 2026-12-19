@@ -630,8 +630,14 @@ output format takes priority.
 When checking an external job, the model can use `clock.sleep` between checks
 and show the next check in the App's Up Next area with `update_up_next`.
 Liftgate keeps these controls directly available when Codex supplies them.
-A running shell command still uses `write_stdin` with its session ID, and a
-yielded JavaScript cell uses `wait` with its cell ID.
+A running shell command uses `write_stdin` with its session ID and `chars=""`
+to check progress. A yielded JavaScript cell uses `wait` with its cell ID.
+
+During interactive agy work, a minute without a chat update or reminder
+can trigger a short reminder alongside a completed workspace tool result.
+It asks the model to share a new finding or blocker if there is one.
+The gateway skips native sleeps, running command polls and yielded cells.
+Open **System prompt → Progress reminder** on that turn to read the text.
 
 ## Claude Code
 

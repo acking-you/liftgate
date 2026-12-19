@@ -1418,6 +1418,7 @@ export interface CapturedInjectedBlock {
     | "web_tools"
     | "tool_aliases"
     | "mcp_server_instructions"
+    | "progress_reminder"
     | "unknown"
     | (string & {});
   text: string;

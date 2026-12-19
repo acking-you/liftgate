@@ -206,7 +206,19 @@ export function SystemPromptTrace({ detail }: { detail: ContextCaptureDetailResp
   const t = m.context.promptTrace;
   const s = m.context.structure;
   const { payload } = detail;
-  const inputs = useMemo(() => promptParts(payload.messages, payload.rewrites ?? []), [payload]);
+  const { inputs, commands } = useMemo(() => {
+    const inputs: PromptPart[] = [];
+    const commands: PromptPart[] = [];
+    for (const part of promptParts(payload.messages, payload.rewrites ?? [])) {
+      // Keep mixed instructions (including the desktop wait rule) in the diff.
+      if (!part.rewrite && /^<developer_instructions>\s*<command_sessions>[^<]*<\/command_sessions>\s*<\/developer_instructions>$/.test(part.text.trim())) {
+        commands.push(part);
+      } else {
+        inputs.push(part);
+      }
+    }
+    return { inputs, commands };
+  }, [payload]);
   const additions = useMemo(() =>
     injectedRows(payload).filter((r) => !r.fromHarness && r.source !== "tools_delta"), [payload]);
   const host = payload.provider_host_prompt;
@@ -214,7 +226,7 @@ export function SystemPromptTrace({ detail }: { detail: ContextCaptureDetailResp
   const tracked = payload.rewrites != null || detail.record.rewrite_count != null;
   const initial = inputs.find((p) => monitoringChange(p)) ?? inputs.find((p) => p.rewrite) ?? inputs[0];
   const changed = inputs.filter((p) => p.rewrite).length;
-  if (!inputs.length && !additions.length && !reused) return <p className="lg-hint m-0">{t.empty}</p>;
+  if (!inputs.length && !commands.length && !additions.length && !reused) return <p className="lg-hint m-0">{t.empty}</p>;
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -237,14 +249,19 @@ export function SystemPromptTrace({ detail }: { detail: ContextCaptureDetailResp
       ))}
       {(additions.length > 0 || reused) && <h4 className="lg-section-title m-0 mt-1">{t.bridge}</h4>}
       {reused && <BridgePrompt title={s.kind.acp_append ?? t.bridge} text={reused} reused />}
-      {additions.map((row) => (
-        <BridgePrompt
-          key={row.key}
-          title={row.tag === "api_gateway_bridge_rules" ? (s.kind.bridge_rules ?? row.tag) : row.tag ?? s.kind[row.source] ?? row.source}
-          text={row.text}
-          reused={false}
-        />
-      ))}
+      {additions.map((row) => {
+        const name = row.tag === "api_gateway_bridge_rules" ? "bridge_rules" : row.tag ?? row.source;
+        return <BridgePrompt key={row.key} title={s.kind[name] ?? name} text={row.text} reused={false} />;
+      })}
+      {commands.length > 0 && (
+        <Disclosure head={<span className="font-medium">{t.commands(commands.length)}</span>}>
+          <p className="lg-hint mt-0">{t.commandsHint}</p>
+          <ProseBlock
+            title={t.captured}
+            text={commands.map((p) => `#${p.messageIndex}.${p.partIndex}\n${p.text}`).join("\n\n")}
+          />
+        </Disclosure>
+      )}
     </div>
   );
 }

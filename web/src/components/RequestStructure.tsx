@@ -203,7 +203,8 @@ export function injectedRows(payload: FullContextPayload): InjectedRow[] {
   }
   const rows: InjectedRow[] = [];
   sources.forEach((source, sourceIdx) => {
-    const segments = splitDocBlocks(source.text);
+    // A progress reminder is one standalone MCP content item, wrapper included.
+    const segments = source.kind === "progress_reminder" ? null : splitDocBlocks(source.text);
     if (!segments) {
       rows.push({
         key: `${sourceIdx}`,

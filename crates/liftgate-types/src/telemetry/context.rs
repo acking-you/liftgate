@@ -370,6 +370,8 @@ pub enum InjectedBlockKind {
     /// The loopback `lg` MCP server's `initialize` instructions, which the ACP host shows in its
     /// `<mcp_servers>` prompt section.
     McpServerInstructions,
+    /// A separate text item alongside the result of a long Codex workspace step.
+    ProgressReminder,
     #[serde(other)]
     Unknown,
 }

@@ -42,6 +42,8 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
 
     let mut cur_cancel = initial_cancel;
     let mut cur_timeout_secs = initial_timeout_secs;
+    // One clock for this user turn, including its parked client tools.
+    let mut last_progress = Instant::now();
     let mut step = McpStep {
         lease: initial_lease,
         task_guard: initial_task_guard,
@@ -823,6 +825,14 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     role: CanonicalRole::Assistant,
                     parts: state.assistant_parts,
                 };
+                if assistant_msg.parts.iter().any(
+                    |part| matches!(part, CanonicalPart::Text(text) if !text.trim().is_empty()),
+                ) {
+                    last_progress = Instant::now();
+                }
+                let workspace_step = matches!(pending_infos.as_slice(), [call] if matches!(
+                    call.client_name.as_str(), "exec_command" | "write_stdin" | "apply_patch" | "exec" | "wait"
+                ));
                 let post_turn_hash = hash_conversation_with_reply(
                     step.req.system_instructions.as_deref(),
                     &step.req.client_tools,
@@ -933,7 +943,10 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                         biased;
                         cmd_res = &mut cmd_rx => {
                             match cmd_res {
-                                Ok(McpDriverCommand::ResumeStep(next_step)) => {
+                                Ok(McpDriverCommand::ResumeStep(mut next_step)) => {
+                                    if workspace_step {
+                                        remind_codex_progress(&mut next_step, &mut last_progress);
+                                    }
                                     let McpResumedStepInput {
                                         protocol: next_protocol,
                                         raw_lease,

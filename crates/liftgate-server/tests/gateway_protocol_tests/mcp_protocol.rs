@@ -215,14 +215,28 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
     for store in [false, true] {
         let mut backend = MockAcpBackend::new(vec![
             MockScript::McpInteractive {
-                steps: vec![McpMockStep::CallTool {
-                    usage_used: 1_024,
-                    thoughts: vec![],
-                    pre_text_templates: vec!["I'll check the digits on screen.".to_owned()],
-                    mcp_name: "mcp__cua_repl__js".to_owned(),
-                    arguments: json!({"code":"await tab.getScreenshot()"}),
-                    expect_reply_substrings: vec![],
-                }],
+                steps: vec![
+                    McpMockStep::CallTool {
+                        usage_used: 900,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "exec_command".to_owned(),
+                        arguments: json!({"cmd":"demo ready"}),
+                        expect_reply_substrings: if store {
+                            vec!["Tab ready", "<progress_reminder>"]
+                        } else {
+                            vec!["Tab ready"]
+                        },
+                    },
+                    McpMockStep::CallTool {
+                        usage_used: 1_024,
+                        thoughts: vec![],
+                        pre_text_templates: vec!["I'll check the digits on screen.".to_owned()],
+                        mcp_name: "mcp__cua_repl__js".to_owned(),
+                        arguments: json!({"code":"await tab.getScreenshot()"}),
+                        expect_reply_substrings: vec![],
+                    },
+                ],
                 cancelled_usage: AcpUsage::default(),
             },
             MockScript::Immediate {
@@ -237,7 +251,7 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         let mut config = liftgate_server::telemetry::TelemetryConfig::default();
         config.context_capture.dir = Some(dir.0.clone());
         config.context_capture.enabled = true;
-        let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+        let mut state = test_state_with_mcp(Arc::clone(&backend), 180, None).await;
         let telemetry = Arc::new(TelemetryHub::with_telemetry_config(config));
         state.telemetry = Arc::clone(&telemetry);
         let app = build_router(state);
@@ -274,11 +288,30 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 {"role":"user","content":"Read the digits from the tab. A quote for comparison follows."},
                 {"role":"user","content":format!("<developer_instructions>{WAIT}</developer_instructions>")}
             ],
-            "tools":[{"type":"namespace","name":"mcp__cua_repl","tools":[
+            "tools":[{"type":"function","name":"exec_command","description":"Check readiness",
+                "parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}},
+                {"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
                  "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
             ]}]
         });
+        let command = send(&body).await?;
+        let check = &command["output"][0];
+        assert_eq!(check["name"], "exec_command");
+        let status =
+            json!({"type":"function_call_output","call_id":check["call_id"],"output":"Tab ready"});
+        if store {
+            body["previous_response_id"] = command["id"].clone();
+            body["input"] = json!([status]);
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(61)).await;
+            tokio::time::resume();
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([check.clone(), status]);
+        }
         let response = send(&body).await?;
         let note = &response["output"][0];
         assert_eq!(note["phase"], "commentary");
@@ -314,8 +347,24 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             "The digits are 42."
         );
         telemetry.context_captures_written().await;
-        let capture = telemetry
+        let after_check = telemetry
             .context_capture_detail(response["id"].as_str().unwrap())?
+            .unwrap()
+            .payload;
+        assert!(after_check.request.tools_delta_xml.is_none());
+        assert_eq!(after_check.injected_system.len(), usize::from(store));
+        if let Some(block) = after_check.injected_system.first() {
+            assert_eq!(
+                block.kind,
+                liftgate_types::telemetry::InjectedBlockKind::ProgressReminder
+            );
+            assert_eq!(
+                after_check.upstream_wire.unwrap().forwarded_system_bytes,
+                block.text.len()
+            );
+        }
+        let capture = telemetry
+            .context_capture_detail(command["id"].as_str().unwrap())?
             .unwrap();
         assert!(capture.prompt_reference.is_some());
         let payload = capture.payload;

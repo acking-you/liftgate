@@ -273,6 +273,12 @@ fn append_codex_activity_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) 
             "- For large logs from `{command}`, filter at the source and bound max_output_tokens. For long commands choose a meaningful yield_time_ms and read the running session before retrying."
         );
     }
+    if let Some(stdin) = direct(&["write_stdin"], &["session_id", "chars"]) {
+        let _ = writeln!(
+            out,
+            "- To check a running command, call `{stdin}` with its session_id and chars=\"\". Only send input to an interactive session when needed. Closed stdin does not mean the command exited. Read its status before retrying."
+        );
+    }
     if let Some(sleep) = direct(&["clock.sleep", "clock__sleep"], &["duration_ms"]) {
         let _ = writeln!(
             out,

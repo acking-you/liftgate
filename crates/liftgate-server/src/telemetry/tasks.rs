@@ -179,6 +179,28 @@ impl ActiveTaskGuard {
         buf.structure_truncated |= truncated;
     }
 
+    /// The parked driver owns the progress clock. Its reminder is known only
+    /// after this turn's catalog and wire summary have been recorded.
+    pub(crate) fn record_progress_reminder(&self, text: &'static str) {
+        let Some(capture) = self.text_capture.as_ref() else {
+            return;
+        };
+        let block = CapturedInjectedBlock {
+            kind: InjectedBlockKind::ProgressReminder,
+            text: text.to_owned(),
+            bytes: text.len(),
+        };
+        capture
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .injected_system
+            .push(block);
+        let mut wire = self.upstream_wire.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(wire) = wire.as_mut() {
+            wire.forwarded_system_bytes = wire.forwarded_system_bytes.saturating_add(text.len());
+        }
+    }
+
     /// Keeps how a stateful CLI's own host prompt met this turn, with the session prompt the
     /// gateway gave that CLI (`session_prompt`, bounded like any injected block).
     pub fn record_provider_host_prompt(

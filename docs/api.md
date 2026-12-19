@@ -89,6 +89,11 @@ A task may include `orchestrator_mode` even when the model made no orchestrator 
 
 For recognized CodeMode scripts, `nested_tool_sites` maps tool names to static call-site counts. The field is optional. These counts are separate from the calls that reached the gateway.
 
+In a captured agy turn, `payload.injected_system` can include a
+`progress_reminder` alongside an MCP result. Its bytes count toward
+`payload.upstream_wire.forwarded_system_bytes`. The client tool output and
+`tools_delta_xml` keep their original contents.
+
 ## Local dashboard assistant
 
 `POST /api/assistant` is a control route of the embedded dashboard. It requires a

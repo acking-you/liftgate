@@ -35,6 +35,8 @@ const zh = {
     activity: "进度与等待",
     excerpt: "包含进度或等待工具的原文行",
     full: "全部指令",
+    commands: (n: number) => `客户端命令状态 · ${n} 条`,
+    commandsHint: "这些是客户端随请求携带的命令会话记录，单独列出，不计入上方的提示词统计。",
   },
   timeline: {
     error: "报错",
@@ -187,6 +189,7 @@ const zh = {
       tool_aliases: "工具别名说明",
       mcp_server_instructions: "MCP initialize 指令",
       compaction_directive: "上下文压缩指令",
+      progress_reminder: "长任务进度提醒",
       acp_append: "ACP 会话指令",
       tools_delta: "增量工具同步",
       unknown: "其他",
@@ -408,6 +411,8 @@ const en: ContextMessages = {
     activity: "Progress and waits",
     excerpt: "Lines about progress or wait tools",
     full: "All instructions",
+    commands: (n) => `Client command status · ${n}`,
+    commandsHint: "The client included these command session records with the request. They are excluded from the prompt counts above.",
   },
   timeline: {
     error: "Error",
@@ -560,6 +565,7 @@ const en: ContextMessages = {
       tool_aliases: "Tool alias note",
       mcp_server_instructions: "MCP initialize instructions",
       compaction_directive: "Compaction directive",
+      progress_reminder: "Progress reminder",
       acp_append: "ACP session instructions",
       tools_delta: "Incremental tool sync",
       unknown: "Other",
