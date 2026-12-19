@@ -422,10 +422,14 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                     let permit = liftgate_resource_budget::Permit::wait_for_turn()
                         .await
                         .ok_or_else(GatewayError::gateway_busy)?;
-                    if let Some(backends) = &self.agy_backends {
-                        self.pool.park_one_idle_worker(backends).await;
-                    }
-                    Some(permit)
+                    // Resolve the matching session before deciding whether
+                    // this request needs room for another CLI process.
+                    let park = async {
+                        if let Some(backends) = &self.agy_backends {
+                            self.pool.park_one_idle_worker(backends).await;
+                        }
+                    };
+                    Some((permit, park))
                 } else {
                     None
                 };
@@ -438,6 +442,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                     response_id,
                     slot,
                 )
+                .await
             }
             ProviderDriverKind::GrokBot => {
                 execute_grok_bot_turn(

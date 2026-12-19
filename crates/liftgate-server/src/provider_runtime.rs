@@ -796,6 +796,12 @@ impl ProviderRuntimeRegistry {
         limits.low_memory && limits.max_active_turns == 1
     }
 
+    pub(crate) fn cli_under_pressure() -> bool {
+        let threshold = liftgate_resource_budget::limits().pressure_mib;
+        threshold > 0
+            && liftgate_resource_budget::available_mib().is_some_and(|mib| mib < threshold)
+    }
+
     pub(crate) async fn release_idle_cli(&self) {
         if Self::single_cli() && self.stateful_pool.retire_idle() != 0 {
             Self::wait_for_cli_exit().await;

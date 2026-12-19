@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider_runtime::ProviderRuntimeRegistry;
 
 /// Like [`execute_normalized_turn`], attributing telemetry to `provider_id` and `optimization`.
 #[expect(
@@ -46,7 +47,11 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         req.auxiliary_task,
         &req.messages,
     );
-    telemetry.provider_registry().release_idle_cli().await;
+    if ProviderRuntimeRegistry::single_cli()
+        && (backend.needs_worker() || ProviderRuntimeRegistry::cli_under_pressure())
+    {
+        telemetry.provider_registry().release_idle_cli().await;
+    }
     task_guard.agy_turn = Some(
         pool.prepare_worker(&backend, agy_backends.as_deref(), permit)
             .await,

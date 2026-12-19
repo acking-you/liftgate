@@ -4,14 +4,17 @@ use crate::host_prompt_trace::{
     omp_trace, pi_trace,
 };
 
-pub(super) fn execute_stateful_dialect_turn(
+pub(super) async fn execute_stateful_dialect_turn(
     telemetry: &Arc<TelemetryHub>,
     cfg: &GatewayRuntimeConfig,
     resolved: ResolvedRequestProvider,
     protocol: TaskProtocol,
     mut req: NormalizedTurnRequest,
     response_id: String,
-    slot: Option<liftgate_resource_budget::Permit>,
+    slot: Option<(
+        liftgate_resource_budget::Permit,
+        impl std::future::Future<Output = ()>,
+    )>,
 ) -> Result<ActiveTurnStream, GatewayError> {
     prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
 
@@ -439,11 +442,20 @@ pub(super) fn execute_stateful_dialect_turn(
                 tools_fingerprint: tools_fp,
             })
     };
-    // The matching warm or suspended session has already left the pool.
-    // Release unrelated cold-start competitors before starting a new CLI.
-    if slot.is_some() {
-        telemetry.provider_registry().stateful_pool().retire_idle();
-    }
+    // The parent and its child may alternate several times. Waking an
+    // existing CLI needs no new worker. Keep its peer warm for the next
+    // message unless we need the memory or a cold start is unavoidable.
+    let slot = if let Some((permit, park)) = slot {
+        if matches!(checkout, StatefulCheckout::ColdNew)
+            || ProviderRuntimeRegistry::cli_under_pressure()
+        {
+            park.await;
+            telemetry.provider_registry().release_idle_cli().await;
+        }
+        Some(permit)
+    } else {
+        None
+    };
     let (initial_label, initial_reused, initial_turn_idx, initial_delta) = match &checkout {
         StatefulCheckout::ResumedSuspended {
             session,
@@ -549,7 +561,7 @@ pub(super) fn execute_stateful_dialect_turn(
         .collect();
 
     let worker = tokio::spawn(async move {
-        let _slot = slot;
+        let held_slot = slot;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
         let (st_tx, mut st_rx) =
             mpsc::channel::<Result<StatefulStreamEvent, StatefulRpcError>>(128);
@@ -1192,10 +1204,17 @@ pub(super) fn execute_stateful_dialect_turn(
             fin.session.conversation_hash = hash_conversation_prefix(&committed_conv);
 
             if req.auxiliary_task.is_none() {
-                telemetry_for_worker
-                    .provider_registry()
-                    .stateful_pool()
-                    .checkin(fin.session);
+                let registry = telemetry_for_worker.provider_registry();
+                let pool = registry.stateful_pool();
+                // Leave at most one completed idle CLI after the parent
+                // finishes. Suspended calls continue to pin their sessions.
+                if held_slot.is_some()
+                    && !fin.session.is_suspended()
+                    && fin.session.pending_tool_call_ids.is_empty()
+                {
+                    pool.retire_idle();
+                }
+                pool.checkin(fin.session);
             }
         }
 

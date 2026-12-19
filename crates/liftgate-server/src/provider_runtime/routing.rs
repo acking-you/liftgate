@@ -256,6 +256,9 @@ impl TurnKeys {
 #[must_use]
 pub fn starts_user_turn(req: &NormalizedTurnRequest) -> bool {
     req.auxiliary_task.is_none()
+        // Codex renders mailbox notifications as user-role text. The
+        // suspended call still belongs to the previous routing revision.
+        && req.trailing_agent_messages == 0
         // A harness's own compaction ends in a user-role summarization prompt (judged by the
         // prompt alone: Codex declares tools on it).
         && !liftgate_types::session_key::is_compaction_summarization_turn(
