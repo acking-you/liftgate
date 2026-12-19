@@ -704,162 +704,249 @@ async fn snapshot_burst_preserves_clears_and_drains_the_final_turn()
 }
 
 #[tokio::test(start_paused = true)]
-async fn openai_responses_sse_fails_when_a_started_tool_call_is_truncated_after_a_complete_one() {
-    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::Immediate {
-        thoughts: vec![],
-        chunks_template: vec![
-            "<agy_tool_call_{NONCE}>{\"name\":\"shell\",\"arguments\":{\"cmd\":\"cargo check\"}}</agy_tool_call_{NONCE}>\n"
-                .to_owned(),
-            "<agy_tool_call_{NONCE}>{\"name\":\"read_file\",\"arguments\":{\"path\":\"Cargo.toml\""
-                .to_owned(),
-        ],
-    }]));
-    let app = test_app(Arc::clone(&backend), 30);
-
-    let req_body = json!({
-        "model": "gpt-5-codex",
-        "stream": true,
-        "instructions": "You are Codex.",
-        "input": [{ "role": "user", "content": "Run cargo check, then read Cargo.toml" }],
+async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_eof()
+-> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Expected {
+        Recovered,
+        Duplicate,
+        HiddenTail,
+        Cancelled,
+        StaleNonce,
+        UpstreamError,
+        OpenItem,
+        Rejected,
+    }
+    use Expected::*;
+    let first = r#"<agy_tool_call_{NONCE}>{"name":"shell","arguments":{"cmd":"cargo check","env":{"a":1,"b":2}}}</agy_tool_call_{NONCE}>"#;
+    let request = json!({
+        "model": "gpt-5-codex", "stream": true, "input": "Check the workspace.",
         "tools": [
-            {
-                "type": "function",
-                "name": "shell",
-                "description": "Execute command",
-                "parameters": { "type": "object", "properties": { "cmd": { "type": "string" } } }
-            },
-            {
-                "type": "function",
-                "name": "read_file",
-                "description": "Read a file",
-                "parameters": { "type": "object", "properties": { "path": { "type": "string" } } }
-            }
+            {"type":"function","name":"shell","parameters":{"type":"object"}},
+            {"type":"function","name":"read_file","parameters":{"type":"object"}},
+            {"type":"custom","name":"exec","format":{"type":"text"}},
+            {"type":"custom","name":"apply_patch","format":{"type":"text"}}
         ]
     });
-
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/responses")
-                .header("content-type", "application/json")
-                .body(Body::from(req_body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let raw_sse = resp
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
-    let events = mcp_protocol::parse_sse_events(&raw_sse);
-
-    // The complete call was delivered and closed properly.
-    assert!(
-        events.iter().any(
-            |(ty, event)| ty == "response.output_item.done" && event["item"]["name"] == "shell"
+    // Each row is the tail of an actual ACP stream, after the opening tag.
+    for (earlier, tail, expected) in [
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"limit":10,"query":"第一章 } \"一家子\""}"#,
+            Recovered,
         ),
-        "the complete call must still reach the client: {events:?}"
-    );
-
-    // The second call was already published as a started item when its arguments were cut
-    // off, so the stream owes that item a terminal event. Failing is the honest ending;
-    // completing here would leave an open function_call item in the response.
-    assert!(
-        events
-            .iter()
-            .any(|(ty, event)| ty == "response.output_item.added"
-                && event["item"]["name"] == "read_file"),
-        "the trailing call was expected to be published before it was truncated: {events:?}"
-    );
-    assert!(
-        events.iter().any(|(ty, _)| ty == "response.failed"),
-        "a truncated tool call whose start reached the client must fail the response: {events:?}"
-    );
-    assert!(
-        !events.iter().any(|(ty, _)| ty == "response.completed"),
-        "the response must not complete with an output item that never closed: {events:?}"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn openai_responses_sse_completes_when_the_truncated_tail_was_never_published() {
-    // The second call reuses the tool name of the first one, so liftgate never sends a
-    // ClientToolCallStart for it and the client has no output item waiting on it.
-    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::Immediate {
-        thoughts: vec![],
-        chunks_template: vec![
-            "<agy_tool_call_{NONCE}>{\"name\":\"shell\",\"arguments\":{\"cmd\":\"cargo check\"}}</agy_tool_call_{NONCE}>\n"
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"limit":10,"query":"第一章 } \"一家子\""}}"#,
+            Recovered,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","input":{"limit":10,"query":"第一章 } \"一家子\""}</agy_tool_call_{NONCE}>"#,
+            Recovered,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{ "env":{"b":2,"a":1},"cmd": "cargo check" }}</agy_tool_call_{NONCE}>"#,
+            Duplicate,
+        ),
+        // A second invocation of the same tool stays buffered until deduplication.
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":"cargo test""#,
+            HiddenTail,
+        ),
+        (
+            first,
+            r#"{"name":"read_file","arguments":{"path":"Cargo.toml""#,
+            OpenItem,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":"cargo test"}"#,
+            Cancelled,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":"cargo test""#,
+            UpstreamError,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":}}</agy_tool_call_{NONCE}>"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"shell","arguments":{"cmd":"cargo te"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"limit":1"#,
+            Rejected,
+        ),
+        ("", r#"{"name":"read_file"}"#, Rejected),
+        (
+            "",
+            r#"call_stale>{"name":"shell","arguments":{"cmd":"PRIVATE"}}</agy_tool_call_stale>"#,
+            StaleNonce,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"a":[{"x":1,"x":2}]}"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","arguments":{},"input":{}}"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"unknown","arguments":{}}</agy_tool_call_{NONCE}>"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"exec","input":"const rows = await tools.read_file(\"a"#,
+            Rejected,
+        ),
+        ("", "exec\ntext('looks complete')", Rejected),
+        (
+            "",
+            "apply_patch\n*** Begin Patch\n*** Delete File: a\n*** End Patch",
+            Rejected,
+        ),
+    ] {
+        let mut backend = MockAcpBackend::new(vec![MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec![
+                earlier.to_owned(),
+                if expected == StaleNonce {
+                    "<agy_tool_"
+                } else {
+                    "<agy_tool_call_{NONCE}>"
+                }
                 .to_owned(),
-            "<agy_tool_call_{NONCE}>{\"name\":\"shell\",\"arguments\":{\"cmd\":\"cargo test\""
-                .to_owned(),
-        ],
-    }]));
-    let app = test_app(Arc::clone(&backend), 30);
+                tail.to_owned(),
+            ],
+        }]);
+        if expected == Cancelled {
+            backend.immediate_result.stop_reason = "cancelled".to_owned();
+        } else if expected == UpstreamError {
+            backend.immediate_result.error = Some(serde_json::value::to_raw_value(
+                &json!({"message":"upstream error"}),
+            )?);
+        }
+        let state = test_state(Arc::new(backend), 30, None);
+        let disabled = expected == Duplicate;
+        state
+            .config
+            .mcp_tool_bridge
+            .store(!disabled, Ordering::Relaxed);
+        let pool = Arc::clone(&state.pool);
+        let app = build_router(state);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(request.to_string()))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let events =
+            mcp_protocol::parse_sse_events(&response.into_body().collect().await?.to_bytes());
+        let items = |kind: &str| {
+            events
+                .iter()
+                .filter(|(ty, _)| ty == kind)
+                .map(|(_, event)| &event["item"])
+                .collect::<Vec<_>>()
+        };
+        let added = items("response.output_item.added");
+        let done = items("response.output_item.done");
+        let fails = matches!(
+            expected,
+            OpenItem | Rejected | Cancelled | UpstreamError | StaleNonce
+        );
+        if expected == StaleNonce {
+            assert!(
+                events
+                    .iter()
+                    .all(|(_, event)| !event.to_string().contains("PRIVATE"))
+            );
+        }
+        assert_eq!(
+            items("response.failed").len(),
+            usize::from(fails),
+            "{tail}: {events:?}"
+        );
+        assert_eq!(
+            items("response.completed").len(),
+            usize::from(!fails),
+            "{tail}: {events:?}"
+        );
+        if !earlier.is_empty() {
+            assert_eq!(done.len(), 1, "{tail}: {events:?}");
+            assert_eq!(done[0]["name"], "shell");
+        } else if expected == Recovered {
+            assert_eq!(done.len(), 1, "{tail}: {events:?}");
+            assert_eq!(done[0]["name"], "read_file");
+            let args: Value = serde_json::from_str(done[0]["arguments"].as_str().unwrap())?;
+            assert_eq!(args, json!({"limit":10,"query":"第一章 } \"一家子\""}));
+        } else {
+            assert!(done.is_empty(), "{tail}: {events:?}");
+        }
+        if expected == OpenItem {
+            assert_eq!(added[1]["name"], "read_file");
+        } else if !fails {
+            assert_eq!(added.len(), 1, "{tail}: {events:?}");
+            let (_, completed) = events
+                .iter()
+                .find(|(ty, _)| ty == "response.completed")
+                .unwrap();
+            assert_eq!(completed["response"]["output"].as_array().unwrap().len(), 1);
+        }
+        if expected == HiddenTail {
+            assert_eq!(pool.snapshot().idle_cached_sessions, 0);
+        }
 
-    let req_body = json!({
-        "model": "gpt-5-codex",
-        "stream": true,
-        "instructions": "You are Codex.",
-        "input": [{ "role": "user", "content": "Run cargo check, then cargo test" }],
-        "tools": [{
-            "type": "function",
-            "name": "shell",
-            "description": "Execute command",
-            "parameters": { "type": "object", "properties": { "cmd": { "type": "string" } } }
-        }]
-    });
-
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/responses")
-                .header("content-type", "application/json")
-                .body(Body::from(req_body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let raw_sse = resp
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes()
-        .to_vec();
-    let events = mcp_protocol::parse_sse_events(&raw_sse);
-
-    let added: Vec<&Value> = events
-        .iter()
-        .filter(|(ty, _)| ty == "response.output_item.added")
-        .map(|(_, event)| event)
-        .collect();
-    assert_eq!(
-        added.len(),
-        1,
-        "only the complete call should ever be published: {events:?}"
-    );
-    let completed = events
-        .iter()
-        .find(|(ty, _)| ty == "response.completed")
-        .map(|(_, event)| event)
-        .expect("an unseen truncated tail must not fail the turn");
-    assert_eq!(completed["response"]["status"], "completed");
-    let output = completed["response"]["output"].as_array().unwrap();
-    assert_eq!(
-        output.len(),
-        1,
-        "the dropped tail is not an output item: {events:?}"
-    );
-    assert_eq!(output[0]["name"], "shell");
-    assert!(
-        !events.iter().any(|(ty, _)| ty == "response.failed"),
-        "the dropped tail was never exposed, so nothing was left open: {events:?}"
-    );
+        let snapshot = app
+            .oneshot(Request::get("/api/telemetry/snapshot").body(Body::empty())?)
+            .await?;
+        let snapshot: Value =
+            serde_json::from_slice(&snapshot.into_body().collect().await?.to_bytes())?;
+        let task = &snapshot["recent_tasks"][0];
+        let reason = if disabled {
+            "mcp_disabled"
+        } else {
+            "listener_unavailable"
+        };
+        assert_eq!(
+            task["tool_transport"],
+            json!({"kind":"xml_fallback","reason":reason}),
+            "{tail}"
+        );
+        let counts = &task["xml_fallback"];
+        assert_eq!(counts["turns"], 1);
+        assert_eq!(
+            counts["recovered_envelopes"],
+            u64::from(expected == Recovered),
+            "{tail}"
+        );
+        assert_eq!(
+            counts["duplicates"],
+            u64::from(expected == Duplicate),
+            "{tail}"
+        );
+        assert_eq!(
+            counts["dropped_tails"],
+            u64::from(expected == HiddenTail),
+            "{tail}"
+        );
+        assert_eq!(counts["aborts"], u64::from(fails), "{tail}");
+    }
+    Ok(())
 }

@@ -935,6 +935,19 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
 
     let worker_resp_id = response_id.clone();
     let acp_mode = cfg.acp_mode.clone();
+    task_guard.set_tool_transport(if req.client_tools.is_empty() {
+        ClientToolTransport::None
+    } else if lease.mcp_handle().is_some() {
+        ClientToolTransport::Mcp
+    } else {
+        ClientToolTransport::XmlFallback {
+            reason: if mcp_enabled {
+                FallbackReason::ListenerUnavailable
+            } else {
+                FallbackReason::McpDisabled
+            },
+        }
+    });
     let worker = if lease.mcp_handle().is_some() {
         tokio::spawn(run_mcp_session_driver(
             cfg.mcp_server.clone(),

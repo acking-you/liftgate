@@ -40,7 +40,7 @@ use crate::{
     tools::{ToolBridge, anthropic_grok_bot_tool_id},
     turn::{self, Turn},
     upload,
-    warm::{Previews, SuspendedCall, WarmCache, WarmSession},
+    warm::{Bridge, Previews, SuspendedCall, WarmCache, WarmSession},
 };
 
 const SESSION_BOT_NAME: &str = "Liftgate Session";
@@ -183,6 +183,7 @@ impl Worker {
             self.retire_sessions(expired);
             if let Some((session, start)) = found {
                 let warm = crate::GrokBotWarmStart {
+                    tool_transport: session.bridge.transport(!ctx.tools.is_empty()),
                     session_id: session.session_id.clone(),
                     turn_index: session.turns.saturating_add(1),
                     delta_start_index: start,
@@ -223,7 +224,7 @@ impl Worker {
             session.session_id.clone(),
             Arc::clone(&ctx.tools),
         );
-        let registration = match self.register(route, session.native_mcp).await {
+        let registration = match self.register(route, session.bridge.native()).await {
             Ok(registration) => registration,
             Err(err) => {
                 self.keep_session(session, &mut lease);
@@ -236,7 +237,7 @@ impl Worker {
                 if ctx.tools.is_empty() {
                     prefix.push_str("<client_tools_update>No client tools are available this turn. Answer in plain text without tool calls.</client_tools_update>");
                 } else {
-                    let catalog = (!session.native_mcp).then(|| {
+                    let catalog = (!session.bridge.native()).then(|| {
                         prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session.session_id))
                     });
                     prefix.push_str(&prompt::tools_changed(catalog.as_deref()));
@@ -303,7 +304,7 @@ impl Worker {
         let turn = Turn {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
-            native_mcp: session.native_mcp,
+            bridge: session.bridge,
             native_chat: ctx.native_chat,
             fingerprint: ctx.fingerprint,
             tools: Arc::clone(&ctx.tools),
@@ -333,15 +334,15 @@ impl Worker {
     ) -> Result<GrokBotTurnStream, GrokBotRuntimeError> {
         let session_id = uuid::Uuid::new_v4().to_string();
         let has_tools = !ctx.tools.is_empty();
-        let (lease, native_mcp) = self
+        let (lease, bridge) = self
             .create_bot(&session_id, req.ephemeral, ctx.native_chat, has_tools)
             .await?;
         let agent_id = lease.agent_id().to_owned();
         let (route, rx) = Route::new(agent_id.clone(), session_id.clone(), Arc::clone(&ctx.tools));
-        let registration = self.register(route, native_mcp).await?;
+        let registration = self.register(route, bridge.native()).await?;
         // Rows from before this turn's message are not its reply.
         let baseline_seq = lock(&self.cursors).newest(&agent_id);
-        let mut prefix = if has_tools && !native_mcp {
+        let mut prefix = if has_tools && !bridge.native() {
             prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session_id))
         } else {
             String::new()
@@ -371,7 +372,7 @@ impl Worker {
         let turn = Turn {
             agent_id,
             session_id,
-            native_mcp,
+            bridge,
             native_chat: ctx.native_chat,
             fingerprint: ctx.fingerprint,
             tools: Arc::clone(&ctx.tools),
@@ -402,6 +403,7 @@ impl Worker {
         reused: bool,
         start: usize,
     ) -> GrokBotTurnStream {
+        let tool_transport = turn.bridge.transport(!turn.tools.is_empty());
         let (events_tx, events_rx) = tokio::sync::mpsc::channel(64);
         let cancel = CancellationToken::new();
         let session_id = turn.session_id.clone();
@@ -421,6 +423,7 @@ impl Worker {
             events_rx,
             session_id,
             reused_warm_session: reused,
+            tool_transport,
             turn_index,
             delta_start_index: start,
             _cancel: cancel.drop_guard(),
@@ -625,14 +628,15 @@ impl Worker {
     }
 
     /// Creates a hidden bot for a session: muted, with the coding-engine skill and the `lg`
-    /// desktop MCP plugin when it serves tools. Returns whether the plugin is attached.
+    /// desktop MCP plugin when it serves tools. Remember the transport for warm turns.
     async fn create_bot(
         self: &Arc<Self>,
         session_id: &str,
         aux: bool,
         native_chat: bool,
         has_tools: bool,
-    ) -> Result<(AgentLease, bool), GrokBotRuntimeError> {
+    ) -> Result<(AgentLease, Bridge), GrokBotRuntimeError> {
+        use liftgate_xml_tools::FallbackReason;
         // Armed before Create: a dropped request still deletes the bot it may have made.
         let candidate = uuid::Uuid::new_v4().to_string();
         let mut lease = AgentLease::new(self, candidate.clone());
@@ -711,7 +715,10 @@ impl Worker {
         self.best_effort::<Empty>(rpc::SET_AGENT_CLIENT_STATE, &hide, None)
             .await;
         if aux || native_chat {
-            return Ok((lease, false));
+            return Ok((
+                lease,
+                Bridge::WithoutPlugin(FallbackReason::SessionWithoutPlugin),
+            ));
         }
         let skill = AddAgentSkillRequest {
             agent_id: agent_id.clone(),
@@ -740,7 +747,16 @@ impl Worker {
             )
             .await
         };
-        Ok((lease, native_mcp))
+        let bridge = if native_mcp {
+            Bridge::DesktopMcp
+        } else if !has_tools {
+            Bridge::WithoutPlugin(FallbackReason::SessionWithoutPlugin)
+        } else if self.plugins_unsupported.load(Ordering::Acquire) {
+            Bridge::WithoutPlugin(FallbackReason::DesktopPluginUnsupported)
+        } else {
+            Bridge::WithoutPlugin(FallbackReason::DesktopPluginFailed)
+        };
+        Ok((lease, bridge))
     }
 
     /// A call whose failure the session survives. An `Unimplemented` answer marks `unsupported`

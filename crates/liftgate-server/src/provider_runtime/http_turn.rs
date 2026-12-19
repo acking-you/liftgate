@@ -263,6 +263,11 @@ pub(super) async fn execute_stateless_http_turn(
     } else {
         None
     };
+    task_guard.set_tool_transport(if wire_tools.is_empty() {
+        ClientToolTransport::None
+    } else {
+        ClientToolTransport::Native
+    });
     let forwarded_tool_count = wire_tools.len();
     let forwarded_tool_bytes: usize = wire_tools.iter().fold(0usize, |acc, t| {
         acc.saturating_add(t.name.len())

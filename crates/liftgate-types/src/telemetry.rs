@@ -213,6 +213,23 @@ pub enum TaskPhase {
     Cancelled,
 }
 
+/// How the gateway exposed *client* tools on this request. Independent of
+/// provider-hosted tools, catalog virtualization and the global MCP switch.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClientToolTransport {
+    Mcp,
+    XmlFallback {
+        reason: liftgate_xml_tools::FallbackReason,
+    },
+    Native,
+    None,
+    /// Older snapshots and requests that ended before choosing a transport.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// Live or historical snapshot of a single API request turn.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TaskSnapshot {
@@ -264,6 +281,11 @@ pub struct TaskSnapshot {
     pub vision_offloaded_images: usize,
     #[serde(default)]
     pub zero_rtt_mcp_ops: usize,
+    #[serde(default)]
+    pub tool_transport: ClientToolTransport,
+    /// Populated only when client tools were offered via XML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml_fallback: Option<liftgate_xml_tools::XmlCounters>,
     #[serde(default)]
     pub spilled_tool_results: usize,
     pub prompt_preview: String,

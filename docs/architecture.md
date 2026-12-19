@@ -224,11 +224,22 @@ The provider codecs report the start, progress and outcome of hosted tools throu
 
 Grok Bot tracks transcript creation order separately from the watch update cursor. An early settlement with missing text or an unresolved simulated call triggers bounded reads of the same bot's recent transcript. The driver reconciles message ids and preview text before passing the final tool suffix to the nonce-framed parser. It never replays a user prompt to recover missing output.
 
-On the XML fallback, Code Mode `exec` accepts literal multiline JavaScript
-inside a nonce-delimited frame. The driver holds a batch until the reply
-settles. A malformed batch is discarded as a unit. The same bot can correct
-the format once, before the harness receives any calls from that batch.
-A literal `apply_patch` requires a complete V4A patch. If a settled reply
+Antigravity and Grok Bot share the XML fallback instructions, nonce-delimited
+parser, argument checks, duplicate detection and recovery policy. A reply
+can contain multiple calls. Only declared custom tools accept literal
+`exec` scripts or V4A `apply_patch` bodies. A function of the same name
+keeps its object arguments. Recovery can supply a missing outer JSON brace
+only when the argument object is already complete and unambiguous.
+
+Antigravity streams tool starts and custom input. At clean EOF it can also
+recover an object without the closing XML tag. An unrecoverable tail can
+be dropped only after an earlier call completed and before the tail's start
+reached the client. The gateway then retires the session. An open client
+item or a malformed closed block fails the turn.
+
+Grok Bot waits for the closing tag and validates the entire batch before
+releasing client calls. The same bot can correct one rejected batch after
+the transcript settles. If a settled reply
 still fails validation and has released no client call, a retry can match
 the original input or the input with the streamed assistant text appended.
 An interrupted run or a run with outstanding calls cannot use this shortcut.
@@ -304,6 +315,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-grok-bot-proto` | Grok Bot wire formats: the `aiserver.v1` messages liftgate uses (`prost`), Connect framing and errors, the desktop app's request headers, transcript and desktop MCP JSON; no async runtime, HTTP or I/O |
 | `crates/liftgate-grok-bot-auth` | Grok Bot sign-in: the desktop app's `sand-secrets.json` (Chromium `safeStorage`; re-read, never refreshed), Cursor's browser PKCE login, the stored credential and the per-instance session cache that refreshes stored sessions |
 | `crates/liftgate-provider-grok-bot` | the Grok Bot runtime (`GrokBotInstancePool`): a hidden bot per session, the transcript stream, the reverse desktop MCP tool bridge with its XML fallback, warm reuse by history prefix, the connection test and plan quota |
+| `crates/liftgate-xml-tools` | shared XML instructions, call validation, delivery and recovery policy, and per-turn counters |
 | `crates/liftgate-tool-parser` | streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer |
 | `crates/liftgate-types` | protocol, wire, provider and config types (`ProviderCapabilities`, `OptimizationPolicy`, route specs): no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (session-scoped names for agy) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
@@ -417,13 +429,14 @@ liftgate-cli-install       -> liftgate-pi-setup, liftgate-executable-path, liftg
                               liftgate-proxy-env, liftgate-transfer-progress
 liftgate-provider-grok-bot -> liftgate-grok-bot-auth, liftgate-grok-bot-proto,
                               liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph,
-                              liftgate-tool-parser, liftgate-tool-virtualizer
+                              liftgate-xml-tools, liftgate-tool-virtualizer
 liftgate-grok-bot-auth     -> liftgate-http-transport, liftgate-process-group,
                               liftgate-route-graph, liftgate-types
 liftgate-provider-http     -> liftgate-http-transport, liftgate-provider-stateful
 liftgate-http-transport, liftgate-provider-stateful -> liftgate-process-group
 liftgate-core, liftgate-server -> liftgate-desktop-catalog -> liftgate-types
-liftgate-server -> liftgate-acp-banners
+liftgate-server -> liftgate-acp-banners, liftgate-xml-tools
+liftgate-xml-tools -> liftgate-tool-parser
 liftgate-tool-parser -> liftgate-v4a
 liftgate-prompt-compact -> liftgate-ts-sdk-compact
 liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, JSON-RPC),
@@ -431,7 +444,7 @@ liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, J
 liftgate-provider-instances -> liftgate-agy-home
 liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
-liftgate-types             -> liftgate-tool-parser,
+liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
                               liftgate-prompt-compact, liftgate-codemode-js
 ```
 

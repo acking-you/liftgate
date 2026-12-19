@@ -4,6 +4,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 pub struct GatewayMetricsSummary {
     pub total_requests: u64,
+    #[serde(default)]
+    pub xml_fallback: liftgate_xml_tools::XmlCounters,
     pub active_requests: usize,
     pub completed_requests: u64,
     pub failed_requests: u64,

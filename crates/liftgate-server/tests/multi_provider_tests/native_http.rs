@@ -227,6 +227,11 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     assert_eq!(fn_call["name"], "mcp__slack__action_7");
     assert_eq!(fn_call["arguments"], "{\"channel\":\"#eng\"}");
 
+    assert_eq!(
+        telemetry.snapshot_tasks().3[0].tool_transport,
+        liftgate_types::telemetry::ClientToolTransport::Native
+    );
+
     // Verify per-provider usage attribution!
     let usage_rep = telemetry.usage_report(None);
     let oai_usage = usage_rep
@@ -679,6 +684,16 @@ for raw in sys.stdin:
         serde_json::from_slice(&to_bytes(r2.into_body(), 64 * 1024).await.unwrap()).unwrap();
     let r2_id = b2["id"].as_str().unwrap().to_owned();
     assert!(b2.to_string().contains("Read README successfully."));
+    assert_eq!(
+        telemetry
+            .snapshot_tasks()
+            .3
+            .iter()
+            .find(|task| task.task_id == r1_id)
+            .unwrap()
+            .tool_transport,
+        liftgate_types::telemetry::ClientToolTransport::Native
+    );
 
     telemetry.context_captures_written().await;
     let c1 = telemetry

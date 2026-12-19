@@ -453,6 +453,13 @@ pub(super) fn execute_stateful_dialect_turn(
     };
     task_guard.bind_session(&initial_label, initial_reused, resolved_model.as_str());
     task_guard.set_tool_context(harness_id, orch_mode, initial_turn_idx);
+    task_guard.set_tool_transport(if use_loopback_mcp {
+        ClientToolTransport::Mcp
+    } else if dynamic_tools.is_empty() {
+        ClientToolTransport::None
+    } else {
+        ClientToolTransport::Native
+    });
 
     let mcp_server_for_worker = cfg.mcp_server.clone();
     let enable_native_web_search = effective_native_web_search;
