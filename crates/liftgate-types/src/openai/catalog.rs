@@ -71,6 +71,9 @@ pub struct CodexModelCatalogEntry {
     /// Compatibility link for launchers receiving a historical suffixed id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liftgate_family: Option<String>,
+    /// One unambiguous catalog owner, independent of any display label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liftgate_provider: Option<String>,
     pub default_reasoning_level: Option<&'static str>,
     pub supported_reasoning_levels: Vec<CodexReasoningPreset>,
     pub shell_type: &'static str,
@@ -186,6 +189,8 @@ pub struct CodexCatalogModel {
     /// The instance of a `model@instance` entry: its effort, its place in the built-in order
     /// and its effort variants come from the model part, on that instance.
     pub instance: Option<String>,
+    /// Absent for groups and entries served by several providers.
+    pub provider: Option<String>,
 }
 
 impl CodexCatalogModel {
@@ -199,6 +204,7 @@ impl CodexCatalogModel {
             effort: Effort::Variants,
             order: 0,
             instance: None,
+            provider: None,
         }
     }
 
@@ -307,6 +313,7 @@ pub fn build_codex_model_catalog_with_limits(
                 display_name,
                 description,
                 liftgate_family: choice.alias_of,
+                liftgate_provider: meta.provider.clone(),
                 default_reasoning_level: choice.default,
                 supported_reasoning_levels,
                 shell_type: "shell_command",

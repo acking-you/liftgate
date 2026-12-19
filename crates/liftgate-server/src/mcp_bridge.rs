@@ -59,6 +59,9 @@ pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools on server `l
 /// Keep instructions relative to the actual heading displayed by the ACP host.
 pub(crate) const AGY_MCP_INSTRUCTIONS: &str = "Liftgate caller workspace. Use the current server heading as ServerName and each Lazy tool name as ToolName in call_mcp_tool. Pass Arguments as an object. Invoke directly declared tools as listed.";
 
+/// Grok Build exposes server tools through search_tool and use_tool.
+pub(crate) const GROK_MCP_INSTRUCTIONS: &str = "These are the caller's tools. Search with search_tool and invoke the returned lg__ name with use_tool. Resolve Codex agents and desktop tools on this server. Never substitute a host agent or host workspace.";
+
 /// CodeBuddy loads each tool directly and does not provide agy's lazy dispatcher.
 pub(crate) const CODEBUDDY_MCP_INSTRUCTIONS: &str = "Use the registered mcp__lg__ tools directly for the caller's workspace. Use mcp__lg__search_client_tools when listed to discover grouped actions. Only native MCP calls run. Never write a tool invocation into a message.";
 
@@ -905,7 +908,8 @@ async fn handle_mcp_post(
                 "instructions": match &session.peer {
                     McpPeer::Agy => AGY_MCP_INSTRUCTIONS,
                     McpPeer::CodeBuddy(_) => CODEBUDDY_MCP_INSTRUCTIONS,
-                    McpPeer::Standard | McpPeer::Grok => LOOPBACK_MCP_INSTRUCTIONS,
+                    McpPeer::Standard => LOOPBACK_MCP_INSTRUCTIONS,
+                    McpPeer::Grok => GROK_MCP_INSTRUCTIONS,
                 }
             }),
         ),

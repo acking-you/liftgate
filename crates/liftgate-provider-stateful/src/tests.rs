@@ -100,6 +100,8 @@ async fn codex_app_server_dialect_streams_reasoning_text_and_usage() {
 
 #[tokio::test]
 async fn standard_acp_dialect_streams_updates_and_usage() {
+    let (effort_tx, effort_rx) = tokio::sync::oneshot::channel();
+    let mut effort_tx = Some(effort_tx);
     let (client_read, mut server_write) = tokio::io::duplex(16 * 1024);
     let (server_read, client_write) = tokio::io::duplex(16 * 1024);
 
@@ -119,14 +121,36 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
                         .unwrap();
                 }
                 "session/new" => {
-                    let resp =
-                        json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "grok_s1"}});
+                    let resp = json!({"jsonrpc": "2.0", "id": id, "result": {
+                        "sessionId": "grok_s1",
+                        "models": {"currentModelId":"grok-4", "availableModels":[
+                            {"modelId":"grok-4"},
+                            {"modelId":"model-high","_meta":{"supportsReasoningEffort":true,
+                                "reasoningEfforts":[{"value":"low"},{"value":"max","default":true}]}}
+                        ]},
+                        "configOptions":[{"id":"reasoning_effort","currentValue":"high",
+                            "options":[{"value":"low"},{"value":"high"}]}]
+                    }});
+                    server_write
+                        .write_all(format!("{resp}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+                "session/set_config_option" => {
+                    let _ = effort_tx
+                        .take()
+                        .expect("set once")
+                        .send(req["params"].clone());
+                    let resp = json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":[
+                        {"id":"model","currentValue":"model-high"},{"id":"reasoning_effort","currentValue":"max"}
+                    ]}});
                     server_write
                         .write_all(format!("{resp}\n").as_bytes())
                         .await
                         .unwrap();
                 }
                 "session/set_model" => {
+                    assert_eq!(req["params"]["modelId"], "model-high");
                     let resp = json!({"jsonrpc": "2.0", "id": id, "result": {}});
                     server_write
                         .write_all(format!("{resp}\n").as_bytes())
@@ -172,8 +196,8 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
     let (tx, mut rx) = mpsc::channel(32);
     let input = StatefulTurnInput {
         dialect: StatefulDialect::GrokAcp,
-        model: "grok-4".to_owned(),
-        effort: None,
+        model: "model-high".to_owned(),
+        effort: Some(liftgate_types::canonical::ReasoningEffort::Max),
         system_instructions: None,
         prompt_text: "ping".to_owned(),
         images: Vec::new(),
@@ -188,6 +212,12 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
     while let Some(ev) = rx.recv().await {
         events.push(ev.expect("ok event"));
     }
+    assert_eq!(
+        effort_rx.await.expect("selected native effort"),
+        json!({
+            "sessionId":"grok_s1","configId":"reasoning_effort","value":"max"
+        })
+    );
     assert!(events.contains(&StatefulStreamEvent::TextDelta(
         "Hello from grok acp".to_owned()
     )));

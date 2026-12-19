@@ -95,7 +95,7 @@ where
     else {
         return Err(omp_protocol_error("not an omp session"));
     };
-    switch_model(
+    let selected = switch_model(
         peer,
         model,
         available_models,
@@ -105,7 +105,7 @@ where
     )
     .await?;
     if let Some(effort) = effort {
-        set_thinking_level(peer, effort).await;
+        set_thinking_level(peer, selected, effort).await?;
     }
     if !*synced_system
         && let Some(system) = first_turn_system_fallback

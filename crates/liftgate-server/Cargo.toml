@@ -15,6 +15,7 @@ test-support = [
 ]
 
 [dependencies]
+liftgate-acp-catalog.workspace = true
 percent-encoding.workspace = true
 liftgate-codex-models.workspace = true
 liftgate-web-access.workspace = true

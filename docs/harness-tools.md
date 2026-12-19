@@ -31,6 +31,8 @@ The desktop App owns browser tabs, app handles and approvals. For an integration
 
 When Codex returns a screenshot as `input_image` in a tool result, Liftgate sends the image to Antigravity as an ACP prompt block. A large inline MCP result may otherwise turn into a file path on the gateway. Verify the round trip with a value visible only in an image, such as random digits on a test page's canvas. Compare it against the page's own record after the model answers.
 
+A native child inherits its [parent's Codex provider](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/core/src/tools/handlers/multi_agents_tests.rs#L989-L1040). In a managed chat, that provider is the Liftgate gateway, so one worker can use Grok Build and another Antigravity. In the original signed-in window, native workers keep the subscription provider. Changing only the model string cannot switch a subscription worker to the gateway.
+
 Liftgate advertises `multi_agent_version = "v2"` in its Codex catalog. It retains sender, recipient and plaintext in `agent_message` and treats the entire message as unreadable if any part is encrypted. For plaintext `collaboration` calls to spawn, send and follow up, JSON and SSE include the [empty list expected by Codex](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/router.rs#L74-L92), `encrypted_function_args: []`. A `collab_spawn` worker uses its own thread ID for routing to keep it separate from its parent and siblings.
 
 ### Between profiles

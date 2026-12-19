@@ -15,7 +15,7 @@ pub use bridge::{
     PI_RPC_TOOL_CALL_UI_TITLE,
 };
 pub use models::{
-    PiRpcModelDescriptor, recommend_default_and_fast_models, routable_models,
+    PiRpcModelDescriptor, Thinking, recommend_default_and_fast_models, routable_models,
     routable_models_ranked, select_pi_rpc_model,
 };
 
