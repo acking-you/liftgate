@@ -417,14 +417,28 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
-            | ProviderDriverKind::OmpRpc => execute_stateful_dialect_turn(
-                self.telemetry,
-                self.cfg,
-                resolved,
-                self.protocol,
-                req,
-                response_id,
-            ),
+            | ProviderDriverKind::OmpRpc => {
+                let slot = if ProviderRuntimeRegistry::single_cli() {
+                    let permit = liftgate_resource_budget::Permit::wait_for_turn()
+                        .await
+                        .ok_or_else(GatewayError::gateway_busy)?;
+                    if let Some(backends) = &self.agy_backends {
+                        self.pool.park_one_idle_worker(backends).await;
+                    }
+                    Some(permit)
+                } else {
+                    None
+                };
+                execute_stateful_dialect_turn(
+                    self.telemetry,
+                    self.cfg,
+                    resolved,
+                    self.protocol,
+                    req,
+                    response_id,
+                    slot,
+                )
+            }
             ProviderDriverKind::GrokBot => {
                 execute_grok_bot_turn(
                     self.telemetry,

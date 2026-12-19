@@ -11,6 +11,7 @@ pub(super) fn execute_stateful_dialect_turn(
     protocol: TaskProtocol,
     mut req: NormalizedTurnRequest,
     response_id: String,
+    slot: Option<liftgate_resource_budget::Permit>,
 ) -> Result<ActiveTurnStream, GatewayError> {
     prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
 
@@ -434,6 +435,11 @@ pub(super) fn execute_stateful_dialect_turn(
             tools_fp,
         )
     };
+    // The matching warm or suspended session has already left the pool.
+    // Release unrelated cold-start competitors before starting a new CLI.
+    if slot.is_some() {
+        telemetry.provider_registry().stateful_pool().retire_idle();
+    }
     let (initial_label, initial_reused, initial_turn_idx, initial_delta) = match &checkout {
         StatefulCheckout::ResumedSuspended {
             session,
@@ -531,6 +537,7 @@ pub(super) fn execute_stateful_dialect_turn(
         .collect();
 
     let worker = tokio::spawn(async move {
+        let _slot = slot;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
         let (st_tx, mut st_rx) =
             mpsc::channel::<Result<StatefulStreamEvent, StatefulRpcError>>(128);

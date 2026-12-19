@@ -788,6 +788,36 @@ impl ProviderRuntimeRegistry {
         let _ = tokio::time::timeout(Duration::from_secs(7), wait).await;
     }
 
+    /// Stateful CLIs and Antigravity share one foreground turn on small
+    /// machines. Only hand off completed sessions when switching workers.
+    pub(crate) fn single_cli() -> bool {
+        let limits = liftgate_resource_budget::limits();
+        limits.low_memory && limits.max_active_turns == 1
+    }
+
+    pub(crate) async fn release_idle_cli(&self) {
+        if Self::single_cli() && self.stateful_pool.retire_idle() != 0 {
+            Self::wait_for_cli_exit().await;
+        }
+    }
+
+    /// Killing a process group releases its memory asynchronously. A probe
+    /// immediately after a handoff must not mistake those pages for a
+    /// permanent shortage. The actual reservation still enforces the limit.
+    async fn wait_for_cli_exit() {
+        let limits = liftgate_resource_budget::limits();
+        if !Self::single_cli() || limits.min_start_mib == 0 {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(limits.worker_stop_secs.min(2));
+        while Instant::now() < deadline
+            && liftgate_resource_budget::available_mib()
+                .is_some_and(|mib| mib < limits.min_start_mib)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
     /// Refreshes the live model catalog of each enabled API and CLI provider
     /// whose credentials resolve (best effort; failures keep the previous catalog). Pass `only`
     /// to refresh one provider.
@@ -843,9 +873,20 @@ impl ProviderRuntimeRegistry {
             } else {
                 None
             };
+            let slot = if family != ProviderFamily::StatelessHttp && Self::single_cli() {
+                let Some(slot) = liftgate_resource_budget::Permit::try_turn() else {
+                    return;
+                };
+                Some(slot)
+            } else {
+                None
+            };
             let no_agy: Option<Arc<crate::acp_client::LiveAcpClient>> = None;
             if let Err(err) = self.probe_provider(&id, &no_agy).await {
                 tracing::debug!(provider = %id, error = ?err, "model catalog refresh failed");
+            }
+            if slot.is_some() {
+                Self::wait_for_cli_exit().await;
             }
         };
         // Two cold probes at most, only on hosts with spare capacity. The

@@ -455,6 +455,9 @@ for raw in sys.stdin:
             .find(|i| i["type"] == "function_call" && i["name"] == "read_file")
             .expect("expected read_file function_call on Turn 1");
         let call_id = fc["call_id"].as_str().unwrap().to_owned();
+        // A small host can retire unrelated idle CLIs without losing the
+        // outstanding tool RPC. The follow-up below must still be a delta.
+        registry.stateful_pool().retire_idle();
         // Another instance signing in meanwhile leaves this suspended session where it is.
         state
             .refresh_signed_in(&ProviderId::try_new(other).unwrap())

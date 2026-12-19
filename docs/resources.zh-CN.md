@@ -73,6 +73,7 @@ lg resources reset
 ## 使用边界
 
 - `max_workers`、`max_active_turns`、`max_inflight_requests` 的 0 表示取消该项限制。不限并发时队列也应为 0。Go 参数为 0 时沿用运行时设置。布尔值写 `true` 或 `false`，`low_memory=false` 强制标准档。空闲清理由现有的 `session-cleanup` 任务执行，达到阈值后在下一次清理时检查。挂起的工具交互仍保留原进程。
+- 同时设置 `low_memory=true` 和 `max_active_turns=1` 时，Antigravity、Grok Build、CodeBuddy、Codex App Server、Pi 和 Oh My Pi 共用一个执行名额。会话匹配时继续复用 CLI，切换时释放其他空闲进程。等待工具结果的会话仍会保留进程，跨服务商的父子会话可能需要同时容纳两个进程。
 - 三个余量阈值仅在 Linux 生效，设为 0 关闭对应检查。实时余量取主机 `MemAvailable` 和受限 cgroup 余量估计的较小值，后者扣除匿名页、内核、共享内存和待写回的文件页。余量不足会拒绝新进程，持续内存压力可能中止正在进行的生成。下一次请求可重新启动 agy。已发送的请求不会因进程退出而自动重放。
 - 网关过载时返回 `503`。请求正文超限时返回 `413`。先核对 `lg resources`，再检查[反向代理和 systemd](remote.zh-CN.md) 的独立限制。nginx 示例的 `client_max_body_size` 为 64 MiB，systemd 的 `MemoryMax` 限制整个服务及子进程。网关设置不能提高这些外部上限。
 - [systemd 示例](../packaging/remote/liftgate.service) 设置了 `MIMALLOC_ARENA_EAGER_COMMIT=0` 和 `MIMALLOC_EAGER_COMMIT=0`，让读取配置前的首次分配按需提交内存页。初始化后新分配由 `allocator_eager_commit` 控制。mimalloc 预留的虚拟地址空间可能大于常驻内存。

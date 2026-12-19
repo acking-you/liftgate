@@ -258,6 +258,20 @@ impl StatefulSessionPool {
         guard.entries.push_back(session);
     }
 
+    /// Hand a small machine's idle CLI capacity to the next provider.
+    /// Checked-out peers are outside the pool. Never drop a live tool call.
+    pub fn retire_idle(&self) -> usize {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = guard.entries.len();
+        guard
+            .entries
+            .retain(|entry| entry.is_suspended() || !entry.pending_tool_call_ids.is_empty());
+        before - guard.entries.len()
+    }
+
     /// Evicts all pooled sessions belonging to `provider_id`, returning the number removed.
     pub fn evict_provider(&self, provider_id: &str) -> usize {
         let mut guard = match self.inner.lock() {
