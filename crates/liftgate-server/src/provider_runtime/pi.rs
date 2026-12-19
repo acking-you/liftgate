@@ -133,7 +133,17 @@ pub(super) fn models_to_entries(
             native_efforts: (driver == ProviderDriverKind::PiRpc || model.thinking.is_some()).then(
                 || {
                     let mut levels = Vec::new();
-                    let fallback = ["high", "medium", "low", "minimal", "off", "xhigh", "max"];
+                    let fallback = [
+                        "high",
+                        "medium",
+                        "low",
+                        "minimal",
+                        "off",
+                        "xhigh",
+                        "max",
+                        "ultra",
+                        "persistent",
+                    ];
                     for level in model.default_level().into_iter().chain(fallback) {
                         if model.supports_level(level)
                             && let Some(value) =
@@ -224,6 +234,8 @@ impl ProviderRuntimeRegistry {
     ) -> Result<(), ProviderProbeError> {
         let (program, models) = self.list_pi_models(profile, api_key, proxy).await?;
         if models.is_empty() {
+            self.core
+                .publish_catalog(&profile.id, generation, Vec::new());
             return Err(ProviderProbeError::PiSignedOut {
                 provider_id: profile.id.as_str().to_owned(),
             });

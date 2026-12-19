@@ -1502,11 +1502,17 @@ impl ProviderRegistry {
         if state.catalog_generation(id) != generation || state.config.get(id).is_none() {
             return false;
         }
-        self.set_discovered_models(id, models);
+        // An account-scoped CLI can authoritatively return no models.
+        // Preserve that observation separately from an invalidated cache.
+        self.discovered
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), models);
         true
     }
 
-    /// Records the model list a provider currently serves (replacing any previous list).
+    /// An empty vector here invalidates the cache. Use publish_catalog for a
+    /// completed, account-scoped observation, including a signed-out CLI.
     pub fn set_discovered_models(&self, id: &ProviderId, models: Vec<ProviderModelEntry>) {
         let mut guard = self
             .discovered
@@ -2083,6 +2089,15 @@ mod tests {
         let profile = reg.profile(&corp_fork).ok_or("corp-fork")?;
         reg.upsert_provider(profile, Some("replacement-for-test".into()))?;
         assert!(!reg.publish_catalog(&corp_fork, before, Vec::new()));
+        // No authenticated upstream is different from a cold picker.
+        let pi = ProviderId::pi();
+        assert!(reg.publish_catalog(&pi, reg.catalog_generation(&pi), Vec::new()));
+        assert!(reg.catalog_for(&pi).is_some_and(|models| models.is_empty()));
+        reg.invalidate_catalog(&pi);
+        assert!(
+            reg.catalog_for(&pi)
+                .is_some_and(|models| !models.is_empty())
+        );
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

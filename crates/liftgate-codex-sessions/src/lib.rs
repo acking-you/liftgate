@@ -3,6 +3,10 @@
 //! crosses the boundary. Neither profile opens the other's SQLite database.
 #![forbid(unsafe_code)]
 mod client;
+mod delegate;
+mod worker;
+pub use delegate::Gateway;
+pub use worker::Workers;
 mod history;
 mod mcp;
 mod transfer;
@@ -66,8 +70,22 @@ pub enum Error {
     Changed,
     #[error("a continuation for this source is already being prepared")]
     Busy,
-    #[error("the session tool registration belongs to another installation or has been edited")]
+    #[error("another session registration or submission is in progress. Retry when it finishes")]
+    GrantBusy,
+    #[error(
+        "the session tool registration has changed, been revoked or belongs to another installation"
+    )]
     Registration,
+    #[error(
+        "the active Liftgate catalog is unavailable. Check lg cxa and run lg cxs models --refresh"
+    )]
+    Catalog,
+    #[error(transparent)]
+    Selection(#[from] liftgate_codex_delegation::SelectionError),
+    #[error("the delegate could not prepare the requested model in the running Liftgate App")]
+    Prepare,
+    #[error("the task workspace is not a local directory or cannot be verified")]
+    Workspace,
     #[error("invalid session tool or arguments")]
     Arguments,
     #[error("could not open the selected desktop")]
@@ -80,11 +98,16 @@ pub trait Desktop {
     /// Hold the launcher's profile lock against restart and cleanup during
     /// a configuration refresh. A closed or busy profile defers to launch.
     fn lock_running_profile(&self, home: &Path) -> Option<std::fs::File>;
+    /// Isolate a background task from the lifetime of its initiating terminal.
+    fn detach(&self, command: &mut std::process::Command);
+    /// Only the locked running launch can supply a catalog and bridge capability.
+    fn gateway(&self, home: &Path, refresh: bool) -> impl Future<Output = Result<Gateway, Error>>;
 
     fn open(&self, side: Side, thread: Option<Uuid>) -> impl Future<Output = Result<(), Error>>;
 }
 
 pub struct Pair {
+    pub workers: Workers,
     pub cli: PathBuf,
     pub cli_args: Vec<PathBuf>,
     pub explicit_cli: Option<PathBuf>,
@@ -295,6 +318,43 @@ impl Pair {
         self.validate()?;
         transfer::reap_snapshots(&self.state);
         let result = match action {
+            Action::Models {
+                provider,
+                search,
+                refresh,
+            } => {
+                self.models(
+                    desktop,
+                    provider.as_deref(),
+                    search.as_deref(),
+                    refresh,
+                    None,
+                )
+                .await?
+            }
+            Action::Start {
+                model,
+                provider,
+                effort,
+                cwd,
+                wait,
+            } => {
+                let task = liftgate_codex_delegation::Task::new(
+                    model,
+                    provider,
+                    effort,
+                    cwd.unwrap_or(std::env::current_dir()?),
+                    None,
+                );
+                self.delegate(desktop, task, &message_input().await?, wait)
+                    .await?
+            }
+            Action::Wait {
+                id,
+                message_id,
+                timeout,
+            } => self.wait_task(id, message_id, timeout).await?,
+            Action::RunTask { .. } => return self.run_task(desktop).await,
             Action::List {
                 side,
                 search,
@@ -339,11 +399,7 @@ impl Pair {
                 queue_only,
                 wait,
             } => {
-                let mut msg = String::new();
-                tokio::io::stdin()
-                    .take(MESSAGE_BYTES as u64 + 1)
-                    .read_to_string(&mut msg)
-                    .await?;
+                let msg = message_input().await?;
                 let side = self.locate(id, false).await?;
                 self.send(desktop, side, id, &msg, !queue_only, wait)
                     .await?
@@ -360,7 +416,12 @@ impl Pair {
                 self.registration(desktop, mcp::Registration::Unlink)
                     .await?
             }
-            Action::Mcp { client, direct, .. } => return self.serve(desktop, client, direct).await,
+            Action::Mcp {
+                client,
+                direct,
+                delegate,
+                ..
+            } => return self.serve(desktop, client, direct, delegate).await,
         };
         use std::io::Write as _;
         writeln!(
@@ -370,4 +431,16 @@ impl Pair {
         )?;
         Ok(())
     }
+}
+
+async fn message_input() -> Result<String, Error> {
+    let mut input = String::new();
+    tokio::io::stdin()
+        .take(MESSAGE_BYTES as u64 + 1)
+        .read_to_string(&mut input)
+        .await?;
+    if input.trim().is_empty() || input.len() > MESSAGE_BYTES {
+        return Err(Error::Input);
+    }
+    Ok(input)
 }

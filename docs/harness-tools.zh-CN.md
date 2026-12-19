@@ -41,6 +41,16 @@ Liftgate 的 Codex 模型目录声明 `multi_agent_version = "v2"`。网关保�
 
 如果原实例单独存放数据库，请在相同的 `CODEX_SQLITE_HOME` 环境下运行 `link`。配置里的 `sqlite_home` 优先。Liftgate 窗口始终使用自己的数据库目录。`lg cxs --codex-bin /path/to/codex link` 可以为两侧会话工具指定官方 CLI。要更改这些路径，先解除配对。
 
+使用 `lg cxs link --approvals delegate` 时，**原实例**会再获得三个工具，另行预先批准其中的 `delegate_task`。托管实例不能通过配对递归委派。
+
+| 工具 | 参数 | 返回值 |
+| --- | --- | --- |
+| `list_models` | 可选 `provider`、`search`、`refresh` 和 `offset` | 每页最多 40 个归属明确的可见模型、档位、默认值和 `nextOffset` |
+| `delegate_task` | `model`、`task`，可选 `provider` 和 `effort` | 托管侧的 `threadId`、`messageId` 和 `turnId` |
+| `wait_task` | `id`（线程 ID）、`messageId`，可选 `timeout`（0 到 30 秒） | 状态和匹配的已完成回复，最多 64 KiB，标明是否截断 |
+
+后台进程从 App Server 读取发送者的工作目录，核对配对权限后在托管侧执行 `thread/start` 和 `turn/start`。通过私有管道交付任务正文。保留提交时的网关、路由和 SSH 隧道。进程无法替用户处理交互式审批，运行一小时后会中断自己的任务。可在托管窗口打开此会话继续。
+
 每个客户端的工具都面向另一侧。`list_sessions` 按标题查询，`read_session` 读取指定会话的文本，`continue_session` 在本侧新建或复用分支，`send_message` 向对侧排队发送消息，`message_status` 核对回执。发送和转移会话前应确认用户授权。MCP 默认不切换窗口，可设 `open` 为 true 打开目标线程。Codex 提供来源线程 ID 时，消息会附上它作为回信地址。收到消息本身不代表获得了执行操作或回信的授权。
 
 - 每个配置使用独立的官方 [App Server](https://learn.chatgpt.com/docs/app-server) 和 SQLite 目录，查询限定 `currentAccountOnly`。需要支持分页、排队和会话分支接口的新版 Codex。CLI 查询无需先注册 MCP。`list --archived` 可查归档。分页时沿用同一筛选条件或会话，通过 `--cursor` 传入上一页的 `nextCursor`。归档会话不能直接接收消息。

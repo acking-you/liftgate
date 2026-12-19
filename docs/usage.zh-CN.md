@@ -249,7 +249,13 @@ SSH 连接使用非交互式认证并验证主机密钥。可以在私有文件 
 
 **先选模型，再选 Effort。** Codex App 和 CLI 共用模型目录。比如 Hydrogen 提供全部四档时只显示一项，可选 Low 到 XHigh。Carbon 只有三档时最高显示 High。旧会话和 `-m` 仍能用带档位的旧 ID。共享目录会用 `@实例名` 区分不同来源，避免选错同名模型。其他 API 客户端仍可使用 `/v1/models` 返回的原始 ID。
 
-已验证的 Codex App Server 订阅实例会在网关启动及执行 `lg provider test` 时，通过官方 CLI 的 `model/list` 获取可见模型、可选档位和默认值。查询失败时保留本次运行中最后一次成功的结果，冷启动时回退到内置预设。API Key 实例使用自己的配置。手动配置的 `codex_efforts` 优先。
+使用 [Grok Build](https://github.com/xai-org/grok-build) 时，请在网关主机上通过官方 CLI 登录，运行 `lg provider test grok-acp` 获取账号目录。`lg cxa -P grok-acp` 只使用这个实例。需要同时选择多个来源时，使用包含这些实例的共享路由。可以用 `lg cxs models --refresh` 刷新正在运行的 App 菜单，保持网关不变。
+
+- **Grok Build**　读取每个模型的上下文窗口、可选档位和默认档位。比如账号目录为 Grok 4.7 提供 Low 到 XHigh，为 Grok 4.5 提供 Low 到 High，两个模型就会分别显示对应的选项。固定档位的模型无需选择 Effort。
+- **CodeBuddy**　按模型的 ACP `effortOptions` 选择。切换模型后读取更新的思考档位。没有指定默认值时，优先使用支持的 High。
+- **Pi 和 Oh My Pi**　[Pi](https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1316-L1329) 把 `off` 映射到 Codex 的 `none`，过滤禁用的档位。Oh My Pi 使用各模型的 `thinking` 列表或 RPC 提供的档位和默认值。CLI 明确提示未登录时，菜单会移除不可用模型。
+
+已验证的 Codex App Server 订阅实例会在网关启动及执行 `lg provider test` 时，通过官方 CLI 的 `model/list` 获取可见模型、可选档位和默认值。查询失败时保留本次运行中最后一次成功的结果，冷启动时回退到内置预设。API Key 实例使用自己的配置。可用 `codex_efforts` 在支持的范围内指定偏好档位。
 
 使用原生推理字段的模型会按具体模型和接入方式提供档位。同一模型在 [Responses API](https://developers.openai.com/api/docs/guides/reasoning) 与 Codex App Server 中可选的档位可能不同。兼容服务如有自己的限制，可以在网关主机的 `providers.json` 中为对应的 OpenAI Responses 或 Codex App Server 实例添加 `codex_efforts`。键名是上游模型原始 ID，首项是默认值，空数组会关闭该模型的档位选择。
 
@@ -292,6 +298,34 @@ lg cxs status THREAD_UUID MESSAGE_UUID
 - **原地打开或跨实例续聊**　`open` 回到原会话。`continue` 把已完成轮次的用户和助手文本带到另一边，在新线程中使用接收方的登录、模型和权限。重复执行会回到已有分支。两边后续的变化独立保存。加 `--fresh` 可以重新取最新历史，加 `--last 5` 会只取最近五轮新建分支。
 - **确认送达**　`send` 从标准输入读取消息，排入目标原会话。加 `--queue-only` 可避免切换窗口。休眠中的会话可能要等下次打开才处理。保留 `messageId`，用 `status` 核对进度，再用 `read` 查看回复。`queued` 表示已排队，`delivered` 表示已进入会话，都不代表回复已经完成。
 - **控制访问**　[跨实例工具及限制](harness-tools.zh-CN.md#跨实例会话)说明对侧模型可以看到什么。续接的历史和工具结果可能发送到接收方的模型提供商。`lg cxs unlink` 可撤销 MCP 连接。已有会话和发过的消息会保留。
+
+### 在订阅窗口里指定 Liftgate 模型执行任务
+
+在原窗口保留 ChatGPT 订阅。启动器和网关都需要 0.3.47 或更高版本。在项目目录中运行以下命令一次。使用远端时把 `sg` 换成已配对的主机名，本机则使用 `lg cxa --local .`。
+
+```sh
+lg cxa --remote sg .
+lg cxs link --approvals delegate
+lg cxs models --refresh --provider grok-acp
+```
+
+在原窗口新开聊天，试试“用 Liftgate 的 Grok Build，模型 grok-4.7，Effort 选 Low。让它独立审查当前改动，只报告问题。等它回复后总结。”原窗口的[原生子代理继承父会话的提供商](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/core/src/tools/handlers/multi_agents_tests.rs#L989-L1040)。指定 Liftgate 时，配对工具在托管实例里开一个可继续、可收发消息的独立会话。托管窗口里的原生子代理可以在共享目录内选择模型和档位。
+
+任务使用发送者的工作目录和**托管实例的权限**。完全访问允许在本机执行命令和修改文件。提供商可以收到任务内容、项目指令和代理读取的上下文。工具不会自动复制父会话历史。需要浏览器、桌面交互或人工授权时，打开托管窗口里的目标会话继续。
+
+也可从终端直接指定模型，无需启用 MCP 委派。任务从标准输入读取。通过 `--cwd` 可指定其他项目目录。
+
+```sh
+lg cxs models --search carbon
+printf '%s\n' '审查当前改动，只报告问题，不修改文件。' |
+  lg cxs start --provider grok-acp --model grok-4.7 --effort low --wait 60
+lg cxs wait THREAD_ID MESSAGE_ID --timeout 60
+lg cxs open THREAD_ID
+```
+
+- 省略 `--effort` 时采用模型默认值。用 `--provider` 或菜单中的 `@实例名` 区分同名模型。后台任务只接受归属明确的可见模型。指定的实例离开路由时，网关会拒绝请求。
+- `--wait` 控制终端等待时间。退出终端后任务可以继续，切换窗口所连的网关也不会改变该任务的目标。超时后凭 `threadId` 和 `messageId` 再查，避免重复创建任务。
+- `lg cxs link --approvals direct` 关闭新的委派，保留消息和续聊功能。`lg cxs unlink` 解除配对。已提交的任务继续执行。
 
 ## Provider（`lg provider`、`-P`）
 

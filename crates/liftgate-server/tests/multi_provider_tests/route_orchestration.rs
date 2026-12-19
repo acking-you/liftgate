@@ -354,6 +354,21 @@ async fn a_chain_fails_over_before_the_first_byte_and_the_session_stays_below() 
         "the session stays where it moved"
     );
     assert_eq!(fallback_calls.load(Ordering::SeqCst), 2);
+
+    // Both instances now advertise the same model. A task's accepted owner
+    // cannot change with graph order, cooldowns or an instance disappearing.
+    let (router, _, primary, fallback) = build_two_instance_router(
+        MockPromptBehavior::FailBeforeFirstByte(MockFailureKind::QuotaExhausted),
+        MockPromptBehavior::Succeed("backup".to_owned()),
+    );
+    create_coding_chain(&router, json!(["quota_exhausted"])).await;
+    for (owner, expected) in [("agy-backup", true), ("agy", false), ("removed", false)] {
+        let url = format!("/l/codex/testing/p/route:coding/delegate/{owner}/v1/responses");
+        let (status, body) = turn(&router, &url, None, "check", false).await;
+        assert_eq!(status.is_success(), expected, "{owner} {status} {body}");
+    }
+    assert_eq!(primary.load(Ordering::SeqCst), 1);
+    assert_eq!(fallback.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

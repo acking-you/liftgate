@@ -1,0 +1,16 @@
+[package]
+name = "liftgate-codex-delegation"
+description = "Select exact Liftgate routes and define the private Codex task protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+serde_json.workspace = true

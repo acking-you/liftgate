@@ -289,6 +289,18 @@ impl Client {
             receipt["status"] = json!("queued");
             return Ok(receipt);
         }
+        if let Some(turn) = self.find_turn(id, message).await? {
+            receipt["status"] = json!(turn.status);
+            receipt["turnId"] = json!(turn.id);
+        }
+        Ok(receipt)
+    }
+
+    pub(super) async fn find_turn(
+        &mut self,
+        id: Uuid,
+        message: Uuid,
+    ) -> Result<Option<Turn>, Error> {
         let mut cursor = None;
         for _ in 0..5 {
             let page = self.page(id, 10, cursor.as_deref()).await?;
@@ -297,15 +309,13 @@ impl Client {
                 .into_iter()
                 .find(|t| t.messages.iter().any(|m| m.client == Some(message)))
             {
-                receipt["status"] = json!(turn.status);
-                receipt["turnId"] = json!(turn.id);
-                return Ok(receipt);
+                return Ok(Some(turn));
             }
             cursor = page.next;
             if cursor.is_none() {
                 break;
             }
         }
-        Ok(receipt)
+        Ok(None)
     }
 }

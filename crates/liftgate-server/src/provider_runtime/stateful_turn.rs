@@ -4,13 +4,17 @@ use crate::host_prompt_trace::{
     omp_trace, pi_trace,
 };
 
-pub(super) fn execute_stateful_dialect_turn(
+pub(super) async fn execute_stateful_dialect_turn(
     telemetry: &Arc<TelemetryHub>,
     cfg: &GatewayRuntimeConfig,
     resolved: ResolvedRequestProvider,
     protocol: TaskProtocol,
     mut req: NormalizedTurnRequest,
     response_id: String,
+    slot: Option<(
+        liftgate_resource_budget::Permit,
+        impl std::future::Future<Output = ()>,
+    )>,
 ) -> Result<ActiveTurnStream, GatewayError> {
     prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
 
@@ -425,19 +429,38 @@ pub(super) fn execute_stateful_dialect_turn(
     let checkout = if req.auxiliary_task.is_some() {
         StatefulCheckout::ColdNew
     } else {
-        telemetry.provider_registry().stateful_pool().checkout(
-            &provider_id_str,
-            dialect,
-            req.previous_response_id.as_deref(),
-            &conv_msgs,
-            system_fp,
-            tools_fp,
-        )
+        telemetry
+            .provider_registry()
+            .stateful_pool()
+            .checkout(StatefulLookup {
+                provider_id: &provider_id_str,
+                dialect,
+                model: resolved_model.as_str(),
+                request: &req,
+                conv_msgs: &conv_msgs,
+                system_fingerprint: system_fp,
+                tools_fingerprint: tools_fp,
+            })
+    };
+    // The parent and its child may alternate several times. Waking an
+    // existing CLI needs no new worker. Keep its peer warm for the next
+    // message unless we need the memory or a cold start is unavoidable.
+    let slot = if let Some((permit, park)) = slot {
+        if matches!(checkout, StatefulCheckout::ColdNew)
+            || ProviderRuntimeRegistry::cli_under_pressure()
+        {
+            park.await;
+            telemetry.provider_registry().release_idle_cli().await;
+        }
+        Some(permit)
+    } else {
+        None
     };
     let (initial_label, initial_reused, initial_turn_idx, initial_delta) = match &checkout {
         StatefulCheckout::ResumedSuspended {
             session,
             delta_start,
+            ..
         }
         | StatefulCheckout::WarmIdle {
             session,
@@ -538,6 +561,7 @@ pub(super) fn execute_stateful_dialect_turn(
         .collect();
 
     let worker = tokio::spawn(async move {
+        let held_slot = slot;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
         let (st_tx, mut st_rx) =
             mpsc::channel::<Result<StatefulStreamEvent, StatefulRpcError>>(128);
@@ -1161,16 +1185,36 @@ pub(super) fn execute_stateful_dialect_turn(
             }
             fin.session.tools_fingerprint = tools_fp;
             fin.session.last_response_id = Some(response_id_for_store);
+            fin.session.codex_thread.clone_from(&req.codex_thread);
+            fin.session.codex_wait = if pending_ids.len() == 1 {
+                committed_conv.get(conv_msgs.len()).and_then(|reply| {
+                    liftgate_types::session_key::CodexWait::pending(
+                        &req,
+                        resolved_model_worker.as_str(),
+                        &req.messages,
+                        reply,
+                    )
+                })
+            } else {
+                None
+            };
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
             fin.session.conversation_len = committed_conv.len();
             fin.session.conversation_hash = hash_conversation_prefix(&committed_conv);
 
             if req.auxiliary_task.is_none() {
-                telemetry_for_worker
-                    .provider_registry()
-                    .stateful_pool()
-                    .checkin(fin.session);
+                let registry = telemetry_for_worker.provider_registry();
+                let pool = registry.stateful_pool();
+                // Leave at most one completed idle CLI after the parent
+                // finishes. Suspended calls continue to pin their sessions.
+                if held_slot.is_some()
+                    && !fin.session.is_suspended()
+                    && fin.session.pending_tool_call_ids.is_empty()
+                {
+                    pool.retire_idle();
+                }
+                pool.checkin(fin.session);
             }
         }
 

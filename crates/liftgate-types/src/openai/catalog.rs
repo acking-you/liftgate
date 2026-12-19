@@ -60,6 +60,8 @@ pub struct ModelCard {
 /// metadata so Codex emits zero fallback-metadata warnings.
 #[derive(Clone, Debug, Serialize)]
 pub struct CodexModelCatalogResponse {
+    /// This gateway can enforce the selected instance across a task.
+    pub liftgate_delegation: bool,
     pub models: Vec<CodexModelCatalogEntry>,
 }
 
@@ -352,7 +354,10 @@ pub fn build_codex_model_catalog_with_limits(
         })
         .collect();
 
-    CodexModelCatalogResponse { models }
+    CodexModelCatalogResponse {
+        liftgate_delegation: true,
+        models,
+    }
 }
 
 fn codex_reasoning_preset(effort: &'static str) -> CodexReasoningPreset {

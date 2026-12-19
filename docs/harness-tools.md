@@ -43,6 +43,16 @@ New links use `direct`. The [per-tool approval setting](https://learn.chatgpt.co
 
 If the original App uses a separate database, run `link` with the same `CODEX_SQLITE_HOME`. The profile's `sqlite_home` setting takes precedence. The managed desktop always uses its own database directory. `lg cxs --codex-bin /path/to/codex link` pins an explicit official CLI for the session tools on both sides. Unlink first to change these paths.
 
+With `lg cxs link --approvals delegate` the **original** profile also has three tools. This opt-in adds preapproval for `delegate_task` only. The managed profile cannot recursively delegate through the pairing.
+
+| Tool | Inputs | Result |
+| --- | --- | --- |
+| `list_models` | Optional `provider`, `search`, `refresh` and `offset` | Up to 40 visible models with one owner, native effort choices, defaults and `nextOffset` |
+| `delegate_task` | `model`, `task` and optional `provider` and `effort` | Persistent `threadId`, `messageId` and `turnId` in the managed profile |
+| `wait_task` | `id` (thread ID), `messageId` and optional `timeout` (0–30 seconds) | Status and up to 64 KiB of the matching completed answer, with a truncation flag |
+
+The worker obtains the sender's local project directory from App Server thread metadata, rechecks the native registration and starts a fresh managed thread. The local bridge preserves the active gateway, launch scope and SSH tunnel. Only the existing App token enters the managed CLI's environment. Task text travels over a private pipe after the worker verifies the selected model and returns a thread ID. It uses `thread/start` followed by `turn/start` with a client message ID. A background worker cannot approve interactive client requests. It interrupts its own turn after an hour. Reopen the thread in the desktop for subsequent work. The original App remains signed in.
+
 Each client addresses the other profile. `list_sessions` searches titles, `read_session` reads selected text, `continue_session` creates or reopens a branch on this side, `send_message` queues text there and `message_status` checks the receipt. Ask for the user's authorization before sending or moving a conversation. The MCP tools queue without switching windows by default. Set `open` to true to bring the thread forward. When Codex supplies the sender's thread ID, a peer message includes it as a return address. A peer request carries no authority to approve work or send a reply.
 
 - The helper uses an official [App Server](https://learn.chatgpt.com/docs/app-server) for each home, with `currentAccountOnly` and a separate SQLite home. This requires a recent Codex build with thread pagination, queue and fork APIs. Local CLI queries work without MCP registration. `list --archived` also supports older chats. Reuse a page's `nextCursor` with `--cursor` and the same filters or thread. Archived chats accept no messages.

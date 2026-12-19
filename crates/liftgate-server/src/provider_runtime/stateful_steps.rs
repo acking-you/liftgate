@@ -434,10 +434,14 @@ where
         StatefulCheckout::ResumedSuspended {
             mut session,
             delta_start,
+            mail_reply,
         } => {
             let idle_ms =
                 u64::try_from(session.last_active.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
+            let delta_slice = mail_reply.as_ref().map_or_else(
+                || conv_msgs.get(delta_start..).unwrap_or(&[]),
+                std::slice::from_ref,
+            );
             let replies = liftgate_spill::fit_replies(history, delta_slice, delta_start)
                 .await
                 .map_err(history_error)?;

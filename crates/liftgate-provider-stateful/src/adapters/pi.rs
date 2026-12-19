@@ -757,20 +757,22 @@ pub(super) async fn set_thinking_level(
     selected: &PiRpcModelDescriptor,
     effort: ReasoningEffort,
 ) -> Result<(), StatefulRpcError> {
-    use ReasoningEffort::{High, Low, Max, Medium, Minimal, Off, XHigh};
-    let mut allowed = [Off, Minimal, Low, Medium, High, XHigh, Max]
-        .into_iter()
-        .map(|value| {
-            (
-                value,
-                if value == Off {
-                    "off"
-                } else {
-                    value.as_suffix()
-                },
-            )
-        })
-        .filter(|(_, key)| selected.supports_level(key));
+    use ReasoningEffort::{High, Low, Max, Medium, Minimal, Off, Persistent, Ultra, XHigh};
+    let mut allowed = [
+        Off, Minimal, Low, Medium, High, XHigh, Max, Ultra, Persistent,
+    ]
+    .into_iter()
+    .map(|value| {
+        (
+            value,
+            if value == Off {
+                "off"
+            } else {
+                value.as_suffix()
+            },
+        )
+    })
+    .filter(|(_, key)| selected.supports_level(key));
     if let Some((_, level)) = allowed
         .clone()
         .rfind(|(value, _)| *value <= effort)

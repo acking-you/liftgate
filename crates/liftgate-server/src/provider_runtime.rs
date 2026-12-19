@@ -28,8 +28,8 @@ use liftgate_provider_stateful::{
         resume_suspended_session_step, start_dialect_session_with_auth,
     },
     pool::{
-        PooledDialectSession, StatefulCheckout, StatefulSessionPool, hash_conversation_prefix,
-        hash_system_instructions, hash_tool_specs,
+        PooledDialectSession, StatefulCheckout, StatefulLookup, StatefulSessionPool,
+        hash_conversation_prefix, hash_system_instructions, hash_tool_specs,
     },
     stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, UpstreamFailure},
 };
@@ -784,7 +784,45 @@ impl ProviderRuntimeRegistry {
                 }
             }
         };
-        let _ = tokio::time::timeout(Duration::from_secs(4), wait).await;
+        // Leave room for transport and model serialization within the
+        // launcher's ten-second request timeout.
+        let _ = tokio::time::timeout(Duration::from_secs(7), wait).await;
+    }
+
+    /// Stateful CLIs and Antigravity share one foreground turn on small
+    /// machines. Only hand off completed sessions when switching workers.
+    pub(crate) fn single_cli() -> bool {
+        let limits = liftgate_resource_budget::limits();
+        limits.low_memory && limits.max_active_turns == 1
+    }
+
+    pub(crate) fn cli_under_pressure() -> bool {
+        let threshold = liftgate_resource_budget::limits().pressure_mib;
+        threshold > 0
+            && liftgate_resource_budget::available_mib().is_some_and(|mib| mib < threshold)
+    }
+
+    pub(crate) async fn release_idle_cli(&self) {
+        if Self::single_cli() && self.stateful_pool.retire_idle() != 0 {
+            Self::wait_for_cli_exit().await;
+        }
+    }
+
+    /// Killing a process group releases its memory asynchronously. A probe
+    /// immediately after a handoff must not mistake those pages for a
+    /// permanent shortage. The actual reservation still enforces the limit.
+    async fn wait_for_cli_exit() {
+        let limits = liftgate_resource_budget::limits();
+        if !Self::single_cli() || limits.min_start_mib == 0 {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(limits.worker_stop_secs.min(2));
+        while Instant::now() < deadline
+            && liftgate_resource_budget::available_mib()
+                .is_some_and(|mib| mib < limits.min_start_mib)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     /// Refreshes the live model catalog of each enabled API and CLI provider
@@ -830,22 +868,52 @@ impl ProviderRuntimeRegistry {
                 (*family == ProviderFamily::StatelessHttp, !verified)
             });
         }
-        for (id, family, _done, _) in targets {
+        let guarded = liftgate_resource_budget::limits().quota_guard;
+        let refresh = async |id: ProviderId,
+                             family: ProviderFamily,
+                             _done: Option<tokio::sync::watch::Sender<()>>| {
             if self.core.readiness(&id) != Some(ProviderReadiness::Ready) {
-                continue;
+                return;
             }
-            // Startup and profile edits can refresh a CLI catalog at the
-            // same time as the dashboard requests quota.
-            let _serial = if family != ProviderFamily::StatelessHttp
-                && liftgate_resource_budget::limits().quota_guard
-            {
+            let _serial = if family != ProviderFamily::StatelessHttp && guarded {
                 Some(liftgate_resource_budget::worker_probe().await)
+            } else {
+                None
+            };
+            let slot = if family != ProviderFamily::StatelessHttp && Self::single_cli() {
+                let Some(slot) = liftgate_resource_budget::Permit::try_turn() else {
+                    return;
+                };
+                Some(slot)
             } else {
                 None
             };
             let no_agy: Option<Arc<crate::acp_client::LiveAcpClient>> = None;
             if let Err(err) = self.probe_provider(&id, &no_agy).await {
                 tracing::debug!(provider = %id, error = ?err, "model catalog refresh failed");
+            }
+            if slot.is_some() {
+                Self::wait_for_cli_exit().await;
+            }
+        };
+        // Two cold probes at most, only on hosts with spare capacity. The
+        // sender lives inside its own future so the corresponding picker is
+        // released as soon as that provider finishes, even if its peer hangs.
+        let mut pending = targets.into_iter();
+        while let Some((id, family, done, _)) = pending.next() {
+            let first = refresh(id, family, done);
+            if cold
+                && !guarded
+                && family != ProviderFamily::StatelessHttp
+                && pending
+                    .as_slice()
+                    .first()
+                    .is_some_and(|next| next.1 != ProviderFamily::StatelessHttp)
+                && let Some((other, family, done, _)) = pending.next()
+            {
+                tokio::join!(first, refresh(other, family, done));
+            } else {
+                first.await;
             }
         }
     }

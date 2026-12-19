@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider_runtime::ProviderRuntimeRegistry;
 
 /// Like [`execute_normalized_turn`], attributing telemetry to `provider_id` and `optimization`.
 #[expect(
@@ -46,6 +47,11 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         req.auxiliary_task,
         &req.messages,
     );
+    if ProviderRuntimeRegistry::single_cli()
+        && (backend.needs_worker() || ProviderRuntimeRegistry::cli_under_pressure())
+    {
+        telemetry.provider_registry().release_idle_cli().await;
+    }
     task_guard.agy_turn = Some(
         pool.prepare_worker(&backend, agy_backends.as_deref(), permit)
             .await,
@@ -114,7 +120,12 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     if !is_ephemeral_aux {
         if let Some(prev_resp_id) = req.previous_response_id.as_deref()
             && let Some(susp_checkout) = pool
-                .checkout_suspended_by_response_id(&provider_id, prev_resp_id, Arc::clone(&backend))
+                .checkout_suspended_by_response_id(
+                    &provider_id,
+                    req.codex_thread.as_deref(),
+                    prev_resp_id,
+                    Arc::clone(&backend),
+                )
                 .map(|g| g.with_agy_backends(agy_backends.clone()))
         {
             if mcp_enabled
@@ -207,6 +218,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
 
             enum SuspHashMatch<B: AcpBackend> {
                 PostTurn {
+                    mail_reply: Option<CanonicalMessage>,
                     checkout: SuspendedCheckoutGuard<B>,
                     hash: ConversationHash,
                     delta_start: usize,
@@ -223,20 +235,46 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 },
             }
 
-            let matched_susp = susp_routing
-                .prefix_lookup
-                .and_then(|(h, delta_start)| {
-                    pool.checkout_suspended_by_post_hash(&provider_id, &h, Arc::clone(&backend))
+            let delivery =
+                liftgate_types::session_key::CodexWait::delivery(&req, resolved_model.as_str());
+            let matched_susp = delivery
+                .and_then(|mail| {
+                    let checkout = pool.checkout_suspended_by_mail(
+                        &provider_id,
+                        &mail.key,
+                        Arc::clone(&backend),
+                    )?;
+                    let [pending] = checkout.entry().pending_calls.as_slice() else {
+                        return None;
+                    };
+                    Some(SuspHashMatch::PostTurn {
+                        mail_reply: Some(mail.reply(&pending.call_id)),
+                        hash: checkout.entry().post_turn_hash,
+                        delta_start: req.messages.len().saturating_sub(mail.message_count()),
+                        checkout: checkout.with_agy_backends(agy_backends.clone()),
+                    })
+                })
+                .or_else(|| {
+                    susp_routing.prefix_lookup.and_then(|(h, delta_start)| {
+                        pool.checkout_suspended_by_post_hash(
+                            &provider_id,
+                            req.codex_thread.as_deref(),
+                            &h,
+                            Arc::clone(&backend),
+                        )
                         .map(|checkout| SuspHashMatch::PostTurn {
+                            mail_reply: None,
                             checkout: checkout.with_agy_backends(agy_backends.clone()),
                             hash: h,
                             delta_start,
                         })
+                    })
                 })
                 .or_else(|| {
                     susp_routing.compaction_lookup.and_then(|(h, delta_start)| {
                         pool.checkout_suspended_by_dialogue_hash(
                             &provider_id,
+                            req.codex_thread.as_deref(),
                             &h,
                             Arc::clone(&backend),
                         )
@@ -253,6 +291,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         .and_then(|(h, delta_start)| {
                             pool.checkout_suspended_by_pre_hash(
                                 &provider_id,
+                                req.codex_thread.as_deref(),
                                 &h,
                                 Arc::clone(&backend),
                             )
@@ -265,24 +304,31 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 })
                 .or_else(|| {
                     susp_routing.prefix_lookup.and_then(|(h, delta_start)| {
-                        pool.checkout_suspended_by_pre_hash(&provider_id, &h, Arc::clone(&backend))
-                            .or_else(|| {
-                                pool.checkout_suspended_by_alt_pre_user_hash(
-                                    &provider_id,
-                                    &h,
-                                    Arc::clone(&backend),
-                                )
-                            })
-                            .map(|checkout| SuspHashMatch::PreStep {
-                                checkout: checkout.with_agy_backends(agy_backends.clone()),
-                                hash: h,
-                                delta_start,
-                            })
+                        pool.checkout_suspended_by_pre_hash(
+                            &provider_id,
+                            req.codex_thread.as_deref(),
+                            &h,
+                            Arc::clone(&backend),
+                        )
+                        .or_else(|| {
+                            pool.checkout_suspended_by_alt_pre_user_hash(
+                                &provider_id,
+                                req.codex_thread.as_deref(),
+                                &h,
+                                Arc::clone(&backend),
+                            )
+                        })
+                        .map(|checkout| SuspHashMatch::PreStep {
+                            checkout: checkout.with_agy_backends(agy_backends.clone()),
+                            hash: h,
+                            delta_start,
+                        })
                     })
                 });
 
             match matched_susp {
                 Some(SuspHashMatch::PostTurn {
+                    mail_reply,
                     checkout,
                     hash,
                     delta_start,
@@ -294,17 +340,22 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             || checkout.entry().mcp_handle.has_virtualized_dispatch()
                                 == optimization.tool_virtualization)
                         && let Some(delta_slice) = req.messages.get(delta_start..)
-                        && can_satisfy_pending_mcp_calls(
-                            &checkout.entry().pending_calls,
-                            delta_slice,
-                        )
+                        && (mail_reply.is_some()
+                            || can_satisfy_pending_mcp_calls(
+                                &checkout.entry().pending_calls,
+                                delta_slice,
+                            ))
                     {
                         let outbound_harness =
                             detect_harness_by_tools(&checkout.entry().declared_tools)
                                 .or(req.detected_harness);
-                        let delta_for_reply = req
-                            .render_messages_for_outbound(delta_start, outbound_harness)
-                            .into_owned();
+                        let delta_for_reply = mail_reply.map_or_else(
+                            || {
+                                req.render_messages_for_outbound(delta_start, outbound_harness)
+                                    .into_owned()
+                            },
+                            |reply| vec![reply],
+                        );
                         let combined_len = req.messages.len();
                         let (mut promoted, step_lease) =
                             checkout.promote_for_mcp_continuation(combined_len);
