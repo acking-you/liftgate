@@ -1428,6 +1428,8 @@ export interface CapturedInjectedBlock {
 export interface ContextCaptureDetailResponse {
   record: ContextCaptureRecord;
   payload: FullContextPayload;
+  /** Catalog versions for comparison, separate from observed request data. */
+  prompt_reference?: { previous: string; current: string } | null;
 }
 
 /** Body of `POST /api/telemetry/context-capture`. */

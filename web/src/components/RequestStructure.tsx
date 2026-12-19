@@ -34,15 +34,17 @@ function isPromptPart(msg: CapturedFullMessage, part: CapturedFullPart): boolean
 }
 
 /** A system / developer text part sent by the harness. */
-interface PromptPart {
+export interface PromptPart {
   messageIndex: number;
   partIndex: number;
   role: string;
+  inDelta: boolean;
+  bytes: number;
   text: string;
   rewrite: ContextRewrite | null;
 }
 
-function promptParts(messages: readonly CapturedFullMessage[], rewrites: readonly ContextRewrite[]): PromptPart[] {
+export function promptParts(messages: readonly CapturedFullMessage[], rewrites: readonly ContextRewrite[]): PromptPart[] {
   const out: PromptPart[] = [];
   for (const msg of messages) {
     msg.parts.forEach((part, partIndex) => {
@@ -54,7 +56,10 @@ function promptParts(messages: readonly CapturedFullMessage[], rewrites: readonl
             rw.message_index === msg.index &&
             (rw.part_index == null || rw.part_index === partIndex),
         ) ?? null;
-      out.push({ messageIndex: msg.index, partIndex, role: msg.role, text: part.text, rewrite });
+      out.push({
+        messageIndex: msg.index, partIndex, role: msg.role, inDelta: msg.in_delta,
+        bytes: part.bytes, text: part.text, rewrite,
+      });
     });
   }
   return out;

@@ -19,6 +19,7 @@ import { FilterBar, type FilterChip } from "@/components/FilterBar";
 import { MessageTimeline } from "@/components/MessageTimeline";
 import { AcpRequestView } from "@/components/PayloadViews";
 import { RequestStructureView, injectedRows } from "@/components/RequestStructure";
+import { SystemPromptTrace } from "@/components/SystemPromptTrace";
 import { InspectorTitle } from "@/components/ToolCallInspector";
 import { ToolInputView } from "@/components/ToolExchange";
 import { ToolResultComparison } from "@/components/ToolResultComparison";
@@ -65,7 +66,7 @@ interface Banner {
   text: string;
 }
 
-type TabId = "timeline" | "structure" | "rewrites" | "request" | "toolcalls" | "output" | "raw";
+type TabId = "timeline" | "prompts" | "structure" | "rewrites" | "request" | "toolcalls" | "output" | "raw";
 
 /** Raw bodies above this size are shown as received instead of re-indented. */
 const MAX_PRETTY_RAW_BYTES = 2 * 1024 * 1024;
@@ -338,7 +339,12 @@ function ContextSheet({
             </Note>
           ) : null}
 
-          {payload?.upstream_wire && <ThreeStagePipelineBanner wire={payload.upstream_wire} />}
+          {payload?.upstream_wire && (
+            <ThreeStagePipelineBanner
+              wire={payload.upstream_wire}
+              sessionReused={payload.provider_host_prompt?.session_reused}
+            />
+          )}
 
           <div className="flex items-end justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -359,6 +365,7 @@ function ContextSheet({
                           label: t.tabTimeline,
                           count: payload?.messages.length ?? record.message_count,
                         },
+                        { value: "prompts" as const, label: m.context.promptTrace.title },
                         { value: "structure" as const, label: t.tabStructure },
                         ...(tracksRewrites
                           ? [
@@ -405,6 +412,9 @@ function ContextSheet({
                 setTab("rewrites");
               }}
             />
+          )}
+          {detail.data && shownTab === "prompts" && (
+            <SystemPromptTrace key={record.task_id} detail={detail.data} />
           )}
           {payload && shownTab === "structure" && (
             <RequestStructureView key={record.task_id} payload={payload} onOpenTimeline={() => setTab("timeline")} />
@@ -708,6 +718,11 @@ function ContextDock({
           <Button size="sm" variant="primary" onClick={() => onOpen(rawOnly ? "raw" : "timeline")}>
             {rawOnly ? t.openRaw : t.openFull}
           </Button>
+          {!rawOnly && (
+            <Button size="sm" onClick={() => onOpen("prompts")}>
+              {m.context.promptTrace.title}
+            </Button>
+          )}
           {!rawOnly && rewrites > 0 && (
             <Button size="sm" onClick={() => onOpen("rewrites")}>
               <GitCompare />
@@ -800,8 +815,10 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
   const wide = useMediaQuery("(min-width: 1180px)");
   const live = snapshot?.context_capture;
   const advertised = snapshot === null ? null : live !== undefined;
+  // A saved turn is readable even while live updates are paused in a
+  // background tab. Use the capture API's summary until the stream resumes.
   const captures = useRevisionResource(
-    advertised === true ? () => client.contextCaptures() : null,
+    advertised === false ? null : () => client.contextCaptures(),
     `${baseUrl}|${client.demo}|context-captures`,
     live?.revision ?? -1,
   );
@@ -817,14 +834,10 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
   const lowCachePct = Math.round(thresholdBps / 100);
   const summary = live ?? captures.data?.summary;
   const records = useMemo(() => captures.data?.records ?? [], [captures.data]);
-  const argSpillsFocus = arg !== null && arg.endsWith(":spills");
-  const linkedTaskId =
-    arg === null || arg === "spilled"
-      ? null
-      : argSpillsFocus
-        ? arg.slice(0, -":spills".length)
-        : arg;
-  // `#/context/<task_id>` (or `:spills`) opens that turn's saved full context directly.
+  const argSpillsFocus = arg?.endsWith(":spills");
+  const linkedTab = argSpillsFocus ? "rewrites" : arg?.endsWith(":prompts") ? "prompts" : null;
+  // A task link can focus the prompt comparison or a spilled tool result.
+  const linkedTaskId = arg === null || arg === "spilled" ? null : arg.replace(/:(spills|prompts)$/, "");
   const linked = linkedTaskId !== null ? (records.find((r) => r.task_id === linkedTaskId) ?? null) : null;
   const open = selected ?? linked;
   const linkMissing = linkedTaskId !== null && captures.status === "ready" && linked === null;
@@ -994,7 +1007,7 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
     else openSheet(rec);
   };
 
-  if (advertised === null) {
+  if (advertised === null && captures.status === "loading") {
     return (
       <Card>
         <Loading label={t.waiting} />
@@ -1015,11 +1028,11 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
     <>
       {summary ? (
         <CaptureControls summary={summary} onBanner={setBanner} onChanged={captures.reload} />
-      ) : (
+      ) : captures.status === "loading" ? (
         <Card>
           <Loading label={t.loadingState} />
         </Card>
-      )}
+      ) : null}
 
       {banner && (
         <Note tone={banner.tone} icon={banner.tone === "ok" ? <CircleCheck /> : <CircleAlert />}>
@@ -1331,7 +1344,7 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
       <ContextSheet
         record={open}
         thresholdBps={thresholdBps}
-        initialTab={selected === null && argSpillsFocus ? "rewrites" : sheetPreset.tab}
+        initialTab={selected === null && linkedTab ? linkedTab : sheetPreset.tab}
         initialRewriteKind={
           selected === null && argSpillsFocus ? "tool_result_spilled" : sheetPreset.rewriteKind
         }

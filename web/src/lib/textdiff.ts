@@ -76,7 +76,8 @@ export function diffLines(before: string, after: string): LineDiff {
         ops.push("ctx");
         i += 1;
         j += 1;
-      } else if (j < m && (i === n || at(i * width + j + 1) >= at((i + 1) * width + j))) {
+      // For a replacement, show the original lines before their replacements.
+      } else if (j < m && (i === n || at(i * width + j + 1) > at((i + 1) * width + j))) {
         ops.push("add");
         j += 1;
       } else {

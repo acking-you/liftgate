@@ -2,9 +2,11 @@ import type * as React from "react";
 import { useEffect, useState } from "react";
 import { HarnessLogo } from "@/components/Brand";
 import { CopyButton } from "@/components/CopyButton";
+import { SystemPromptTrace } from "@/components/SystemPromptTrace";
 import { Sheet } from "@/components/ui/dialog";
-import { Dot, EmptyState, Segmented } from "@/components/ui";
-import { useRevisionResource } from "@/hooks/useResource";
+import { Dot, EmptyState, Loading, Note, Segmented, Tabs } from "@/components/ui";
+import { useGateway } from "@/hooks/gateway";
+import { useResource, useRevisionResource } from "@/hooks/useResource";
 import { useI18n } from "@/lib/i18n";
 import type { RoutingApi } from "@/lib/routing";
 import type { InstanceView, RouteGraph, RouteTrace, TraceStatus, TraceStep } from "@/types/routing";
@@ -138,6 +140,17 @@ export function TraceList({
   );
 }
 
+/** Fetch the separate, optional capture only when the reader opens this tab. */
+function TracePrompts({ task }: { task: string }): React.JSX.Element {
+  const { client, baseUrl } = useGateway();
+  const { m } = useI18n();
+  const detail = useResource(() => client.contextCaptureDetail(task), `${baseUrl}|${client.demo}|trace-prompts|${task}`);
+  if (detail.status === "loading") return <Loading label={m.context.sheet.loading} />;
+  if (detail.status === "error") return <Note tone="err">{m.context.sheet.readFailed(detail.error ?? "")}</Note>;
+  if (!detail.data) return <Note>{m.context.promptTrace.missing}</Note>;
+  return <SystemPromptTrace detail={detail.data} />;
+}
+
 export function TraceSheet({
   trace,
   onClose,
@@ -153,6 +166,9 @@ export function TraceSheet({
   const { m } = useI18n();
   const t = m.routing.traces;
   const [graph, setGraph] = useState<RouteGraph | null>(null);
+  const [promptTraceId, setPromptTraceId] = useState<string | null>(null);
+  const showPrompts = Boolean(trace?.task && trace.id === promptTraceId);
+  useEffect(() => setPromptTraceId(null), [trace?.id]);
   const graphId = trace?.graph.id;
   const revision = trace?.graph.revision;
   const named = !!graphId && !graphId.startsWith("instance:") && !trace?.graph.overlay;
@@ -172,11 +188,22 @@ export function TraceSheet({
     };
   }, [api, named, graphId, revision]);
   return (
-    <Sheet open={trace !== null} onOpenChange={(o) => !o && onClose()} size={graph ? "wide" : undefined} title={<span className="lg-num">{trace?.id}</span>}>
+    <Sheet open={trace !== null} onOpenChange={(o) => !o && onClose()} size={graph || showPrompts ? "wide" : undefined} title={<span className="lg-num">{trace?.id}</span>}>
       {trace && (
         <div className="flex flex-col gap-3">
-          <TraceSteps trace={trace} />
-          {graph && (
+          {trace.task && (
+            <Tabs
+              ariaLabel={t.title}
+              value={showPrompts ? "prompts" : "route"}
+              onChange={(tab) => setPromptTraceId(tab === "prompts" ? trace.id : null)}
+              tabs={[
+                { value: "route", label: m.context.promptTrace.route },
+                { value: "prompts", label: m.context.promptTrace.title },
+              ]}
+            />
+          )}
+          {showPrompts && trace.task ? <TracePrompts key={trace.task} task={trace.task} /> : <TraceSteps trace={trace} />}
+          {!showPrompts && graph && (
             <div className="flex flex-col gap-2">
               <h3 className="lg-section-title m-0">{t.graphView}</h3>
               <GraphView
@@ -186,9 +213,9 @@ export function TraceSheet({
               />
             </div>
           )}
-          <div>
+          {!showPrompts && <div>
             <CopyButton value={() => JSON.stringify(trace, null, 2)} label={m.routing.traces.copyJson} />
-          </div>
+          </div>}
         </div>
       )}
     </Sheet>
