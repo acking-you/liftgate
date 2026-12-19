@@ -367,7 +367,7 @@ pub fn distill_harness_developer_item(harness: DetectedHarness, raw_inner: &str)
 // so an edit, a quoted example or a project rule survives verbatim.
 fn compact_developer_tags(harness: DetectedHarness, raw: &str) -> String {
     const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
-    const SHORT: &str = "Report active work in chat. In Persistent mode, share the result before monitoring. Only for the first such wait, include result_ready=true with status and history_summary (outcome and next check) in update_up_next. Fix validation errors before waiting.";
+    const SHORT: &str = "Report progress in chat. In Persistent mode, deliver the result before follow-up monitoring. If update_up_next is available, include result_ready=true only on that first wait, with status and history_summary (outcome and next check). Fix validation errors before waiting.";
     let mut text = compact_auxiliary_developer_tags(raw);
     if harness == DetectedHarness::Codex
         && text.starts_with("<app-context>\n# Codex desktop context")
@@ -378,8 +378,9 @@ fn compact_developer_tags(harness: DetectedHarness, raw: &str) -> String {
         // The app may concatenate the next context block without a newline.
         && (rest.is_empty()
             || rest.starts_with(['\n', '\r'])
-            || rest.starts_with("<command_sessions>")
-            || rest.starts_with("<skills_instructions>"))
+            || ["<command_sessions>", "<skills_instructions>", "<permissions instructions>"]
+                .iter()
+                .any(|tag| rest.trim_start().starts_with(tag)))
     {
         let start = text.len() - paragraph.len();
         text.replace_range(start..start + WAIT.len(), SHORT);
