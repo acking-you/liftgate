@@ -262,7 +262,7 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
     }
 }
 
-/// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
+/// The variables that point a CLI at its own state: `CODEX_HOME` and `CODEX_SQLITE_HOME` for Codex;
 /// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
 /// `CODEBUDDY_CONFIG_DIR` and `HOME` (plus `USERPROFILE` on Windows, since CodeBuddy keeps its
 /// auth file under `os.homedir()`) for CodeBuddy Code; `PI_CODING_AGENT_DIR` for Pi and Oh My Pi.
@@ -285,8 +285,9 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
 }
 
 /// The variables an instance in a state directory of its own runs without, because they would
-/// point its CLI back at the user's own state: the other homes CodeBuddy Code looks in (whichever
-/// the system has), and Oh My Pi's profile, credential broker and `lg omp` launch settings.
+/// point its CLI back at the user's own state. A Codex child must not attach to the
+/// launching thread's App Server, tool pipe or MCP parent. Apply explicit instance settings
+/// such as the upstream URL after clearing the inherited environment.
 #[must_use]
 pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
@@ -313,6 +314,33 @@ pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'st
             "OPENAI_FEDERATION_RULE_ID",
             "OPENAI_ORGANIZATION",
             "OPENAI_PROJECT",
+            "OPENAI_BASE_URL",
+            "AGY_API_KEY",
+            "AGY_GATEWAY_API_KEY",
+            "LIFTGATE_IMAGE_PROVIDER",
+            "LIFTGATE_LAUNCH_ID",
+            "CODEX_APP_SERVER_URL",
+            "LIFTGATE_API_KEY",
+            "LIFTGATE_REMOTE",
+            "LIFTGATE_URL",
+            "LIFTGATE_CODEX_SOURCE_HOME",
+            "CODEX_ELECTRON_USER_DATA_PATH",
+            "LIFTGATE_APP_CLI",
+            "LIFTGATE_APP_HOST",
+            "LIFTGATE_APP_SYNC",
+            "LIFTGATE_APP_PIPE",
+            "CODEX_APP_TOOLS_PIPE_PATH",
+            "CODEX_APP_TOOLS_TOKEN",
+            "CODEX_APP_TOOLS_CALLER_HOST_ID",
+            "CODEX_MCP_PARENT_PID",
+            "CODEX_MCP_PARENT_BINDING",
+            "CODEX_MCP_PARENT_BINDING_ID",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+            "CODEX_TOOL_CALL_ID",
+            "CODEX_CLI_PATH",
+            "CODEX_APP_RUNTIME_CLI_PATH",
+            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
         ],
         ProviderDriverKind::GrokAcp
         | ProviderDriverKind::PiRpc
@@ -322,6 +350,16 @@ pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'st
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],
     }
+}
+
+/// An isolated sign-in also discards any shell key that could take precedence over it.
+pub fn isolated_login_remove_vars(
+    driver: ProviderDriverKind,
+) -> impl Iterator<Item = &'static str> {
+    state_dir_remove_vars(driver)
+        .iter()
+        .chain(driver.credential_envs())
+        .copied()
 }
 
 /// The file in a new instance's directory naming the sign-in that made it, until that sign-in

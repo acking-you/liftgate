@@ -16,35 +16,9 @@ pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String,
 }
 
 pub(crate) fn codex_parent_env() -> impl Iterator<Item = &'static str> {
-    liftgate_codex_home::INHERITED_CODEX_CREDENTIALS
-        .into_iter()
-        .chain([
-            "AGY_GATEWAY_API_KEY",
-            "LIFTGATE_IMAGE_PROVIDER",
-            "LIFTGATE_LAUNCH_ID",
-            "CODEX_APP_SERVER_URL",
-            "LIFTGATE_API_KEY",
-            "LIFTGATE_REMOTE",
-            "LIFTGATE_URL",
-            "LIFTGATE_CODEX_SOURCE_HOME",
-            "CODEX_ELECTRON_USER_DATA_PATH",
-            "LIFTGATE_APP_CLI",
-            "LIFTGATE_APP_HOST",
-            "LIFTGATE_APP_SYNC",
-            "LIFTGATE_APP_PIPE",
-            "CODEX_APP_TOOLS_PIPE_PATH",
-            "CODEX_APP_TOOLS_TOKEN",
-            "CODEX_APP_TOOLS_CALLER_HOST_ID",
-            "CODEX_MCP_PARENT_PID",
-            "CODEX_MCP_PARENT_BINDING",
-            "CODEX_MCP_PARENT_BINDING_ID",
-            "CODEX_THREAD_ID",
-            "CODEX_SESSION_ID",
-            "CODEX_TOOL_CALL_ID",
-            "CODEX_CLI_PATH",
-            "CODEX_APP_RUNTIME_CLI_PATH",
-            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-        ])
+    liftgate_provider_instances::isolated_login_remove_vars(
+        liftgate_types::provider::ProviderDriverKind::CodexAppServer,
+    )
 }
 
 pub(super) fn spawn_direct(

@@ -885,24 +885,12 @@ impl CliEnv {
         let mut set = Vec::new();
         let mut remove = Vec::new();
         if let Some(dir) = dir {
-            if profile.driver == ProviderDriverKind::CodexAppServer {
-                remove.extend(crate::desktop::codex_parent_env().map(str::to_owned));
-            }
             for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
                 set.push(((*var).to_owned(), dir.display().to_string()));
             }
             remove.extend(
-                liftgate_provider_instances::state_dir_remove_vars(profile.driver)
-                    .iter()
-                    .map(|name| (*name).to_owned()),
-            );
-            // A sign-in of its own: a key exported in this shell must not stand in for it.
-            remove.extend(
-                profile
-                    .driver
-                    .credential_envs()
-                    .iter()
-                    .map(|name| (*name).to_owned()),
+                liftgate_provider_instances::isolated_login_remove_vars(profile.driver)
+                    .map(str::to_owned),
             );
         }
         for &key in liftgate_proxy_env::OUTBOUND_PROXY_ENV_KEYS {

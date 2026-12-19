@@ -55,20 +55,15 @@ pub(crate) fn inherited_key_envs(
     if data_dir.is_none() {
         return Vec::new();
     }
-    let mut out: Vec<String> = liftgate_provider_instances::state_dir_remove_vars(profile.driver)
+    if api_key.is_none() {
+        return liftgate_provider_instances::isolated_login_remove_vars(profile.driver)
+            .map(str::to_owned)
+            .collect();
+    }
+    liftgate_provider_instances::state_dir_remove_vars(profile.driver)
         .iter()
         .map(|&name| name.to_owned())
-        .collect();
-    if api_key.is_none() {
-        out.extend(
-            profile
-                .driver
-                .credential_envs()
-                .iter()
-                .map(|&name| name.to_owned()),
-        );
-    }
-    out
+        .collect()
 }
 
 /// Upstream definition text of one HTTP wire tool: its grammar when sent as a freeform custom tool.

@@ -102,7 +102,8 @@ fn native_logins_isolate_cli_app_and_explicit_provider_links() {
 set -eu
 test -d "$CODEX_HOME"
 test "$CODEX_SQLITE_HOME" = "$CODEX_HOME"
-test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_ACCESS_TOKEN-}${CODEX_APP_TOOLS_TOKEN-}${CODEX_MCP_PARENT_PID-}"
+test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_ACCESS_TOKEN-}${OPENAI_BASE_URL-}"
+test -z "${CODEX_APP_TOOLS_TOKEN-}${CODEX_MCP_PARENT_PID-}${CODEX_APP_SERVER_URL-}${CODEX_THREAD_ID-}"
 case "$CODEX_HOME" in "$HOME"/accounts/codex/*) ;; *) exit 21;; esac
 case "$1" in
   login)
@@ -144,6 +145,9 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
             "CODEX_ACCESS_TOKEN",
             "CODEX_APP_TOOLS_TOKEN",
             "CODEX_MCP_PARENT_PID",
+            "CODEX_APP_SERVER_URL",
+            "CODEX_THREAD_ID",
+            "OPENAI_BASE_URL",
         ] {
             cmd.env(var, "test-credential-marker");
         }

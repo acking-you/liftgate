@@ -12,7 +12,7 @@ use liftgate_harness::codex::{
     conflicts_with_codex_gateway, has_explicit_codex_config_key, toml_inline_string,
 };
 use liftgate_local_accounts::{Account, Accounts, Client};
-use liftgate_provider_instances::{AgyHome, state_dir_remove_vars, state_dir_vars};
+use liftgate_provider_instances::{AgyHome, isolated_login_remove_vars, state_dir_vars};
 use std::path::{Path, PathBuf};
 
 pub async fn run_native(paths: &StatePaths, args: NativeArgs) -> Result<i32, CliError> {
@@ -174,20 +174,15 @@ pub(super) async fn launch_cli(
     };
     let mut command = tokio::process::Command::new(&resolved.program);
     command.args(&resolved.prefix_args);
-    for key in state_dir_remove_vars(driver)
-        .iter()
-        .chain(driver.credential_envs())
-        .copied()
-        .chain([
-            "LIFTGATE_API_KEY",
-            "LIFTGATE_URL",
-            "LIFTGATE_REMOTE",
-            "LIFTGATE_IMAGE_PROVIDER",
-            "AGY_GATEWAY_API_KEY",
-            "AGY_REMOTE",
-            "LG_ASSISTANT_SEGMENT",
-        ])
-    {
+    for key in isolated_login_remove_vars(driver).chain([
+        "LIFTGATE_API_KEY",
+        "LIFTGATE_URL",
+        "LIFTGATE_REMOTE",
+        "LIFTGATE_IMAGE_PROVIDER",
+        "AGY_GATEWAY_API_KEY",
+        "AGY_REMOTE",
+        "LG_ASSISTANT_SEGMENT",
+    ]) {
         command.env_remove(key);
     }
     for key in state_dir_vars(driver) {
@@ -202,9 +197,6 @@ pub(super) async fn launch_cli(
                 return Err(CliError::NativeLaunch(
                     "a native account owns the Codex sign-in, endpoint and SQLite home",
                 ));
-            }
-            for key in crate::desktop::codex_parent_env() {
-                command.env_remove(key);
             }
             // A shared daemon can belong to a different login. A trusted
             // project's sqlite_home would otherwise override the environment.
