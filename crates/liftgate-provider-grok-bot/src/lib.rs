@@ -86,6 +86,8 @@ impl GrokBotStopReason {
 /// What a running turn produces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrokBotStreamEvent {
+    /// Internal, payload-free fallback diagnostics. Never sent as model output.
+    Xml(liftgate_xml_tools::XmlEvent),
     TextDelta(String),
     /// A harness tool call, with the bot's id for it.
     ToolCall {
@@ -109,6 +111,7 @@ pub enum GrokBotStreamEvent {
 /// Session state at a failed warm checkout, before a stream was available.
 #[derive(Debug)]
 pub struct GrokBotWarmStart {
+    pub tool_transport: liftgate_types::telemetry::ClientToolTransport,
     pub session_id: String,
     pub turn_index: u64,
     pub delta_start_index: usize,
@@ -134,6 +137,7 @@ pub struct GrokBotTurnStream {
     /// liftgate's id for the session.
     pub session_id: String,
     pub reused_warm_session: bool,
+    pub tool_transport: liftgate_types::telemetry::ClientToolTransport,
     /// The session's turn number, from 1.
     pub turn_index: u64,
     /// Where the messages new to the bot start.

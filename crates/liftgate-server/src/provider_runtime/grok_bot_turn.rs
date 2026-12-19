@@ -261,6 +261,7 @@ pub(super) async fn execute_grok_bot_turn(
                     &model,
                 );
                 task_guard.set_tool_context(harness_id, orch_mode, warm.turn_index);
+                task_guard.set_tool_transport(warm.tool_transport);
                 context.routing_strategy = LowCacheRoutingStrategy::PrefixHash;
                 context.delta_start_index = indices.delta(warm.delta_start_index);
                 context.session_turn_index = warm.turn_index;
@@ -275,6 +276,7 @@ pub(super) async fn execute_grok_bot_turn(
         &model,
     );
     task_guard.set_tool_context(harness_id, orch_mode, stream.turn_index);
+    task_guard.set_tool_transport(stream.tool_transport);
 
     let (events_tx, events_rx) = mpsc::channel::<TurnEvent>(cfg.limits.channel_capacity().get());
     let turn_cancel = CancellationToken::new();
@@ -296,6 +298,7 @@ pub(super) async fn execute_grok_bot_turn(
                 event = stream.events_rx.recv() => event,
             };
             match event {
+                Some(Ok(GrokBotStreamEvent::Xml(event))) => task_guard.record_xml(event),
                 Some(Ok(GrokBotStreamEvent::TextDelta(delta))) => {
                     text.push_str(&delta);
                     task_guard.record_text(&delta);
@@ -453,7 +456,11 @@ pub(super) async fn execute_grok_bot_turn(
         let usage = AcpUsage::default();
         task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diagnostics));
         let _ = events_tx
-            .send(TurnEvent::Completed { usage, stop_reason })
+            .send(TurnEvent::Completed {
+                replay: None,
+                usage,
+                stop_reason,
+            })
             .await;
     });
 

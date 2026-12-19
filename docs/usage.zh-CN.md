@@ -330,8 +330,8 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 
 - **单次 `session/prompt` 挂起原生续接**：模型调用桥接工具时，网关挂起当前 `session/prompt` 回环调用并立即向客户端流式返回标准 OpenAI `function_call` / `custom_tool_call` 或 Anthropic `tool_use`；下一轮客户端携带工具结果返回时（无论使用有状态 `previous_response_id` 还是无状态全量 `input` / `messages` 数组），直接唤醒挂起通道继续推理，使多步工具链始终驻留在同一 `session/prompt` 内，稳定保持 ~93%+ 的上游 Prompt KV 缓存命中率并彻底消除跨轮副本分片掉缓存与 XML 幻觉。
 - **自适应命名空间聚合 Hub 与 0-RTT 内存检索（`search_client_tools`）**：轻量会话（`<= 20` 个工具且总定义体积 `<= 22 KiB`）保持 1:1 全量直通；当挂载大规模连接器（如 128+ 个 GitHub / TUI / 多智能体工具）时，核心编程工具（`exec`、`wait`、`REPL`、`exec_command`、`write_stdin`、`Bash`、`Read`、`Edit` 等）保持 1:1 原生直通，其余同源工具族自动折叠为 `ns__<namespace>` 聚合入口 + `call_client_tool` 通用分发器，并配合网关内存级 `< 0.1ms` 零客户端往返检索 `search_client_tools` 与必填参数预检自愈（详见 [MCP 工具虚拟化设计](mcp-tool-virtualization.md)）。
-- **XML 混合共存、动态工具热同步与无损退栈**：自由文本 `Custom` 工具（如多行裸 `apply_patch` 补丁）在同一会话内走无转义 `<agy_tool_call_...>` XML 通道协同工作；会话中途动态新增连接器工具时实时热更新内存路由表，避免注入大体积 XML Schema；若用户在工具等待期间按 `Esc` 打断、发送新提示词、切换模型或触发 `/compact`，网关会先通过 `session/cancel` 无损退栈并继续复用原热会话。
-- **零重启实时热切换**：启动时可传 `--no-mcp-tool-bridge`（`AGY_MCP_TOOL_BRIDGE=false`）关闭，运行中也可随时在 `lg top` 按 `b`、在 Web 监控面板会话池页的「会话池设置」中点击开关或调用 `POST /api/telemetry/mcp-tool-bridge` 在线热切换。CodeBuddy 始终使用该桥接：它没有其他途径看到 Harness 的工具。
+- **客户端工具通道**。`agy` 默认通过 MCP 挂载函数工具和 `apply_patch` 等自定义工具。中途新增的连接器会更新到当前会话的路由表。关闭 MCP 桥接或本地监听不可用时，带客户端工具的请求才会回退到 XML。在等待工具结果时按 `Esc`、发送新消息、切换模型或触发 `/compact`，网关会通过 `session/cancel` 退出挂起状态。
+- **切换桥接方式**。启动时可通过 `--no-mcp-tool-bridge` 或 `AGY_MCP_TOOL_BRIDGE=false` 关闭 `agy` 的 MCP 桥接。运行中可在 `lg top` 按 `b`、在 Web 监控面板的「会话池设置」中切换，或调用 `POST /api/telemetry/mcp-tool-bridge`。CodeBuddy 始终使用 MCP。Grok Bot 使用独立的桌面 MCP 插件，当前会话未挂载插件时会回退到 XML。
 
 ## 快捷生成本地或全局配置文件（`liftgate config`）
 
@@ -549,6 +549,7 @@ OpenAI Responses 客户端指向 `http://127.0.0.1:8787/v1`，Anthropic Messages
 ## 监控面板
 
 - **总览**按请求显示 TTFT、总耗时、费用或积分和工具明细。CodeMode 标识表示当前启用的编排模式，工具名旁的次数来自调用记录。脚本内另列可识别的调用位置，循环、分支和动态调用会影响实际运行次数。
+- 在**总览 → 最近的请求 → 筛选**中，按**客户端工具通道**查看 MCP、XML 回退、原生工具、无客户端工具或未记录的请求。即使模型只回复文字，标识也会显示该请求挂载工具的方式。点开 XML 回退的请求，可以查看回退原因以及恢复、去重、丢弃残缺尾部和请求纠错的次数。
 - **实时对话**可以搜索会话、定位某一轮、向上滚动暂停跟随，或回到最新一轮。点开 Provider 内置工具可查看查询词、结果和上游返回的来源。查看不会自动开启完整上下文捕获。
 - 在 **Provider** 实例详情中点“发起对话”，直接用该实例开始一次独立的网页对话。右下角的助手可拖动，也可用方向键移动。点开小窗再展开，即可管理本机客户端、模型、记忆和会话记录。详见[控制台与助手](assistant-console.zh-CN.md)。
 - 打开侧栏的**自动更新**（`#/updates`）可单独管理各客户端的开关、设置检查间隔、查看最近结果和等待原因。可以直接跳到后台调度中的对应任务。手动运行也会检查是否空闲。

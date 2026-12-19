@@ -1,3 +1,4 @@
+import { TransportBadge } from "@/components/TransportBadge";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownLeft, ArrowUpRight, BotMessageSquare, ChevronLeft, ChevronRight,
@@ -54,6 +55,7 @@ function Metrics({ task }: { task: TaskSnapshot }) {
   const total = taskToolCount(task, calls?.length);
   return (
     <div className="lg-live-metrics">
+      <TransportBadge transport={task.tool_transport} />
       <span title={m.overview.col.elapsed}><Clock3 />
         <Latency ms={task.elapsed_ms} kind="elapsed" pending={task.finished_at_unix_ms == null} />
       </span>

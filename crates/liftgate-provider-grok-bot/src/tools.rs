@@ -113,47 +113,15 @@ impl ToolBridge {
                 .any(|t| t.name == name && matches!(t.kind, CanonicalToolKind::Custom { .. }))
     }
 
-    /// A literal script or patch is only valid for a declared custom tool.
-    /// Keep the original object for ordinary functions with matching names.
-    pub(crate) fn xml_arguments(
-        &self,
-        name: &str,
-        arguments: String,
-        raw: bool,
-    ) -> Result<Map<String, Value>, &'static str> {
-        let args = if raw {
-            Map::from_iter([("input".to_owned(), Value::String(arguments))])
+    pub(crate) fn xml_kind(&self, name: &str) -> liftgate_xml_tools::ToolKind {
+        use liftgate_xml_tools::ToolKind;
+        if self.has_custom(name) {
+            ToolKind::Custom
+        } else if self.listed.iter().any(|tool| tool.name == name) {
+            ToolKind::Function
         } else {
-            serde_json::from_str::<Map<String, Value>>(&arguments)
-                .map_err(|_| "non-object tool arguments")?
-        };
-        if !matches!(name, "apply_patch" | "exec") {
-            return Ok(args);
+            ToolKind::Unavailable
         }
-        if !self.has_custom(name) {
-            return if raw {
-                Err("literal input for a function tool")
-            } else {
-                Ok(args)
-            };
-        }
-        let unique = |keys: &[&str]| {
-            keys.iter()
-                .find_map(|key| args.get(*key).and_then(Value::as_str))
-                .filter(|s| args.len() == 1 && !s.trim().is_empty())
-        };
-        if name == "exec" {
-            unique(&["input", "code"]).ok_or("an exec call without a unique script")?;
-            return Ok(args);
-        }
-        let patch = unique(&["input", "patch", "diff", "content"])
-            .ok_or("a patch without a unique body")?;
-        let normalized = liftgate_tool_parser::normalize_framed_apply_patch(patch)
-            .ok_or("an incomplete or invalid V4A patch")?;
-        Ok(Map::from_iter([(
-            "input".to_owned(),
-            Value::String(normalized),
-        )]))
     }
 
     /// Changes when the tool names or schemas change.

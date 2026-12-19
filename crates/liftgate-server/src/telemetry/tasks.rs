@@ -640,6 +640,45 @@ impl ActiveTaskGuard {
         }
     }
 
+    pub(crate) fn set_tool_transport(
+        &self,
+        transport: liftgate_types::telemetry::ClientToolTransport,
+    ) {
+        use liftgate_types::telemetry::ClientToolTransport;
+        self.lock_tool_ctx().tool_transport = transport;
+        {
+            let mut guard = self.hub.lock_inner();
+            let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) else {
+                return;
+            };
+            if task.tool_transport == transport {
+                return;
+            }
+            task.tool_transport = transport;
+            if let ClientToolTransport::XmlFallback { .. } = transport {
+                let event = liftgate_xml_tools::XmlEvent::Started;
+                task.xml_fallback.get_or_insert_default().record(event);
+                guard.metrics.xml_fallback.record(event);
+            }
+        }
+        self.hub.notify_change();
+    }
+
+    pub(crate) fn record_xml(&self, event: liftgate_xml_tools::XmlEvent) {
+        {
+            let mut guard = self.hub.lock_inner();
+            let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) else {
+                return;
+            };
+            let Some(counts) = task.xml_fallback.as_mut() else {
+                return;
+            };
+            counts.record(event);
+            guard.metrics.xml_fallback.record(event);
+        }
+        self.hub.notify_change();
+    }
+
     pub fn record_client_tool(&self, tool_name: &str) {
         let now_ms = unix_timestamp_ms();
         {

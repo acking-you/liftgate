@@ -75,10 +75,12 @@ import {
   summarizeTasks,
   taskHarness,
   taskProvider,
+  transportKind,
 } from "@/lib/taskfilter";
+import { TransportBadge } from "@/components/TransportBadge";
 import { ToolTrail } from "@/components/ToolTrail";
 import { isFailure, toolOutcomesByTask } from "@/lib/toolcalls";
-import type { TaskProtocol, TaskSnapshot } from "@/types/telemetry";
+import { TOOL_TRANSPORTS, type TaskProtocol, type TaskSnapshot } from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
 
 const TASK_PAGE_SIZE = 15;
@@ -128,6 +130,7 @@ function InFlight({
           {task.harness_profile && <HarnessBadge id={task.harness_profile} className="text-[12px] text-fg-2" />}
           {probe && <Tag>{m.overview.probeTag}</Tag>}
           <Tag>{protocolPath(task.protocol)}</Tag>
+          <TransportBadge transport={task.tool_transport} />
           <span className="text-[12.5px] text-fg-2">
             <ModelRoute task={task} />
           </span>
@@ -289,6 +292,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
     const byHarness = countInOrder(without({ harness: "all" }), taskHarness);
     const byProvider = countInOrder(without({ provider: "all" }), taskProvider);
     const bySession = countInOrder(without({ session: "all" }), (task) => task.session_id);
+    const byTransport = countInOrder(without({ transport: "all" }), (task) => transportKind(task.tool_transport?.kind));
     const byModel = countInOrder(without({ model: "all" }), (task) => task.resolved_model);
     const anyProtocol = without({ protocol: "all" });
     const byProtocol = countInOrder(anyProtocol, (task) => task.protocol);
@@ -299,6 +303,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
     return {
       byHarness,
       byProvider,
+      byTransport,
       bySession,
       byModel,
       byProtocol,
@@ -373,6 +378,13 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
       key: "protocol",
       name: `${t.filters.chip.protocol} ${PROTOCOL_LABEL[filter.protocol]}`,
       clear: { protocol: "all" },
+    });
+  }
+  if (filter.transport !== "all") {
+    activeChips.push({
+      key: "transport",
+      name: t.transport.kinds[filter.transport],
+      clear: { transport: "all" },
     });
   }
   if (filter.provider !== "all") {
@@ -640,6 +652,17 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                   ]}
                 />
                 <Select
+                  ariaLabel={t.transport.label}
+                  className="min-w-[145px] flex-[0.8]"
+                  value={filter.transport}
+                  onChange={(value) => patchFilter({ transport: value === "all" ? "all" : transportKind(value) })}
+                  options={[
+                    { value: "all", label: t.transport.all },
+                    ...TOOL_TRANSPORTS.filter((kind) => facets.byTransport.has(kind) || kind === filter.transport)
+                      .map((kind) => ({ value: kind, label: t.transport.kinds[kind] + " (" + (facets.byTransport.get(kind) ?? 0) + ")" })),
+                  ]}
+                />
+                <Select
                   ariaLabel={t.filters.provider}
                   className="min-w-[155px] flex-[0.8]"
                   value={filter.provider}
@@ -751,6 +774,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                       <td className="lg-req-model">
                         <span className="lg-num block truncate text-fg" title={modelName}>{modelName}</span>
                         <div className="mt-1 flex flex-wrap items-center gap-1 empty:hidden">
+                          <TransportBadge transport={task.tool_transport} />
                           {probeTasks.has(task.task_id) && <Tag>{t.probeTag}</Tag>}
                           {task.phase !== "completed" && <PhasePill phase={task.phase} />}
                           <ToolOutcome counts={toolOutcome} />

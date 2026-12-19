@@ -1,3 +1,4 @@
+import { TransportBadge } from "@/components/TransportBadge";
 import * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -903,6 +904,7 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
                 <React.Fragment key={`${group.taskId}-${group.head.call_id}`}>
                   <li className="lg-callgroup" role="presentation">
                     <HarnessBadge id={group.head.harness_profile} className="font-medium text-fg-2" />
+                    <TransportBadge transport={group.head.tool_transport} />
                     <ProviderBadge id={group.head.provider_id} compact className="max-w-full overflow-hidden text-fg-3" />
                     <span className="lg-num" title={group.head.session_id ?? undefined}>
                       {shortId(group.head.session_id)}

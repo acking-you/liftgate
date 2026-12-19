@@ -25,6 +25,7 @@ members = [
     "crates/liftgate-codemode-js",
     "crates/liftgate-prompt-compact",
     "crates/liftgate-tool-parser",
+    "crates/liftgate-xml-tools",
     "crates/liftgate-types",
     "crates/liftgate-chat-completions",
     "crates/liftgate-desktop-catalog",
@@ -131,6 +132,7 @@ base64 = "0.22.1"
 liftgate-codemode-js = { path = "crates/liftgate-codemode-js", default-features = false }
 liftgate-prompt-compact = { path = "crates/liftgate-prompt-compact", default-features = false }
 liftgate-tool-parser = { path = "crates/liftgate-tool-parser", default-features = false }
+liftgate-xml-tools = { path = "crates/liftgate-xml-tools", default-features = false }
 liftgate-types = { path = "crates/liftgate-types", default-features = false }
 liftgate-chat-completions = { path = "crates/liftgate-chat-completions" }
 liftgate-tool-virtualizer = { path = "crates/liftgate-tool-virtualizer", default-features = false }

@@ -246,12 +246,10 @@ pub(super) async fn forward_acp_update(
     match upd {
         SessionUpdatePayload::AgentThoughtChunk { content } => {
             if !content.text.is_empty() {
-                if let Some(open_name) = state.take_open_streamed_tool_name() {
+                if state.interrupt_open_tool() {
                     tracing::warn!(
-                        tool = %open_name,
                         "aborting active streamed XML tool call interrupted by ACP reasoning sub-step before closing tag"
                     );
-                    state.truncated_tool_abort = Some(open_name);
                     return true;
                 }
                 if state.emitted_client_tool {
@@ -279,14 +277,12 @@ pub(super) async fn forward_acp_update(
             true
         }
         SessionUpdatePayload::ToolCall(call) => {
-            if let Some(open_name) = state.take_open_streamed_tool_name() {
+            if state.interrupt_open_tool() {
                 tracing::warn!(
-                    tool = %open_name,
                     acp_tool = %call.name,
                     acp_kind = %call.kind,
                     "aborting active streamed XML tool call interrupted by native ACP tool call before closing tag"
                 );
-                state.truncated_tool_abort = Some(open_name);
                 return true;
             }
             forward_tool_activity(call, true, tools, task_guard, state, events_tx, cancel).await

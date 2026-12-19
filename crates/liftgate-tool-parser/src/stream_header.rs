@@ -233,6 +233,27 @@ pub(super) fn probe_in_tag_header(buf: &str) -> HeaderProbe {
         return HeaderProbe::WaitUntilClose;
     }
 
+    if "exec".starts_with(body) || body == "exec\r" {
+        return HeaderProbe::NeedMoreBytes;
+    }
+    if let Some(source) = body
+        .strip_prefix("exec\n")
+        .or_else(|| body.strip_prefix("exec\r\n"))
+    {
+        let source = source.trim_start();
+        if source.is_empty() {
+            return HeaderProbe::NeedMoreBytes;
+        }
+        if source.starts_with('\x60') {
+            // The decoder may strip a language fence once the body is complete.
+            return HeaderProbe::WaitUntilClose;
+        }
+        return HeaderProbe::StartStreamingBareBody {
+            name: "exec".to_owned(),
+            raw_cursor: buf.len() - source.len(),
+        };
+    }
+
     if "// @exec:".starts_with(body) && body.len() < "// @exec:".len() {
         return HeaderProbe::NeedMoreBytes;
     }
@@ -459,13 +480,4 @@ pub(super) fn longest_tag_prefix_at_end(haystack: &str, tag: &str) -> usize {
         }
     }
     0
-}
-
-#[derive(Deserialize)]
-pub(super) struct RawToolCallEnvelope<'a> {
-    pub(super) name: String,
-    #[serde(default, borrow)]
-    pub(super) arguments: Option<&'a RawValue>,
-    #[serde(default, borrow)]
-    pub(super) input: Option<&'a RawValue>,
 }

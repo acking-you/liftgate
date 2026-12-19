@@ -346,37 +346,20 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                         step.lease.finish_ephemeral();
                                         return;
                                     }
-                                    if state.truncated_tool_abort.is_some() {
-                                        break;
-                                    }
-                                    if banner_filter.take_malformed_retry()
-                                        || banner_filter.take_transient_retry()
+                                    if (banner_filter.take_malformed_retry()
+                                        || banner_filter.take_transient_retry())
+                                        && state.emitted_client_tool
                                     {
-                                        if let Some(open_name) = state.take_open_streamed_tool_name() {
-                                            state.truncated_tool_abort = Some(open_name);
-                                            break;
-                                        }
-                                        if state.emitted_client_tool
-                                        {
-                                            state.tainted_session = true;
-                                            state.halted_post_tool_runaway = true;
-                                        }
+                                        state.tainted_session = true;
+                                        state.halted_post_tool_runaway = true;
                                     }
                                     if let Some((sig, detail)) = banner_filter.take_signal() {
                                         if state.should_abort_on_banner_signal(sig, "") {
-                                            state.active_streaming_tool = None;
                                             upstream_abort = Some((sig, detail));
                                             break;
                                         }
                                         state.tainted_session = true;
                                         state.halted_post_tool_runaway = true;
-                                    }
-                                    if state.halted_post_tool_runaway
-                                        && let Some(open_name) = state.take_open_streamed_tool_name()
-                                    {
-                                        state.halted_post_tool_runaway = false;
-                                        state.truncated_tool_abort = Some(open_name);
-                                        break;
                                     }
                                     if state.halted_post_tool_runaway {
                                         backend.cancel_prompt_nonblocking(&session_id);
@@ -451,24 +434,15 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                             step.lease.finish_ephemeral();
                             return;
                         }
-                        if state.truncated_tool_abort.is_some() {
-                            break;
-                        }
-                        if banner_filter.take_malformed_retry()
-                            || banner_filter.take_transient_retry()
+                        if (banner_filter.take_malformed_retry()
+                            || banner_filter.take_transient_retry())
+                            && state.emitted_client_tool
                         {
-                            if let Some(open_name) = state.take_open_streamed_tool_name() {
-                                state.truncated_tool_abort = Some(open_name);
-                                break;
-                            }
-                            if state.emitted_client_tool {
-                                state.tainted_session = true;
-                                state.halted_post_tool_runaway = true;
-                            }
+                            state.tainted_session = true;
+                            state.halted_post_tool_runaway = true;
                         }
                         if let Some((sig, detail)) = banner_filter.take_signal() {
                             if state.should_abort_on_banner_signal(sig, "") {
-                                state.active_streaming_tool = None;
                                 upstream_abort = Some((sig, detail));
                                 break;
                             }
@@ -486,7 +460,6 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     banner_filter.finish(&mut filter_out);
                     if let Some((sig, detail)) = banner_filter.take_signal() {
                         if state.should_abort_on_banner_signal(sig, &filter_out) {
-                            state.active_streaming_tool = None;
                             upstream_abort = Some((sig, detail));
                         } else {
                             state.tainted_session = true;
@@ -661,10 +634,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     return;
                 }
 
-                if !state.halted_post_tool_runaway
-                    && !filter_out.is_empty()
-                    && state.truncated_tool_abort.is_none()
-                {
+                if !state.halted_post_tool_runaway && !filter_out.is_empty() {
                     state.parsed_buf.clear();
                     state
                         .parsed_buf
@@ -681,23 +651,6 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                         step.lease.finish_ephemeral();
                         return;
                     }
-                }
-
-                if let Some(aborted_tool) = state.truncated_tool_abort.take() {
-                    step.lease.finish_ephemeral();
-                    let err = AcpError::CorruptedToolCallStream { tool: aborted_tool };
-                    step.task_guard.fail_with_context(
-                        format_error_chain(&err),
-                        Some(turn_diagnostics(
-                            &step.route_meta,
-                            &step.req,
-                            step.web_cfg,
-                            &step.outbound_blocks,
-                            &step.full_messages,
-                        )),
-                    );
-                    let _ = step.events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
-                    return;
                 }
 
                 if state.tainted_session {
@@ -943,6 +896,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 let _ = step
                     .events_tx
                     .send(TurnEvent::Completed {
+                        replay: None,
                         usage: wire_step_usage,
                         stop_reason: "tool_use".to_owned(),
                     })

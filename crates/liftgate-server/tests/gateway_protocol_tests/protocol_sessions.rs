@@ -702,3 +702,308 @@ async fn snapshot_burst_preserves_clears_and_drains_the_final_turn()
     assert_eq!(after["evaluated_turns"], 2);
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_eof()
+-> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Expected {
+        Recovered,
+        RecoveredStateless,
+        Duplicate,
+        HiddenTail,
+        Cancelled,
+        StaleNonce,
+        UpstreamError,
+        OpenItem,
+        Rejected,
+    }
+    use Expected::*;
+    let first = r#"<agy_tool_call_{NONCE}>{"name":"shell","arguments":{"cmd":"cargo check","env":{"a":1,"b":2}}}</agy_tool_call_{NONCE}>"#;
+    let request = json!({
+        "model": "gpt-5-codex", "stream": true, "input": "Check the workspace.",
+        "tools": [
+            {"type":"function","name":"shell","parameters":{"type":"object"}},
+            {"type":"function","name":"read_file","parameters":{"type":"object"}},
+            {"type":"custom","name":"exec","format":{"type":"text"}},
+            {"type":"custom","name":"apply_patch","format":{"type":"text"}}
+        ]
+    });
+    // Each row is the tail of an actual ACP stream, after the opening tag.
+    for (earlier, tail, expected) in [
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"limit":10,"query":"第一章 } \"一家子\""}"#,
+            Recovered,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"limit":10,"query":"第一章 } \"一家子\""}}"#,
+            Recovered,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","input":{"limit":10,"query":"第一章 } \"一家子\""}</agy_tool_call_{NONCE}>"#,
+            RecoveredStateless,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{ "env":{"b":2,"a":1},"cmd": "cargo check" }}</agy_tool_call_{NONCE}>"#,
+            Duplicate,
+        ),
+        // A second invocation of the same tool stays buffered until deduplication.
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":"cargo test""#,
+            HiddenTail,
+        ),
+        (
+            first,
+            r#"{"name":"read_file","arguments":{"path":"Cargo.toml""#,
+            OpenItem,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":"cargo test"}"#,
+            Cancelled,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":"cargo test""#,
+            UpstreamError,
+        ),
+        (
+            first,
+            r#"{"name":"shell","arguments":{"cmd":}}</agy_tool_call_{NONCE}>"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"shell","arguments":{"cmd":"cargo te"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"limit":1"#,
+            Rejected,
+        ),
+        ("", r#"{"name":"read_file"}"#, Rejected),
+        (
+            "",
+            r#"call_stale>{"name":"shell","arguments":{"cmd":"PRIVATE"}}</agy_tool_call_stale>"#,
+            StaleNonce,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","arguments":{"a":[{"x":1,"x":2}]}"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"read_file","arguments":{},"input":{}}"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"unknown","arguments":{}}</agy_tool_call_{NONCE}>"#,
+            Rejected,
+        ),
+        (
+            "",
+            r#"{"name":"exec","input":"const rows = await tools.read_file(\"a"#,
+            Rejected,
+        ),
+        ("", "exec\ntext('looks complete')", Rejected),
+        (
+            "",
+            "apply_patch\n*** Begin Patch\n*** Delete File: a\n*** End Patch",
+            Rejected,
+        ),
+    ] {
+        let mut backend = MockAcpBackend::new(vec![MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec![
+                earlier.to_owned(),
+                if expected == StaleNonce {
+                    "<agy_tool_"
+                } else {
+                    "<agy_tool_call_{NONCE}>"
+                }
+                .to_owned(),
+                tail.to_owned(),
+            ],
+        }]);
+        if expected == Cancelled {
+            backend.immediate_result.stop_reason = "cancelled".to_owned();
+        } else if expected == UpstreamError {
+            backend.immediate_result.error = Some(serde_json::value::to_raw_value(
+                &json!({"message":"upstream error"}),
+            )?);
+        }
+        let backend = Arc::new(backend);
+        let state = test_state(Arc::clone(&backend), 30, None);
+        let stateless = expected == RecoveredStateless;
+        let recovered = matches!(expected, Recovered | RecoveredStateless);
+        let mut body = request.clone();
+        body["store"] = json!(!stateless);
+        let disabled = expected == Duplicate;
+        state
+            .config
+            .mcp_tool_bridge
+            .store(!disabled, Ordering::Relaxed);
+        let pool = Arc::clone(&state.pool);
+        let app = build_router(state);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let events =
+            mcp_protocol::parse_sse_events(&response.into_body().collect().await?.to_bytes());
+        let items = |kind: &str| {
+            events
+                .iter()
+                .filter(|(ty, _)| ty == kind)
+                .map(|(_, event)| &event["item"])
+                .collect::<Vec<_>>()
+        };
+        let added = items("response.output_item.added");
+        let done = items("response.output_item.done");
+        let fails = matches!(
+            expected,
+            OpenItem | Rejected | Cancelled | UpstreamError | StaleNonce
+        );
+        if expected == StaleNonce {
+            assert!(
+                events
+                    .iter()
+                    .all(|(_, event)| !event.to_string().contains("PRIVATE"))
+            );
+        }
+        assert_eq!(
+            items("response.failed").len(),
+            usize::from(fails),
+            "{tail}: {events:?}"
+        );
+        assert_eq!(
+            items("response.completed").len(),
+            usize::from(!fails),
+            "{tail}: {events:?}"
+        );
+        if !earlier.is_empty() {
+            assert_eq!(done.len(), 1, "{tail}: {events:?}");
+            assert_eq!(done[0]["name"], "shell");
+        } else if recovered {
+            assert_eq!(done.len(), 1, "{tail}: {events:?}");
+            assert_eq!(done[0]["name"], "read_file");
+            let args: Value = serde_json::from_str(done[0]["arguments"].as_str().unwrap())?;
+            assert_eq!(args, json!({"limit":10,"query":"第一章 } \"一家子\""}));
+        } else {
+            assert!(done.is_empty(), "{tail}: {events:?}");
+        }
+        if expected == OpenItem {
+            assert_eq!(added[1]["name"], "read_file");
+        } else if !fails {
+            assert_eq!(added.len(), 1, "{tail}: {events:?}");
+            let (_, completed) = events
+                .iter()
+                .find(|(ty, _)| ty == "response.completed")
+                .unwrap();
+            assert_eq!(completed["response"]["output"].as_array().unwrap().len(), 1);
+        }
+        let snapshot = app
+            .clone()
+            .oneshot(Request::get("/api/telemetry/snapshot").body(Body::empty())?)
+            .await?;
+        let snapshot: Value =
+            serde_json::from_slice(&snapshot.into_body().collect().await?.to_bytes())?;
+        let task = &snapshot["recent_tasks"][0];
+        let reason = if disabled {
+            "mcp_disabled"
+        } else {
+            "listener_unavailable"
+        };
+        assert_eq!(
+            task["tool_transport"],
+            json!({"kind":"xml_fallback","reason":reason}),
+            "{tail}"
+        );
+        let counts = &task["xml_fallback"];
+        assert_eq!(counts["turns"], 1);
+        assert_eq!(
+            counts["recovered_envelopes"],
+            u64::from(recovered),
+            "{tail}"
+        );
+        assert_eq!(
+            counts["duplicates"],
+            u64::from(expected == Duplicate),
+            "{tail}"
+        );
+        assert_eq!(
+            counts["dropped_tails"],
+            u64::from(expected == HiddenTail),
+            "{tail}"
+        );
+        assert_eq!(counts["aborts"], u64::from(fails), "{tail}");
+
+        if recovered || expected == HiddenTail {
+            assert_eq!(pool.snapshot().idle_cached_sessions, 0);
+            let response_id = task["task_id"].as_str().unwrap();
+            let stored = pool.get_response_json(response_id);
+            let (_, retained) = pool.retained_memory_bytes();
+            let output = json!({"type":"function_call_output", "call_id":done[0]["call_id"],
+                    "output":"checked in the client"});
+            let mut follow_up =
+                json!({"model":request["model"], "tools":request["tools"], "stream":false});
+            if stateless {
+                assert!(stored.is_none());
+                assert_eq!(retained, 0);
+                follow_up["input"] = json!([
+                    {"role":"user","content":request["input"]}, done[0], output
+                ]);
+            } else {
+                // A stateful client sends only the tool result. The canonical
+                // conversation remains private and shares the response budget.
+                let stored = stored.unwrap();
+                assert!(retained > stored.len() && retained <= pool.max_stored_response_bytes());
+                assert!(!String::from_utf8_lossy(&stored).contains("Check the workspace."));
+                follow_up["previous_response_id"] = json!(response_id);
+                follow_up["input"] = json!([output]);
+            }
+            let response = app
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header("content-type", "application/json")
+                        .body(Body::from(follow_up.to_string()))?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            response.into_body().collect().await?;
+            let prompts = backend.recorded_prompts.lock().unwrap();
+            assert_eq!(prompts.len(), 2);
+            assert_ne!(prompts[0].session_id, prompts[1].session_id);
+            let prompt = &prompts[1].text_joined;
+            assert!(
+                prompt.matches("Check the workspace.").count() == 1
+                    && prompt.contains("checked in the client"),
+                "{prompt}"
+            );
+            assert!(
+                prompt.contains(if recovered {
+                    "第一章"
+                } else {
+                    "cargo check"
+                }),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("cargo test"), "{prompt}");
+            assert_eq!(pool.snapshot().total_sessions_created, 2);
+        }
+    }
+    Ok(())
+}

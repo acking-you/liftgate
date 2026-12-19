@@ -576,7 +576,30 @@ export interface AcpUsage {
   totalTokens: number;
 }
 
+export const TOOL_TRANSPORTS = ["mcp", "xml_fallback", "native", "none", "unknown"] as const;
+export type ToolTransportKind = (typeof TOOL_TRANSPORTS)[number];
+export type ClientToolTransport =
+  | { kind: Exclude<ToolTransportKind, "xml_fallback"> }
+  | {
+      kind: "xml_fallback";
+      reason: "mcp_disabled" | "listener_unavailable" | "desktop_plugin_unsupported"
+        | "desktop_plugin_failed" | "session_without_plugin" | "unknown";
+    };
+
+export interface XmlCounters {
+  turns: number;
+  calls: number;
+  duplicates: number;
+  truncations: number;
+  recovered_envelopes: number;
+  dropped_tails: number;
+  corrections: number;
+  aborts: number;
+}
+
 export interface TaskSnapshot {
+  tool_transport?: ClientToolTransport;
+  xml_fallback?: XmlCounters;
   task_id: string;
   provider_id?: string;
   /** Which routing rule chose `provider_id`; absent before routing and on older gateways. */
@@ -871,6 +894,7 @@ export interface LowCacheHitsResponse {
 }
 
 export interface GatewayMetricsSummary {
+  xml_fallback?: XmlCounters;
   total_requests: number;
   active_requests: number;
   completed_requests: number;
@@ -1041,6 +1065,7 @@ export type ToolCallErrorKind =
 
 /** Row returned by `GET /api/telemetry/tool-calls`. */
 export interface ToolCallRecord {
+  tool_transport?: ClientToolTransport;
   call_id: string;
   /** Insertion order; records with `seq < summary.oldest_seq` were evicted. */
   seq: number;

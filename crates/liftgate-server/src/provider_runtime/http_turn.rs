@@ -263,6 +263,11 @@ pub(super) async fn execute_stateless_http_turn(
     } else {
         None
     };
+    task_guard.set_tool_transport(if wire_tools.is_empty() {
+        ClientToolTransport::None
+    } else {
+        ClientToolTransport::Native
+    });
     let forwarded_tool_count = wire_tools.len();
     let forwarded_tool_bytes: usize = wire_tools.iter().fold(0usize, |acc, t| {
         acc.saturating_add(t.name.len())
@@ -1039,6 +1044,7 @@ pub(super) async fn execute_stateless_http_turn(
         task_guard.complete_with_diagnostics(final_stop_reason.clone(), total_usage, Some(diag));
         let _ = events_tx
             .send(TurnEvent::Completed {
+                replay: None,
                 usage: total_usage,
                 stop_reason: final_stop_reason,
             })

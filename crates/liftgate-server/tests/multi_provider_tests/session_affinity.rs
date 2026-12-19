@@ -126,8 +126,11 @@ for raw in sys.stdin:
 import json, os, sys
 token = os.environ.get("LIFTGATE_PI_SYNC_TOKEN", "")
 argv_ok = bool(token) and all(token not in a for a in sys.argv)
-with open({spawns_lit}, "a") as sf:
-    sf.write("1\n")
+# The OMP turn refreshes Pi's catalog concurrently. Only inference
+# workers receive the sync token, so version and catalog probes don't count.
+if token:
+    with open({spawns_lit}, "a") as sf:
+        sf.write("1\n")
 turn_idx = 0
 def send(rec):
     sys.stdout.write(json.dumps(rec) + "\n")
@@ -545,7 +548,7 @@ for raw in sys.stdin:
     assert_eq!(
         std::fs::read_to_string(&pi_spawns).unwrap().lines().count(),
         1,
-        "pi --mode rpc must spawn exactly 1 child process across all 3 turns"
+        "pi --mode rpc must reuse one inference process across all 3 turns"
     );
     assert_eq!(
         std::fs::read_to_string(&omp_spawns)

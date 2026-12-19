@@ -135,6 +135,7 @@ pub struct ToolCallTaskContext {
     pub session_id: Option<String>,
     pub model_id: String,
     pub harness_profile: &'static str,
+    pub tool_transport: liftgate_types::telemetry::ClientToolTransport,
     pub orchestrator_mode: Option<&'static str>,
     pub turn_index: u64,
 }

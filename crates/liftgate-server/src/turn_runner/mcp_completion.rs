@@ -286,6 +286,7 @@ impl<B: AcpBackend> McpStep<B> {
                 let _ = self
                     .events_tx
                     .send(TurnEvent::Completed {
+                        replay: None,
                         usage: wire_usage,
                         stop_reason: final_stop_reason,
                     })

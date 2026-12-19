@@ -1737,9 +1737,9 @@ dependencies = [
  "liftgate-provider-stateful",
  "liftgate-route-graph",
  "liftgate-spill",
- "liftgate-tool-parser",
  "liftgate-tool-virtualizer",
  "liftgate-types",
+ "liftgate-xml-tools",
  "prost",
  "serde_json",
  "sha2",
@@ -2025,6 +2025,7 @@ dependencies = [
  "liftgate-usage-ledger",
  "liftgate-v4a",
  "liftgate-web-access",
+ "liftgate-xml-tools",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -2165,6 +2166,7 @@ dependencies = [
  "liftgate-config-defaults",
  "liftgate-prompt-compact",
  "liftgate-tool-parser",
+ "liftgate-xml-tools",
  "serde",
  "serde_json",
  "sha2",
@@ -2222,6 +2224,15 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "liftgate-xml-tools"
+version = "0.3.46"
+dependencies = [
+ "liftgate-tool-parser",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
