@@ -94,6 +94,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 base64.workspace = true
+image.workspace = true
 liftgate-provider-grok-bot = { workspace = true, features = ["test-support"] }
 liftgate-grounding-redirect = { workspace = true, features = ["test-support"] }
 liftgate-types = { workspace = true, features = ["test-support"] }

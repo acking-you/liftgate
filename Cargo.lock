@@ -2111,6 +2111,7 @@ dependencies = [
  "base64",
  "bytes",
  "http-body-util",
+ "image",
  "libc",
  "liftgate-acp-banners",
  "liftgate-acp-catalog",

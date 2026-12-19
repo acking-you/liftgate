@@ -65,6 +65,51 @@ fn canvas(image: &DynamicImage, width: u32, height: u32, alpha: u8) -> DynamicIm
     canvas
 }
 
+// The resampler expects associated alpha. Widen as pixels are read so that
+// partially transparent colors retain their precision without a second input
+// buffer. Fully transparent pixels must contribute no color to adjacent edges.
+struct Premultiplied<'a>(&'a RgbaImage);
+
+impl GenericImageView for Premultiplied<'_> {
+    type Pixel = Rgba<u16>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        let [r, g, b, a] = self.0.get_pixel(x, y).0.map(u16::from);
+        Rgba([r * a, g * a, b * a, 255 * a])
+    }
+}
+
+fn resize(image: DynamicImage, width: u32, height: u32) -> DynamicImage {
+    if image.dimensions() == (width, height) {
+        return image;
+    }
+    let Some(rgba) = image
+        .as_rgba8()
+        .filter(|i| i.pixels().any(|p| p.0[3] != 255))
+    else {
+        return image.resize_exact(width, height, FilterType::Triangle);
+    };
+    let pixels = image::imageops::resize(&Premultiplied(rgba), width, height, FilterType::Triangle);
+    drop(image);
+    DynamicImage::ImageRgba8(RgbaImage::from_fn(width, height, |x, y| {
+        let [r, g, b, a] = pixels.get_pixel(x, y).0.map(u32::from);
+        if a == 0 {
+            return Rgba([0; 4]);
+        }
+        let straight = |c: u32| ((255 * c + a / 2) / a).min(255) as u8;
+        Rgba([
+            straight(r),
+            straight(g),
+            straight(b),
+            ((a + 127) / 255) as u8,
+        ])
+    }))
+}
+
 impl ImageOptions {
     /// Only inline raster data is accepted. Re-encode references before the
     /// provider sees them, stripping metadata, trailing bytes and filenames.
@@ -144,11 +189,16 @@ impl ImageOptions {
                 }
             }
             Fit::Contain => {
-                let resized = image.resize(width, height, FilterType::Triangle);
+                let (rw, rh) = if w * height > h * width {
+                    (width, ((h * width + w / 2) / w).max(1))
+                } else {
+                    (((w * height + h / 2) / h).max(1), height)
+                };
+                let resized = resize(image, rw, rh);
                 return canvas(&resized, width, height, if alpha { 0 } else { 255 });
             }
         };
-        source.resize_exact(width, height, FilterType::Triangle)
+        resize(source, width, height)
     }
 
     /// Always decode under a pixel budget and strip metadata, even on a

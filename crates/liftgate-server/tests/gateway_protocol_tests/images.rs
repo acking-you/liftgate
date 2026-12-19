@@ -7,7 +7,9 @@ async fn images_and_mcp_share_the_selected_cli_without_accepting_paths_from_mode
 -> Result<(), Box<dyn std::error::Error>> {
     let home = TestDir::new()?;
     let binary = home.0.join("fake-agy");
-    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    // Opaque red next to transparent blue. The invisible color must not leak
+    // into the visible edge when the API resizes the provider's output.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADUlEQVR4nGP4z8AARgAO+gL+9R5MqQAAAABJRU5ErkJggg==";
     std::fs::write(home.0.join("fixture.png"), STANDARD.decode(PNG)?)?;
     std::fs::write(
         &binary,
@@ -225,7 +227,8 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         };
         let (status, bytes) = send("/p/agy/v1/responses", key, json!({
             "input":"Draw an icon","model":"gemini-4-carbon-high", "store":!stream,"stream":stream,
-            "tools":[{"type":"image_generation","size":"64x64"}],"tool_choice":choice,
+            "tools":[{"type":"image_generation","size":"64x64",
+                "fit":"stretch","background":"transparent"}],"tool_choice":choice,
         })).await;
         assert_eq!(
             status,
@@ -261,7 +264,13 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         let image = &response["output"][0];
         assert_eq!(image["type"], "image_generation_call", "{response}");
         assert_eq!(image["size"], "64x64");
-        assert!(image["result"].as_str().unwrap().starts_with("iVBOR"));
+        let bytes = STANDARD.decode(image["result"].as_str().unwrap())?;
+        let pixels =
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.into_rgba8();
+        assert_eq!(pixels.dimensions(), (64, 64));
+        let [red, green, blue, alpha] = pixels.get_pixel(32, 32).0;
+        assert_eq!([red, green, blue], [255, 0, 0]);
+        assert!((1..255).contains(&alpha));
         assert_eq!(pool.suspended_count(), 0);
     }
     let responses = "/p/agy/v1/responses";
