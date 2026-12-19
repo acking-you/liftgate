@@ -88,7 +88,7 @@ pub(super) async fn generate<B: AcpBackend>(
             source: RequestBodyError::MalformedJson { .. },
         }) => {
             return invalid(
-                "Supply an image prompt and supported Images API options. Use output_format png, jpeg or webp.",
+                "Supply an image prompt and supported Images API options. Use output_format png, jpeg or webp. Use background auto, opaque or transparent and describe colors in the prompt.",
             );
         }
         Err(err) => return err.into_openai_response(),

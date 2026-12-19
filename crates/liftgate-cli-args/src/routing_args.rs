@@ -592,6 +592,9 @@ pub struct McpArgs {
     /// The exact gateway chosen when the parent launched. No secrets in argv.
     #[arg(long, hide = true)]
     pub gateway: Option<String>,
+    /// Use only the authenticated loopback bridge of the current Codex App server.
+    #[arg(long, hide = true, requires = "images_only", conflicts_with_all = ["gateway", "image_route", "launch"])]
+    pub codex_app_bridge: bool,
     /// Explicitly allow terminal tools for this bridge using a private operator key file.
     /// Requires loopback or a paired HTTPS gateway. Disables inherited launch scope.
     #[arg(long, conflicts_with = "launch")]

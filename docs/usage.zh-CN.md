@@ -226,6 +226,8 @@ lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy
 ```bash
 lg cx -P agy                         # Codex CLI
 lg cxa -P agy                        # Codex App
+lg cd -P agy                         # Claude Desktop 的 Cowork 模式
+lg wba -P agy                        # WorkBuddy AI，国内版用 lg wb
 lg cc -P grok --image-provider agy   # 用 Grok 对话，单独交给 agy 画图
 ```
 
@@ -233,7 +235,7 @@ lg cc -P grok --image-provider agy   # 用 Grok 对话，单独交给 agy 画图
 
 生图默认沿用本次启动的路由，可用 `--image-provider` 或 `LIFTGATE_IMAGE_PROVIDER` 单独指定。每张图都会消耗额度，审批沿用客户端设置。已打开的 Codex App 如果看不到工具，先保存工作，再用 `lg cxa -P agy --restart-app` 重启。
 
-其他客户端、手动接入 MCP 和关闭方法见[生图工具](harness-tools.zh-CN.md#生图工具)。完整参数和默认值见[图片 API](api.md#images)。
+首次使用 WorkBuddy 时，先在 **Connectors → Custom connectors** 中确认信任 `liftgate_images`，再新建任务。各客户端的图片展示方式、手动接入 MCP 和关闭方法见[生图工具](harness-tools.zh-CN.md#生图工具)。完整参数和默认值见[图片 API](api.md#images)。
 
 ### Codex App
 

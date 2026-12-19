@@ -680,7 +680,7 @@ pub(crate) fn image_generation() -> Value {
             "negative_prompt":{"type":"string","description":"Describe elements to avoid. This is a prompt hint."},
             "reference_images":{"type":"array","items":{"type":"string"},"maxItems":14,"description":"Inline base64 or data URLs for PNG, JPEG or WebP references. Up to 16 MiB encoded and 16,777,216 pixels total. The stdio bridge also accepts its own saved image paths."},
             "quality":{"type":"string","enum":["auto","low","medium","high"],"default":"auto","description":"Requested visual detail. A prompt hint for agy."},
-            "background":{"type":"string","enum":["auto","opaque","transparent"],"default":"auto","description":"Transparent requires PNG or WebP and a provider result with alpha."},
+            "background":{"type":"string","enum":["auto","opaque","transparent"],"default":"auto","description":"Set opacity here and describe the background color in prompt. Transparent requires PNG or WebP and a provider result with alpha."},
             "output_format":{"type":"string","enum":["png","jpeg","webp"],"default":"png"},
             "output_compression":{"type":"integer","minimum":0,"maximum":100,"description":"JPEG or WebP encoding quality, default 100. WebP at 100 is lossless."},
             "response_format":{"type":"string","enum":["b64_json"],"default":"b64_json"},

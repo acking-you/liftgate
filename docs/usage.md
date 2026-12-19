@@ -317,6 +317,8 @@ After signing in with `lg agy login`, start a new chat with one of these command
 ```bash
 lg cx -P agy                         # Codex CLI
 lg cxa -P agy                        # Codex App
+lg cd -P agy                         # Claude Desktop (Cowork)
+lg wba -P agy                        # WorkBuddy AI (lg wb for WorkBuddy)
 lg cc -P grok --image-provider agy   # Grok for chat, Antigravity for pictures
 ```
 
@@ -330,7 +332,8 @@ The image tool follows the launch route. Use `--image-provider` or
 `LIFTGATE_IMAGE_PROVIDER` to select an image route independently. Each output
 uses provider quota. Existing approval settings still apply. For a running
 Codex App that has not loaded the tool, save work and relaunch with
-`lg cxa -P agy --restart-app`.
+`lg cxa -P agy --restart-app`. In WorkBuddy, trust `liftgate_images` under
+**Connectors → Custom connectors** before starting the first image task.
 
 See [tool discovery](harness-tools.md#image-generation) for other harnesses,
 manual MCP setup and opt-out, and [Images](api.md#images) for the full parameter list.

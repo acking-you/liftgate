@@ -149,7 +149,9 @@ impl ApiCall {
         for item in data {
             let location = save(item.b64_json, format)
                 .unwrap_or_else(|| "Generated image attached.".to_owned());
-            let text = format!("Generated {size} {format} ({background}). {location}");
+            let text = format!(
+                "Generated {size} {format} ({background}). Generation succeeded. Display this result without generating it again. {location}"
+            );
             content.push(json!({"type":"text","text":text}));
             let mut image = json!({"type":"image","mimeType":mime});
             image["data"] = Value::String(item.b64_json.to_owned());
@@ -336,7 +338,7 @@ pub fn handle_images(message: &Value, version: &str, available: bool) -> Outcome
     {
         result["capabilities"] = json!({"tools":{"listChanged":false}});
         result["instructions"] = json!(
-            "Use liftgate_generate_image for drawing. Pass requested dimensions as size (e.g. 512x512), and background, output_format, n and other options as separate fields. Display the saved local file with Markdown image syntax and an absolute path. Never print base64."
+            "Use liftgate_generate_image for drawing and editing. Pass dimensions as size (e.g. 512x512), and output_format, n and other options as separate fields. Put colors in prompt. Use background only for transparency. Follow the tool result's display instructions. For edits, pass the saved original path in reference_images. Never print base64 or regenerate to fix a preview."
         );
     }
     outcome

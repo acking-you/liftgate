@@ -136,7 +136,8 @@ impl Pair {
     async fn inference(&self, gateway: &Pinned) -> Result<Client, Error> {
         let mut cmd = Command::new(&self.cli);
         Client::clean_env(&mut cmd);
-        let url = format!("http://127.0.0.1:{}/v1", gateway.port);
+        let origin = format!("http://127.0.0.1:{}", gateway.port);
+        let url = format!("{origin}/v1");
         cmd.args(&self.cli_args)
             .args(["-c", "model_provider=\"agy\"", "-c"])
             .arg(format!("model_providers.agy.base_url=\"{url}\""))
@@ -148,7 +149,11 @@ impl Pair {
                 liftgate_codex_home::GATEWAY_KEY_ENV
             ))
             .args(["-c", "model_providers.agy.requires_openai_auth=false"])
-            .env(liftgate_codex_home::GATEWAY_KEY_ENV, &gateway.token);
+            .env(liftgate_codex_home::GATEWAY_KEY_ENV, &gateway.token)
+            // The image MCP shares the managed profile, but must stay on the
+            // same pinned bridge as this turn even if the App changes provider.
+            .env("LIFTGATE_URL", origin)
+            .env("LIFTGATE_API_KEY", &gateway.token);
         Client::connect(cmd, &[], &self.liftgate, &self.liftgate).await
     }
 

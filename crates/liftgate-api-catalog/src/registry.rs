@@ -1903,7 +1903,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Models,
             Immediate,
             "Generate an image",
-            "Create an illustration, photo, logo or other visual using the route's image provider (Antigravity Nano Banana). Pass requested dimensions as size (e.g. 512x512), transparency as background, and other settings as separate parameters. Each output consumes image quota.",
+            "Create or edit an illustration, photo, logo or other visual using the route's image provider (Antigravity Nano Banana). Use reference_images for edits. Pass dimensions as size (e.g. 512x512). Use background for opacity and prompt for colors. Each output consumes quota. Use n for multiple variants and reuse completed results for previews.",
         ),
         Body::Fields(schema::image_generation),
     ),

@@ -16,9 +16,11 @@ Liftgate 根据每次启动实际声明的工具生成调用说明。工具的�
 
 启动时如果当前路由提供[图片模型](api.md#images)，客户端会发现 `liftgate_generate_image`，可以画图，也可以用参考图继续修改。用 `--image-provider agy` 单独选择生图实例。工具审批由客户端控制。
 
-- Codex CLI 和 Codex App 使用 `liftgate_images` MCP 服务。Code Mode 下工具可能出现在执行工具内部。生成成功后可用 Markdown 图片语法展示返回的绝对路径。
+- Codex CLI 和 Codex App 使用 `liftgate_images` MCP 服务。Code Mode 下工具可能出现在执行工具内部。生成成功后可用 Markdown 图片语法展示返回的绝对路径。`lg cxs start` 发起的回合会沿用该回合选定的 provider 和网关。需要交互审批时，请直接在 App 里发起请求。
 - Claude Code、OpenCode 和 DeepSeek Harness 使用本次会话的 MCP 配置。需要时检查延迟加载的工具或工具命名空间。
-- Pi 和 Oh My Pi 的临时扩展会在首轮前注册生图工具。Claude Desktop 使用临时 3P 配置，WorkBuddy 使用托管目录。
+- Claude Desktop 使用临时 3P 配置。在 Cowork 中按提示允许生图后，Claude 会把图片复制到当前会话的 `outputs` 目录，再对副本调用 `present_files`，在聊天里展示预览卡片。直接用 Markdown 链接原文件可能显示为坏图。继续改图时请保留原图，`reference_images` 仍用原图路径。
+- WorkBuddy 使用托管目录。首次使用时，打开 **Connectors → Custom connectors**，核对 `liftgate_images` 的启动命令，点击 **Trust**，然后新建任务。WorkBuddy 可以直接对原图调用 `present_files`。切换网关或可执行文件后可能需要重新确认。
+- Pi 和 Oh My Pi 的临时扩展会在首轮前注册生图工具。
 - 其他 MCP 客户端可启动 `lg mcp --images-only --image-route agy`，仅开放绘图工具。在支持 `--mcp` 的客户端显式启用它时，使用完整服务。设 `LIFTGATE_IMAGES=off` 可关闭下次启动时的自动注册。
 
 stdio 工具将文件保存到客户端的 `<state-dir>/images/`。`reference_images` 可用内联图片数据或这个目录中之前生成的图片路径，发往网关时会换成图像数据。其他本地文件请用内联数据。直接调用 HTTP MCP 时返回图片内容。

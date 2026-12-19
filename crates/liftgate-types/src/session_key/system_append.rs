@@ -148,7 +148,7 @@ impl McpOrchestratorContract<'_> {
                 if let Some(tool) = nested_image_tool {
                     let _ = write!(
                         out,
-                        " For image generation pass explicit output settings (size as WIDTHxHEIGHT, background, output_format, n) as separate arguments. Use `const r = await tools.{tool}(args); for (const c of r.content) {{ if (c.type === 'image') image(c); else if (c.type === 'text') text(c.text); }}` inside `{mcp_name}`. Show the returned local path as a Markdown image. Never print base64 or repeat a generation after a refusal."
+                        " For image generation pass size as WIDTHxHEIGHT, background as auto/opaque/transparent (colors go in prompt), output_format, n and reference_images for edits. Use `const r = await tools.{tool}(args); for (const c of r.content) {{ if (c.type === 'image') image(c); else if (c.type === 'text') text(c.text); }}` inside `{mcp_name}`. Show the returned local path as a Markdown image. Never print base64 or repeat a generation after success or refusal."
                     );
                 }
                 if has_thread_tools {
@@ -454,7 +454,7 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     }) {
         header_rules.push_str("- For drawing or image generation, call `");
         header_rules.push_str(wire);
-        header_rules.push_str("` with prompt. Pass every requested setting as a separate tool argument, especially size (e.g. '512x512'), aspect_ratio, image_size, background, output_format and n. Use reference_images for earlier generated paths. Skip resource discovery. Show the returned absolute path as a Markdown image. Never print base64, use host artifacts, or repeat a generation after a refusal.\n");
+        header_rules.push_str("` with prompt. Pass requested settings separately, especially size (e.g. '512x512'), aspect_ratio, image_size, background (auto/opaque/transparent, colors go in prompt), output_format and n. For edits pass earlier original paths in reference_images. Skip resource discovery. Follow the result's display instructions. A missing preview is not a generation failure. Never print base64, use host artifacts, or repeat a generation after success or refusal.\n");
     }
     let aliases_start = header_rules.len();
     for (client, wire) in mcp_spec.bridged_tools {

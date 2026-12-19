@@ -86,10 +86,28 @@ fn read_grant(path: &std::path::Path) -> Option<String> {
     Some(key.to_owned())
 }
 
+/// The desktop and its pinned sessions share one MCP configuration, but
+/// each App Server supplies its own short-lived origin and bearer. Never
+/// fall back to a saved remote, local daemon or another profile's token.
+fn codex_app_bridge() -> Option<GatewayClient> {
+    let origin = std::env::var("LIFTGATE_URL").ok()?;
+    let port = origin
+        .strip_prefix("http://127.0.0.1:")?
+        .parse::<std::num::NonZeroU16>()
+        .ok()?;
+    let token = std::env::var("LIFTGATE_API_KEY").ok()?;
+    let client = GatewayClient::new(([127, 0, 0, 1], port.get()).into(), Some(token));
+    client.has_credential().then_some(client)
+}
+
 /// Bridges MCP on stdio to the gateway's `/mcp` until standard input closes. Only MCP messages
 /// go to standard output.
 pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<(), CliError> {
-    let client = if let Some(gateway) = &args.gateway {
+    let client = if args.codex_app_bridge {
+        codex_app_bridge().ok_or(RoutingError::NeedsGateway {
+            what: "Codex App image generation",
+        })?
+    } else if let Some(gateway) = &args.gateway {
         liftgate_core::daemon::launch_gateway_client(state_paths, gateway)?
     } else {
         match gateway_link(state_paths).await? {
@@ -118,6 +136,15 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
     let images = ImageBridge {
         client: &client,
         paths: state_paths,
+        presentation: match launch.as_deref().and_then(|id| id.split_once('/')) {
+            Some(("claude-desktop", _)) => {
+                "For Cowork, copy this file or its attached image unchanged into the current session's outputs directory under a new filename with permitted file tools. Call present_files on that copy. Do not add a Markdown image or file URL."
+            }
+            Some(("workbuddy", _)) => {
+                "Call present_files directly on the original path to show it in chat. No shell commands, file inspection or Markdown links are needed."
+            }
+            _ => "Show the image using Markdown image syntax with this absolute path.",
+        },
         prefix: match &args.image_route {
             Some(raw) => {
                 let route = liftgate_types::provider::ProviderRouteSpec::parse(raw)
@@ -207,6 +234,7 @@ fn is_image_call(input: &[u8]) -> bool {
 struct ImageBridge<'a> {
     client: &'a GatewayClient,
     paths: &'a StatePaths,
+    presentation: &'static str,
     prefix: String,
     headers: Vec<(&'static str, &'a str)>,
 }
@@ -255,13 +283,20 @@ impl ImageBridge<'_> {
                     .await;
                 match answer {
                     Ok((200, body)) => {
+                        let presentation = self.presentation;
                         return tokio::task::spawn_blocking(move || {
                             let result = call.finish_image(&body, |data, format| {
                                 let path = liftgate_image_files::save(&dir, data, format).ok()?;
-                                Some(format!("Generated image saved locally at {}. Show it using Markdown image syntax with this absolute path.",path.display()))
+                                Some(format!(
+                                    "Original saved locally at {}. {presentation} For later edits, use the original path in reference_images.",
+                                    path.display()
+                                ))
                             });
                             serde_json::to_vec(&result).ok()
-                        }).await.ok().flatten();
+                        })
+                        .await
+                        .ok()
+                        .flatten();
                     }
                     Ok((status, body)) => call.finish(status, &body),
                     Err(_) => {

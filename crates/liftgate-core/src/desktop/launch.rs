@@ -271,8 +271,7 @@ pub(super) async fn launch_from_home(
     let image_args = [
         "mcp".to_owned(),
         "--images-only".to_owned(),
-        "--gateway".to_owned(),
-        route.origin(),
+        "--codex-app-bridge".to_owned(),
         "--state-dir".to_owned(),
         canonicalize_clean(state_paths.root()).display().to_string(),
     ];

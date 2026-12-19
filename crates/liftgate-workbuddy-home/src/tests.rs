@@ -127,11 +127,20 @@ fn history_and_assets_link_into_the_native_home_without_touching_its_content() {
     let foreign = json!({"mcpServers":{"mine":{"command":"my-server"}}});
     fs::write(&mcp, foreign.to_string()).unwrap();
     let images = json!({"command":"lg","args":["mcp","--images-only"]});
-    sync_image_server(&home.home, Some(&images)).unwrap();
+    assert!(sync_image_server(&home.home, Some(&images)).unwrap());
     let read = || serde_json::from_slice::<Value>(&fs::read(&mcp).unwrap()).unwrap();
     assert_eq!(read()["mcpServers"]["liftgate_images"], images);
-    sync_image_server(&home.home, None).unwrap();
+    // A relaunch must not rewrite a trusted, unchanged command.
+    let unchanged = read().to_string();
+    fs::write(&mcp, &unchanged).unwrap();
+    assert!(sync_image_server(&home.home, Some(&images)).unwrap());
+    assert_eq!(fs::read_to_string(&mcp).unwrap(), unchanged);
+    assert!(!sync_image_server(&home.home, None).unwrap());
     assert_eq!(read(), foreign);
+    let user = json!({"mcpServers":{"liftgate_images":{"command":"my-server"}}});
+    fs::write(&mcp, user.to_string()).unwrap();
+    assert!(!sync_image_server(&home.home, Some(&images)).unwrap());
+    assert_eq!(read(), user);
     // Settings and models are the home's own, never copied.
     assert!(!home.home.join("settings.json").exists());
     assert!(!home.home.join("models.json").exists());

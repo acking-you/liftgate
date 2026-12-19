@@ -33,10 +33,11 @@ mod models;
 
 /// Only the separate launch home receives this registration. Remember exactly
 /// what we wrote so a replacement or an edited definition stays user-owned.
+/// Report whether the configured entry belongs to this launch.
 pub fn sync_image_server(
     home: &Path,
     server: Option<&serde_json::Value>,
-) -> Result<(), WorkBuddyHomeError> {
+) -> Result<bool, WorkBuddyHomeError> {
     use liftgate_state_file::{read_json_bounded, remove_if_exists, write_json_private};
     use serde_json::{Map, Value, json};
 
@@ -49,7 +50,7 @@ pub fn sync_image_server(
     }
     let previous = read_json_bounded::<Value>(&record, 64 * 1024)?;
     if previous.is_none() && server.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let mut config =
         read_json_bounded::<Map<String, Value>>(&path, 4 * 1024 * 1024)?.unwrap_or_default();
@@ -58,15 +59,18 @@ pub fn sync_image_server(
         .or_insert_with(|| json!({}))
         .as_object_mut()
     else {
-        return Ok(());
+        return Ok(false);
     };
     if servers
         .get("liftgate_images")
         .is_some_and(|entry| Some(entry) != previous.as_ref())
     {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(next) = server {
+        if servers.get("liftgate_images") == Some(next) {
+            return Ok(true);
+        }
         servers.insert("liftgate_images".into(), next.clone());
         write_json_private(&path, &config)?;
         write_json_private(&record, next)?;
@@ -76,7 +80,7 @@ pub fn sync_image_server(
         }
         remove_if_exists(&record)?;
     }
-    Ok(())
+    Ok(server.is_some())
 }
 
 pub use models::{
