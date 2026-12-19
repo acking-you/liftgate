@@ -512,11 +512,30 @@ async fn models_count_tokens_and_api_key_enforcement() {
     assert_eq!(discovery["data"].as_array().unwrap().len(), live_count);
     assert_eq!(discovery["models"], codex_catalog_json["models"]);
     // A cold provider must still produce a scoped picker before Codex's
-    // five-second deadline. The artificial peer never finishes its probe.
-    let mut cold = MockAcpBackend::new(Vec::new());
-    cold.catalog.clear();
-    cold.catalog_pending = true;
-    let cold = test_app_with_key(Arc::new(cold), 30, Some("secret-key"));
+    // five-second deadline. An isolated login that has not started must
+    // never advertise models cached on the default CLI account.
+    use liftgate_server::{
+        agy_instances::AgyBackendPool, provider_runtime::ProviderRuntimeRegistry,
+    };
+    use liftgate_types::provider::{ProviderId, ProviderRegistryConfig};
+    let mut other = MockAcpBackend::new(Vec::new());
+    other.catalog = vec![AvailableModel {
+        model_id: "other-login-only".to_owned(),
+        name: "Other login".to_owned(),
+    }];
+    let mut cold = test_state(Arc::new(other), 30, Some("secret-key"));
+    let mut profiles = ProviderRegistryConfig::default();
+    profiles.get_mut(&ProviderId::agy()).unwrap().data_dir = Some("isolated".into());
+    cold.telemetry
+        .set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(profiles, None)));
+    cold.agy_backends = Arc::new(AgyBackendPool::with_factory(
+        Arc::clone(&cold.backend),
+        Arc::new(|_, dir, _| {
+            assert!(dir.is_some());
+            Box::pin(std::future::pending())
+        }),
+    ));
+    let cold = build_router(cold);
     for path in ["/p/agy/v1/models", "/v1/codex-models"] {
         let request = Request::get(format!("{path}?client_version=0.179.0"))
             .header("authorization", "Bearer secret-key")
@@ -533,6 +552,7 @@ async fn models_count_tokens_and_api_key_enforcement() {
         let body: Value =
             serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
                 .unwrap();
+        assert!(!body.to_string().contains("other-login-only"));
         assert!(body["models"].as_array().unwrap().iter().any(|m| {
             m["slug"].as_str().unwrap().starts_with("gemini-4-carbon") && m["visibility"] == "list"
         }));

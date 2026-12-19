@@ -227,24 +227,21 @@ pub(super) async fn instance_models<B: AcpBackend>(
     profile: &ProviderProfileConfig,
     start: bool,
 ) -> Result<(ModelId, Vec<AvailableModel>), GatewayError> {
+    let registry = state.telemetry.provider_registry();
     let agy_models = if profile.driver == ProviderDriverKind::AgyAcp {
         if start {
             resolve_agy_models(state, profile).await?
         } else {
             state
                 .agy_backends
-                .cached_backend(profile.id.as_str())
+                .cached_for(&registry, profile)
                 .map(|b| b.available_models())
                 .unwrap_or_default()
         }
     } else {
         Vec::new()
     };
-    Ok(state.telemetry.provider_registry().models_for_provider(
-        &profile.id,
-        &agy_models,
-        &state.config.default_model.get(),
-    ))
+    Ok(registry.models_for_provider(&profile.id, &agy_models, &state.config.default_model.get()))
 }
 
 /// The instance a request's graph prefers (an explicit instance, else the graph's preferred,

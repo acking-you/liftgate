@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use liftgate_provider_registry::launch_revision;
+use liftgate_provider_registry::{ProviderRegistry, launch_revision};
 use liftgate_types::config::ProxyUrl;
 use liftgate_types::provider::{ProviderId, ProviderProfileConfig};
 use thiserror::Error;
@@ -207,6 +207,47 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         None
     }
 
+    fn factory_for(
+        &self,
+        profile: &ProviderProfileConfig,
+        data_dir: Option<&Path>,
+        proxy: Option<&ProxyUrl>,
+    ) -> Option<&AgyBackendFactory<B, E>> {
+        if profile.is_builtin_default()
+            && data_dir.is_none()
+            && profile.command.is_none()
+            && profile.command_args.is_empty()
+            && proxy == self.default_proxy.as_ref()
+        {
+            return None;
+        }
+        self.factory.as_ref()
+    }
+
+    /// The backend that `resolve` would reuse for this launch, without spawning.
+    /// The same id may still have a worker for a previously configured account.
+    #[must_use]
+    pub fn cached_for(
+        &self,
+        registry: &ProviderRegistry,
+        profile: &ProviderProfileConfig,
+    ) -> Option<Arc<B>> {
+        let proxy = registry.effective_proxy_for(profile);
+        let data_dir = registry.resolved_data_dir(profile);
+        if self
+            .factory_for(profile, data_dir.as_deref(), proxy.as_ref())
+            .is_none()
+        {
+            return Some(Arc::clone(&self.default_backend));
+        }
+        let revision = launch_revision(profile, proxy.as_ref());
+        lock_inner(&self.inner)
+            .instances
+            .get(profile.id.as_str())
+            .filter(|entry| entry.launch_revision == revision)
+            .map(|entry| Arc::clone(&entry.backend))
+    }
+
     /// Resolves the backend for `profile`, spawning a new one via `factory` when needed or
     /// when `launch_revision` changed.
     ///
@@ -219,15 +260,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         data_dir: Option<&Path>,
         proxy: Option<&ProxyUrl>,
     ) -> Result<Arc<B>, AgyBackendResolveError<E>> {
-        if profile.is_builtin_default()
-            && data_dir.is_none()
-            && profile.command.is_none()
-            && profile.command_args.is_empty()
-            && proxy == self.default_proxy.as_ref()
-        {
-            return Ok(Arc::clone(&self.default_backend));
-        }
-        let Some(factory) = self.factory.as_ref() else {
+        let Some(factory) = self.factory_for(profile, data_dir, proxy) else {
             return Ok(Arc::clone(&self.default_backend));
         };
         let rev = launch_revision(profile, proxy);
