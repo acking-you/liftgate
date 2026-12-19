@@ -78,7 +78,9 @@ fn select_driver_model(
     req: &NormalizedTurnRequest,
     codex: bool,
 ) -> (ModelId, Option<ReasoningEffort>) {
-    if let Some(aux) = req.auxiliary_task {
+    if let Some(aux) = req.auxiliary_task
+        && aux != AuxiliaryTaskKind::CodexGuardian
+    {
         if matches!(aux, AuxiliaryTaskKind::SessionTitleOrTopic)
             && let Some(ref tm) = profile.title_model
         {

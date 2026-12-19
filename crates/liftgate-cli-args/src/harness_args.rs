@@ -209,6 +209,14 @@ pub struct CodexArgs {
     #[arg(long)]
     pub no_bypass: bool,
 
+    /// Use Codex Approve for me (automatic review and workspace-write sandbox).
+    #[arg(long, conflicts_with_all = ["gateway_info","no_bypass"])]
+    pub approve_for_me: bool,
+
+    /// Select Codex Full Access explicitly (the default for a new launch).
+    #[arg(long, conflicts_with_all = ["gateway_info","no_bypass","approve_for_me"])]
+    pub full_access: bool,
+
     /// Explicitly select hybrid Codex Code Mode (`exec` + `wait` JavaScript orchestration alongside direct tools; enabled by default).
     #[arg(long, conflicts_with_all = ["code_mode_only", "no_code_mode"])]
     pub code_mode: bool,
@@ -275,6 +283,8 @@ impl CodexArgs {
             mcp: false,
             model: None,
             no_bypass: false,
+            approve_for_me: false,
+            full_access: false,
             code_mode: false,
             code_mode_only: false,
             no_code_mode: false,
@@ -338,6 +348,14 @@ pub struct CodexAppArgs {
     #[arg(long)]
     pub no_bypass: bool,
 
+    /// Use Codex Approve for me (automatic review and workspace-write sandbox).
+    #[arg(long, conflicts_with_all = ["gateway_info","no_bypass"])]
+    pub approve_for_me: bool,
+
+    /// Select Codex Full Access explicitly (the default for a new launch).
+    #[arg(long, conflicts_with_all = ["gateway_info","no_bypass","approve_for_me"])]
+    pub full_access: bool,
+
     /// Explicitly select hybrid Codex Code Mode (`exec` + `wait` JavaScript orchestration alongside direct tools; enabled by default).
     #[arg(long, conflicts_with_all = ["code_mode_only", "no_code_mode"])]
     pub code_mode: bool,
@@ -392,6 +410,8 @@ impl From<CodexArgs> for CodexAppArgs {
             model: args.model,
             gateway_info: args.gateway_info,
             no_bypass: args.no_bypass,
+            approve_for_me: args.approve_for_me,
+            full_access: args.full_access,
             code_mode: args.code_mode,
             code_mode_only: args.code_mode_only,
             no_code_mode: args.no_code_mode,
@@ -420,6 +440,8 @@ impl CodexAppArgs {
             resume: None,
             gateway_info: false,
             no_bypass: false,
+            approve_for_me: false,
+            full_access: false,
             code_mode: false,
             code_mode_only: false,
             no_code_mode: false,

@@ -32,6 +32,15 @@ pub struct CodexThread {
 pub const DEFAULT_CODEX_PROFILE: &str = "codex-app-default";
 const MAX_SAVED_PROFILES: usize = 128;
 
+/// The persistent desktop profile paired with the user's native Codex home.
+#[must_use]
+pub fn default_codex_home(state: &Path) -> PathBuf {
+    state
+        .join("desktop/sessions")
+        .join(DEFAULT_CODEX_PROFILE)
+        .join("codex-home")
+}
+
 impl LauncherInventory {
     /// Discover v0.3.17 and earlier homes in place so absolute rollout paths remain valid.
     pub fn include_saved_profiles(&mut self, sessions: &Path) -> io::Result<()> {

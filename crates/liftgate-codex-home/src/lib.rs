@@ -27,7 +27,9 @@ use thiserror::Error;
 use toml::{Table, Value};
 
 mod desktop;
-pub use desktop::{DesktopConfig, remember_desktop_plugins, update_desktop_model};
+pub use desktop::{
+    DesktopConfig, remember_desktop_plugins, session_tool_pair, update_desktop_model,
+};
 
 /// Set in the Codex child of `lg cx` to the user's own Codex home, which `CODEX_HOME` no longer
 /// names there.
@@ -149,9 +151,91 @@ pub fn native_home_override() -> Option<PathBuf> {
 /// own Codex home, so threads started through a gateway home are listed with their own.
 #[must_use]
 pub fn sqlite_home(native_home: &Path) -> PathBuf {
-    std::env::var_os("CODEX_SQLITE_HOME")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| native_home.to_owned(), PathBuf::from)
+    sqlite_home_override().unwrap_or_else(|| native_home.to_owned())
+}
+
+/// Codex trims the environment override and ignores blank values.
+#[must_use]
+pub fn sqlite_home_override() -> Option<PathBuf> {
+    let raw = std::env::var("CODEX_SQLITE_HOME").ok()?;
+    let path = raw.trim();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// Match the desktop launcher's state directory and Codex's `CODEX_HOME`.
+/// Unix follows symlinks before processing `..`. A first launch may still
+/// have missing components. Resolve their parents without creating anything.
+pub fn physical_home(path: &Path) -> Result<PathBuf, CodexHomeError> {
+    match dunce::canonicalize(path) {
+        Ok(resolved) => return Ok(resolved),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(path, e)),
+    }
+    let absolute = std::path::absolute(path).map_err(|e| io_error(path, e))?;
+    let mut resolved = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            std::path::Component::Normal(name) => {
+                resolved.push(name);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => {
+                        resolved =
+                            dunce::canonicalize(&resolved).map_err(|e| io_error(&resolved, e))?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(io_error(&resolved, e)),
+                }
+            }
+            _ => resolved.push(part.as_os_str()),
+        }
+    }
+    Ok(resolved)
+}
+
+// Codex resolves SQLite settings lexically before filesystem access.
+fn storage_path(path: &Path) -> Result<PathBuf, CodexHomeError> {
+    let absolute = std::path::absolute(path).map_err(|e| io_error(path, e))?;
+    let mut normalized = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(part.as_os_str()),
+        }
+    }
+    physical_home(&normalized)
+}
+
+/// Match the official App Server's precedence for a profile's state store.
+/// Configuration paths are relative to the containing home. The environment
+/// override has already been resolved relative to the caller's directory.
+pub fn profile_sqlite_home(home: &Path, fallback: &Path) -> Result<PathBuf, CodexHomeError> {
+    let file = home.join(CONFIG_FILE);
+    if liftgate_home_links::is_redirected(&[&file]) {
+        return Err(CodexHomeError::RedirectedHome { path: file });
+    }
+    let config = read_config(&file)?;
+    let configured = config
+        .as_ref()
+        .and_then(|t| t.get("sqlite_home"))
+        .and_then(Value::as_str)
+        .map(Path::new);
+    let path = configured.unwrap_or(fallback);
+    if let Ok(suffix) = path.strip_prefix("~") {
+        let user = std::env::home_dir().ok_or(CodexHomeError::InvalidConfig { path: file })?;
+        return storage_path(&user.join(suffix));
+    }
+    if configured.is_some() {
+        storage_path(&home.join(path))
+    } else {
+        storage_path(path)
+    }
 }
 
 /// Whether a configuration key, split into its TOML segments, picks the endpoint or the login.

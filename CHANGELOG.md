@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.45] - 2026-12-19
+
+### Fixed
+
+- New `lg cxs link` pairs preapprove only `send_message` and `continue_session` so workspace mode can deliver an authorized message without a second prompt. Existing links keep their policy. Use `lg cxs link --approvals direct` to opt in or `lg cxs link --approvals codex` to return to Codex review. Changing policy invalidates clients using the previous mode. A running managed desktop can pick up the change in a new chat without a restart.
+
+## [0.3.44] - 2026-12-19
+
+### Added
+
+- Use `lg cxs` to find chats in the signed-in Codex App and the managed desktop, continue a text branch in the other window and check message receipts. `lg cxs link` makes those actions available to both desktops through a local MCP server.
+- Enable Codex **Approve for me** with `lg cxa --approve-for-me`. Use `--full-access` to switch back. New launches default to the complete Full Access preset. Guardian reviews use independent model sessions while retaining the selected reviewer model and effort.
+
 ## [0.3.43] - 2026-12-19
 
 ### Fixed

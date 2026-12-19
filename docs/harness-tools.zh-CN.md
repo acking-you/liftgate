@@ -33,6 +33,20 @@ Codex 在工具结果里以 `input_image` 返回截图时，Liftgate 会把截�
 
 Liftgate 的 Codex 模型目录声明 `multi_agent_version = "v2"`。网关保留 `agent_message` 的发送人、接收人和明文，遇到加密片段时整条消息按不可读处理。对 `collaboration` 的三类明文投递调用，在 JSON 和 SSE 输出里都发送 [Codex 所需的空数组](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/router.rs#L74-L92) `encrypted_function_args: []`。`collab_spawn` 使用自己的线程 ID 路由，避免与父线程或同级线程共享会话绑定。
 
+### 跨实例会话
+
+`lg cxs link` 通过官方 App Server 配置接口注册本机 stdio MCP 服务 `liftgate_sessions`。写入前会核对原有条目和配置版本，遇到同名冲突会保留原配置。使用同一个状态目录。移动程序后可重新运行 `link` 更新程序路径，也可用 `unlink` 撤销配对。注册后用新聊天加载工具。解除配对后，即使旧窗口缓存了工具列表，新的调用也会被拒绝。
+
+新配对默认使用 `direct`。仅为 `send_message` 和 `continue_session` 设置[单工具审批](https://learn.chatgpt.com/docs/config-file/config-reference)为 `approve`。服务默认值仍为 `auto`，两边的全局审批设置保持不变。0.3.44 的旧配对继续使用 `codex`。可用 `lg cxs link --approvals direct` 或 `lg cxs link --approvals codex` 切换。旧策略下启动的客户端不能继续调用。启动器锁定运行中的配置、核对窗口归属后，只同步这个 MCP 条目。两次写入都会检查 App Server 配置版本。即使另一侧尚未更新，原登录端的设置仍会决定能否访问。更新后在两边各开一个新聊天。组织要求仍然生效。
+
+如果原实例单独存放数据库，请在相同的 `CODEX_SQLITE_HOME` 环境下运行 `link`。配置里的 `sqlite_home` 优先。Liftgate 窗口始终使用自己的数据库目录。`lg cxs --codex-bin /path/to/codex link` 可以为两侧会话工具指定官方 CLI。要更改这些路径，先解除配对。
+
+每个客户端的工具都面向另一侧。`list_sessions` 按标题查询，`read_session` 读取指定会话的文本，`continue_session` 在本侧新建或复用分支，`send_message` 向对侧排队发送消息，`message_status` 核对回执。发送和转移会话前应确认用户授权。MCP 默认不切换窗口，可设 `open` 为 true 打开目标线程。Codex 提供来源线程 ID 时，消息会附上它作为回信地址。收到消息本身不代表获得了执行操作或回信的授权。
+
+- 每个配置使用独立的官方 [App Server](https://learn.chatgpt.com/docs/app-server) 和 SQLite 目录，查询限定 `currentAccountOnly`。需要支持分页、排队和会话分支接口的新版 Codex。CLI 查询无需先注册 MCP。`list --archived` 可查归档。分页时沿用同一筛选条件或会话，通过 `--cursor` 传入上一页的 `nextCursor`。归档会话不能直接接收消息。
+- 跨提供商使用 `thread/resume` 可能返回 `modelProviderMismatch`。Liftgate 生成临时私有文本快照，通过 `thread/fork` 创建新线程，兼容分页存储的历史。创建分支后删除临时文件。若进程异常终止，下次使用会话工具时会在取得来源锁后回收残留快照。保留原工作目录路径，排除隐藏推理、开发者指令、工具原始记录、附件、登录凭据和审批。普通文字里的密钥只能尽力遮盖，分享前请核对内容。完整快照上限是 2,000 轮、8 MiB 文本。超限可用 `--last` 缩小范围。
+- 每条消息连同来源标识上限为 64 KiB。回执按 `clientUserMessageId` 与最近 50 轮的 `userMessage.clientId` 匹配。另一个进程可能暂时把尚未写入完成记录的轮次显示为中断，此时回执为 `delivered`。状态未知时先查看目标会话，工具不会自动重发。
+
 ### 验证多会话
 
 给每个会话发送不同的随机标记，下一轮只要求它复述上一条答复。按各自的 `threadId` 和 `turnId` 核对内容与状态。验证同级子代理时，还要在发送方检查投递记录，在接收方检查新一轮答复。

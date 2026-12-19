@@ -47,6 +47,8 @@ pub fn render_completions(shell: Shell, bin_name: &str) -> String {
     String::from_utf8_lossy(&completion_script(shell, bin_name)).into_owned()
 }
 
+mod codex_sessions;
+pub use codex_sessions::*;
 mod harness_args;
 mod help;
 mod normalize;
@@ -150,6 +152,10 @@ pub enum Commands {
     /// Launch Codex App GUI routed through Liftgate with a persistent, isolated `CODEX_HOME`.
     #[command(visible_aliases = ["cxa", "codex-desktop"])]
     CodexApp(CodexAppArgs),
+
+    /// Find, continue or message chats across the signed-in and Liftgate Codex Apps.
+    #[command(visible_alias = "cxs")]
+    CodexSessions(CodexSessionsArgs),
 
     /// Launch WorkBuddy GUI routed through Liftgate with a persistent config home of its own.
     #[command(name = "workbuddy", visible_alias = "wb", after_help = WORKBUDDY_AFTER_HELP)]

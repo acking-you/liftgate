@@ -179,8 +179,8 @@ pub(super) async fn build_codex_invocation(
 
     let has_explicit_model = explicit_passthrough_model.is_some()
         || has_explicit_codex_config_key(&args.passthrough_args, "model");
-    let has_explicit_approval =
-        args.passthrough_args.iter().any(|a| {
+    let has_explicit_approval = args.approve_for_me
+        || args.passthrough_args.iter().any(|a| {
             matches!(
                 a.as_str(),
                 "--dangerously-bypass-approvals-and-sandbox"
@@ -195,14 +195,23 @@ pub(super) async fn build_codex_invocation(
                 || a.starts_with("--sandbox=")
                 || a.starts_with("-a=")
                 || a.starts_with("--ask-for-approval=")
-        }) || has_explicit_codex_config_key(&args.passthrough_args, "approval_policy")
-            || has_explicit_codex_config_key(&args.passthrough_args, "sandbox_mode");
+        })
+        || has_explicit_codex_config_key(&args.passthrough_args, "approval_policy")
+        || has_explicit_codex_config_key(&args.passthrough_args, "approvals_reviewer")
+        || has_explicit_codex_config_key(&args.passthrough_args, "sandbox_mode");
 
     let mut full_args: Vec<OsString> = resolved_cmd
         .prefix_args
         .iter()
         .map(OsString::from)
         .collect();
+    if args.approve_for_me {
+        full_args.push("--approve-for-me".into());
+    } else if args.full_access && has_explicit_approval {
+        return Err(CliError::CodexAppConfig(
+            "choose --full-access or an explicit Codex approval policy",
+        ));
+    }
     let push_cfg = |out: &mut Vec<OsString>, expr: String| {
         out.push(OsString::from("-c"));
         out.push(OsString::from(expr));

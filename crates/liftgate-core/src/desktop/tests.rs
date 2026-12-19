@@ -50,7 +50,8 @@ fn seed_ephemeral_codex_home_preserves_source_dir_and_never_copies_chatgpt_oauth
     assert!(!merged.contains("agy-local"));
     assert!(!merged.contains("experimental_bearer_token"));
     assert!(!merged.contains("private-gateway"));
-    assert!(!merged.contains("approval_policy = \"never\""));
+    assert!(merged.contains("approval_policy = \"never\""));
+    assert!(merged.contains("approvals_reviewer = \"user\""));
     assert!(merged.contains("remote_control = false"));
     assert!(merged.contains("[mcp_servers.demo]"));
     assert!(!merged.contains("keyring"));
@@ -115,6 +116,7 @@ enabled = true
         primary_model: "gemini-4-carbon-high",
         catalog_path: &ephemeral_home.join("agy-models.json"),
         no_bypass: true,
+        approve_for_me: false,
         no_code_mode: false,
         code_mode_only: false,
     };
@@ -151,5 +153,117 @@ enabled = true
             .take_while(|line| !line.starts_with('['))
             .any(|line| line == "web_search = \"disabled\"")
     );
+    // The peer tool must only flip direction in the enrolled desktop copy.
+    let state = dunce::canonicalize(&tmp).unwrap();
+    let native = dunce::canonicalize(&fake_user_codex).unwrap();
+    let home = liftgate_launcher_history::default_codex_home(&state);
+    // Neither the managed profile nor the temporary parent exists yet.
+    let alias = native.join("../absent/../desktop/sessions/codex-app-default/codex-home");
+    assert!(!home.exists());
+    assert_eq!(
+        liftgate_codex_home::profile_sqlite_home(&native, &alias).unwrap(),
+        home
+    );
+    #[cfg(unix)]
+    {
+        let child = native.join("child");
+        fs::create_dir(&child).unwrap();
+        std::os::unix::fs::symlink(&child, state.join("alias")).unwrap();
+        let path = state.join("alias/../pending");
+        let actual = native.join("pending");
+        assert_eq!(liftgate_codex_home::physical_home(&path).unwrap(), actual);
+        assert_eq!(
+            liftgate_codex_home::profile_sqlite_home(&native, &path).unwrap(),
+            state.join("pending")
+        );
+        fs::create_dir(&actual).unwrap();
+        assert_eq!(liftgate_codex_home::physical_home(&path).unwrap(), actual);
+    }
+    fs::create_dir_all(&home).unwrap();
+    let args = json!([
+        "--state-dir",
+        state,
+        "codex-sessions",
+        "mcp",
+        "--native-home",
+        native,
+        "--client",
+        "native",
+        "--native-sqlite-home",
+        state.join("personal database"),
+        "--codex-bin",
+        state.join("selected CLI")
+    ]);
+    let paired = format!(
+        r#"approval_policy = "never"
+sandbox_mode = "danger-full-access"
+sqlite_home = "../personal database"
+[mcp_servers.demo]
+command = "keep"
+[mcp_servers.liftgate_sessions]
+command = "lg"
+args = {args}
+default_tools_approval_mode = "auto"
+"#
+    );
+    fs::write(native.join("config.toml"), &paired).unwrap();
+    let personal_db = state.join("personal database");
+    fs::create_dir_all(&personal_db).unwrap();
+    assert_eq!(
+        liftgate_codex_home::profile_sqlite_home(&native, &state).unwrap(),
+        personal_db
+    );
+    let review = liftgate_codex_home::DesktopConfig {
+        approve_for_me: true,
+        ..settings
+    };
+    review.write(Some(&native), &home).unwrap();
+    let actual = fs::read_to_string(home.join("config.toml")).unwrap();
+    assert!(!actual.contains("sqlite_home ="));
+    assert_eq!(
+        liftgate_codex_home::profile_sqlite_home(&home, &home).unwrap(),
+        home
+    );
+    for value in [
+        "--native-sqlite-home",
+        "personal database",
+        "--codex-bin",
+        "selected CLI",
+        r#"approval_policy = "on-request""#,
+        r#"approvals_reviewer = "auto_review""#,
+        r#"sandbox_mode = "workspace-write""#,
+        r#"default_tools_approval_mode = "auto""#,
+        r#""liftgate""#,
+        r#"command = "keep""#,
+    ] {
+        assert!(actual.contains(value), "{value}");
+    }
+    assert_eq!(
+        fs::read_to_string(native.join("config.toml")).unwrap(),
+        paired
+    );
+    review.write(Some(&native), &ephemeral_home).unwrap();
+    let disposable = fs::read_to_string(ephemeral_home.join("config.toml")).unwrap();
+    assert!(!disposable.contains("liftgate_sessions") && disposable.contains("[mcp_servers.demo]"));
+    // Named permissions have their own selector. A native reviewer or
+    // read-only default must not override the explicit managed preset.
+    let template = "approval_policy='on-request'\napprovals_reviewer='auto_review'\ndefault_permissions=':read-only'\n";
+    let reviewed = review.render(template).unwrap();
+    assert!(reviewed.contains(r#"default_permissions = ":workspace""#));
+    let unrestricted = liftgate_codex_home::DesktopConfig {
+        no_bypass: false,
+        approve_for_me: false,
+        ..review
+    }
+    .render(template)
+    .unwrap();
+    for field in [
+        r#"default_permissions = ":danger-full-access""#,
+        r#"approval_policy = "never""#,
+        r#"approvals_reviewer = "user""#,
+    ] {
+        assert!(unrestricted.contains(field));
+    }
+    assert!(!unrestricted.contains("sandbox_mode") && !unrestricted.contains("auto_review"));
     let _ = fs::remove_dir_all(&tmp);
 }

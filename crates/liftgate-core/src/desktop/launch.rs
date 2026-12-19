@@ -6,7 +6,17 @@ use liftgate_codex_bridge::Route;
 /// Re-entering from another shell never changes the global target selection.
 pub async fn launch_codex_app(
     state_paths: &StatePaths,
+    args: CodexAppArgs,
+) -> Result<DesktopLaunchOutcome, CliError> {
+    launch_from_home(state_paths, args, None).await
+}
+
+/// A session tool knows the native profile that registered it. Its own
+/// process environment might point to the receiving profile instead.
+pub(super) async fn launch_from_home(
+    state_paths: &StatePaths,
     mut args: CodexAppArgs,
+    paired_native: Option<&Path>,
 ) -> Result<DesktopLaunchOutcome, CliError> {
     if args.gateway_info {
         let selected = Selection::resolve(state_paths, &args, None).await?;
@@ -104,7 +114,9 @@ pub async fn launch_codex_app(
                     "the bridge stopped, use --restart-app to reconnect",
                 ));
             }
-            if (args.no_bypass && !route.no_bypass)
+            if (args.full_access && route.no_bypass)
+                || (args.no_bypass && (!route.no_bypass || route.approve_for_me))
+                || (args.approve_for_me && !route.approve_for_me)
                 || (args.no_code_mode && route.tool_mode != "direct")
                 || (args.code_mode && route.tool_mode != "code_mode")
                 || (args.code_mode_only && route.tool_mode != "code_mode_only")
@@ -231,23 +243,41 @@ pub async fn launch_codex_app(
     };
     let mut guard = ForegroundJournalGuard::create(path, initial, reservation)?;
     let pending = PendingBridge::start(&guard.journal_path, &guard.journal.session_id).await?;
+    // A fresh launch defaults to Full Access. Reopening an active profile
+    // preserves the user's current policy until an explicit mode change.
+    let review = args.approve_for_me
+        || (!args.full_access
+            && !args.no_bypass
+            && current.as_ref().is_some_and(|r| r.approve_for_me));
+    let inherit =
+        args.no_bypass || (!args.full_access && current.as_ref().is_some_and(|r| r.no_bypass));
     let (route, catalog) = selected.new_route(
         guard.journal.session_id.clone(),
         pending.port,
         cli,
-        args.no_bypass || current.is_some_and(|r| r.no_bypass),
+        // Waking a closed window to deliver a message must not grant full access.
+        inherit || paired_native.is_some(),
+        review,
     )?;
     route.save(&guard.journal_path)?;
-    seed_codex_home(
+    let native = match paired_native {
+        Some(home) => home.to_owned(),
+        None => native_codex_home()?,
+    };
+    seed_desktop_profile(
         &codex_home,
-        Some(&native_codex_home()?),
-        &route.origin(),
-        &route.model,
+        Some(&native),
         &route.app_token,
         &catalog,
-        route.no_bypass,
-        route.tool_mode == "direct",
-        route.tool_mode == "code_mode_only",
+        liftgate_codex_home::DesktopConfig {
+            gateway_base_url: &route.origin(),
+            primary_model: &route.model,
+            catalog_path: &codex_home.join("agy-models.json"),
+            no_bypass: route.no_bypass,
+            approve_for_me: route.approve_for_me,
+            no_code_mode: route.tool_mode == "direct",
+            code_mode_only: route.tool_mode == "code_mode_only",
+        },
     )?;
     fs::create_dir_all(&user_data_dir).map_err(|source| CliError::StateIo {
         path: user_data_dir.clone(),
@@ -399,6 +429,17 @@ async fn codex_outcome(
             ),
             ("Default Model", route.model.clone()),
             ("Code Mode", route.tool_mode.clone()),
+            (
+                "Approvals",
+                if route.approve_for_me {
+                    "Approve for me (workspace-write)"
+                } else if route.no_bypass {
+                    "Use Codex settings"
+                } else {
+                    "Full Access"
+                }
+                .to_owned(),
+            ),
             ("CODEX_HOME", home.display().to_string()),
         ],
         restored_sessions: None,
