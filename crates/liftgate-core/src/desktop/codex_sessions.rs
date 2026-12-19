@@ -31,6 +31,31 @@ struct Profiles<'a> {
 }
 
 impl Desktop for Profiles<'_> {
+    fn lock_running_profile(&self, home: &Path) -> Option<File> {
+        let dir = self.state.desktop_journals_dir();
+        let path = dir.join(format!("{DEFAULT_CODEX_PROFILE}.json"));
+        let session = home.parent()?;
+        let data = session
+            .parent()?
+            .with_file_name(CODEX_APP_ISOLATED_PROFILE_DIR);
+        if !path.is_file()
+            || !home.join("config.toml").is_file()
+            || liftgate_home_links::is_redirected(&[
+                &dir,
+                &path,
+                &path.with_extension("lock"),
+                &data,
+            ])
+        {
+            return None;
+        }
+        let lock = lock_profile_journal(&path, DesktopKind::CodexApp).ok()?;
+        let journal = read_journal_file(&path).ok()?;
+        profile_is_running(&journal, session, &data)
+            .ok()?
+            .then_some(lock)
+    }
+
     async fn open(&self, side: CodexSide, thread: Option<Uuid>) -> Result<(), Error> {
         match side {
             CodexSide::Native => {

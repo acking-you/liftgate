@@ -274,7 +274,7 @@ SSH 连接使用非交互式认证并验证主机密钥。可以在私有文件 
 
 ### 两个 Codex 窗口互通
 
-`lg cxs` 连接这台电脑上原登录的 Codex（`native`）和默认的 `lg cxa` 实例（`liftgate`）。先各启动一次。只在终端操作时可直接运行查询、续聊和发送命令。若希望两个窗口里的模型也能使用这些工具，用已安装的 `lg` 运行一次 `lg cxs link`。它会在原 Codex 配置里添加一个 MCP 服务。然后在原窗口新建聊天，启动 Liftgate 窗口。若后者正在运行，等任务完成后加 `--restart-app` 重启它。
+`lg cxs` 连接这台电脑上原登录的 Codex（`native`）和默认的 `lg cxa` 实例（`liftgate`）。先各启动一次。只在终端操作时可直接运行查询、续聊和发送命令。若希望两个窗口里的模型也能使用这些工具，用已安装的 `lg` 运行一次 `lg cxs link`。它会在原 Codex 配置里添加一个 MCP 服务。正在运行的 Liftgate 窗口可以直接更新这项配置。配对后在两边各开一个新聊天。
 
 ```sh
 lg cxs link
@@ -286,6 +286,8 @@ lg cxs open THREAD_UUID
 printf '%s' '哪些检查已经通过？' | lg cxs send THREAD_UUID --wait 60
 lg cxs status THREAD_UUID MESSAGE_UUID
 ```
+
+新配对允许两边的模型发送消息和续接指定会话，无需为这两项操作再次点批准。消息可以在接收方启动新一轮对话。请只连接可信的账号和模型提供商。重复运行 `link` 会保留现有选择，0.3.44 的旧配对仍使用 Codex 审批。用 `lg cxs link --approvals direct` 开启直通，或用 `lg cxs link --approvals codex` 改回跟随 Codex 权限。检查返回的 `managedRefresh`。显示 `updated` 或 `current` 时用新聊天即可。显示 `nextLaunch` 时启动 Liftgate 窗口，或等待它完成启动后重试。显示 `deferred` 时检查同名配置冲突再重试。
 
 - **原地打开或跨实例续聊**　`open` 回到原会话。`continue` 把已完成轮次的用户和助手文本带到另一边，在新线程中使用接收方的登录、模型和权限。重复执行会回到已有分支。两边后续的变化独立保存。加 `--fresh` 可以重新取最新历史，加 `--last 5` 会只取最近五轮新建分支。
 - **确认送达**　`send` 从标准输入读取消息，排入目标原会话。加 `--queue-only` 可避免切换窗口。休眠中的会话可能要等下次打开才处理。保留 `messageId`，用 `status` 核对进度，再用 `read` 查看回复。`queued` 表示已排队，`delivered` 表示已进入会话，都不代表回复已经完成。

@@ -30,6 +30,14 @@ impl CodexSide {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CodexSessionApprovals {
+    /// Preapprove only sending messages and continuing chats in the linked pair.
+    Direct,
+    /// Let Codex decide when the paired tools require review.
+    Codex,
+}
+
 #[derive(Clone, Debug, Args)]
 pub struct CodexSessionsArgs {
     /// Use this official Codex CLI instead of the desktop's bundled CLI.
@@ -92,8 +100,12 @@ pub enum CodexSessionAction {
     },
     /// Check a message using the recipient's thread ID and client message ID.
     Status { id: Uuid, message_id: Uuid },
-    /// Register the local session tools with both Codex profiles.
-    Link,
+    /// Pair both profiles. New links preapprove message sends and continuations.
+    Link {
+        /// A new link defaults to direct. A repeat link keeps the existing policy.
+        #[arg(long)]
+        approvals: Option<CodexSessionApprovals>,
+    },
     /// Remove only the managed local session tool entry.
     Unlink,
     #[command(hide = true)]
@@ -104,5 +116,8 @@ pub enum CodexSessionAction {
         native_sqlite_home: Option<PathBuf>,
         #[arg(long)]
         client: CodexSide,
+        /// Bind this process to the exact permission mode it was started with.
+        #[arg(long)]
+        direct: bool,
     },
 }

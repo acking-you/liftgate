@@ -199,6 +199,35 @@ pub(super) async fn reserve_codex_profile(path: &Path) -> Result<File, CliError>
     }
 }
 
+/// Check the exact profile and Electron owner without cleaning up a stale
+/// journal. Session registration may only touch a live managed copy.
+pub(super) fn profile_is_running(
+    journal: &DesktopSessionJournal,
+    session: &Path,
+    data: &Path,
+) -> Result<bool, CliError> {
+    let busy = || CliError::CodexProfileInUse {
+        path: session.join("codex-home"),
+    };
+    if journal.kind != DesktopKind::CodexApp
+        || !matches!(&journal.payload, DesktopSessionPayload::CodexProfile {
+            session_dir, user_data_dir: Some(owner_dir)
+        } if session_dir == session && owner_dir == data)
+    {
+        return Err(busy());
+    }
+    if !is_journal_session_still_running(journal) {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    if !electron_lock_owner(data)
+        .is_some_and(|pid| journal.tracked_pids.contains(&pid) && is_pid_alive(pid))
+    {
+        return Err(busy());
+    }
+    Ok(true)
+}
+
 pub(super) fn current_profile(
     path: &Path,
     session: &Path,
@@ -208,24 +237,12 @@ pub(super) fn current_profile(
         path: session.join("codex-home"),
     };
     match read_journal_file(path) {
-        Ok(journal)
-            if journal.kind == DesktopKind::CodexApp
-                && matches!(&journal.payload, DesktopSessionPayload::CodexProfile {
-                session_dir, user_data_dir: Some(owner_dir)
-            } if session_dir == session && owner_dir == data) =>
-        {
-            if is_journal_session_still_running(&journal) {
-                #[cfg(unix)]
-                if !electron_lock_owner(data)
-                    .is_some_and(|pid| journal.tracked_pids.contains(&pid) && is_pid_alive(pid))
-                {
-                    return Err(busy());
-                }
+        Ok(journal) => {
+            if profile_is_running(&journal, session, data)? {
                 return Ok(Some(journal));
             }
             cleanup_locked_journal(path, &journal)?;
         }
-        Ok(_) => return Err(busy()),
         Err(CliError::StateIo { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }

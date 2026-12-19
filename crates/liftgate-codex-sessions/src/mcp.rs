@@ -1,6 +1,7 @@
 //! Local stdio MCP transport. No generic RPC forwarding, shell or remote endpoint.
 use std::path::Path;
 
+use liftgate_cli_args::CodexSessionApprovals as Approvals;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader};
@@ -8,10 +9,11 @@ use uuid::Uuid;
 
 use super::{Desktop, Error, Pair, Side, client::read_frame};
 
+#[derive(Clone, Copy)]
 pub(super) enum Registration {
-    Link,
+    Link(Option<Approvals>),
     Unlink,
-    Check,
+    Check(Approvals),
 }
 
 const NAME: &str = "liftgate_sessions";
@@ -83,22 +85,54 @@ enum Tool {
     },
 }
 
-/// Match the upper-level user entry exactly, including the pair's two
-/// absolute paths and the approval policy. Only a link or unlink operation
-/// may tolerate relocation of the installed executable.
+// The flag pins a cached MCP process to the permission it started with.
+// The default stays auto for every other tool, including future additions.
+fn entry(mut base: Value, mode: Approvals) -> Result<Value, Error> {
+    if mode == Approvals::Direct {
+        base["args"]
+            .as_array_mut()
+            .ok_or(Error::Registration)?
+            .push(json!("--direct"));
+        base["tools"] = json!({
+            "send_message":{"approval_mode":"approve"},
+            "continue_session":{"approval_mode":"approve"}
+        });
+    }
+    Ok(base)
+}
+
+fn linked_mode(current: &Value) -> Approvals {
+    if current.is_null()
+        || current["args"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(Value::as_str)
+            == Some("--direct")
+    {
+        Approvals::Direct
+    } else {
+        // Includes registrations made by v0.3.44 before per-tool preapproval.
+        Approvals::Codex
+    }
+}
+
+/// Validate ownership against the *previous* mode before applying any change.
+/// Returns the replacement entry, JSON null for removal, or None for no write.
 fn registration_change(
     current: &Value,
-    owned: &Value,
-    request: &Registration,
-) -> Result<bool, Error> {
-    if matches!(request, Registration::Check) {
-        return if current == owned {
-            Ok(false)
+    base: Value,
+    request: Registration,
+) -> Result<Option<Value>, Error> {
+    if let Registration::Check(mode) = request {
+        return if *current == entry(base, mode)? {
+            Ok(None)
         } else {
             Err(Error::Registration)
         };
     }
-    if !current.is_null() && current != owned {
+    let previous = linked_mode(current);
+    let mut original = entry(base.clone(), previous)?;
+    if !current.is_null() && *current != original {
         let program = current["command"]
             .as_str()
             .map(Path::new)
@@ -110,7 +144,6 @@ fn registration_change(
         ) {
             return Err(Error::Registration);
         }
-        let mut original = owned.clone();
         original["command"] = current["command"].clone();
         // Revocation still works without an old CLI or environment override.
         // Never execute such a path just to remove the managed registration.
@@ -120,7 +153,7 @@ fn registration_change(
                     value["args"].as_array()?.iter().map(Value::as_str),
                 )
             }
-            if pair(current).is_some_and(|key| Some(key) == pair(owned)) {
+            if pair(current).is_some_and(|key| Some(key) == pair(&original)) {
                 original["args"] = current["args"].clone();
             }
         }
@@ -128,17 +161,62 @@ fn registration_change(
             return Err(Error::Registration);
         }
     }
-    Ok(if matches!(request, Registration::Link) {
-        current != owned
-    } else {
-        !current.is_null()
-    })
+    let replacement = match request {
+        Registration::Link(mode) => entry(base, mode.unwrap_or(previous))?,
+        Registration::Unlink => Value::Null,
+        Registration::Check(_) => return Err(Error::Registration),
+    };
+    Ok((replacement != *current).then_some(replacement))
 }
 
 impl Pair {
-    // Checking the live native registration also revokes tools in running
-    // desktop processes whose MCP configuration predates an unlink.
-    pub(super) async fn registration(&self, requested: Registration) -> Result<Value, Error> {
+    pub(super) async fn registration(
+        &self,
+        desktop: &impl Desktop,
+        request: Registration,
+    ) -> Result<Value, Error> {
+        let lock = desktop.lock_running_profile(&self.liftgate);
+        // The native registration is authoritative, including for revocation.
+        let (mut changed, mode) = self.update_entry(Side::Native, request).await?;
+        let enable = matches!(request, Registration::Link(_));
+        let (refresh, next) = if let Some(_guard) = lock {
+            let mirror = if enable {
+                Registration::Link(Some(mode))
+            } else {
+                Registration::Unlink
+            };
+            match self.update_entry(Side::Liftgate, mirror).await {
+                Ok((updated, _)) => {
+                    changed |= updated;
+                    (
+                        if updated { "updated" } else { "current" },
+                        "Use a new chat in each window.",
+                    )
+                }
+                Err(_) => (
+                    "deferred",
+                    "Managed update unconfirmed. Check for conflicting entries and retry when idle.",
+                ),
+            }
+        } else {
+            (
+                "nextLaunch",
+                "Use a new native chat. Start the Liftgate App or retry after an active launch finishes.",
+            )
+        };
+        Ok(json!({"enabled":enable,"changed":changed,"server":NAME,
+            "approvals":enable.then_some(if mode == Approvals::Direct { "direct" } else { "codex" }),
+            "managedRefresh":refresh,"next":next}))
+    }
+
+    async fn update_entry(
+        &self,
+        side: Side,
+        requested: Registration,
+    ) -> Result<(bool, Approvals), Error> {
+        if side == Side::Liftgate {
+            self.validate()?;
+        }
         let mut args = vec![
             json!("--state-dir"),
             json!(self.state),
@@ -160,24 +238,35 @@ impl Pair {
             "command":dunce::simplified(&program), "args":args,
             "default_tools_approval_mode":"auto"
         });
-        self.with_client(Side::Native, async |c| {
+        self.with_client(side, async |c| {
             let settings = c.call("config/read", json!({"includeLayers":true})).await?;
             let layers = settings["layers"].as_array().ok_or(Error::Protocol)?;
             let user = layers.iter().find(|layer| {
                 layer["name"]["type"] == "user" && layer["name"]["profile"].is_null()
             }).ok_or(Error::Registration)?;
-            let current = &user["config"]["mcp_servers"][NAME];
-            let changed = registration_change(current,&owned,&requested)?;
-            if matches!(requested, Registration::Check) {
-                return Ok(Value::Null);
+            let mut projected;
+            let mut current = &user["config"]["mcp_servers"][NAME];
+            if side == Side::Liftgate && !current.is_null() {
+                // Normalize the direction for the same strict ownership checks.
+                if current["args"][7] != "liftgate" {
+                    return Err(Error::Registration);
+                }
+                projected = current.clone();
+                projected["args"][7] = json!("native");
+                current = &projected;
             }
-            let enable = matches!(requested, Registration::Link);
-            if changed {
+            let replacement = registration_change(current,owned,requested)?;
+            let changed = replacement.is_some();
+            let mode = linked_mode(replacement.as_ref().unwrap_or(current));
+            if let Some(mut value) = replacement {
+                if side == Side::Liftgate && !value.is_null() {
+                    value["args"][7] = json!("liftgate");
+                }
                 if !user["version"].is_string() || !user["name"]["file"].is_string() {
                     return Err(Error::Registration);
                 }
                 let request = json!({
-                    "keyPath":format!("mcp_servers.{NAME}"),"value":enable.then_some(owned),
+                    "keyPath":format!("mcp_servers.{NAME}"),"value":value,
                     "filePath":user["name"]["file"],"expectedVersion":user["version"],"mergeStrategy":"replace"
                 });
                 let r = c.call("config/value/write", request).await?;
@@ -185,8 +274,7 @@ impl Pair {
                     return Err(Error::Registration);
                 }
             }
-            Ok(json!({"enabled":enable,"changed":changed,"server":NAME,
-                "next":"Use a new native chat and restart an already open Liftgate App with lg cxa --restart-app."}))
+            Ok((changed,mode))
         }).await
     }
 
@@ -194,10 +282,12 @@ impl Pair {
         &self,
         desktop: &impl Desktop,
         peer: Side,
+        approvals: Approvals,
         params: &Value,
     ) -> Result<Value, Error> {
         self.validate()?;
-        self.registration(Registration::Check).await?;
+        self.update_entry(Side::Native, Registration::Check(approvals))
+            .await?;
         super::transfer::reap_snapshots(&self.state);
         let tool = serde_json::from_value(json!({
             "name":params["name"],
@@ -254,7 +344,17 @@ impl Pair {
         }
     }
 
-    pub(super) async fn serve(&self, desktop: &impl Desktop, client: Side) -> Result<(), Error> {
+    pub(super) async fn serve(
+        &self,
+        desktop: &impl Desktop,
+        client: Side,
+        direct: bool,
+    ) -> Result<(), Error> {
+        let approvals = if direct {
+            Approvals::Direct
+        } else {
+            Approvals::Codex
+        };
         let peer = client.other();
         let mut input = BufReader::new(tokio::io::stdin());
         let mut output = tokio::io::stdout();
@@ -288,7 +388,7 @@ impl Pair {
                 Some("ping") => Some(json!({})),
                 Some("tools/list") if initialized => Some(tools(peer)),
                 Some("tools/call") if initialized => {
-                    let (text, failed) = match self.invoke(desktop, peer, p).await {
+                    let (text, failed) = match self.invoke(desktop, peer, approvals, p).await {
                         Ok(data) => (serde_json::to_string(&data)?, false),
                         Err(e) => (e.to_string(), true),
                     };
@@ -321,9 +421,37 @@ mod tests {
         let original = json!({"command":old,"args":["--state-dir","one"],"default_tools_approval_mode":"auto"});
         let mut expected = original.clone();
         expected["command"] = json!(old.with_file_name("liftgate"));
-        assert!(registration_change(&original, &expected, &Registration::Unlink).unwrap());
-        assert!(registration_change(&original, &expected, &Registration::Link).unwrap());
-        assert!(registration_change(&original, &expected, &Registration::Check).is_err());
+        let update = |current: &Value, op| registration_change(current, expected.clone(), op);
+        let link = Registration::Link(None);
+        assert_eq!(
+            update(&original, Registration::Unlink).unwrap(),
+            Some(Value::Null)
+        );
+        assert_eq!(update(&original, link).unwrap(), Some(expected.clone()));
+        assert!(update(&original, Registration::Check(Approvals::Codex)).is_err());
+        assert!(update(&expected, link).unwrap().is_none());
+        let direct = update(&Value::Null, link).unwrap().unwrap();
+        assert_eq!(direct["tools"].as_object().unwrap().len(), 2);
+        assert_eq!(direct["tools"]["send_message"]["approval_mode"], "approve");
+        assert_eq!(
+            direct["tools"]["continue_session"]["approval_mode"],
+            "approve"
+        );
+        assert!(update(&direct, link).unwrap().is_none());
+        assert_eq!(
+            update(&expected, Registration::Link(Some(Approvals::Direct))).unwrap(),
+            Some(direct.clone())
+        );
+        assert_eq!(
+            update(&direct, Registration::Link(Some(Approvals::Codex))).unwrap(),
+            Some(expected.clone())
+        );
+        assert!(update(&direct, Registration::Check(Approvals::Codex)).is_err());
+        assert!(update(&expected, Registration::Check(Approvals::Direct)).is_err());
+        let mut edited = direct;
+        edited["tools"]["continue_session"]["approval_mode"] = json!("prompt");
+        assert!(update(&edited, link).is_err());
+        assert!(update(&edited, Registration::Unlink).is_err());
         for (key, value) in [
             ("args", json!(["--state-dir", "two"])),
             ("env", json!({})),
@@ -332,8 +460,8 @@ mod tests {
         ] {
             let mut edited = original.clone();
             edited[key] = value;
-            for op in [Registration::Link, Registration::Unlink] {
-                assert!(registration_change(&edited, &expected, &op).is_err());
+            for op in [link, Registration::Unlink] {
+                assert!(update(&edited, op).is_err());
             }
         }
     }
