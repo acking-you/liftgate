@@ -227,10 +227,9 @@ impl<B: AcpBackend> AppState<B> {
         let profiles = registry.profiles_with_effective_proxy();
         evict_stale_provider_runtimes(self, &registry, &profiles);
         let affected = registry.signed_in_instances(id);
-        for instance in affected
-            .iter()
-            .map(liftgate_types::provider::ProviderId::as_str)
-        {
+        for id in &affected {
+            registry.invalidate_catalog(id);
+            let instance = id.as_str();
             registry.quota_cache().signed_in(instance);
             registry.evict_stateful_provider(instance);
             if let Some(backend) = self.agy_backends.cached_backend(instance) {

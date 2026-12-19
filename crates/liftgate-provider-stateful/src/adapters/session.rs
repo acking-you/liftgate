@@ -75,8 +75,58 @@ pub struct ResumedToolOutput {
     pub images: Vec<StatefulInputImage>,
 }
 
-/// Apply the selected model's wire value. The previous model's thought-level
-/// options can be stale until after the first prompt on the new one.
+/// ACP sends configuration updates before the pending request's response.
+async fn acp_config_updates(
+    peer: &StdioRpcPeer,
+    session_id: &str,
+    catalog: &mut AcpModels,
+    target: Option<&str>,
+) {
+    while let Some(msg) = peer.try_next_inbound().await {
+        if let Some(request) = msg.id {
+            let declined = json!({ "outcome": { "outcome": "cancelled" } });
+            let _ = peer.respond(request, &declined).await;
+            continue;
+        }
+        if msg
+            .params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id != session_id)
+        {
+            continue;
+        }
+        if let Some(model) = target {
+            catalog.absorb_selected(model, &msg.params);
+        } else {
+            catalog.absorb(&msg.params);
+        }
+    }
+}
+
+async fn set_acp_model(
+    peer: &StdioRpcPeer,
+    session_id: &str,
+    catalog: &mut AcpModels,
+    model: &str,
+) -> Result<(), StatefulRpcError> {
+    let response: Value = peer
+        .request(
+            "session/set_model",
+            &json!({"sessionId": session_id, "modelId": model}),
+        )
+        .await?;
+    acp_config_updates(peer, session_id, catalog, Some(model)).await;
+    if !catalog.absorb_selected(model, &response) {
+        return Err(StatefulRpcError::Upstream {
+            kind: crate::stdio_rpc::UpstreamFailure::ModelUnavailable,
+            message: "ACP did not accept the selected model".to_owned(),
+            refusal: None,
+        });
+    }
+    Ok(())
+}
+
 async fn apply_acp_effort(
     peer: &StdioRpcPeer,
     session_id: &str,
@@ -88,9 +138,11 @@ async fn apply_acp_effort(
     let Some(requested) = effort else {
         return Ok(None);
     };
-    let levels = catalog
-        .get(model)
-        .and_then(|entry| entry.efforts.as_deref());
+    let entry = catalog.get(model);
+    if entry.is_some_and(|entry| entry.supports_reasoning == Some(false)) {
+        return Ok(None);
+    }
+    let levels = entry.and_then(|entry| entry.efforts.as_deref());
     if levels == Some(&[]) {
         return Ok(None);
     }
@@ -687,16 +739,7 @@ pub async fn start_dialect_session_with_auth(
             // CodeBuddy lists its models (and their limits) in a `config_option_update` it sends
             // before the answer, which waits in the queue.
             let mut catalog = AcpModels::default();
-            if codebuddy {
-                while let Some(msg) = peer.try_next_inbound().await {
-                    if let Some(request) = msg.id {
-                        let declined = json!({ "outcome": { "outcome": "cancelled" } });
-                        let _ = peer.respond(request, &declined).await;
-                        continue;
-                    }
-                    catalog.absorb(&msg.params);
-                }
-            }
+            acp_config_updates(peer, &session_id, &mut catalog, None).await;
             catalog.absorb(&new_res);
             if catalog.models.is_empty() {
                 catalog.models = initial.models;
@@ -711,14 +754,7 @@ pub async fn start_dialect_session_with_auth(
             )?;
 
             if !effective_model.is_empty() {
-                peer.request::<_, Value>(
-                    "session/set_model",
-                    &json!({
-                        "sessionId": session_id,
-                        "modelId": effective_model,
-                    }),
-                )
-                .await?;
+                set_acp_model(peer, &session_id, &mut catalog, &effective_model).await?;
             }
             let active_model = if effective_model.is_empty() {
                 catalog.current.clone().unwrap_or_default()
@@ -866,14 +902,7 @@ where
                 codebuddy_tools.is_some(),
             )?;
             if !target_model.is_empty() && target_model != *active_model {
-                peer.request::<_, Value>(
-                    "session/set_model",
-                    &json!({
-                        "sessionId": session_id,
-                        "modelId": target_model,
-                    }),
-                )
-                .await?;
+                set_acp_model(peer, session_id, catalog, &target_model).await?;
                 active_model.clear();
                 active_model.push_str(&target_model);
                 // The new model starts at its own default effort.

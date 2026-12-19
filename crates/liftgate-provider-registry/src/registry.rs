@@ -61,6 +61,9 @@ enum Write {
 #[derive(Debug, Clone)]
 struct RegistryInner {
     config: ProviderRegistryConfig,
+    /// Only for in-flight catalog writers. Never persisted or derived from credentials.
+    catalog_clock: u64,
+    catalog_generations: HashMap<ProviderId, u64>,
     credentials: StoredCredentialsFile,
     proxies: ProxyRegistryConfig,
     providers_path: Option<PathBuf>,
@@ -72,6 +75,19 @@ struct RegistryInner {
 }
 
 impl RegistryInner {
+    fn catalog_generation(&self, id: &ProviderId) -> u64 {
+        self.catalog_generations
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn advance_catalog(&mut self, id: &ProviderId) {
+        self.catalog_clock = self.catalog_clock.wrapping_add(1);
+        self.catalog_generations
+            .insert(id.clone(), self.catalog_clock);
+    }
+
     fn reserved_dirs(&self) -> std::collections::HashSet<PathBuf> {
         self.config
             .providers
@@ -225,6 +241,7 @@ impl RegistryInner {
             .or_else(|| profile.optimization.clone())
             .unwrap_or_else(|| self.config.optimization.clone());
         Ok(ResolvedProvider {
+            catalog_generation: self.catalog_generation(id),
             capabilities: profile.capabilities(),
             api_key: resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys),
             effective_proxy: self.effective_proxy(&profile),
@@ -379,6 +396,8 @@ impl RegistryInner {
 /// for one request.
 #[derive(Clone, Debug)]
 pub struct ResolvedProvider {
+    /// Captured under the same lock as the profile and account.
+    pub catalog_generation: u64,
     pub profile: ProviderProfileConfig,
     /// The routing rule that chose `profile`.
     pub route: ProviderRouteSource,
@@ -518,6 +537,8 @@ impl ProviderRegistry {
         Self {
             file_mutation: Mutex::default(),
             inner: RwLock::new(RegistryInner {
+                catalog_clock: 0,
+                catalog_generations: HashMap::new(),
                 config: config.normalized(),
                 credentials: StoredCredentialsFile::default(),
                 proxies: ProxyRegistryConfig::default(),
@@ -572,6 +593,8 @@ impl ProviderRegistry {
         Ok(Self {
             file_mutation: Mutex::default(),
             inner: RwLock::new(RegistryInner {
+                catalog_clock: 0,
+                catalog_generations: HashMap::new(),
                 config,
                 credentials,
                 proxies,
@@ -680,7 +703,7 @@ impl ProviderRegistry {
         if next.proxies != proxies || proxies_unsaved {
             persist(next.proxies_write())?;
         }
-        *self.write_guard() = next;
+        self.replace_state(next);
         Ok(out)
     }
 
@@ -709,14 +732,15 @@ impl ProviderRegistry {
             Some(ref path) => read_json_strict::<ProxyRegistryConfig>(path)?,
             None => None,
         };
-        let mut guard = self.write_guard();
+        let mut next = self.read_guard().clone();
         if let Some(cfg) = config {
-            guard.config = cfg.normalized();
+            next.config = cfg.normalized();
         }
-        guard.credentials = credentials.unwrap_or_default();
+        next.credentials = credentials.unwrap_or_default();
         if let Some(px) = proxies {
-            guard.proxies = px.normalized();
+            next.proxies = px.normalized();
         }
+        self.replace_state(next);
         Ok(true)
     }
 
@@ -1416,6 +1440,72 @@ impl ProviderRegistry {
             .is_some_and(|k| !k.trim().is_empty())
     }
 
+    // Lock order is always registry, then discovered models. A concurrent CLI
+    // sign-in can advance the generation while a file edit is being persisted.
+    fn replace_state(&self, mut next: RegistryInner) {
+        let mut previous = self.write_guard();
+        next.catalog_clock = previous.catalog_clock;
+        next.catalog_generations = std::mem::take(&mut previous.catalog_generations);
+        next.catalog_generations
+            .retain(|id, _| next.config.get(id).is_some());
+        for old in &previous.config.providers {
+            if next.config.get(&old.id).is_none() {
+                self.set_discovered_models(&old.id, Vec::new());
+            }
+        }
+        for profile in &next.config.providers {
+            let id = &profile.id;
+            let changed = previous.config.get(id).is_none_or(|old| {
+                old.driver != profile.driver
+                    || old.data_dir != profile.data_dir
+                    || old.cli_default_state != profile.cli_default_state
+                    || old.auth != profile.auth
+                    || old.command != profile.command
+                    || old.command_args != profile.command_args
+                    || old.endpoint != profile.endpoint
+                    || previous.credentials.keys.get(id.as_str())
+                        != next.credentials.keys.get(id.as_str())
+            });
+            if changed {
+                next.catalog_clock = next.catalog_clock.wrapping_add(1);
+                next.catalog_generations
+                    .insert(id.clone(), next.catalog_clock);
+                self.set_discovered_models(id, Vec::new());
+            }
+        }
+        *previous = next;
+    }
+
+    /// Invalidate previous CLI account data, even when the profile is identical.
+    pub fn invalidate_catalog(&self, id: &ProviderId) {
+        let mut state = self.write_guard();
+        if state.config.get(id).is_some() {
+            state.advance_catalog(id);
+            self.set_discovered_models(id, Vec::new());
+        }
+    }
+
+    /// Capture before obtaining a probe target or starting an async discovery.
+    #[must_use]
+    pub fn catalog_generation(&self, id: &ProviderId) -> u64 {
+        self.read_guard().catalog_generation(id)
+    }
+
+    /// Publish only while this account generation is current.
+    pub fn publish_catalog(
+        &self,
+        id: &ProviderId,
+        generation: u64,
+        models: Vec<ProviderModelEntry>,
+    ) -> bool {
+        let state = self.read_guard();
+        if state.catalog_generation(id) != generation || state.config.get(id).is_none() {
+            return false;
+        }
+        self.set_discovered_models(id, models);
+        true
+    }
+
     /// Records the model list a provider currently serves (replacing any previous list).
     pub fn set_discovered_models(&self, id: &ProviderId, models: Vec<ProviderModelEntry>) {
         let mut guard = self
@@ -1983,6 +2073,16 @@ mod tests {
 
         let reloaded = ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None)?;
         assert!(reloaded.profile(&fast).is_some_and(|p| p.cli_default_state));
+        // A late discovery cannot overwrite a replacement login or key.
+        let before = reg.catalog_generation(&fast);
+        let other = reg.catalog_generation(&twin);
+        reg.invalidate_catalog(&fast);
+        assert!(!reg.publish_catalog(&fast, before, Vec::new()));
+        assert!(reg.publish_catalog(&twin, other, Vec::new()));
+        let before = reg.catalog_generation(&corp_fork);
+        let profile = reg.profile(&corp_fork).ok_or("corp-fork")?;
+        reg.upsert_provider(profile, Some("replacement-for-test".into()))?;
+        assert!(!reg.publish_catalog(&corp_fork, before, Vec::new()));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

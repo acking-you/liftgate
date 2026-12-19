@@ -110,7 +110,7 @@ pub(super) async fn open_session(
     )
     .await?;
     if let Some(effort) = input.effort {
-        set_thinking_level(peer, effort).await;
+        set_thinking_level(peer, &selected, effort).await?;
     }
     let session_id = state
         .get("sessionId")
@@ -169,14 +169,14 @@ pub(super) fn session_system_prompt(input: &StatefulTurnInput) -> &str {
 
 /// Switches the session to the listed model `model` names, when it is another one. A bare id
 /// the session's providers do not list keeps the session's model (see [`listed_model`]).
-pub(super) async fn switch_model(
+pub(super) async fn switch_model<'a>(
     peer: &StdioRpcPeer,
     model: &str,
-    available: &[PiRpcModelDescriptor],
+    available: &'a [PiRpcModelDescriptor],
     cli: &str,
     active_provider: &mut String,
     active_model: &mut String,
-) -> Result<(), StatefulRpcError> {
+) -> Result<&'a PiRpcModelDescriptor, StatefulRpcError> {
     if let Some(target) = listed_model(model, available, cli)?
         && (target.provider != *active_provider || target.id != *active_model)
     {
@@ -187,8 +187,12 @@ pub(super) async fn switch_model(
         .await?;
         active_provider.clone_from(&target.provider);
         active_model.clone_from(&target.id);
+        return Ok(target);
     }
-    Ok(())
+    available
+        .iter()
+        .find(|m| m.provider == *active_provider && m.id == *active_model)
+        .ok_or_else(|| pi_protocol_error("active model missing from catalog"))
 }
 
 /// The `prompt` command's fields for `message` and the turn's images.
@@ -238,7 +242,7 @@ where
     else {
         return Err(pi_protocol_error("not a pi session"));
     };
-    switch_model(
+    let selected = switch_model(
         peer,
         model,
         available_models,
@@ -248,7 +252,7 @@ where
     )
     .await?;
     if let Some(effort) = effort {
-        set_thinking_level(peer, effort).await;
+        set_thinking_level(peer, selected, effort).await?;
     }
     if !*synced_system
         && let Some(system) = first_turn_system_fallback
@@ -746,22 +750,36 @@ pub(super) fn tools_hash(tools: &[Value]) -> u64 {
     hasher.finish()
 }
 
-/// Sets the thinking level. A model without levels refuses it, and the turn runs as the model
-/// does, which is what the effort asks of it.
-pub(super) async fn set_thinking_level(peer: &StdioRpcPeer, effort: ReasoningEffort) {
-    let level = match effort {
-        ReasoningEffort::Off => "off",
-        ReasoningEffort::Persistent | ReasoningEffort::Ultra => "max",
-        ReasoningEffort::Minimal
-        | ReasoningEffort::Low
-        | ReasoningEffort::Medium
-        | ReasoningEffort::High
-        | ReasoningEffort::XHigh
-        | ReasoningEffort::Max => effort.as_suffix(),
-    };
-    let _ = peer
-        .pi_command("set_thinking_level", &json!({ "level": level }))
-        .await;
+/// Check the live descriptor on every caller's path, including warm model
+/// switches. Extended levels are opt-in. A fixed model needs no level command.
+pub(super) async fn set_thinking_level(
+    peer: &StdioRpcPeer,
+    selected: &PiRpcModelDescriptor,
+    effort: ReasoningEffort,
+) -> Result<(), StatefulRpcError> {
+    use ReasoningEffort::{High, Low, Max, Medium, Minimal, Off, XHigh};
+    let mut allowed = [Off, Minimal, Low, Medium, High, XHigh, Max]
+        .into_iter()
+        .map(|value| {
+            (
+                value,
+                if value == Off {
+                    "off"
+                } else {
+                    value.as_suffix()
+                },
+            )
+        })
+        .filter(|(_, key)| selected.supports_level(key));
+    if let Some((_, level)) = allowed
+        .clone()
+        .rfind(|(value, _)| *value <= effort)
+        .or_else(|| allowed.next())
+    {
+        peer.pi_command("set_thinking_level", &json!({ "level": level }))
+            .await?;
+    }
+    Ok(())
 }
 
 /// A prompt that would read as the bridge's command (`/lg_sync …`) gets a leading space, so Pi

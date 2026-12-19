@@ -146,11 +146,11 @@ for raw in sys.stdin:
     if ty == "get_available_models":
         respond(mid, ty, {{"models": [
             {{"id": "gemini-4-carbon", "name": "Loopback", "provider": "agy"}},
-            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "contextWindow": 1048576, "maxTokens": 65536}}]}})
+            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "reasoning": True, "thinkingLevelMap": {{"xhigh":"xhigh"}}, "contextWindow": 1048576, "maxTokens": 65536}}]}})
     elif ty == "get_state":
         respond(mid, ty, {{"sessionId": "pi_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
     elif ty == "set_thinking_level":
-        respond(mid, ty)
+        respond(mid, ty, {{}}, msg.get("level") == "xhigh")
     elif ty == "set_model":
         respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
     elif ty == "get_commands":
@@ -229,7 +229,7 @@ for raw in sys.stdin:
     elif ty == "get_state":
         respond(mid, ty, {{"sessionId": "omp_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
     elif ty == "set_thinking_level":
-        respond(mid, ty)
+        respond(mid, ty, {{}}, msg.get("level") == "high")
     elif ty == "set_model":
         respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
     elif ty == "get_available_commands":
@@ -434,6 +434,7 @@ for raw in sys.stdin:
                             "stream": false,
                             "instructions": "Answer in one line.",
                             "input": "Read Cargo.toml",
+                            "reasoning": {"effort": "max"},
                             "tools": tool_decl
                         })
                         .to_string(),

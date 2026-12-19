@@ -132,6 +132,7 @@ impl ProviderRuntimeRegistry {
     pub(super) async fn probe_omp(
         &self,
         profile: &ProviderProfileConfig,
+        generation: u64,
         api_key: Option<&str>,
         proxy: Option<&ProxyUrl>,
         report: &mut ProviderProbeReport,
@@ -164,7 +165,7 @@ impl ProviderRuntimeRegistry {
                 provider_id: profile.id.as_str().to_owned(),
             });
         }
-        self.adopt_listed_models(profile, &program, &models, report)
+        self.adopt_listed_models(profile, generation, &program, &models, report)
     }
 
     /// The providers an Oh My Pi instance is signed in to, as the models it lists say.
@@ -245,12 +246,17 @@ impl ProviderRuntimeRegistry {
             });
         }
 
+        self.invalidate_catalog(provider_id);
+        let generation = self.catalog_generation(provider_id);
         self.evict_stateful_provider(provider_id.as_str());
         let (_, models) = self
             .list_omp_models(&profile, api_key.as_deref(), proxy.as_ref())
             .await?;
-        self.core
-            .set_discovered_models(&profile.id, models_to_entries(&models, profile.driver));
+        self.core.publish_catalog(
+            &profile.id,
+            generation,
+            models_to_entries(&models, profile.driver),
+        );
         Ok(signed_in_providers(&models))
     }
 }

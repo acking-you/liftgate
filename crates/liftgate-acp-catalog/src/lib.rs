@@ -143,6 +143,51 @@ impl Models {
         }
     }
 
+    /// Refresh model-specific settings without moving the original CLI default.
+    /// Ignore delayed notifications for the preceding model.
+    pub fn absorb_selected(&mut self, id: &str, frame: &Value) -> bool {
+        let options = frame
+            .get("configOptions")
+            .or_else(|| frame.get("update")?.get("configOptions"))
+            .and_then(Value::as_array);
+        let selected = options
+            .and_then(|list| {
+                list.iter().find(|o| {
+                    o.get("id")
+                        .or_else(|| o.get("configId"))
+                        .and_then(Value::as_str)
+                        == Some("model")
+                        || o.get("category").and_then(Value::as_str) == Some("model")
+                })
+            })
+            .and_then(|o| o.get("currentValue"))
+            .or_else(|| frame.pointer("/models/currentModelId"))
+            .or_else(|| frame.pointer("/_meta/modelState/currentModelId"))
+            .and_then(Value::as_str);
+        if selected.is_some_and(|active| !active.eq_ignore_ascii_case(id)) {
+            return false;
+        }
+        if let Some(options) = options {
+            let setting = options.iter().find(|o| effort_id(o).is_some());
+            // ACP config_option_update contains the full set of options.
+            self.effort_option = setting.and_then(effort_id);
+            if let Some(model) = self
+                .models
+                .iter_mut()
+                .find(|m| m.id.eq_ignore_ascii_case(id))
+                && let Some(option) = setting
+                && let Some(choices) = option.get("options")
+                && let Some(allowed) = levels(choices, option.get("currentValue"))
+                && model.efforts.as_ref().is_none_or(|known| {
+                    known.len() != allowed.len() || !known.iter().all(|v| allowed.contains(v))
+                })
+            {
+                model.efforts = Some(allowed);
+            }
+        }
+        true
+    }
+
     fn add(&mut self, listed: Option<&Value>, current: Option<&Value>) {
         if let Some(current) = current.and_then(Value::as_str).map(str::trim)
             && !current.is_empty()

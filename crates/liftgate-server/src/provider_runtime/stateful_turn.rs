@@ -1099,6 +1099,7 @@ pub(super) fn execute_stateful_dialect_turn(
                 super::acp::publish(
                     &telemetry_for_worker.provider_registry(),
                     &resolved.profile,
+                    resolved.catalog_generation,
                     models,
                     cli_model,
                 );

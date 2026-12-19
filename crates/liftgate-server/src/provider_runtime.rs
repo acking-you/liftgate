@@ -629,6 +629,7 @@ impl ProviderRuntimeRegistry {
         provider_id: &ProviderId,
         agy_backend: &B,
     ) -> Result<ProviderProbeReport, ProviderProbeError> {
+        let generation = self.core.catalog_generation(provider_id);
         let (profile, api_key, proxy) = self.core.probe_target(provider_id)?;
         let started = Instant::now();
         let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -676,16 +677,21 @@ impl ProviderRuntimeRegistry {
                     if let Ok(Ok(models)) =
                         tokio::time::timeout(Duration::from_secs(6), query).await
                         && !models.is_empty()
-                        && self.core.profile(&profile.id).as_ref() == Some(&profile)
                     {
                         report.models_discovered = Some(models.len());
-                        self.core.set_discovered_models(&profile.id, models);
+                        self.core.publish_catalog(&profile.id, generation, models);
                     }
                 }
             }
             ProviderDriverKind::CodeBuddyAcp | ProviderDriverKind::GrokAcp => {
-                self.probe_acp(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
-                    .await?;
+                self.probe_acp(
+                    &profile,
+                    generation,
+                    api_key.as_deref(),
+                    proxy.as_ref(),
+                    &mut report,
+                )
+                .await?;
             }
             ProviderDriverKind::GrokBot => {
                 let probed =
@@ -702,12 +708,24 @@ impl ProviderRuntimeRegistry {
                 self.core.set_discovered_models(&profile.id, probed.models);
             }
             ProviderDriverKind::PiRpc => {
-                self.probe_pi(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
-                    .await?;
+                self.probe_pi(
+                    &profile,
+                    generation,
+                    api_key.as_deref(),
+                    proxy.as_ref(),
+                    &mut report,
+                )
+                .await?;
             }
             ProviderDriverKind::OmpRpc => {
-                self.probe_omp(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
-                    .await?;
+                self.probe_omp(
+                    &profile,
+                    generation,
+                    api_key.as_deref(),
+                    proxy.as_ref(),
+                    &mut report,
+                )
+                .await?;
             }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -739,8 +757,9 @@ impl ProviderRuntimeRegistry {
                 })?;
                 report.endpoint = Some(endpoint.to_owned());
                 report.models_discovered = Some(models.len());
-                self.core.set_discovered_models(
+                self.core.publish_catalog(
                     &profile.id,
+                    generation,
                     discovered_to_entries(profile.driver, models),
                 );
             }

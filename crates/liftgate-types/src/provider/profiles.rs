@@ -291,7 +291,13 @@ impl ProviderProfileConfig {
                 .then(|| curated.iter().find(|c| same(&c.id, default_id)).cloned())
                 .flatten();
             push(meta.unwrap_or_else(|| entry.clone()), &mut out);
-        } else if !out.iter().any(|m| same(&m.id, default_id)) {
+        } else if !matches!(
+            self.driver,
+            ProviderDriverKind::GrokAcp | ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
+        ) && !out.iter().any(|m| same(&m.id, default_id))
+        {
+            // Some endpoints omit a configured deployment from their list.
+            // Grok Build and Pi explicitly select from a closed list instead.
             let (win, compact) = context_limits_for_driver(default_id, self.driver);
             out.insert(
                 0,
@@ -327,6 +333,9 @@ impl ProviderProfileConfig {
                     && let Some(listed) = live.iter().find(|m| same(&m.id, &model.id))
                 {
                     model.native_efforts.clone_from(&listed.native_efforts);
+                    if listed.native_efforts.is_some() {
+                        model.supports_reasoning = listed.supports_reasoning;
+                    }
                 }
             }
         }

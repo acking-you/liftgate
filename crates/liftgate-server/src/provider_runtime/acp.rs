@@ -67,21 +67,24 @@ fn entries(
 pub(super) fn publish(
     registry: &liftgate_provider_registry::ProviderRegistry,
     profile: &ProviderProfileConfig,
+    generation: u64,
     models: &[Model],
     current: Option<&str>,
 ) -> usize {
     let rows = entries(profile.driver, models, current);
     let count = rows.len();
-    if count != 0 && registry.profile(&profile.id).as_ref() == Some(profile) {
-        registry.set_discovered_models(&profile.id, rows);
+    if count != 0 && registry.publish_catalog(&profile.id, generation, rows) {
+        count
+    } else {
+        0
     }
-    count
 }
 
 impl ProviderRuntimeRegistry {
     pub(super) async fn probe_acp(
         &self,
         profile: &ProviderProfileConfig,
+        generation: u64,
         api_key: Option<&str>,
         proxy: Option<&ProxyUrl>,
         report: &mut ProviderProbeReport,
@@ -173,7 +176,8 @@ impl ProviderRuntimeRegistry {
 
         let (models, cli_model) = session.acp_catalog();
         report.binary = Some(program.display().to_string());
-        report.models_discovered = Some(publish(&self.core, profile, models, cli_model));
+        report.models_discovered =
+            Some(publish(&self.core, profile, generation, models, cli_model));
         Ok(())
     }
 }

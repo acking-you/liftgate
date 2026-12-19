@@ -217,6 +217,7 @@ impl ProviderRuntimeRegistry {
     pub(super) async fn probe_pi(
         &self,
         profile: &ProviderProfileConfig,
+        generation: u64,
         api_key: Option<&str>,
         proxy: Option<&ProxyUrl>,
         report: &mut ProviderProbeReport,
@@ -227,7 +228,7 @@ impl ProviderRuntimeRegistry {
                 provider_id: profile.id.as_str().to_owned(),
             });
         }
-        self.adopt_listed_models(profile, &program, &models, report)
+        self.adopt_listed_models(profile, generation, &program, &models, report)
     }
 
     /// Makes `models` (what a Pi or Oh My Pi instance's sign-ins serve) the instance's catalog,
@@ -235,6 +236,7 @@ impl ProviderRuntimeRegistry {
     pub(super) fn adopt_listed_models(
         &self,
         profile: &ProviderProfileConfig,
+        generation: u64,
         program: &Path,
         models: &[PiRpcModelDescriptor],
         report: &mut ProviderProbeReport,
@@ -245,7 +247,10 @@ impl ProviderRuntimeRegistry {
         let serves_default = entries
             .iter()
             .any(|e| e.id.eq_ignore_ascii_case(profile.default_model.as_str()));
-        self.core.set_discovered_models(&profile.id, entries);
+        if !self.core.publish_catalog(&profile.id, generation, entries) {
+            report.models_discovered = None;
+            return Ok(());
+        }
         if !serves_default
             && let Some((primary, fast)) = recommend_default_and_fast_models(models)
             && let (Ok(primary), Ok(fast)) =
@@ -325,12 +330,17 @@ impl ProviderRuntimeRegistry {
                 exit_code: status.code(),
             });
         }
+        self.invalidate_catalog(provider_id);
+        let generation = self.catalog_generation(provider_id);
         self.evict_stateful_provider(provider_id.as_str());
         let (_, models) = self
             .list_pi_models(&profile, api_key.as_deref(), proxy.as_ref())
             .await?;
-        self.core
-            .set_discovered_models(&profile.id, models_to_entries(&models, profile.driver));
+        self.core.publish_catalog(
+            &profile.id,
+            generation,
+            models_to_entries(&models, profile.driver),
+        );
         Ok(signed_in_providers(&models))
     }
 }
