@@ -237,7 +237,7 @@ pub struct CodexArgs {
     #[arg(long, requires = "app", conflicts_with_all = ["ephemeral", "gateway_info", "passthrough_args"])]
     pub resume: Option<uuid::Uuid>,
 
-    /// Print native gateway settings and save the picker catalog without launching Codex App.
+    /// Print gateway and model discovery settings and save a fallback catalog without launching Codex App.
     #[arg(long, requires = "app", conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "no_bypass", "mcp"])]
     pub gateway_info: bool,
 
@@ -340,7 +340,7 @@ pub struct CodexAppArgs {
     #[arg(long, conflicts_with_all = ["ephemeral", "gateway_info", "passthrough_args"])]
     pub resume: Option<uuid::Uuid>,
 
-    /// Show the native Codex gateway settings and save a model catalog without opening the App.
+    /// Show native gateway and model discovery settings and save a fallback catalog without opening the App.
     #[arg(long, conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "codex_bin", "no_bypass"])]
     pub gateway_info: bool,
 

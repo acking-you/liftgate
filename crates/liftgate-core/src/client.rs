@@ -212,15 +212,7 @@ impl GatewayClient {
         default_model: &str,
         tool_mode: Option<&str>,
     ) -> Result<Vec<u8>, CliError> {
-        let encoded = percent_encode_query_component(default_model);
-        let prefix = scope.to_owned();
-        let path = match tool_mode.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(mode) => {
-                let encoded_mode = percent_encode_query_component(mode);
-                format!("{prefix}/v1/codex-models?default_model={encoded}&tool_mode={encoded_mode}")
-            }
-            None => format!("{prefix}/v1/codex-models?default_model={encoded}"),
-        };
+        let path = codex_catalog_path(scope, default_model, tool_mode);
         let url = format!("{}{path}", self.base_url());
         // A low-memory gateway serializes cold CLI model probes.
         let deadline = Duration::from_secs(liftgate_resource_budget::limits().catalog_timeout_secs)
@@ -661,6 +653,22 @@ fn route_prefix(route_spec: Option<&str>) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(String::new, |spec| format!("/p/{spec}"))
+}
+
+/// The native provider and launcher must query the same scoped model and tool settings.
+pub(crate) fn codex_catalog_path(
+    prefix: &str,
+    default_model: &str,
+    tool_mode: Option<&str>,
+) -> String {
+    let encoded = percent_encode_query_component(default_model);
+    match tool_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(mode) => {
+            let encoded_mode = percent_encode_query_component(mode);
+            format!("{prefix}/v1/codex-models?default_model={encoded}&tool_mode={encoded_mode}")
+        }
+        None => format!("{prefix}/v1/codex-models?default_model={encoded}"),
+    }
 }
 
 #[must_use]

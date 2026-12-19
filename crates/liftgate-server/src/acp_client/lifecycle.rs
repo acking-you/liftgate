@@ -308,17 +308,13 @@ impl LiveAcpClient {
         {
             return Err(failed.class);
         }
-        // Set the deadline before awaiting: a client may disconnect mid-probe.
+        // The mutex already serializes probes. Record only a completed failure:
+        // a shorter picker deadline or disconnect must not block the next turn.
         let policy = liftgate_resource_budget::limits();
-        let backoff = Duration::from_secs(policy.catalog_backoff_secs);
-        *retry = Some(CatalogBackoff {
-            until: Instant::now() + backoff,
-            class: ErrorClass::Connection,
-        });
         let probe = async {
             let active = self.ensure_generation().await?;
             let session = active.create_session_once("", &[], &self.models_tx).await?;
-            let _ = self.close_session_inner(&session.session_id).await;
+            let _ = active.inner.close(&session.session_id).await;
             Ok::<_, AcpError>(())
         };
         let class = match timeout(Duration::from_secs(policy.catalog_timeout_secs), probe).await {
@@ -342,7 +338,7 @@ impl LiveAcpClient {
             "Antigravity catalog unavailable. Check Providers in `lg web`"
         );
         *retry = Some(CatalogBackoff {
-            until: Instant::now() + backoff,
+            until: Instant::now() + Duration::from_secs(policy.catalog_backoff_secs),
             class,
         });
         if liftgate_resource_budget::limits().lazy_workers {

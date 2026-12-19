@@ -280,17 +280,37 @@ pub fn starts_user_turn(req: &NormalizedTurnRequest) -> bool {
 /// Live model catalogs of instances whose CLI reports them (`agy`).
 pub trait LiveCatalogs {
     fn live_models(&self, id: &ProviderId) -> Option<Vec<String>>;
+
+    /// A pool that keeps multiple accounts must match the current launch.
+    fn live_models_for(
+        &self,
+        _registry: &ProviderRegistry,
+        id: &ProviderId,
+    ) -> Option<Vec<String>> {
+        self.live_models(id)
+    }
+}
+
+fn live_model_ids(backend: &impl AcpBackend) -> Option<Vec<String>> {
+    let models: Vec<String> = backend
+        .available_models()
+        .into_iter()
+        .map(|m| m.model_id)
+        .collect();
+    (!models.is_empty()).then_some(models)
 }
 
 impl<B: AcpBackend> LiveCatalogs for crate::agy_instances::AgyBackendPool<B> {
     fn live_models(&self, id: &ProviderId) -> Option<Vec<String>> {
-        let backend = self.cached_backend(id.as_str())?;
-        let models: Vec<String> = backend
-            .available_models()
-            .into_iter()
-            .map(|m| m.model_id)
-            .collect();
-        (!models.is_empty()).then_some(models)
+        live_model_ids(self.cached_backend(id.as_str())?.as_ref())
+    }
+
+    fn live_models_for(&self, registry: &ProviderRegistry, id: &ProviderId) -> Option<Vec<String>> {
+        if registry.driver(id)? != ProviderDriverKind::AgyAcp {
+            return None;
+        }
+        let profile = registry.profile(id)?;
+        live_model_ids(self.cached_for(registry, &profile)?.as_ref())
     }
 }
 
@@ -406,7 +426,7 @@ impl InstanceDirectory for GatewayDirectory<'_> {
         }
         let models: Arc<[String]> = self
             .live
-            .and_then(|live| live.live_models(id))
+            .and_then(|live| live.live_models_for(self.registry, id))
             .or_else(|| {
                 self.registry
                     .catalog_for(id)

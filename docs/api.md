@@ -13,8 +13,9 @@ without the `/v1` prefix, and every client route also answers under
 | `GET /v1/responses/{id}` | a completed response, kept in memory (16, 64 or 256 by [machine capacity](resources.md)) |
 | `POST /v1/messages` | Anthropic Messages, streamed (SSE) or not |
 | `POST /v1/messages/count_tokens` | Anthropic token count (a local estimate) |
-| `GET /v1/models`, `GET /v1/models/{id}` | the models your Antigravity account can use |
-| `GET /v1/codex-models?default_model=<id>` | Codex `model_catalog_json` with per-model Effort choices and `liftgate_provider` for uniquely owned models. `liftgate_delegation` signals support for enforcing the owner on delegated turns. |
+| `GET /v1/models`, `GET /v1/models/{id}` | Standard model cards available on the selected route |
+| `GET /v1/models?client_version=<version>` | The same `data` field plus the Codex `models` catalog for [native gateway discovery](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/app-server/tests/suite/v2/model_list.rs#L267-L337). Both come from one authenticated route lookup. |
+| `GET /v1/codex-models?default_model=<id>` | Codex `model_catalog_url` endpoint or `model_catalog_json` file with per-model Effort choices and `liftgate_provider` for uniquely owned models. `liftgate_delegation` signals support for enforcing the owner on delegated turns. |
 | `GET /claude-desktop/v1/models`, `POST /claude-desktop/v1/messages` | Claude Desktop 3P gateway namespace (encodes ACP models into Claude-safe `claude-*-lg--<id>` route IDs and unwraps them automatically) |
 | `GET /healthz` | liveness |
 | `GET /api/telemetry/snapshot?view=launch` | authenticated launch defaults for the active and named providers, the gateway's agy startup model, and the active catalog from cache. This view skips account probing, task history and usage. Clients can read the same fields from older servers' full snapshots |
@@ -135,7 +136,10 @@ model_not_found` when the graph rejects unknown models); `503
 no_eligible_instance` when nothing can take the request. An unknown graph is
 `404 route_not_found`.
 `/p/<spec>/v1/models` and `/p/<spec>/v1/codex-models` list that provider's
-models.
+models. Native version probes have a shared four-second wait for CLI discovery
+and live provider catalogs. If discovery is still pending, Liftgate builds the
+response from cached and configured models on that route. When a provider
+finishes signing in or refreshing its model list, query the catalog again.
 
 ## Routing API
 

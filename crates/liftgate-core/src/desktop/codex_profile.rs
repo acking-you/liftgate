@@ -34,20 +34,38 @@ pub(super) fn codex_gateway_info(
     } else {
         "None".to_owned()
     };
+    let mut rows = vec![
+        ("Name", "Liftgate".to_owned()),
+        ("Base URL", format!("{base}/v1")),
+        ("Authentication", auth),
+    ];
+    // Codex accepts HTTP catalog URLs on loopback only. HTTPS remotes
+    // managed by the launcher use a device credential, never an App key.
+    let endpoint = target.client.endpoint();
+    if !endpoint.is_https()
+        && (endpoint.host().eq_ignore_ascii_case("localhost")
+            || endpoint
+                .socket_addr()
+                .is_some_and(|addr| addr.ip().is_loopback()))
+    {
+        let url = crate::client::codex_catalog_path(&base, &model, Some(mode));
+        rows.push(("Provider TOML", format!("model_catalog_url = {url:?}")));
+    }
+    rows.extend([
+        ("Default model", model),
+        (
+            "Top-level fallback",
+            format!("model_catalog_json = {slash:?}"),
+        ),
+        (
+            "Without cached search",
+            "web_search = \"disabled\"  # only if this gateway lacks cached search".to_owned(),
+        ),
+    ]);
     Ok(DesktopLaunchOutcome {
         kind: DesktopKind::CodexApp,
         headline: "Codex App · Gateway or custom provider".to_owned(),
-        rows: vec![
-            ("Name", "Liftgate".to_owned()),
-            ("Base URL", format!("{base}/v1")),
-            ("Authentication", auth),
-            ("Default model", model),
-            ("Optional TOML", format!("model_catalog_json = {slash:?}")),
-            (
-                "Without cached search",
-                "web_search = \"disabled\"  # only if this gateway lacks cached search".to_owned(),
-            ),
-        ],
+        rows,
         restored_sessions: None,
         waited_foreground: false,
         watcher_fallback_warn: false,

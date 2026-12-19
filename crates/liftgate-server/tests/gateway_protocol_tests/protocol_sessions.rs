@@ -421,19 +421,15 @@ async fn models_count_tokens_and_api_key_enforcement() {
     ));
     let app = test_app_with_key(Arc::clone(&backend), 30, Some("secret-key"));
 
-    // Missing API key -> 401
-    let unauth = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    // A Codex discovery request is subject to the same API key check.
+    for uri in ["/v1/models", "/v1/models?client_version=0.179.0"] {
+        let unauth = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    }
 
     // Bearer token -> 200 `/v1/models`
     let models_resp = app
@@ -452,6 +448,7 @@ async fn models_count_tokens_and_api_key_enforcement() {
     let models_json: Value =
         serde_json::from_slice(&models_resp.into_body().collect().await.unwrap().to_bytes())
             .unwrap();
+    assert!(models_json.get("models").is_none());
     let live_count = models_json["data"].as_array().unwrap().len();
     assert!(live_count > 0);
     let carbon_card = models_json["data"]
@@ -498,6 +495,107 @@ async fn models_count_tokens_and_api_key_enforcement() {
             .to_bytes(),
     )
     .unwrap();
+    let discovery = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models?client_version=0.179.0&default_model=claude-sonnet-5-5-high")
+                .header("authorization", "Bearer secret-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(discovery.status(), StatusCode::OK);
+    let discovery: Value =
+        serde_json::from_slice(&discovery.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(discovery["object"], "list");
+    assert_eq!(discovery["data"].as_array().unwrap().len(), live_count);
+    assert_eq!(discovery["models"], codex_catalog_json["models"]);
+    // A cold provider must still produce a scoped picker before Codex's
+    // five-second deadline. An isolated login that has not started must
+    // never advertise models cached on the default CLI account.
+    use liftgate_server::{
+        agy_instances::AgyBackendPool, provider_runtime::ProviderRuntimeRegistry,
+    };
+    use liftgate_types::provider::{ProviderId, ProviderRegistryConfig};
+    let mut other = MockAcpBackend::new(Vec::new());
+    other.catalog = vec![AvailableModel {
+        model_id: "other-login-only".to_owned(),
+        name: "Other login".to_owned(),
+    }];
+    let mut cold = test_state(Arc::new(other), 30, Some("secret-key"));
+    let mut profiles = ProviderRegistryConfig::default();
+    profiles.get_mut(&ProviderId::agy()).unwrap().data_dir = Some("isolated".into());
+    cold.telemetry
+        .set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(profiles, None)));
+    cold.agy_backends = Arc::new(AgyBackendPool::with_factory(
+        Arc::clone(&cold.backend),
+        Arc::new(|_, dir, _| {
+            assert!(dir.is_some());
+            Box::pin(std::future::pending())
+        }),
+    ));
+    let cold = build_router(cold);
+    for path in ["/p/agy/v1/models", "/v1/codex-models"] {
+        let request = Request::get(format!("{path}?client_version=0.179.0"))
+            .header("authorization", "Bearer secret-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            cold.clone().oneshot(request),
+        )
+        .await
+        .expect("Codex discovery deadline")
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(!body.to_string().contains("other-login-only"));
+        assert!(body["models"].as_array().unwrap().iter().any(|m| {
+            m["slug"].as_str().unwrap().starts_with("gemini-4-carbon") && m["visibility"] == "list"
+        }));
+    }
+
+    // The second picker joins the first request's delayed ACP session.
+    // It gets the account model at t=6s, two seconds into its own budget.
+    let mut delayed = MockAcpBackend::new(Vec::new());
+    delayed.slow_catalog_calls = Some(AtomicUsize::new(0));
+    delayed.catalog = vec![AvailableModel {
+        model_id: "only-after-login".to_owned(),
+        name: "Account model".to_owned(),
+    }];
+    let delayed = Arc::new(delayed);
+    let slow = test_app_with_key(Arc::clone(&delayed), 30, Some("secret-key"));
+    for (path, visible) in [("models", false), ("codex-models", true)] {
+        let request = Request::get(format!("/p/agy/v1/{path}?client_version=0.179.0"))
+            .header("authorization", "Bearer secret-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = slow.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(
+            body["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["slug"] == "only-after-login"),
+            visible
+        );
+    }
+    assert_eq!(
+        delayed
+            .slow_catalog_calls
+            .as_ref()
+            .unwrap()
+            .load(Ordering::SeqCst),
+        1
+    );
+
     let codex_models = codex_catalog_json["models"].as_array().unwrap();
     let visible: Vec<_> = codex_models
         .iter()

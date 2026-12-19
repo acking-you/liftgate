@@ -13,6 +13,7 @@ default = []
 [dependencies]
 liftgate-provider-instances = { workspace = true }
 liftgate-provider-registry = { workspace = true }
+liftgate-route-graph.workspace = true
 liftgate-types = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }

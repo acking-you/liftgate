@@ -1,6 +1,7 @@
 use liftgate_codex_models::Effort;
 use liftgate_types::acp::AvailableModel;
 use liftgate_types::config::ModelId;
+use liftgate_types::openai::CodexModelCatalogResponse;
 use liftgate_types::provider::ProviderId;
 
 use super::*;
@@ -198,26 +199,36 @@ pub(super) async fn read_agy_catalog<B: AcpBackend>(
     backend: &Arc<B>,
 ) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
     let limits = liftgate_resource_budget::limits();
-    if limits.max_workers == 0 && !limits.quota_guard {
-        return backend.live_catalog().await;
-    }
     let cached = backend.available_models();
     if !cached.is_empty() {
         return Ok(cached);
     }
-    let _serial = liftgate_resource_budget::worker_probe().await;
-    let cached = backend.available_models();
-    if !cached.is_empty() {
-        return Ok(cached);
-    }
-    let permit = liftgate_resource_budget::Permit::try_turn()
-        .ok_or(liftgate_route_graph::ErrorClass::UpstreamUnavailable)?;
-    state.telemetry.provider_registry().release_idle_cli().await;
-    let _turn = state
-        .pool
-        .prepare_worker(backend, Some(&state.agy_backends), permit)
-        .await;
-    backend.live_catalog().await
+    let admission = if limits.max_workers == 0 && !limits.quota_guard {
+        None
+    } else {
+        let serial = liftgate_resource_budget::worker_probe().await;
+        let cached = backend.available_models();
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+        let permit = liftgate_resource_budget::Permit::try_turn()
+            .ok_or(liftgate_route_graph::ErrorClass::UpstreamUnavailable)?;
+        state.telemetry.provider_registry().release_idle_cli().await;
+        let turn = state
+            .pool
+            .prepare_worker(backend, Some(&state.agy_backends), permit)
+            .await;
+        Some((turn, serial))
+    };
+    state
+        .agy_backends
+        .probe_catalog(backend, |worker| async move {
+            // Keep the worker reservation and global probe guard until cleanup,
+            // even if every HTTP reader has stopped waiting.
+            let _admission = admission;
+            worker.live_catalog().await
+        })
+        .await
 }
 
 /// One instance's models; `start` starts its `agy` backend when it is not running yet.
@@ -226,24 +237,21 @@ pub(super) async fn instance_models<B: AcpBackend>(
     profile: &ProviderProfileConfig,
     start: bool,
 ) -> Result<(ModelId, Vec<AvailableModel>), GatewayError> {
+    let registry = state.telemetry.provider_registry();
     let agy_models = if profile.driver == ProviderDriverKind::AgyAcp {
         if start {
             resolve_agy_models(state, profile).await?
         } else {
             state
                 .agy_backends
-                .cached_backend(profile.id.as_str())
+                .cached_for(&registry, profile)
                 .map(|b| b.available_models())
                 .unwrap_or_default()
         }
     } else {
         Vec::new()
     };
-    Ok(state.telemetry.provider_registry().models_for_provider(
-        &profile.id,
-        &agy_models,
-        &state.config.default_model.get(),
-    ))
+    Ok(registry.models_for_provider(&profile.id, &agy_models, &state.config.default_model.get()))
 }
 
 /// The instance a request's graph prefers (an explicit instance, else the graph's preferred,
@@ -293,14 +301,15 @@ pub(super) fn preferred_profile<B: AcpBackend>(
     Ok(profile)
 }
 
-pub(super) async fn catalog_view<B: AcpBackend>(
+async fn catalog_view<B: AcpBackend>(
     state: &AppState<B>,
     scope: &RequestScope,
     headers: &HeaderMap,
+    start: bool,
 ) -> Result<CatalogView, GatewayError> {
     let registry = state.telemetry.provider_registry();
     let preferred = Arc::new(preferred_profile(state, scope, headers)?);
-    let (default_model, preferred_models) = match instance_models(state, &preferred, true).await {
+    let (default_model, preferred_models) = match instance_models(state, &preferred, start).await {
         Ok(found) => found,
         // A graph's catalog lists its other instances' models even when this one cannot start.
         Err(err) if scope.instance().is_none() => {
@@ -481,6 +490,12 @@ pub(super) async fn catalog_view<B: AcpBackend>(
     })
 }
 
+/// Codex adds client_version to both automatic /models requests and explicit
+/// catalog URLs. Ordinary model listings stay small and skip the cold wait.
+fn codex_probe(uri: &Uri) -> bool {
+    query_param(uri, "client_version").is_some()
+}
+
 /// The catalog a request under `uri` sees: its scope is read once.
 async fn request_catalog_view<B: AcpBackend>(
     state: &AppState<B>,
@@ -488,20 +503,33 @@ async fn request_catalog_view<B: AcpBackend>(
     headers: &HeaderMap,
 ) -> Result<CatalogView, GatewayError> {
     let scope = RequestScope::from_request(uri.path(), headers)?;
-    if uri.path().ends_with("/codex-models") {
-        let registry = state.telemetry.provider_registry();
-        if let Some(instance) = scope.instance() {
-            registry.await_cli_catalogs(|id| id == instance).await;
-        } else if let Ok(graph) = registry
-            .routing()
-            .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
-        {
-            registry
-                .await_cli_catalogs(|id| graph.instances().contains(id))
-                .await;
+    let probe = codex_probe(uri);
+    let resolve = async {
+        if probe || uri.path().ends_with("/codex-models") {
+            let registry = state.telemetry.provider_registry();
+            if let Some(instance) = scope.instance() {
+                registry.await_cli_catalogs(|id| id == instance).await;
+            } else if let Ok(graph) = registry
+                .routing()
+                .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
+            {
+                registry
+                    .await_cli_catalogs(|id| graph.instances().contains(id))
+                    .await;
+            }
         }
+        catalog_view(state, &scope, headers, true).await
+    };
+    if !probe {
+        return resolve.await;
     }
-    catalog_view(state, &scope, headers).await
+    // Native Codex gives the entire fetch five seconds. Budget the initial
+    // CLI wait, worker lock and live catalog together. On timeout, use this
+    // route's cached and configured models without starting another worker.
+    match tokio::time::timeout(Duration::from_secs(4), resolve).await {
+        Ok(result) => result,
+        Err(_) => catalog_view(state, &scope, headers, false).await,
+    }
 }
 
 /// `served` is the name the instance serves `id` under: its limits are that model's.
@@ -592,12 +620,28 @@ pub(super) async fn handle_list_models<B: AcpBackend>(
     let first_id = data.first().map(|m| m.id.clone());
     let last_id = data.last().map(|m| m.id.clone());
 
-    Json(ModelListResponse {
+    let list = ModelListResponse {
         object: "list",
         data,
         has_more: false,
         first_id,
         last_id,
+    };
+    if !codex_probe(&uri) {
+        return Json(list).into_response();
+    }
+    // A client_version query is not exclusive to Codex. Keep the standard
+    // envelope and add the picker from the very same authenticated view.
+    #[derive(serde::Serialize)]
+    struct Discovery {
+        #[serde(flatten)]
+        list: ModelListResponse,
+        #[serde(flatten)]
+        catalog: CodexModelCatalogResponse,
+    }
+    Json(Discovery {
+        list,
+        catalog: codex_catalog(&state, &view, &uri, metas),
     })
     .into_response()
 }
@@ -622,7 +666,16 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
         Ok(view) => view,
         Err(err) => return err.into_openai_response(),
     };
-    let requested = query_param(&uri, "default_model").and_then(|model| {
+    Json(codex_catalog(&state, &view, &uri, HashMap::new())).into_response()
+}
+
+fn codex_catalog<'a, B: AcpBackend>(
+    state: &AppState<B>,
+    view: &'a CatalogView,
+    uri: &Uri,
+    mut by_profile: HashMap<&'a ProviderId, ProviderModelMeta>,
+) -> CodexModelCatalogResponse {
+    let requested = query_param(uri, "default_model").and_then(|model| {
         percent_encoding::percent_decode_str(model)
             .decode_utf8()
             .ok()
@@ -630,13 +683,12 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
     let preferred_default = requested
         .as_deref()
         .unwrap_or_else(|| view.default_model.as_str());
-    let tool_mode = query_param(&uri, "tool_mode");
+    let tool_mode = query_param(uri, "tool_mode");
     // One metadata per instance; each model refers to its instance's.
-    let mut by_profile: HashMap<&ProviderId, ProviderModelMeta> = HashMap::new();
     for entry in &view.entries {
         by_profile
             .entry(&entry.profile.id)
-            .or_insert_with(|| ProviderModelMeta::new(&state, &entry.profile));
+            .or_insert_with(|| ProviderModelMeta::new(state, &entry.profile));
     }
     // Each model's metadata and entry (its limits are looked up by the name it is served as).
     let metas: HashMap<&str, (&ProviderModelMeta, &CatalogEntry)> = view
@@ -652,47 +704,44 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
         .as_ref()
         .map_or_else(|| "Liftgate".to_owned(), |g| format!("Liftgate route {g}"));
     let available: Vec<AvailableModel> = view.entries.iter().map(|e| e.model.clone()).collect();
-    let catalog =
-        build_codex_model_catalog_with_limits(&available, preferred_default, tool_mode, |id| {
-            let limits = metas.get(id).map_or_else(
-                || ModelContextLimits::for_model(id, ProviderDriverKind::AgyAcp, &[]),
-                |(meta, entry)| meta.limits(entry.served()),
-            );
-            let limits = CodexCatalogLimits {
-                context_window: limits.harness_context_window,
-                max_context_window: limits.context_window,
-                auto_compact_token_limit: limits.harness_auto_compact_token_limit,
-            };
-            match metas.get(id) {
-                Some((meta, entry)) => {
-                    let effort = entry.effort(meta);
-                    CodexCatalogModel {
-                        limits,
-                        via: entry.via.clone(),
-                        // Only supported, single-owner routes are addressable by
-                        // paired Codex clients. Never enroll the legacy bot driver.
-                        provider: (entry.single
-                            && entry.profile.driver != ProviderDriverKind::GrokBot)
-                            .then(|| entry.profile.id.as_str().to_owned()),
-                        listed: entry.listed,
-                        order: entry.order,
-                        // A graph may already have a bare model on an entirely
-                        // different provider. Qualify synthesized families only.
-                        instance: entry
-                            .instance
-                            .as_ref()
-                            .or_else(|| {
-                                (view.graph.is_some() && effort == Effort::Variants)
-                                    .then_some(&entry.profile.id)
-                            })
-                            .map(|i| i.as_str().to_owned()),
-                        effort,
-                    }
+    build_codex_model_catalog_with_limits(&available, preferred_default, tool_mode, |id| {
+        let limits = metas.get(id).map_or_else(
+            || ModelContextLimits::for_model(id, ProviderDriverKind::AgyAcp, &[]),
+            |(meta, entry)| meta.limits(entry.served()),
+        );
+        let limits = CodexCatalogLimits {
+            context_window: limits.harness_context_window,
+            max_context_window: limits.context_window,
+            auto_compact_token_limit: limits.harness_auto_compact_token_limit,
+        };
+        match metas.get(id) {
+            Some((meta, entry)) => {
+                let effort = entry.effort(meta);
+                CodexCatalogModel {
+                    limits,
+                    via: entry.via.clone(),
+                    // Only supported, single-owner routes are addressable by
+                    // paired Codex clients. Never enroll the legacy bot driver.
+                    provider: (entry.single && entry.profile.driver != ProviderDriverKind::GrokBot)
+                        .then(|| entry.profile.id.as_str().to_owned()),
+                    listed: entry.listed,
+                    order: entry.order,
+                    // A graph may already have a bare model on an entirely
+                    // different provider. Qualify synthesized families only.
+                    instance: entry
+                        .instance
+                        .as_ref()
+                        .or_else(|| {
+                            (view.graph.is_some() && effort == Effort::Variants)
+                                .then_some(&entry.profile.id)
+                        })
+                        .map(|i| i.as_str().to_owned()),
+                    effort,
                 }
-                None => CodexCatalogModel::listed(limits, fallback_via.clone()),
             }
-        });
-    Json(catalog).into_response()
+            None => CodexCatalogModel::listed(limits, fallback_via.clone()),
+        }
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -746,7 +795,7 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
             Err(err) => return err.into_openai_response(),
         }
     } else {
-        match catalog_view(&state, &scope, &headers).await {
+        match catalog_view(&state, &scope, &headers, true).await {
             Ok(view) => view,
             Err(err) => return err.into_openai_response(),
         }

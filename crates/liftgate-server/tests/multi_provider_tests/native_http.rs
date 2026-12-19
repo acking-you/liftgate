@@ -144,7 +144,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     let menu = router
         .clone()
         .oneshot(
-            Request::get("/l/codex/demo/p/openai/v1/codex-models")
+            Request::get("/l/codex/demo/p/openai/v1/models?client_version=0.179.0")
                 .body(Body::empty())
                 .unwrap(),
         )
