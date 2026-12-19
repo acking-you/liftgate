@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use liftgate_core::client::{DEFAULT_TIMEOUT, GatewayClient, LAUNCH_ID_ENV};
 use liftgate_core::error::CliError;
-use liftgate_server::provider_runtime::HEADER_LAUNCH;
+use liftgate_server::provider_runtime::{
+    HEADER_LAUNCH, HEADER_OPTIMIZATION_MODE, HEADER_PROVIDER_ID,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
@@ -134,6 +136,7 @@ pub async fn post_mcp(
     message: &[u8],
     launch: Option<&str>,
     grant: Option<&str>,
+    image_route: Option<&liftgate_types::provider::ProviderRouteSpec>,
 ) -> Result<(u16, Vec<u8>), CliError> {
     let mut headers = vec![
         ("Accept", "application/json, text/event-stream"),
@@ -144,6 +147,17 @@ pub async fn post_mcp(
     }
     if let Some(key) = grant {
         headers.push((liftgate_host_terminal::HEADER, key));
+    }
+    // The full server handles tools/list and whole JSON-RPC batches. Keep the
+    // same image selection as single calls handled by the stdio client.
+    let target = image_route
+        .and_then(|r| r.target.as_ref())
+        .map(|t| t.to_selector());
+    if let Some(provider) = &target {
+        headers.push((HEADER_PROVIDER_ID, provider));
+    }
+    if let Some(policy) = image_route.and_then(|r| r.optimization.as_ref()) {
+        headers.push((HEADER_OPTIMIZATION_MODE, policy.mode().as_str()));
     }
     client
         .request("POST", "/mcp", &headers, Some(message), MCP_TIMEOUT)

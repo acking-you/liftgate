@@ -69,34 +69,57 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
     state.config.api_key = Some(Arc::from("test-key"));
     let pool = state.pool.clone();
     let app = build_router(state);
-    let send = |path: &'static str, key: &'static str, value: Value| {
-        let app = app.clone();
-        async move {
-            let req = Request::post(path)
-                .header("host", "127.0.0.1:8787")
-                .header("authorization", key)
-                .header("x-liftgate-provider", "agy")
-                .header("content-type", "application/json")
-                .body(Body::from(value.to_string()))
-                .unwrap();
-            let response = app.oneshot(req).await.unwrap();
-            let status = response.status();
-            if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-                assert_eq!(
-                    response
-                        .headers()
-                        .get("x-should-retry")
-                        .and_then(|v| v.to_str().ok()),
-                    Some("false")
-                );
+    let on_provider =
+        |provider: &'static str, path: &'static str, key: &'static str, value: Value| {
+            let app = app.clone();
+            async move {
+                let req = Request::post(path)
+                    .header("host", "127.0.0.1:8787")
+                    .header("authorization", key)
+                    .header("x-liftgate-provider", provider)
+                    .header("content-type", "application/json")
+                    .body(Body::from(value.to_string()))
+                    .unwrap();
+                let response = app.oneshot(req).await.unwrap();
+                let status = response.status();
+                if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                    assert_eq!(
+                        response
+                            .headers()
+                            .get("x-should-retry")
+                            .and_then(|v| v.to_str().ok()),
+                        Some("false")
+                    );
+                }
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                (status, body)
             }
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            (status, body)
-        }
-    };
+        };
+    let send = |path, key, value| on_provider("agy", path, key, value);
     let path = "/l/codex/test/p/agy/v1/images/generations";
     let key = "Bearer test-key";
     let basic = json!({"prompt":"private-prompt"});
+    // The management bridge forwards discovery and batches instead of
+    // converting them to a single Images request. Never use the default
+    // account in place of a missing named provider.
+    let (_, bytes) = on_provider(
+        "missing",
+        "/mcp",
+        key,
+        json!([
+            {"jsonrpc":"2.0","id":1,"method":"tools/list"},
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"liftgate_generate_image","arguments":basic
+            }},
+            {"jsonrpc":"2.0","id":3,"method":"ping"}
+        ]),
+    )
+    .await;
+    let batch: Value = serde_json::from_slice(&bytes)?;
+    let tools = batch[0]["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty() && !tools.iter().any(|t| t["name"] == "liftgate_generate_image"));
+    assert!(batch[1]["error"].is_object());
+    assert_eq!(batch[2]["result"], json!({}));
     assert_eq!(
         send(path, "Bearer invalid", basic.clone()).await.0,
         StatusCode::UNAUTHORIZED

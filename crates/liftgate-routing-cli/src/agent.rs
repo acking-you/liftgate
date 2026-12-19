@@ -133,6 +133,13 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
         .or_else(|| std::env::var(LAUNCH_ID_ENV).ok())
         .map(|l| l.trim().to_owned())
         .filter(|l| grant.is_none() && !l.is_empty());
+    let image_route = args
+        .image_route
+        .as_deref()
+        .map(|raw| {
+            liftgate_types::provider::ProviderRouteSpec::parse(raw).ok_or(RoutingError::ImageRoute)
+        })
+        .transpose()?;
     let images = ImageBridge {
         client: &client,
         paths: state_paths,
@@ -145,12 +152,8 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
             }
             _ => "Show the image using Markdown image syntax with this absolute path.",
         },
-        prefix: match &args.image_route {
-            Some(raw) => {
-                let route = liftgate_types::provider::ProviderRouteSpec::parse(raw)
-                    .ok_or(RoutingError::ImageRoute)?;
-                format!("/p/{}", route.to_route_segment())
-            }
+        prefix: match &image_route {
+            Some(route) => format!("/p/{}", route.to_route_segment()),
             None => String::new(),
         },
         headers: launch
@@ -192,7 +195,15 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
         let answer = if image {
             images.reply(message).await
         } else {
-            match gateway::post_mcp(&client, message, launch.as_deref(), grant.as_deref()).await {
+            match gateway::post_mcp(
+                &client,
+                message,
+                launch.as_deref(),
+                grant.as_deref(),
+                image_route.as_ref(),
+            )
+            .await
+            {
                 Ok((200, body)) if !body.trim_ascii().is_empty() => Some(body),
                 Ok((200 | 202, _)) => None,
                 Ok((status, _)) => bridge_error(
@@ -217,15 +228,20 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
 // Regular management bridges also save image results on the harness machine.
 // Avoid allocating other tools' arguments just to identify the call.
 fn is_image_call(input: &[u8]) -> bool {
+    use std::borrow::Cow;
+
+    // An escaped JSON string needs owned storage, even for an ASCII name.
     #[derive(serde::Deserialize)]
     struct Frame<'a> {
-        method: &'a str,
+        #[serde(borrow)]
+        method: Cow<'a, str>,
         #[serde(borrow)]
         params: Params<'a>,
     }
     #[derive(serde::Deserialize)]
     struct Params<'a> {
-        name: &'a str,
+        #[serde(borrow)]
+        name: Cow<'a, str>,
     }
     serde_json::from_slice::<Frame<'_>>(input)
         .is_ok_and(|frame| frame.method == "tools/call" && frame.params.name == IMAGE_TOOL)
@@ -312,19 +328,45 @@ impl ImageBridge<'_> {
     }
 
     async fn available(&self) -> bool {
+        use liftgate_core::error::GatewayTransportError;
+        use tokio::time::{Instant, sleep};
+
         #[derive(serde::Deserialize)]
         struct Models {
             data: Vec<serde::de::IgnoredAny>,
         }
         let path = format!("{}/v1/images/models", self.prefix);
-        self.client
-            .request("GET", &path, &self.headers, None, Duration::from_secs(5))
-            .await
-            .is_ok_and(|(status, body)| {
-                status == 200
-                    && serde_json::from_slice::<Models>(&body)
-                        .is_ok_and(|models| !models.data.is_empty())
-            })
+        // A client can cache its first empty tools/list for the whole session.
+        // Allow a starting listener to bind. Never retry a generation or an
+        // authoritative catalog response, including an empty one.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut delays = [100, 300, 700].into_iter();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self
+                .client
+                .request("GET", &path, &self.headers, None, remaining)
+                .await
+            {
+                Ok((200, body)) => {
+                    return serde_json::from_slice::<Models>(&body)
+                        .is_ok_and(|models| !models.data.is_empty());
+                }
+                Err(CliError::GatewayUnreachable {
+                    source: GatewayTransportError::Io(err),
+                    ..
+                }) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    let Some(delay) = delays.next().map(Duration::from_millis) else {
+                        return false;
+                    };
+                    if Instant::now() + delay >= deadline {
+                        return false;
+                    }
+                    sleep(delay).await;
+                }
+                _ => return false,
+            }
+        }
     }
 }
 

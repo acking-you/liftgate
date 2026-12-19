@@ -9,6 +9,7 @@ use tokio_stream::{self as stream, StreamExt as _};
 use tower::ServiceExt as _;
 
 use super::*;
+use crate::provider_runtime::{HEADER_OPTIMIZATION_MODE, HEADER_PROVIDER_ID};
 
 /// The largest answer a tool returns.
 const MAX_TOOL_ANSWER_BYTES: usize = 4 * 1024 * 1024;
@@ -116,11 +117,12 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         );
     }
     let caller = host::Caller::from_request(&req);
-    let forwarded: Vec<(header::HeaderName, HeaderValue)> = [
+    let forwarded: HeaderMap = [
         header::AUTHORIZATION,
         header::HeaderName::from_static("x-api-key"),
         header::HeaderName::from_static(crate::provider_runtime::HEADER_LAUNCH),
-        header::HeaderName::from_static("x-liftgate-provider"),
+        header::HeaderName::from_static(HEADER_PROVIDER_ID),
+        header::HeaderName::from_static(HEADER_OPTIMIZATION_MODE),
         header::HOST,
     ]
     .into_iter()
@@ -146,7 +148,11 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         }
     };
     drop(raw);
-    let terminals = if packet.requests_tools() {
+    let listing = packet.requests_tools();
+    let images = !listing
+        || images::model_ids(&state, "/v1/images/models", &forwarded)
+            .is_ok_and(|ids| !ids.is_empty());
+    let terminals = if listing {
         match &caller {
             Some(caller) => caller.can_list_terminals(&state.config).await,
             None => false,
@@ -160,6 +166,7 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         caller,
         forwarded,
         terminals,
+        images,
     };
     let mut response = match packet {
         Packet::Single(message) => match transport.reply(&message).await {
@@ -184,8 +191,9 @@ fn element(prefix: u8, reply: &Value) -> Result<Bytes, serde_json::Error> {
 struct Transport {
     router: Router,
     caller: Option<host::Caller>,
-    forwarded: Vec<(header::HeaderName, HeaderValue)>,
+    forwarded: HeaderMap,
     terminals: bool,
+    images: bool,
 }
 
 impl Transport {
@@ -220,6 +228,7 @@ impl Transport {
 
     async fn reply(&self, message: &Value) -> Option<Value> {
         match liftgate_mcp_gateway::handle_visible(message, version(), |op| match op.tag {
+            _ if op.path == liftgate_mcp_gateway::IMAGE_PATH => self.images,
             liftgate_api_catalog::Tag::Host => self.caller.is_some(),
             liftgate_api_catalog::Tag::Terminal => self.terminals,
             _ => true,
@@ -246,7 +255,7 @@ impl Transport {
 
 async fn run_operation(
     router: &Router,
-    forwarded: &[(header::HeaderName, HeaderValue)],
+    forwarded: &HeaderMap,
     call: &liftgate_mcp_gateway::ApiCall,
     caller: Option<&host::Caller>,
 ) -> (u16, Bytes) {
@@ -267,6 +276,11 @@ async fn run_operation(
         builder = builder.extension(device.clone());
     }
     for (name, value) in forwarded {
+        if matches!(name.as_str(), HEADER_PROVIDER_ID | HEADER_OPTIMIZATION_MODE)
+            && call.path_and_query != liftgate_mcp_gateway::IMAGE_PATH
+        {
+            continue;
+        }
         builder = builder.header(name, value);
     }
     let body = match &call.body {

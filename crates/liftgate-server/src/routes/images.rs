@@ -19,35 +19,43 @@ pub(super) async fn models<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let scope = match RequestScope::from_request(uri.path(), &headers) {
-        Ok(scope) => scope,
+    let models = match model_ids(&state, uri.path(), &headers) {
+        Ok(models) => models,
         Err(err) => return err.into_openai_response(),
     };
+    let data: Vec<_> = models
+        .into_iter()
+        .map(|id| json!({"id":id, "object":"model", "owned_by":"liftgate"}))
+        .collect();
+    Json(json!({"object":"list","data":data})).into_response()
+}
+
+/// Keep REST and MCP discovery on the same route and readiness policy.
+pub(super) fn model_ids<B: AcpBackend>(
+    state: &AppState<B>,
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<Vec<String>, GatewayError> {
+    let scope = RequestScope::from_request(path, headers)?;
     let registry = state.telemetry.provider_registry();
     let dir = GatewayDirectory::current(&registry, None, &state.telemetry).for_images();
-    let entry = |id: &str| json!({"id":id, "object":"model", "owned_by":"liftgate"});
-    let data: Vec<_> = if let Some(id) = scope.instance() {
-        if let Err(err) = preferred_profile(&state, &scope, &headers) {
-            return err.into_openai_response();
-        }
+    if let Some(id) = scope.instance() {
+        preferred_profile(state, &scope, headers)?;
         if dir.ready(id) && scope.delegate.as_ref().is_none_or(|owner| owner == id) {
-            dir.models(id).iter().map(|m| entry(m)).collect()
+            Ok(dir.models(id).to_vec())
         } else {
-            Vec::new()
+            Ok(Vec::new())
         }
     } else {
         registry.routing().instances_changed(&dir);
-        let catalog = match registry.routing().catalog_for(
-            &scope.catalog_request(&headers),
+        let catalog = registry.routing().catalog_for(
+            &scope.catalog_request(headers),
             &dir,
             unix_timestamp_ms(),
-        ) {
-            Ok(catalog) => catalog,
-            Err(err) => return GatewayError::from(err).into_openai_response(),
-        };
-        catalog
+        )?;
+        Ok(catalog
             .models
-            .iter()
+            .into_iter()
             .filter(|m| {
                 !m.qualified
                     && m.listed
@@ -60,10 +68,9 @@ pub(super) async fn models<B: AcpBackend>(
                     })
                     && Driver::canonical_model(&m.id).is_some()
             })
-            .map(|m| entry(&m.id))
-            .collect()
-    };
-    Json(json!({"object":"list","data":data})).into_response()
+            .map(|m| m.id)
+            .collect())
+    }
 }
 
 fn invalid(message: &str) -> Response {
