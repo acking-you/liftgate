@@ -365,7 +365,7 @@ For [Browser Use](https://learn.chatgpt.com/docs/browser), open the target chat 
 
 ### Use both Codex windows
 
-`lg cxs` pairs the original Codex home (`native`) and the default `lg cxa` home (`liftgate`) on this computer. Start each desktop once. Use the CLI directly for individual operations. To let both models use the tools, opt in with `lg cxs link` from the installed binary. This changes one MCP entry in the original Codex configuration. Open a new native chat and start the managed window. If it is already running, wait for its work to finish and add `--restart-app`.
+`lg cxs` pairs the original Codex home (`native`) and the default `lg cxa` home (`liftgate`) on this computer. Start each desktop once. Use the CLI directly for individual operations. To let both models use the tools, opt in with `lg cxs link` from the installed binary. This changes one MCP entry in the original Codex configuration. A running Liftgate desktop can pick up the same entry without restarting. Open a new chat in each window.
 
 ```sh
 lg cxs link
@@ -378,7 +378,7 @@ printf '%s' 'Which checks passed?' | lg cxs send THREAD_UUID --wait 60
 lg cxs status THREAD_UUID MESSAGE_UUID
 ```
 
-A new link lets either model send messages and continue selected chats without a second approval prompt. Messages can start a turn on the receiving side. Link only profiles and providers you trust. Repeat `link` to keep the current policy. Existing v0.3.44 links keep Codex review. Choose `lg cxs link --approvals direct` for direct delivery or `lg cxs link --approvals codex` to use the current Codex approval policy. After a change, start a new native chat and restart the managed App when idle.
+A new link lets either model send messages and continue selected chats without a second approval prompt. Messages can start a turn on the receiving side. Link only profiles and providers you trust. Repeat `link` to keep the current policy. Existing v0.3.44 links keep Codex review. Choose `lg cxs link --approvals direct` for direct delivery or `lg cxs link --approvals codex` to use the current Codex approval policy. Check `managedRefresh` after changing the link. With `updated` or `current`, use new chats. With `nextLaunch`, start the managed App or repeat the command after the current launch finishes. With `deferred`, check for a conflicting entry and retry.
 
 - **Resume or branch.** `open` returns to the owner. `continue` takes completed user and assistant text into a new thread with the receiving profile's login, model and permissions. Repeat it to reuse the branch. Later edits are independent. Use `--fresh` for a new snapshot or `--last 5` for a new branch with only the last five completed turns.
 - **Check delivery.** `send` reads standard input and queues a new user turn in the original thread. `--queue-only` skips opening the window. A sleeping chat can wait until you resume it. Save `messageId`, check `status` before retrying and use `read` for the reply. `queued` and `delivered` do not confirm that the turn finished.

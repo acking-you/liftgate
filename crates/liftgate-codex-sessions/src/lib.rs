@@ -77,6 +77,10 @@ pub enum Error {
 /// The launcher owns desktop selection. A service running over stdio cannot
 /// accept a remote program name or a caller-supplied home from a tool request.
 pub trait Desktop {
+    /// Hold the launcher's profile lock against restart and cleanup during
+    /// a configuration refresh. A closed or busy profile defers to launch.
+    fn lock_running_profile(&self, home: &Path) -> Option<std::fs::File>;
+
     fn open(&self, side: Side, thread: Option<Uuid>) -> impl Future<Output = Result<(), Error>>;
 }
 
@@ -349,10 +353,13 @@ impl Pair {
                 self.status(side, id, message_id).await?
             }
             Action::Link { approvals } => {
-                self.registration(mcp::Registration::Link(approvals))
+                self.registration(desktop, mcp::Registration::Link(approvals))
                     .await?
             }
-            Action::Unlink => self.registration(mcp::Registration::Unlink).await?,
+            Action::Unlink => {
+                self.registration(desktop, mcp::Registration::Unlink)
+                    .await?
+            }
             Action::Mcp { client, direct, .. } => return self.serve(desktop, client, direct).await,
         };
         use std::io::Write as _;

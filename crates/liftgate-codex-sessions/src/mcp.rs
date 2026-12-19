@@ -170,9 +170,53 @@ fn registration_change(
 }
 
 impl Pair {
-    // Checking the live native registration also revokes tools in running
-    // desktop processes whose MCP configuration predates an unlink.
-    pub(super) async fn registration(&self, requested: Registration) -> Result<Value, Error> {
+    pub(super) async fn registration(
+        &self,
+        desktop: &impl Desktop,
+        request: Registration,
+    ) -> Result<Value, Error> {
+        let lock = desktop.lock_running_profile(&self.liftgate);
+        // The native registration is authoritative, including for revocation.
+        let (mut changed, mode) = self.update_entry(Side::Native, request).await?;
+        let enable = matches!(request, Registration::Link(_));
+        let (refresh, next) = if let Some(_guard) = lock {
+            let mirror = if enable {
+                Registration::Link(Some(mode))
+            } else {
+                Registration::Unlink
+            };
+            match self.update_entry(Side::Liftgate, mirror).await {
+                Ok((updated, _)) => {
+                    changed |= updated;
+                    (
+                        if updated { "updated" } else { "current" },
+                        "Use a new chat in each window.",
+                    )
+                }
+                Err(_) => (
+                    "deferred",
+                    "Managed update unconfirmed. Check for conflicting entries and retry when idle.",
+                ),
+            }
+        } else {
+            (
+                "nextLaunch",
+                "Use a new native chat. Start the Liftgate App or retry after an active launch finishes.",
+            )
+        };
+        Ok(json!({"enabled":enable,"changed":changed,"server":NAME,
+            "approvals":enable.then_some(if mode == Approvals::Direct { "direct" } else { "codex" }),
+            "managedRefresh":refresh,"next":next}))
+    }
+
+    async fn update_entry(
+        &self,
+        side: Side,
+        requested: Registration,
+    ) -> Result<(bool, Approvals), Error> {
+        if side == Side::Liftgate {
+            self.validate()?;
+        }
         let mut args = vec![
             json!("--state-dir"),
             json!(self.state),
@@ -194,21 +238,30 @@ impl Pair {
             "command":dunce::simplified(&program), "args":args,
             "default_tools_approval_mode":"auto"
         });
-        self.with_client(Side::Native, async |c| {
+        self.with_client(side, async |c| {
             let settings = c.call("config/read", json!({"includeLayers":true})).await?;
             let layers = settings["layers"].as_array().ok_or(Error::Protocol)?;
             let user = layers.iter().find(|layer| {
                 layer["name"]["type"] == "user" && layer["name"]["profile"].is_null()
             }).ok_or(Error::Registration)?;
-            let current = &user["config"]["mcp_servers"][NAME];
-            let replacement = registration_change(current,owned,requested)?;
-            if matches!(requested, Registration::Check(_)) {
-                return Ok(Value::Null);
+            let mut projected;
+            let mut current = &user["config"]["mcp_servers"][NAME];
+            if side == Side::Liftgate && !current.is_null() {
+                // Normalize the direction for the same strict ownership checks.
+                if current["args"][7] != "liftgate" {
+                    return Err(Error::Registration);
+                }
+                projected = current.clone();
+                projected["args"][7] = json!("native");
+                current = &projected;
             }
-            let enable = matches!(requested, Registration::Link(_));
+            let replacement = registration_change(current,owned,requested)?;
             let changed = replacement.is_some();
             let mode = linked_mode(replacement.as_ref().unwrap_or(current));
-            if let Some(value) = replacement {
+            if let Some(mut value) = replacement {
+                if side == Side::Liftgate && !value.is_null() {
+                    value["args"][7] = json!("liftgate");
+                }
                 if !user["version"].is_string() || !user["name"]["file"].is_string() {
                     return Err(Error::Registration);
                 }
@@ -221,9 +274,7 @@ impl Pair {
                     return Err(Error::Registration);
                 }
             }
-            Ok(json!({"enabled":enable,"changed":changed,"server":NAME,
-                "approvals":enable.then_some(if mode == Approvals::Direct { "direct" } else { "codex" }),
-                "next":"Use a new native chat and restart an already open Liftgate App with lg cxa --restart-app."}))
+            Ok((changed,mode))
         }).await
     }
 
@@ -235,7 +286,8 @@ impl Pair {
         params: &Value,
     ) -> Result<Value, Error> {
         self.validate()?;
-        self.registration(Registration::Check(approvals)).await?;
+        self.update_entry(Side::Native, Registration::Check(approvals))
+            .await?;
         super::transfer::reap_snapshots(&self.state);
         let tool = serde_json::from_value(json!({
             "name":params["name"],

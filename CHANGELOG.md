@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- New `lg cxs link` pairs preapprove only `send_message` and `continue_session` so workspace mode can deliver an authorized message without a second prompt. Existing links keep their policy. Use `lg cxs link --approvals direct` to opt in or `lg cxs link --approvals codex` to return to Codex review. Changing policy invalidates clients using the previous mode.
+- New `lg cxs link` pairs preapprove only `send_message` and `continue_session` so workspace mode can deliver an authorized message without a second prompt. Existing links keep their policy. Use `lg cxs link --approvals direct` to opt in or `lg cxs link --approvals codex` to return to Codex review. Changing policy invalidates clients using the previous mode. A running managed desktop can pick up the change in a new chat without a restart.
 
 ## [0.3.44] - 2026-12-19
 

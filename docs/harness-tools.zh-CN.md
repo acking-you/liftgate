@@ -37,7 +37,7 @@ Liftgate 的 Codex 模型目录声明 `multi_agent_version = "v2"`。网关保�
 
 `lg cxs link` 通过官方 App Server 配置接口注册本机 stdio MCP 服务 `liftgate_sessions`。写入前会核对原有条目和配置版本，遇到同名冲突会保留原配置。使用同一个状态目录。移动程序后可重新运行 `link` 更新程序路径，也可用 `unlink` 撤销配对。注册后用新聊天加载工具。解除配对后，即使旧窗口缓存了工具列表，新的调用也会被拒绝。
 
-新配对默认使用 `direct`。仅为 `send_message` 和 `continue_session` 设置[单工具审批](https://learn.chatgpt.com/docs/config-file/config-reference)为 `approve`。服务默认值仍为 `auto`，两边的全局审批设置保持不变。0.3.44 的旧配对继续使用 `codex`。可用 `lg cxs link --approvals direct` 或 `lg cxs link --approvals codex` 切换。使用旧策略的客户端会停止接受调用，请刷新配置并使用新聊天。组织要求仍然生效。
+新配对默认使用 `direct`。仅为 `send_message` 和 `continue_session` 设置[单工具审批](https://learn.chatgpt.com/docs/config-file/config-reference)为 `approve`。服务默认值仍为 `auto`，两边的全局审批设置保持不变。0.3.44 的旧配对继续使用 `codex`。可用 `lg cxs link --approvals direct` 或 `lg cxs link --approvals codex` 切换。旧策略下启动的客户端不能继续调用。启动器锁定运行中的配置、核对窗口归属后，只同步这个 MCP 条目。两次写入都会检查 App Server 配置版本。即使另一侧尚未更新，原登录端的设置仍会决定能否访问。更新后在两边各开一个新聊天。组织要求仍然生效。
 
 如果原实例单独存放数据库，请在相同的 `CODEX_SQLITE_HOME` 环境下运行 `link`。配置里的 `sqlite_home` 优先。Liftgate 窗口始终使用自己的数据库目录。`lg cxs --codex-bin /path/to/codex link` 可以为两侧会话工具指定官方 CLI。要更改这些路径，先解除配对。
 
