@@ -11,7 +11,7 @@ pub struct ProviderModelEntry {
     pub max_output_tokens: u64,
     #[serde(default = "default_true")]
     pub supports_reasoning: bool,
-    /// Runtime-only App Server model/list capability, default first.
+    /// Runtime-only native capability from the provider CLI, default first.
     /// Never persist a particular account's discovery in user overrides.
     #[serde(skip)]
     pub native_efforts: Option<Vec<crate::canonical::ReasoningEffort>>,

@@ -98,7 +98,10 @@ pub(super) fn classify_injected_block(text: &str) -> InjectedBlockKind {
         InjectedBlockKind::ToolAliases
     } else if matches!(
         text,
-        crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS | crate::mcp_bridge::AGY_MCP_INSTRUCTIONS
+        crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS
+            | crate::mcp_bridge::AGY_MCP_INSTRUCTIONS
+            | crate::mcp_bridge::GROK_MCP_INSTRUCTIONS
+            | crate::mcp_bridge::CODEBUDDY_MCP_INSTRUCTIONS
     ) {
         InjectedBlockKind::McpServerInstructions
     } else {

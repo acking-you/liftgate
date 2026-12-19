@@ -63,8 +63,6 @@ for raw in sys.stdin:
     let grok_py = format!(
         r#"#!/usr/bin/env python3
 import json, sys, urllib.request
-with open({spawns_lit}, "a") as sf:
-    sf.write("1\n")
 mcp_url = None
 prompt_idx = 0
 for raw in sys.stdin:
@@ -75,6 +73,11 @@ for raw in sys.stdin:
         sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"protocolVersion":1}}}}) + "\n")
         sys.stdout.flush()
     elif method == "session/new":
+        # Sign-in refresh can also open a read-only catalog session. Count
+        # every inference session, whether or not it registered client tools.
+        if msg["params"].get("_meta", {{}}).get("modelId"):
+            with open({spawns_lit}, "a") as sf:
+                sf.write("1\n")
         servers = msg["params"].get("mcpServers") or []
         if servers:
             assert servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
@@ -143,11 +146,11 @@ for raw in sys.stdin:
     if ty == "get_available_models":
         respond(mid, ty, {{"models": [
             {{"id": "gemini-4-carbon", "name": "Loopback", "provider": "agy"}},
-            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "contextWindow": 1048576, "maxTokens": 65536}}]}})
+            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "reasoning": True, "thinkingLevelMap": {{"xhigh":"xhigh"}}, "contextWindow": 1048576, "maxTokens": 65536}}]}})
     elif ty == "get_state":
         respond(mid, ty, {{"sessionId": "pi_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
     elif ty == "set_thinking_level":
-        respond(mid, ty)
+        respond(mid, ty, {{}}, msg.get("level") == "xhigh")
     elif ty == "set_model":
         respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
     elif ty == "get_commands":
@@ -222,11 +225,11 @@ for raw in sys.stdin:
     if ty == "get_available_models":
         respond(mid, ty, {{"models": [
             {{"id": "gemini-4-carbon", "name": "Loopback", "provider": "agy"}},
-            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "contextWindow": 1048576, "maxTokens": 65536}}]}})
+            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "reasoning": True, "thinking": {{"defaultLevel":"medium", "efforts":["low","medium","high"]}}, "contextWindow": 1048576, "maxTokens": 65536}}]}})
     elif ty == "get_state":
         respond(mid, ty, {{"sessionId": "omp_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
     elif ty == "set_thinking_level":
-        respond(mid, ty)
+        respond(mid, ty, {{}}, msg.get("level") == "high")
     elif ty == "set_model":
         respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
     elif ty == "get_available_commands":
@@ -431,6 +434,7 @@ for raw in sys.stdin:
                             "stream": false,
                             "instructions": "Answer in one line.",
                             "input": "Read Cargo.toml",
+                            "reasoning": {"effort": "max"},
                             "tools": tool_decl
                         })
                         .to_string(),
@@ -535,7 +539,7 @@ for raw in sys.stdin:
             .lines()
             .count(),
         1,
-        "grok-acp must spawn exactly 1 child process across all 3 turns"
+        "grok-acp must reuse one inference session across all 3 turns"
     );
 
     assert_eq!(

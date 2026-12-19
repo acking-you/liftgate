@@ -132,17 +132,40 @@ impl ProviderRuntimeRegistry {
     pub(super) async fn probe_omp(
         &self,
         profile: &ProviderProfileConfig,
+        generation: u64,
         api_key: Option<&str>,
         proxy: Option<&ProxyUrl>,
         report: &mut ProviderProbeReport,
     ) -> Result<(), ProviderProbeError> {
-        let (program, models) = self.list_omp_models(profile, api_key, proxy).await?;
+        // The RPC catalog also carries defaultLevel. A signed-out or old
+        // CLI can close its RPC pipe on startup, so retain the list fallback.
+        let mut spawn = self
+            .omp_command(
+                profile,
+                api_key,
+                proxy,
+                StatefulDialect::OmpRpc.default_args(),
+            )
+            .await?;
+        spawn.max_line_bytes = usize::try_from(OMP_LIST_MAX_BYTES).unwrap_or(usize::MAX);
+        let (program, models) = match super::pi::rpc_models(&spawn).await {
+            Ok(models) => (spawn.program, routable_models(models)),
+            Err(StatefulRpcError::ChannelClosed | StatefulRpcError::Rpc { .. }) => {
+                self.list_omp_models(profile, api_key, proxy).await?
+            }
+            Err(source) => {
+                return Err(ProviderProbeError::Omp {
+                    provider_id: profile.id.as_str().to_owned(),
+                    source,
+                });
+            }
+        };
         if models.is_empty() {
             return Err(ProviderProbeError::OmpSignedOut {
                 provider_id: profile.id.as_str().to_owned(),
             });
         }
-        self.adopt_listed_models(profile, &program, &models, report)
+        self.adopt_listed_models(profile, generation, &program, &models, report)
     }
 
     /// The providers an Oh My Pi instance is signed in to, as the models it lists say.
@@ -223,12 +246,17 @@ impl ProviderRuntimeRegistry {
             });
         }
 
+        self.invalidate_catalog(provider_id);
+        let generation = self.catalog_generation(provider_id);
         self.evict_stateful_provider(provider_id.as_str());
         let (_, models) = self
             .list_omp_models(&profile, api_key.as_deref(), proxy.as_ref())
             .await?;
-        self.core
-            .set_discovered_models(&profile.id, models_to_entries(&models, profile.driver));
+        self.core.publish_catalog(
+            &profile.id,
+            generation,
+            models_to_entries(&models, profile.driver),
+        );
         Ok(signed_in_providers(&models))
     }
 }

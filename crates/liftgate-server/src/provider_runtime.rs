@@ -112,6 +112,9 @@ pub use liftgate_login_sessions as login;
 pub struct ProviderRuntimeRegistry {
     pub(crate) scheduler: std::sync::OnceLock<crate::scheduler::Service>,
     core: Arc<ProviderRegistry>,
+    // First launch can race the background discovery pass. Dropping the
+    // sender releases all readers, including on probe failure or cancellation.
+    cold_catalogs: std::sync::OnceLock<HashMap<ProviderId, tokio::sync::watch::Receiver<()>>>,
     stateful_pool: StatefulSessionPool,
     grok_bot_pool: GrokBotInstancePool,
     quota_cache: liftgate_provider_quota::QuotaCache,
@@ -258,6 +261,16 @@ pub enum ProviderProbeError {
         upstream: String,
     },
 
+    #[error("the ACP model probe for provider {provider_id} failed")]
+    Acp {
+        provider_id: String,
+        #[source]
+        source: StatefulRpcError,
+    },
+
+    #[error("provider {provider_id} is not signed in to its ACP client")]
+    AcpSignedOut { provider_id: String },
+
     #[error("`codebuddy` of provider `{provider_id}` failed")]
     CodeBuddy {
         provider_id: String,
@@ -337,33 +350,33 @@ impl ProviderProbeError {
                 PlatformApiError::Protocol { .. } => "protocol_error",
             },
             Self::GrokBot { source, .. } => grok_bot_probe_error_kind(source),
-            Self::Pi { source, .. } | Self::Omp { source, .. } | Self::CodeBuddy { source, .. } => {
-                match source {
-                    StatefulRpcError::Spawn { .. } => "binary_not_found",
-                    StatefulRpcError::Timeout { .. } => "timeout",
-                    StatefulRpcError::RateLimited { .. } => "rate_limited",
-                    StatefulRpcError::Upstream { kind, .. } => match kind {
-                        UpstreamFailure::AuthRequired => "authentication_failed",
-                        UpstreamFailure::QuotaExhausted => "quota_exhausted",
-                        UpstreamFailure::RateLimited => "rate_limited",
-                        UpstreamFailure::ContextOverflow | UpstreamFailure::InvalidRequest => {
-                            "invalid_request"
-                        }
-                        UpstreamFailure::Unavailable | UpstreamFailure::Connection => {
-                            "upstream_error"
-                        }
-                        UpstreamFailure::ModelUnavailable => "not_found",
-                    },
-                    StatefulRpcError::ProcessGroup(_)
-                    | StatefulRpcError::ChannelClosed
-                    | StatefulRpcError::CodeBuddyMcp { .. }
-                    | StatefulRpcError::OutputTooLarge { .. }
-                    | StatefulRpcError::Json(_)
-                    | StatefulRpcError::Rpc { .. } => "session_failed",
-                }
-            }
+            Self::Pi { source, .. }
+            | Self::Omp { source, .. }
+            | Self::Acp { source, .. }
+            | Self::CodeBuddy { source, .. } => match source {
+                StatefulRpcError::Spawn { .. } => "binary_not_found",
+                StatefulRpcError::Timeout { .. } => "timeout",
+                StatefulRpcError::RateLimited { .. } => "rate_limited",
+                StatefulRpcError::Upstream { kind, .. } => match kind {
+                    UpstreamFailure::AuthRequired => "authentication_failed",
+                    UpstreamFailure::QuotaExhausted => "quota_exhausted",
+                    UpstreamFailure::RateLimited => "rate_limited",
+                    UpstreamFailure::ContextOverflow | UpstreamFailure::InvalidRequest => {
+                        "invalid_request"
+                    }
+                    UpstreamFailure::Unavailable | UpstreamFailure::Connection => "upstream_error",
+                    UpstreamFailure::ModelUnavailable => "not_found",
+                },
+                StatefulRpcError::ProcessGroup(_)
+                | StatefulRpcError::ChannelClosed
+                | StatefulRpcError::CodeBuddyMcp { .. }
+                | StatefulRpcError::OutputTooLarge { .. }
+                | StatefulRpcError::Json(_)
+                | StatefulRpcError::Rpc { .. } => "session_failed",
+            },
             Self::PiSignedOut { .. }
             | Self::OmpSignedOut { .. }
+            | Self::AcpSignedOut { .. }
             | Self::CodeBuddySignedOut { .. } => "signed_out",
             Self::NotPi { .. }
             | Self::InvalidPiProvider { .. }
@@ -432,6 +445,7 @@ impl ProviderRuntimeRegistry {
             routing_events,
             core,
             scheduler: Default::default(),
+            cold_catalogs: Default::default(),
             stateful_pool: StatefulSessionPool::default(),
             grok_bot_pool,
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
@@ -616,6 +630,7 @@ impl ProviderRuntimeRegistry {
         provider_id: &ProviderId,
         agy_backend: &B,
     ) -> Result<ProviderProbeReport, ProviderProbeError> {
+        let generation = self.core.catalog_generation(provider_id);
         let (profile, api_key, proxy) = self.core.probe_target(provider_id)?;
         let started = Instant::now();
         let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -641,7 +656,7 @@ impl ProviderRuntimeRegistry {
                 let _ = agy_backend.close_session(&session.session_id).await;
                 report.models_discovered = Some(agy_backend.available_models().len());
             }
-            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
+            ProviderDriverKind::CodexAppServer => {
                 let binary = profile
                     .command
                     .as_ref()
@@ -656,26 +671,28 @@ impl ProviderRuntimeRegistry {
                 report.binary = Some(found.display().to_string());
                 // A key-backed instance must not borrow the desktop subscription's
                 // catalog. The normal turn signs it in with its own ephemeral key.
-                if profile.driver == ProviderDriverKind::CodexAppServer
-                    && profile.auth == ApiKeySource::None
-                    && api_key.is_none()
-                {
+                if profile.auth == ApiKeySource::None && api_key.is_none() {
                     let home = self.core.resolved_data_dir(&profile);
                     let query =
                         discover_codex_models(&profile, &found, proxy.as_ref(), home.as_deref());
                     if let Ok(Ok(models)) =
                         tokio::time::timeout(Duration::from_secs(6), query).await
                         && !models.is_empty()
-                        && self.core.profile(&profile.id).as_ref() == Some(&profile)
                     {
                         report.models_discovered = Some(models.len());
-                        self.core.set_discovered_models(&profile.id, models);
+                        self.core.publish_catalog(&profile.id, generation, models);
                     }
                 }
             }
-            ProviderDriverKind::CodeBuddyAcp => {
-                self.probe_codebuddy(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
-                    .await?;
+            ProviderDriverKind::CodeBuddyAcp | ProviderDriverKind::GrokAcp => {
+                self.probe_acp(
+                    &profile,
+                    generation,
+                    api_key.as_deref(),
+                    proxy.as_ref(),
+                    &mut report,
+                )
+                .await?;
             }
             ProviderDriverKind::GrokBot => {
                 let probed =
@@ -692,12 +709,24 @@ impl ProviderRuntimeRegistry {
                 self.core.set_discovered_models(&profile.id, probed.models);
             }
             ProviderDriverKind::PiRpc => {
-                self.probe_pi(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
-                    .await?;
+                self.probe_pi(
+                    &profile,
+                    generation,
+                    api_key.as_deref(),
+                    proxy.as_ref(),
+                    &mut report,
+                )
+                .await?;
             }
             ProviderDriverKind::OmpRpc => {
-                self.probe_omp(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
-                    .await?;
+                self.probe_omp(
+                    &profile,
+                    generation,
+                    api_key.as_deref(),
+                    proxy.as_ref(),
+                    &mut report,
+                )
+                .await?;
             }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -729,8 +758,9 @@ impl ProviderRuntimeRegistry {
                 })?;
                 report.endpoint = Some(endpoint.to_owned());
                 report.models_discovered = Some(models.len());
-                self.core.set_discovered_models(
+                self.core.publish_catalog(
                     &profile.id,
+                    generation,
                     discovered_to_entries(profile.driver, models),
                 );
             }
@@ -741,11 +771,29 @@ impl ProviderRuntimeRegistry {
 }
 
 impl ProviderRuntimeRegistry {
-    /// Refreshes the live model catalog of every enabled HTTP, Pi, Oh My Pi or CodeBuddy provider
+    /// Cold readers share a single bounded wait for their providers only.
+    /// No provider process is started by reading a model picker.
+    pub(crate) async fn await_cli_catalogs(&self, relevant: impl Fn(&ProviderId) -> bool) {
+        let Some(initial) = self.cold_catalogs.get() else {
+            return;
+        };
+        let wait = async {
+            for (id, ready) in initial {
+                if ready.has_changed().is_ok() && relevant(id) {
+                    let _ = ready.clone().changed().await;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(4), wait).await;
+    }
+
+    /// Refreshes the live model catalog of each enabled API and CLI provider
     /// whose credentials resolve (best effort; failures keep the previous catalog). Pass `only`
     /// to refresh one provider.
     pub async fn refresh_http_catalogs(&self, only: Option<&ProviderId>) {
-        let targets: Vec<_> = self
+        let cold = only.is_none() && self.cold_catalogs.get().is_none();
+        let mut initial = HashMap::new();
+        let mut targets: Vec<_> = self
             .core
             .config_snapshot()
             .providers
@@ -761,12 +809,28 @@ impl ProviderRuntimeRegistry {
                             ProviderDriverKind::PiRpc
                                 | ProviderDriverKind::OmpRpc
                                 | ProviderDriverKind::CodeBuddyAcp
+                                | ProviderDriverKind::GrokAcp
                         ))
             })
             .filter(|p| only.is_none_or(|id| id == &p.id))
-            .map(|p| (p.id.clone(), p.driver.family()))
+            .map(|p| {
+                let family = p.driver.family();
+                let done = (cold && family != ProviderFamily::StatelessHttp).then(|| {
+                    let (tx, rx) = tokio::sync::watch::channel(());
+                    initial.insert(p.id.clone(), rx);
+                    tx
+                });
+                (p.id.clone(), family, done, p.verified_ms.is_some())
+            })
             .collect();
-        for (id, family) in targets {
+        if cold {
+            let _ = self.cold_catalogs.set(initial);
+            // Prefer verified CLIs over unused instances and remote HTTP probes.
+            targets.sort_by_key(|(_, family, _, verified)| {
+                (*family == ProviderFamily::StatelessHttp, !verified)
+            });
+        }
+        for (id, family, _done, _) in targets {
             if self.core.readiness(&id) != Some(ProviderReadiness::Ready) {
                 continue;
             }
@@ -807,7 +871,7 @@ use stateful_turn::*;
 
 mod stateful_steps;
 
-mod codebuddy;
+mod acp;
 mod omp;
 mod pi;
 use stateful_steps::*;

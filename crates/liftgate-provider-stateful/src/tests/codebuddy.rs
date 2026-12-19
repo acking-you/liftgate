@@ -52,7 +52,7 @@ fn spawn_codebuddy(
                                                 "name": "GLM-5",
                                                 "_meta": {
                                                     "supportsImages": true,
-                                                    "supportsReasoning": true,
+                                                    "supportsReasoning": false,
                                                     "maxInputTokens": 300000
                                                 }
                                             },
@@ -66,17 +66,6 @@ fn spawn_codebuddy(
                                                     "defaultContextWindow": 272000
                                                 }
                                             }
-                                        ]
-                                    },
-                                    {
-                                        "type": "select",
-                                        "id": "thought_level",
-                                        "currentValue": "enabled",
-                                        "options": [
-                                            {"value": "low", "name": "Low"},
-                                            {"value": "medium", "name": "Medium"},
-                                            {"value": "high", "name": "High"},
-                                            {"value": "xhigh", "name": "X-High"}
                                         ]
                                     }
                                 ]
@@ -92,7 +81,7 @@ fn spawn_codebuddy(
                                     "name": "GLM-5",
                                     "_meta": {
                                         "supportsImages": true,
-                                        "supportsReasoning": true,
+                                        "supportsReasoning": false,
                                         "maxInputTokens": 300000
                                     }
                                 },
@@ -105,12 +94,30 @@ fn spawn_codebuddy(
                                         "maxInputTokens": 1000000,
                                         "defaultContextWindow": 272000
                                     }
+                                },
+                                {
+                                    "modelId": "fixed-thinking",
+                                    "_meta": {"supportsReasoning": true, "supportsReasoningEffort": false}
                                 }
                             ]
                         }
                     }}));
                 }
-                "session/set_model" | "session/set_config_option" => {
+                "session/set_model" => {
+                    // Only the reasoning model advertises this setting, on switch.
+                    out.push(json!({"jsonrpc":"2.0", "method":"session/update","params":{
+                        "sessionId":"cb_1", "update": {
+                            "sessionUpdate":"config_option_update",
+                            "configOptions":[
+                                {"id":"model","currentValue":req["params"]["modelId"]},
+                                {"id":"thought_level", "currentValue":"low",
+                                  "options":[{"value":"low"},{"value":"high"}]}
+                            ]
+                        }
+                    }}));
+                    out.push(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                }
+                "session/set_config_option" => {
                     out.push(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                 }
                 "session/prompt" if lg && !printed => {
@@ -327,6 +334,7 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
     let handle = crate::adapters::start_dialect_session(
         &peer,
         &StatefulTurnInput {
+            model: "gpt-6.2-astra".to_owned(),
             effort: Some(liftgate_types::canonical::ReasoningEffort::High),
             ..codebuddy_input()
         },
@@ -336,9 +344,24 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
     .await?;
     let (catalog, cli_model) = handle.codebuddy_catalog();
     assert_eq!(cli_model, Some("glm-5"));
-    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog.len(), 3);
     assert_eq!(catalog[0].max_input_tokens, Some(300_000));
     assert_eq!(catalog[1].default_context_window, Some(272_000));
+    // A fixed model may receive the same session-wide setting but must
+    // never be sent an unsupported effort command.
+    for id in ["glm-5", "fixed-thinking"] {
+        let _fixed = crate::adapters::start_dialect_session(
+            &peer,
+            &StatefulTurnInput {
+                model: id.to_owned(),
+                effort: Some(liftgate_types::canonical::ReasoningEffort::Low),
+                ..codebuddy_input()
+            },
+            false,
+            false,
+        )
+        .await?;
+    }
     let seen2 = seen.lock().expect("log");
     let cfg_call = seen2
         .iter()

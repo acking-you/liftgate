@@ -270,6 +270,12 @@ impl ProviderProfileConfig {
         let Some(live) = discovered.filter(|d| !d.is_empty()) else {
             return self.effective_models();
         };
+        // ACP announces the actual context window of the selected plan, not
+        // necessarily the largest one the model could theoretically serve.
+        let acp = matches!(
+            self.driver,
+            ProviderDriverKind::GrokAcp | ProviderDriverKind::CodeBuddyAcp
+        );
         let curated = builtin_models_for_driver(self.driver);
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let mut out: Vec<ProviderModelEntry> = self.custom_models.clone();
@@ -281,11 +287,17 @@ impl ProviderProfileConfig {
         let default_id = self.default_model.as_str();
         if let Some(entry) = live.iter().find(|m| same(&m.id, default_id)) {
             // CodeBuddy's live `codebuddy-default` carries the selected CLI model's actual window.
-            let meta = (self.driver != ProviderDriverKind::CodeBuddyAcp)
+            let meta = (!acp)
                 .then(|| curated.iter().find(|c| same(&c.id, default_id)).cloned())
                 .flatten();
             push(meta.unwrap_or_else(|| entry.clone()), &mut out);
-        } else if !out.iter().any(|m| same(&m.id, default_id)) {
+        } else if !matches!(
+            self.driver,
+            ProviderDriverKind::GrokAcp | ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
+        ) && !out.iter().any(|m| same(&m.id, default_id))
+        {
+            // Some endpoints omit a configured deployment from their list.
+            // Grok Build and Pi explicitly select from a closed list instead.
             let (win, compact) = context_limits_for_driver(default_id, self.driver);
             out.insert(
                 0,
@@ -304,8 +316,8 @@ impl ProviderProfileConfig {
             );
         }
         for known in &curated {
-            if live.iter().any(|m| same(&m.id, &known.id)) {
-                push(known.clone(), &mut out);
+            if let Some(entry) = live.iter().find(|m| same(&m.id, &known.id)) {
+                push(if acp { entry.clone() } else { known.clone() }, &mut out);
             }
         }
         let mut rest: Vec<&ProviderModelEntry> = live.iter().collect();
@@ -315,12 +327,15 @@ impl ProviderProfileConfig {
         }
         // Retain curated context limits and user names, but project live
         // reasoning capabilities even for models known at compile time.
-        if self.driver == ProviderDriverKind::CodexAppServer {
+        if live.iter().any(|m| m.native_efforts.is_some()) {
             for model in &mut out {
                 if model.native_efforts.is_none()
                     && let Some(listed) = live.iter().find(|m| same(&m.id, &model.id))
                 {
                     model.native_efforts.clone_from(&listed.native_efforts);
+                    if listed.native_efforts.is_some() {
+                        model.supports_reasoning = listed.supports_reasoning;
+                    }
                 }
             }
         }

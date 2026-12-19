@@ -130,7 +130,26 @@ pub(super) fn models_to_entries(
                 32_768
             },
             supports_reasoning: model.reasoning,
-            native_efforts: None,
+            native_efforts: (driver == ProviderDriverKind::PiRpc || model.thinking.is_some()).then(
+                || {
+                    let mut levels = Vec::new();
+                    let fallback = ["high", "medium", "low", "minimal", "off", "xhigh", "max"];
+                    for level in model.default_level().into_iter().chain(fallback) {
+                        if model.supports_level(level)
+                            && let Some(value) =
+                                ReasoningEffort::from_effort_str(if level == "off" {
+                                    "none"
+                                } else {
+                                    level
+                                })
+                            && !levels.contains(&value)
+                        {
+                            levels.push(value);
+                        }
+                    }
+                    levels
+                },
+            ),
             supports_vision: model.supports_images(),
             harness_context_window_tokens: None,
             harness_auto_compact_token_limit: None,
@@ -145,6 +164,21 @@ pub(super) fn signed_in_providers(models: &[PiRpcModelDescriptor]) -> Vec<String
     providers.sort();
     providers.dedup();
     providers
+}
+
+pub(super) async fn rpc_models(
+    spawn: &StdioSpawnConfig,
+) -> Result<Vec<PiRpcModelDescriptor>, StatefulRpcError> {
+    let peer = StdioRpcPeer::spawn(spawn)?;
+    let listed = tokio::time::timeout(
+        PI_LIST_TIMEOUT,
+        peer.pi_command("get_available_models", &json!({})),
+    )
+    .await
+    .map_err(|_| StatefulRpcError::Timeout {
+        elapsed_ms: u64::try_from(PI_LIST_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+    })??;
+    listed_models(&listed)
 }
 
 impl ProviderRuntimeRegistry {
@@ -174,19 +208,7 @@ impl ProviderRuntimeRegistry {
             provider_id: provider_id(),
             source,
         };
-        let peer = StdioRpcPeer::spawn(&spawn).map_err(pi_error)?;
-        let listed = tokio::time::timeout(
-            PI_LIST_TIMEOUT,
-            peer.pi_command("get_available_models", &json!({})),
-        )
-        .await
-        .map_err(|_| {
-            pi_error(StatefulRpcError::Timeout {
-                elapsed_ms: u64::try_from(PI_LIST_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-            })
-        })?
-        .map_err(pi_error)?;
-        let models = listed_models(&listed).map_err(pi_error)?;
+        let models = rpc_models(&spawn).await.map_err(pi_error)?;
         Ok((program, routable_models(models)))
     }
 
@@ -195,6 +217,7 @@ impl ProviderRuntimeRegistry {
     pub(super) async fn probe_pi(
         &self,
         profile: &ProviderProfileConfig,
+        generation: u64,
         api_key: Option<&str>,
         proxy: Option<&ProxyUrl>,
         report: &mut ProviderProbeReport,
@@ -205,7 +228,7 @@ impl ProviderRuntimeRegistry {
                 provider_id: profile.id.as_str().to_owned(),
             });
         }
-        self.adopt_listed_models(profile, &program, &models, report)
+        self.adopt_listed_models(profile, generation, &program, &models, report)
     }
 
     /// Makes `models` (what a Pi or Oh My Pi instance's sign-ins serve) the instance's catalog,
@@ -213,6 +236,7 @@ impl ProviderRuntimeRegistry {
     pub(super) fn adopt_listed_models(
         &self,
         profile: &ProviderProfileConfig,
+        generation: u64,
         program: &Path,
         models: &[PiRpcModelDescriptor],
         report: &mut ProviderProbeReport,
@@ -223,7 +247,10 @@ impl ProviderRuntimeRegistry {
         let serves_default = entries
             .iter()
             .any(|e| e.id.eq_ignore_ascii_case(profile.default_model.as_str()));
-        self.core.set_discovered_models(&profile.id, entries);
+        if !self.core.publish_catalog(&profile.id, generation, entries) {
+            report.models_discovered = None;
+            return Ok(());
+        }
         if !serves_default
             && let Some((primary, fast)) = recommend_default_and_fast_models(models)
             && let (Ok(primary), Ok(fast)) =
@@ -303,12 +330,17 @@ impl ProviderRuntimeRegistry {
                 exit_code: status.code(),
             });
         }
+        self.invalidate_catalog(provider_id);
+        let generation = self.catalog_generation(provider_id);
         self.evict_stateful_provider(provider_id.as_str());
         let (_, models) = self
             .list_pi_models(&profile, api_key.as_deref(), proxy.as_ref())
             .await?;
-        self.core
-            .set_discovered_models(&profile.id, models_to_entries(&models, profile.driver));
+        self.core.publish_catalog(
+            &profile.id,
+            generation,
+            models_to_entries(&models, profile.driver),
+        );
         Ok(signed_in_providers(&models))
     }
 }

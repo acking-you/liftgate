@@ -5,6 +5,20 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{LIFTGATE_PROVIDER_ID, subscription_rank};
 
+/// Oh My Pi's list command returns an array. The same models in an RPC
+/// session carry an object with the available efforts and the default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Thinking {
+    Listing(Vec<String>),
+    Session {
+        #[serde(default)]
+        efforts: Option<Vec<String>>,
+        #[serde(default, rename = "defaultLevel")]
+        default_level: Option<String>,
+    },
+}
+
 /// One model `get_available_models` lists: a model of a provider the instance signed in to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +32,12 @@ pub struct PiRpcModelDescriptor {
     pub kind: Option<String>,
     #[serde(default)]
     pub reasoning: bool,
+    /// Pi maps each UI level to a provider-specific string, or null to hide it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub thinking_level_map: std::collections::BTreeMap<String, Option<String>>,
+    /// Oh My Pi publishes the selectable levels directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
     #[serde(default)]
     pub input: Vec<String>,
     #[serde(default, deserialize_with = "zero_for_null")]
@@ -32,6 +52,37 @@ fn zero_for_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::E
 }
 
 impl PiRpcModelDescriptor {
+    /// Pi uses its defaults through high. Extended levels are opt-in. Send
+    /// the key to the CLI, which translates it to the upstream value itself.
+    #[must_use]
+    pub fn supports_level(&self, level: &str) -> bool {
+        if !self.reasoning {
+            return false;
+        }
+        if let Some(
+            Thinking::Listing(choices)
+            | Thinking::Session {
+                efforts: Some(choices),
+                ..
+            },
+        ) = &self.thinking
+        {
+            return choices.iter().any(|v| v == level);
+        }
+        self.thinking_level_map.get(level).map_or_else(
+            || matches!(level, "off" | "minimal" | "low" | "medium" | "high"),
+            Option::is_some,
+        )
+    }
+
+    #[must_use]
+    pub fn default_level(&self) -> Option<&str> {
+        match self.thinking.as_ref()? {
+            Thinking::Listing(_) => None,
+            Thinking::Session { default_level, .. } => default_level.as_deref(),
+        }
+    }
+
     /// Whether the model is this gateway's own (the provider `lg config pi` registers): a Pi
     /// instance never routes to it, or a request would come back here.
     #[must_use]

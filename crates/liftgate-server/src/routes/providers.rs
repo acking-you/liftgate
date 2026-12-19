@@ -227,10 +227,9 @@ impl<B: AcpBackend> AppState<B> {
         let profiles = registry.profiles_with_effective_proxy();
         evict_stale_provider_runtimes(self, &registry, &profiles);
         let affected = registry.signed_in_instances(id);
-        for instance in affected
-            .iter()
-            .map(liftgate_types::provider::ProviderId::as_str)
-        {
+        for id in &affected {
+            registry.invalidate_catalog(id);
+            let instance = id.as_str();
             registry.quota_cache().signed_in(instance);
             registry.evict_stateful_provider(instance);
             if let Some(backend) = self.agy_backends.cached_backend(instance) {
@@ -252,8 +251,15 @@ impl<B: AcpBackend> AppState<B> {
             }
         }
         let refresh = Arc::clone(&registry);
-        let id = id.clone();
-        tokio::spawn(async move { refresh.refresh_http_catalogs(Some(&id)).await });
+        let telemetry = self.telemetry.clone();
+        tokio::spawn(async move {
+            // Forks can share CLI state but keep independent routes and limits.
+            // Probe each invalidated profile through its own command and proxy.
+            for instance in affected {
+                refresh.refresh_http_catalogs(Some(&instance)).await;
+                telemetry.notify_change();
+            }
+        });
         self.with_directory(|registry, dir| registry.routing().instances_changed(dir));
         self.telemetry.notify_change();
     }

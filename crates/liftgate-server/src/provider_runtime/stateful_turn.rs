@@ -186,12 +186,16 @@ pub(super) fn execute_stateful_dialect_turn(
                     catalog.has_virtualized_dispatch,
                 )
             } else {
-                build_grok_acp_bridge_rules(
+                let mut rules = build_grok_acp_bridge_rules(
                     "lg",
                     catalog.orchestrator_contract(),
                     &catalog.virtualized_hubs,
                     catalog.has_virtualized_dispatch,
-                )
+                );
+                if catalog.direct_name("collaboration.spawn_agent").is_some() {
+                    rules.push_str("\n<caller_tool_aliases>Codex owns collaboration. Look up lg collaboration through search_tool and use the exact returned names for spawn_agent, wait_agent and followup_task. Use the requested Codex model ID, including any @instance suffix, and reasoning_effort. The caller's list_agent_models describes that picker.</caller_tool_aliases>");
+                }
+                rules
             };
             if !rules.trim().is_empty() {
                 bridge_rules_for_mcp = Some(rules.clone());
@@ -371,7 +375,7 @@ pub(super) fn execute_stateful_dialect_turn(
                 use_loopback_mcp.then_some(if dialect == StatefulDialect::CodeBuddyAcp {
                     crate::mcp_bridge::CODEBUDDY_MCP_INSTRUCTIONS
                 } else {
-                    crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS
+                    crate::mcp_bridge::GROK_MCP_INSTRUCTIONS
                 }),
             )
     };
@@ -1097,12 +1101,12 @@ pub(super) fn execute_stateful_dialect_turn(
         let mut final_idle_ms: Option<u64> = None;
 
         if let Some(mut fin) = run_outcome {
-            // CodeBuddy lists the account's models on `session/new`: they become routable ids.
-            if dialect == StatefulDialect::CodeBuddyAcp && !fin.reused {
-                let (models, cli_model) = fin.session.handle.codebuddy_catalog();
-                super::codebuddy::publish_codebuddy_models(
-                    &telemetry_for_worker,
-                    &provider_id_for_run,
+            if dialect.is_acp() && !fin.reused {
+                let (models, cli_model) = fin.session.handle.acp_catalog();
+                super::acp::publish(
+                    &telemetry_for_worker.provider_registry(),
+                    &resolved.profile,
+                    resolved.catalog_generation,
                     models,
                     cli_model,
                 );
@@ -1115,9 +1119,9 @@ pub(super) fn execute_stateful_dialect_turn(
             fin.session.turn_count = fin.session.turn_count.saturating_add(1);
             final_turn_index = fin.session.turn_count;
             // The requested model may be a harness alias absent from the
-            // CodeBuddy catalog. Record the model the session actually used.
+            // ACP catalog. Record the model the session actually used.
             let selected = fin.session.handle.active_model();
-            let served = if dialect == StatefulDialect::CodeBuddyAcp && !selected.is_empty() {
+            let served = if dialect.is_acp() && !selected.is_empty() {
                 selected
             } else {
                 resolved_model_worker.as_str()

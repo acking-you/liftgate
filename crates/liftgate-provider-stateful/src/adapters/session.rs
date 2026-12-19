@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_acp_catalog::{Model as AcpModel, Models as AcpModels, effort_id};
 
 /// `thread/start.config` switches the gateway turns off: the caller harness brings its own
 /// environment, permissions, apps, collaboration and skills context, and `codex app-server`'s own
@@ -74,6 +75,128 @@ pub struct ResumedToolOutput {
     pub images: Vec<StatefulInputImage>,
 }
 
+/// ACP sends configuration updates before the pending request's response.
+async fn acp_config_updates(
+    peer: &StdioRpcPeer,
+    session_id: &str,
+    catalog: &mut AcpModels,
+    target: Option<&str>,
+) {
+    while let Some(msg) = peer.try_next_inbound().await {
+        if let Some(request) = msg.id {
+            let declined = json!({ "outcome": { "outcome": "cancelled" } });
+            let _ = peer.respond(request, &declined).await;
+            continue;
+        }
+        if msg
+            .params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id != session_id)
+        {
+            continue;
+        }
+        if let Some(model) = target {
+            catalog.absorb_selected(model, &msg.params);
+        } else {
+            catalog.absorb(&msg.params);
+        }
+    }
+}
+
+async fn set_acp_model(
+    peer: &StdioRpcPeer,
+    session_id: &str,
+    catalog: &mut AcpModels,
+    model: &str,
+) -> Result<(), StatefulRpcError> {
+    let response: Value = peer
+        .request(
+            "session/set_model",
+            &json!({"sessionId": session_id, "modelId": model}),
+        )
+        .await?;
+    acp_config_updates(peer, session_id, catalog, Some(model)).await;
+    if !catalog.absorb_selected(model, &response) {
+        return Err(StatefulRpcError::Upstream {
+            kind: crate::stdio_rpc::UpstreamFailure::ModelUnavailable,
+            message: "ACP did not accept the selected model".to_owned(),
+            refusal: None,
+        });
+    }
+    Ok(())
+}
+
+async fn apply_acp_effort(
+    peer: &StdioRpcPeer,
+    session_id: &str,
+    catalog: &AcpModels,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+    codebuddy: bool,
+) -> Result<Option<ReasoningEffort>, StatefulRpcError> {
+    let Some(requested) = effort else {
+        return Ok(None);
+    };
+    let entry = catalog.get(model);
+    if entry.is_some_and(|entry| entry.supports_reasoning == Some(false)) {
+        return Ok(None);
+    }
+    let levels = entry.and_then(|entry| entry.efforts.as_deref());
+    if levels == Some(&[]) {
+        return Ok(None);
+    }
+    let option = catalog
+        .effort_option
+        .or_else(|| (!codebuddy && levels.is_some()).then_some("reasoning_effort"));
+    let Some(config_id) = option else {
+        return Ok(None);
+    };
+    let selected = levels
+        .and_then(|allowed| {
+            allowed
+                .iter()
+                .copied()
+                .filter(|v| *v <= requested)
+                .max()
+                .or_else(|| allowed.iter().copied().min())
+        })
+        .unwrap_or(requested);
+    let response: Value = peer
+        .request(
+            "session/set_config_option",
+            &json!({
+                "sessionId": session_id, "configId": config_id, "value": selected.as_suffix()
+            }),
+        )
+        .await?;
+    // Older peers only acknowledge the request. Grok Build also returns the
+    // effective values. Never claim an effort the peer explicitly rejected.
+    for item in response
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(current) = item.get("currentValue").and_then(Value::as_str) else {
+            continue;
+        };
+        if (effort_id(item) == Some(config_id)
+            && !current.eq_ignore_ascii_case(selected.as_suffix()))
+            || (item.get("id").and_then(Value::as_str) == Some("model")
+                && !model.is_empty()
+                && !current.eq_ignore_ascii_case(model))
+        {
+            return Err(StatefulRpcError::Upstream {
+                kind: crate::stdio_rpc::UpstreamFailure::InvalidRequest,
+                message: "ACP did not accept the selected model and reasoning effort".to_owned(),
+                refusal: None,
+            });
+        }
+    }
+    Ok(Some(selected))
+}
+
 /// Live dialect session handle established after `initialize` + `thread/start` or `session/new`.
 #[derive(Clone, Debug)]
 pub enum DialectSessionHandle {
@@ -87,20 +210,11 @@ pub enum DialectSessionHandle {
     GrokAcp {
         session_id: String,
         active_model: String,
-        available_models: Vec<String>,
-        effort_options: Vec<String>,
-        effort_config_id: Option<&'static str>,
+        catalog: AcpModels,
         active_effort: Option<ReasoningEffort>,
         used_meta_system_override: bool,
-        /// `(model id, display name)` of the models the agent listed with a name.
-        model_names: Vec<(String, String)>,
-        /// CodeBuddy's models as it lists them, with their limits.
-        codebuddy_models: Vec<crate::codebuddy::CodeBuddyModel>,
         /// Absent for Grok. Retained across a suspended ACP prompt.
         codebuddy_tools: Option<crate::codebuddy::McpTurn>,
-        /// The model the agent had selected when the session opened: the one CodeBuddy's
-        /// stand-in id (`codebuddy-default`) names.
-        cli_model: Option<String>,
     },
     PiRpc {
         session_id: String,
@@ -145,36 +259,25 @@ impl DialectSessionHandle {
     /// The models an ACP agent listed for the session, with their names when it gave them.
     #[must_use]
     pub fn acp_models(&self) -> Vec<(String, Option<String>)> {
+        self.acp_catalog()
+            .0
+            .iter()
+            .map(|m| (m.id.clone(), m.display_name.clone()))
+            .collect()
+    }
+
+    /// Per-model limits and effort metadata from the session that serves the turn.
+    #[must_use]
+    pub fn acp_catalog(&self) -> (&[AcpModel], Option<&str>) {
         match self {
-            Self::Codex { .. } | Self::PiRpc { .. } | Self::OmpRpc { .. } => Vec::new(),
-            Self::GrokAcp {
-                available_models,
-                model_names,
-                ..
-            } => available_models
-                .iter()
-                .map(|id| {
-                    let name = model_names
-                        .iter()
-                        .find(|(named, _)| named == id)
-                        .map(|(_, name)| name.clone());
-                    (id.clone(), name)
-                })
-                .collect(),
+            Self::GrokAcp { catalog, .. } => (&catalog.models, catalog.current.as_deref()),
+            Self::Codex { .. } | Self::PiRpc { .. } | Self::OmpRpc { .. } => (&[], None),
         }
     }
 
-    /// CodeBuddy's models as it listed them, and the one its CLI had selected.
     #[must_use]
-    pub fn codebuddy_catalog(&self) -> (&[crate::codebuddy::CodeBuddyModel], Option<&str>) {
-        match self {
-            Self::GrokAcp {
-                codebuddy_models,
-                cli_model,
-                ..
-            } => (codebuddy_models, cli_model.as_deref()),
-            Self::Codex { .. } | Self::PiRpc { .. } | Self::OmpRpc { .. } => (&[], None),
-        }
+    pub fn codebuddy_catalog(&self) -> (&[AcpModel], Option<&str>) {
+        self.acp_catalog()
     }
 
     #[must_use]
@@ -542,12 +645,10 @@ pub async fn start_dialect_session_with_auth(
             }
 
             let init_res: Value = peer.request("initialize", &init_params).await?;
-            let (mut available_models, mut current_model) = extract_acp_model_catalog(&init_res);
-            let initial_target_model = select_supported_acp_model(
-                &input.model,
-                &available_models,
-                current_model.as_deref(),
-            );
+            let mut initial = AcpModels::default();
+            initial.absorb(&init_res);
+            let initial_target_model =
+                select_supported_acp_model(&input.model, &initial, initial.current.as_deref());
 
             let disallowed_tools = grok_disallowed_tools(enable_native_web_search);
             let allowed_tools = grok_allowed_tools(enable_native_web_search);
@@ -637,89 +738,38 @@ pub async fn start_dialect_session_with_auth(
                 .to_owned();
             // CodeBuddy lists its models (and their limits) in a `config_option_update` it sends
             // before the answer, which waits in the queue.
-            let mut effort_config = extract_acp_effort_options(&init_res);
-            let mut listed = crate::codebuddy::CodeBuddyModels::default();
-            if codebuddy {
-                while let Some(msg) = peer.try_next_inbound().await {
-                    if let Some(request) = msg.id {
-                        // No turn runs yet to answer it: declined, so the CLI does not wait.
-                        let declined = json!({ "outcome": { "outcome": "cancelled" } });
-                        let _ = peer.respond(request, &declined).await;
-                        continue;
-                    }
-                    listed.absorb(&msg.params);
-                    effort_config = extract_acp_effort_options(&msg.params).or(effort_config);
-                }
-                listed.absorb(&new_res);
+            let mut catalog = AcpModels::default();
+            acp_config_updates(peer, &session_id, &mut catalog, None).await;
+            catalog.absorb(&new_res);
+            if catalog.models.is_empty() {
+                catalog.models = initial.models;
             }
-            let crate::codebuddy::CodeBuddyModels {
-                models: codebuddy_models,
-                current: cb_current,
-            } = listed;
-            let (new_models, new_current) = extract_acp_model_catalog(&new_res);
-            if !new_models.is_empty() {
-                available_models = new_models;
-            } else if !codebuddy_models.is_empty() {
-                available_models = codebuddy_models.iter().map(|m| m.id.clone()).collect();
-            }
-            let mut model_names = extract_acp_model_names(&new_res);
-            if model_names.is_empty() {
-                model_names = extract_acp_model_names(&init_res);
-            }
-            if model_names.is_empty() && !codebuddy_models.is_empty() {
-                model_names = codebuddy_models
-                    .iter()
-                    .filter_map(|m| Some((m.id.clone(), m.display_name.clone()?)))
-                    .collect();
-            }
-            if new_current.is_some() {
-                current_model = new_current;
-            } else if current_model.is_none() {
-                current_model = cb_current;
-            }
-            let (effort_config_id, effort_options) = extract_acp_effort_options(&new_res)
-                .or(effort_config)
-                .unzip();
-            let mut effort_options: Vec<String> = effort_options.unwrap_or_default();
-            let effective_model = select_supported_acp_model(
+            catalog.current = catalog.current.or(initial.current);
+            catalog.effort_option = catalog.effort_option.or(initial.effort_option);
+            let effective_model = select_acp_target(
                 &input.model,
-                &available_models,
-                current_model.as_deref(),
-            );
+                &catalog,
+                catalog.current.as_deref(),
+                codebuddy,
+            )?;
 
             if !effective_model.is_empty() {
-                peer.request::<_, Value>(
-                    "session/set_model",
-                    &json!({
-                        "sessionId": session_id,
-                        "modelId": effective_model,
-                    }),
-                )
-                .await?;
+                set_acp_model(peer, &session_id, &mut catalog, &effective_model).await?;
             }
-            let mut active_effort = None;
-            if let (Some(config_id), Some(eff)) = (effort_config_id, input.effort) {
-                let eff_val =
-                    select_supported_acp_effort(eff.variant().as_suffix(), &effort_options);
-                if let Ok(cfg_res) = peer
-                    .request::<_, Value>(
-                        "session/set_config_option",
-                        &json!({
-                            "sessionId": session_id,
-                            "configId": config_id,
-                            "value": eff_val,
-                        }),
-                    )
-                    .await
-                {
-                    active_effort = Some(eff);
-                    if let Some((_, updated_opts)) = extract_acp_effort_options(&cfg_res)
-                        && !updated_opts.is_empty()
-                    {
-                        effort_options = updated_opts;
-                    }
-                }
-            }
+            let active_model = if effective_model.is_empty() {
+                catalog.current.clone().unwrap_or_default()
+            } else {
+                effective_model
+            };
+            let active_effort = apply_acp_effort(
+                peer,
+                &session_id,
+                &catalog,
+                &active_model,
+                input.effort,
+                codebuddy,
+            )
+            .await?;
 
             let codebuddy_tools = codebuddy.then(|| {
                 let session = input
@@ -731,21 +781,11 @@ pub async fn start_dialect_session_with_auth(
             });
             Ok(DialectSessionHandle::GrokAcp {
                 session_id,
-                // With nothing set, the session runs on the model the agent had selected.
-                active_model: if effective_model.is_empty() {
-                    current_model.clone().unwrap_or_default()
-                } else {
-                    effective_model
-                },
-                available_models,
-                effort_options,
-                effort_config_id,
+                active_model,
+                catalog,
                 active_effort,
                 used_meta_system_override: grok_native && trimmed_sys.is_some(),
-                model_names,
-                codebuddy_models,
                 codebuddy_tools,
-                cli_model: current_model,
             })
         }
         StatefulDialect::PiRpc => {
@@ -843,60 +883,41 @@ where
         DialectSessionHandle::GrokAcp {
             session_id,
             active_model,
-            available_models,
-            effort_options,
-            effort_config_id,
+            catalog,
             active_effort,
             used_meta_system_override,
-            cli_model,
             codebuddy_tools,
-            ..
         } => {
             // CodeBuddy's stand-in id goes back to the model the CLI had selected, also after an
             // earlier turn moved the session to another.
             let requested = if model.trim() == liftgate_types::provider::CODEBUDDY_DEFAULT_MODEL {
-                cli_model.as_deref().unwrap_or_default()
+                catalog.current.as_deref().unwrap_or_default()
             } else {
                 model
             };
-            let target_model = select_supported_acp_model(
+            let target_model = select_acp_target(
                 requested,
-                available_models,
+                catalog,
                 Some(active_model.as_str()),
-            );
+                codebuddy_tools.is_some(),
+            )?;
             if !target_model.is_empty() && target_model != *active_model {
-                peer.request::<_, Value>(
-                    "session/set_model",
-                    &json!({
-                        "sessionId": session_id,
-                        "modelId": target_model,
-                    }),
-                )
-                .await?;
+                set_acp_model(peer, session_id, catalog, &target_model).await?;
                 active_model.clear();
                 active_model.push_str(&target_model);
                 // The new model starts at its own default effort.
                 *active_effort = None;
             }
-            if let (Some(config_id), Some(eff)) = (*effort_config_id, effort)
-                && *active_effort != Some(eff)
-            {
-                let eff_val =
-                    select_supported_acp_effort(eff.variant().as_suffix(), effort_options);
-                if peer
-                    .request::<_, Value>(
-                        "session/set_config_option",
-                        &json!({
-                            "sessionId": session_id,
-                            "configId": config_id,
-                            "value": eff_val,
-                        }),
-                    )
-                    .await
-                    .is_ok()
-                {
-                    *active_effort = Some(eff);
-                }
+            if effort.is_some() && *active_effort != effort {
+                *active_effort = apply_acp_effort(
+                    peer,
+                    session_id,
+                    catalog,
+                    active_model,
+                    effort,
+                    codebuddy_tools.is_some(),
+                )
+                .await?;
             }
 
             let full_prompt = if !*used_meta_system_override
