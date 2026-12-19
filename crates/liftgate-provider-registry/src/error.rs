@@ -11,6 +11,12 @@ use crate::persist::PersistError;
 /// continuation history, unreadable state files, and failed writes.
 #[derive(Debug, Error)]
 pub enum ProviderRegistryError {
+    #[error(
+        "this login is managed in Local accounts. Create a separate instance to use other credentials"
+    )]
+    LocalAccountBinding,
+    #[error("the linked account directory is missing or unavailable")]
+    LocalAccountUnavailable,
     #[error("provider instance ID limit reached")]
     InstanceLimit,
     #[error("unknown provider `{provider_id}`")]

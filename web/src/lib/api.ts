@@ -1,4 +1,5 @@
 import { backfillReader, LiveUpdates, type UpdateWindow } from "@/lib/liveUpdates";
+import { isLoopbackPage } from "@/lib/provider";
 import type { AssistantApi } from "@/types/assistant";
 import type { HostRequest } from "@/lib/host";
 import type {
@@ -34,6 +35,8 @@ import type {
   PiCatalogResponse,
   ProviderDriverKind,
   StartLoginRequest,
+  AccountBook,
+  LocalClient,
   ProbeEvent,
   ProbeSpec,
   ProviderModelCard,
@@ -152,7 +155,16 @@ export interface LauncherStorage {
 }
 
 /** Everything the dashboard asks of a gateway; the dev-only demo backend implements it too. */
+export interface AccountApi {
+  list(): Promise<AccountBook>;
+  select(client: LocalClient, account: string, revision: number): Promise<void>;
+  launch(client: LocalClient, account: string, revision: number): Promise<void>;
+  forget(account: string, revision: number): Promise<void>;
+  link(account: string, provider_id: string): Promise<{ provider_id: string }>;
+}
+
 export interface GatewayClient {
+  readonly accounts?: AccountApi;
   readonly host?: HostRequest;
   readonly assistant?: AssistantApi;
   /** True when the data is synthetic (dev demo mode). */
@@ -313,11 +325,25 @@ export class HttpGatewayClient implements GatewayClient {
 
   readonly routing: RoutingApi;
   readonly host?: HostRequest;
+  readonly accounts?: AccountApi;
 
   constructor(baseUrl: string, apiKey: string) {
     this.base = baseUrl.trim().replace(/\/+$/, "");
     this.key = apiKey.trim();
     this.updates = new LiveUpdates(this.base);
+    if (isLoopbackPage(this.origin)) {
+      const send = <T>(body?: unknown) => this.request<T>("/api/telemetry/accounts", {
+        method: body ? "POST" : "GET", body, headers: { "X-Liftgate-Client": "dashboard" },
+        mode: "same-origin", redirect: "error", cache: "no-store",
+      });
+      this.accounts = {
+        list: () => send<AccountBook>(),
+        select: (client, account, revision) => send<void>({ action: "select", client, account, revision }),
+        launch: (client, account, revision) => send<void>({ action: "launch", client, account, revision }),
+        forget: (account, revision) => send<void>({ action: "forget", account, revision }),
+        link: (account, provider_id) => send({ action: "link", account, provider_id }),
+      };
+    }
     // Only the UI served by this gateway may send an operator grant. Never send
     // it to a manually selected third-party API origin or follow a redirect.
     if (typeof window !== "undefined" && window.isSecureContext && (!this.base || this.base === window.location.origin)) {
@@ -683,7 +709,10 @@ export class HttpGatewayClient implements GatewayClient {
     return this.request(`/api/telemetry/providers/${encodeURIComponent(providerId)}/fork`, { method: "POST", body: fork });
   }
   startLogin(request: StartLoginRequest): Promise<LoginStarted> {
-    return this.request("/api/telemetry/providers/login", { method: "POST", headers: { "X-Liftgate-Client": "dashboard" }, body: request });
+    return this.request("/api/telemetry/providers/login", {
+      method: "POST", headers: { "X-Liftgate-Client": "dashboard" }, body: request,
+      ...(request.local_account && { mode: "same-origin", redirect: "error" }),
+    });
   }
   loginStatus(session: string): Promise<LoginStatus> {
     return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, { headers: { "X-Liftgate-Client": "dashboard" } });

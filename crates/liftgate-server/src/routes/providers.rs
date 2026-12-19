@@ -509,7 +509,7 @@ pub(super) async fn handle_get_provider_detail<B: AcpBackend>(
         "has_stored_key": registry.has_stored_key(&id),
         "status": registry.readiness(&id),
         "effective_proxy": effective_proxy,
-        "resolved_data_dir": resolved_data_dir.as_ref().map(|p| p.display().to_string()),
+        "resolved_data_dir": resolved_data_dir.as_ref().filter(|_| profile.local_account.is_none()).map(|p| p.display().to_string()),
         "isolated_state": resolved_data_dir.is_some(),
         "catalog": registry.catalog_for(&id).unwrap_or_default(),
         "default_catalog": registry.default_catalog_for(&id).unwrap_or_default(),

@@ -350,6 +350,34 @@ pub fn load_local_registry(state_paths: &StatePaths) -> Result<ProviderRuntimeRe
     load_registry_with_proxy(state_paths, &ModelId::fallback_primary(), None)
 }
 
+/// A login is host-local even if the CLI currently targets a remote gateway.
+/// Only notify the daemon owning this state root, never a remote target.
+pub async fn link_account(
+    paths: &StatePaths,
+    account: &crate::accounts::Account,
+    provider_id: &str,
+) -> Result<GatewaySync, CliError> {
+    let id = parse_provider_id(provider_id)?;
+    let profile = account.instance(paths.root(), id.clone())?;
+    let registry = load_local_registry(paths)?;
+    if !registry
+        .create_linked_provider(profile)
+        .map_err(registry_error)?
+    {
+        return Err(CliError::ProviderExists { id: id.to_string() });
+    }
+    if let Some(daemon) = paths.read_daemon().ok().flatten()
+        && daemon.listen.ip().is_loopback()
+        && crate::daemon::registration::owns_process(paths, &daemon).unwrap_or(false)
+    {
+        let key = resolve_client_api_key(None, Some(&daemon), daemon.listen);
+        return Ok(GatewayLink::Local(GatewayClient::new(daemon.listen, key))
+            .sync_local_change()
+            .await);
+    }
+    Ok(GatewaySync::Offline)
+}
+
 /// The local registry. `proxy` (`--agy-proxy`, `AGY_PROXY`: a URL, a port, a saved proxy's ID
 /// or `off`) stands in for the saved default proxy for this process when it names another one.
 pub(crate) fn load_registry_with_proxy(
@@ -521,6 +549,7 @@ use mutations::*;
 
 mod login;
 pub(crate) use login::GatewaySignIns;
+pub use login::add_local_account;
 use login::*;
 
 mod diagnostics;

@@ -1,4 +1,5 @@
 import access from "./access";
+import accounts from "./accounts";
 import assistant from "./assistant";
 import agents from "./agents";
 import cache from "./cache";
@@ -23,6 +24,7 @@ import usage from "./usage";
 const zh = {
   common: common.zh,
   access: access.zh,
+  accounts: accounts.zh,
   shell: shell.zh,
   overview: overview.zh,
   live: live.zh,
@@ -48,6 +50,7 @@ export type Messages = typeof zh;
 const en: Messages = {
   common: common.en,
   access: access.en,
+  accounts: accounts.en,
   shell: shell.en,
   overview: overview.en,
   live: live.en,

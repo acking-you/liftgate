@@ -35,6 +35,9 @@ pub struct PooledDialectSession {
     pub slot_id: u64,
     pub session_label: String,
     pub provider_id: String,
+    /// A late check-in from an earlier sign-in must never match a new one
+    /// that reused the same provider ID.
+    pub account_generation: u64,
     pub dialect: StatefulDialect,
     pub peer: StdioRpcPeer,
     pub handle: DialectSessionHandle,
@@ -67,6 +70,7 @@ impl PooledDialectSession {
     )]
     pub fn new(
         provider_id: String,
+        account_generation: u64,
         dialect: StatefulDialect,
         peer: StdioRpcPeer,
         handle: DialectSessionHandle,
@@ -92,6 +96,7 @@ impl PooledDialectSession {
             slot_id,
             session_label,
             provider_id,
+            account_generation,
             dialect,
             peer,
             handle,
@@ -122,6 +127,7 @@ impl PooledDialectSession {
 /// Identity and rendered conversation used to look up a stateful session.
 pub struct StatefulLookup<'a> {
     pub provider_id: &'a str,
+    pub account_generation: u64,
     pub dialect: StatefulDialect,
     pub model: &'a str,
     pub request: &'a NormalizedTurnRequest,
@@ -197,6 +203,7 @@ impl StatefulSessionPool {
     pub fn checkout(&self, lookup: StatefulLookup<'_>) -> StatefulCheckout {
         let StatefulLookup {
             provider_id,
+            account_generation,
             dialect,
             model,
             request,
@@ -217,13 +224,18 @@ impl StatefulSessionPool {
                 && now.saturating_duration_since(entry.last_active) <= self.idle_ttl
         });
 
+        let matches_launch = |entry: &PooledDialectSession| {
+            entry.provider_id == provider_id
+                && entry.account_generation == account_generation
+                && entry.dialect == dialect
+                && entry.system_fingerprint == system_fingerprint
+        };
+
         // 1. Priority match: suspended session awaiting tool results for its open turn.
         if let Some(idx) = guard.entries.iter().rposition(|entry| {
-            entry.provider_id == provider_id
-                && entry.dialect == dialect
+            matches_launch(entry)
                 && entry.codex_thread == request.codex_thread
                 && entry.is_suspended()
-                && entry.system_fingerprint == system_fingerprint
                 && matches_suspended_entry(entry, previous_response_id, conv_msgs)
         }) && let Some(session) = guard.entries.remove(idx)
         {
@@ -240,10 +252,8 @@ impl StatefulSessionPool {
         if let Some(mail) = delivery
             && let Some(delta_start) = conv_msgs.len().checked_sub(mail.message_count())
             && let Some(idx) = guard.entries.iter().rposition(|entry| {
-                entry.provider_id == provider_id
-                    && entry.dialect == dialect
+                matches_launch(entry)
                     && entry.is_suspended()
-                    && entry.system_fingerprint == system_fingerprint
                     && entry.codex_wait.as_ref() == Some(&mail.key)
                     && entry.pending_tool_call_ids.len() == 1
             })
@@ -260,11 +270,9 @@ impl StatefulSessionPool {
 
         // 2. Prefix match: warm idle session at a completed turn boundary.
         if let Some(idx) = guard.entries.iter().rposition(|entry| {
-            entry.provider_id == provider_id
-                && entry.dialect == dialect
+            matches_launch(entry)
                 && entry.codex_thread == request.codex_thread
                 && !entry.is_suspended()
-                && entry.system_fingerprint == system_fingerprint
                 && entry.tools_fingerprint == tools_fingerprint
                 && matches_idle_prefix(entry, previous_response_id, conv_msgs)
         }) && let Some(session) = guard.entries.remove(idx)

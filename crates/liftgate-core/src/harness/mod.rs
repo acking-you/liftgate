@@ -5,6 +5,9 @@
 mod claude;
 mod codex;
 mod dsh;
+mod native;
+pub(crate) use native::open_local_app;
+pub use native::run_native;
 mod omp;
 mod opencode;
 mod pi;

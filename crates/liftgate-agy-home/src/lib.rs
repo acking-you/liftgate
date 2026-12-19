@@ -145,7 +145,19 @@ impl AgyHome {
     /// Returns `(env_set, env_remove)` pairs isolating an `agy` child inside this home.
     #[must_use]
     pub fn env_overrides(&self) -> (Vec<(String, String)>, Vec<String>) {
-        let remove = INHERITED.iter().map(|k| (*k).to_owned()).collect();
+        // A shell key must never pass verification in an empty home or
+        // silently take precedence over this account in the CLI, App or ACP.
+        let remove = INHERITED
+            .iter()
+            .copied()
+            .chain([
+                "AGY_API_KEY",
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+            ])
+            .map(str::to_owned)
+            .collect();
         let home_str = self.dir.display().to_string();
         let mut set = vec![("HOME".to_owned(), home_str.clone())];
         #[cfg(target_os = "windows")]

@@ -1,5 +1,60 @@
 use super::*;
 
+/// Launch the Antigravity desktop application directly so it inherits the
+/// selected agy home. A system opener might hand the request to another user
+/// data directory. Never guess that an editor shim is the desktop app.
+pub(crate) fn resolve_antigravity_app() -> Result<PathBuf, CliError> {
+    if let Some(path) = std::env::var_os("AGY_APP_BIN")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+    {
+        #[cfg(target_os = "macos")]
+        if path.is_dir()
+            && let Some(exe) = resolve_macos_app_bundle(&path, &["Antigravity"])
+        {
+            return Ok(exe);
+        }
+        return is_executable_file(&path)
+            .then(|| canonicalize_clean(&path))
+            .ok_or(CliError::NativeLaunch(
+                "AGY_APP_BIN must point to the Antigravity App executable",
+            ));
+    }
+    #[cfg(target_os = "macos")]
+    for bundle in macos_bundle_candidates("Antigravity.app") {
+        if let Some(exe) = resolve_macos_app_bundle(&bundle, &["Antigravity"]) {
+            return Ok(exe);
+        }
+    }
+    #[cfg(windows)]
+    for root in ["LOCALAPPDATA", "ProgramFiles"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+    {
+        for dir in ["Programs/Antigravity", "Antigravity"] {
+            let exe = PathBuf::from(&root).join(dir).join("Antigravity.exe");
+            if is_executable_file(&exe) {
+                return Ok(canonicalize_clean(&exe));
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for exe in [
+        "/opt/Antigravity/antigravity",
+        "/opt/antigravity/antigravity",
+        "/usr/bin/antigravity-app",
+    ]
+    .map(PathBuf::from)
+    {
+        if is_executable_file(&exe) {
+            return Ok(canonicalize_clean(&exe));
+        }
+    }
+    Err(CliError::NativeLaunch(
+        "install Antigravity App or set AGY_APP_BIN to its executable",
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // Cross-Platform Claude Desktop Config Path Resolution
 // ---------------------------------------------------------------------------

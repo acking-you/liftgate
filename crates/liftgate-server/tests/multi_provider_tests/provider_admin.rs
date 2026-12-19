@@ -481,6 +481,8 @@ async fn paired_devices_can_monitor_the_host_but_need_separate_terminal_and_logi
     for (method, endpoint, expected) in [
         ("GET", quota, StatusCode::OK),
         ("GET", "/api/host/metrics", StatusCode::OK),
+        ("GET", "/api/telemetry/accounts", StatusCode::FORBIDDEN),
+        ("POST", "/api/telemetry/accounts", StatusCode::FORBIDDEN),
         ("POST", "/api/host/terminal", StatusCode::FORBIDDEN),
         (
             "POST",

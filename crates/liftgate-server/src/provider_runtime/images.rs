@@ -205,7 +205,7 @@ impl Error {
 /// cannot be replayed safely on a headless invocation. Refuse that profile
 /// during discovery as well as execution rather than using the default home.
 fn agy_account(registry: &ProviderRegistry, profile: &ProviderProfileConfig) -> Option<AgySignIn> {
-    let data_dir = registry.resolved_data_dir(profile);
+    let data_dir = registry.checked_data_dir(profile).ok()?;
     if !profile.command_args.is_empty()
         || (profile.uses_default_isolated_dir() && data_dir.is_none())
     {

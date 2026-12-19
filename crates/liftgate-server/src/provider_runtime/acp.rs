@@ -116,7 +116,7 @@ impl ProviderRuntimeRegistry {
             provider_id: provider_id(),
             binary,
         })?;
-        let data_dir = self.core.resolved_data_dir(profile);
+        let data_dir = self.core.checked_data_dir(profile)?;
         let spawn = StdioSpawnConfig {
             program: program.clone(),
             args: if profile.command_args.is_empty() {

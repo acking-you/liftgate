@@ -436,6 +436,7 @@ mod discovery;
 pub use discovery::*;
 
 mod platform_launch;
+pub(crate) use platform_launch::spawn_desktop_command;
 use platform_launch::*;
 
 mod processes;

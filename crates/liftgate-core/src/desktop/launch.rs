@@ -8,7 +8,140 @@ pub async fn launch_codex_app(
     state_paths: &StatePaths,
     args: CodexAppArgs,
 ) -> Result<DesktopLaunchOutcome, CliError> {
+    if args.selection.requested() {
+        return launch_native(state_paths, args).await;
+    }
     launch_from_home(state_paths, args, None).await
+}
+
+/// One Electron data directory per login. A second invocation can hand off
+/// only to that same profile. Never close another App, write gateway auth,
+/// inherit a parent tool bridge or run gateway journal cleanup on this home.
+async fn launch_native(
+    paths: &StatePaths,
+    args: CodexAppArgs,
+) -> Result<DesktopLaunchOutcome, CliError> {
+    use liftgate_local_accounts::{Accounts, Client};
+    let index = Accounts::read(paths.root())?;
+    let account = index.find(Client::CodexApp, args.selection.native_account.as_deref())?;
+    open_native_codex(paths, account, args, true).await
+}
+
+pub(crate) async fn open_native_codex(
+    paths: &StatePaths,
+    account: &liftgate_local_accounts::Account,
+    mut args: CodexAppArgs,
+    open_cwd: bool,
+) -> Result<DesktopLaunchOutcome, CliError> {
+    if args.model.is_some()
+        || !matches!(args.passthrough_args.as_slice(), [] | [_])
+        || args
+            .passthrough_args
+            .first()
+            .is_some_and(|s| s.starts_with('-') || !Path::new(s).is_dir())
+    {
+        return Err(CliError::NativeLaunch(
+            "native Codex App accepts an optional workspace directory",
+        ));
+    }
+    let home = account.home(paths.root())?;
+    let data = account.desktop_dir(paths.root())?;
+    let binary = resolve_codex_app(args.codex_app_bin.as_deref())?;
+    let reuse = native_profile_running(&data);
+    let flags = codex_open_args(&mut args, &data, reuse, open_cwd)?;
+    let text = |p: &Path| {
+        p.to_str()
+            .map(str::to_owned)
+            .ok_or(CliError::CodexAppConfig(
+                "the account directory must be UTF-8",
+            ))
+    };
+    let mut env = vec![
+        ("CODEX_HOME".to_owned(), text(&home)?),
+        ("CODEX_SQLITE_HOME".to_owned(), text(&home)?),
+        ("CODEX_ELECTRON_USER_DATA_PATH".to_owned(), text(&data)?),
+    ];
+    if let Some(cli) = args.codex_bin {
+        env.push((
+            "CODEX_CLI_PATH".to_owned(),
+            text(&canonicalize_clean(&cli))?,
+        ));
+    }
+    let kind = DesktopKind::CodexApp;
+    match &binary {
+        DesktopAppBinary::Direct { executable, .. } => {
+            let mut child = spawn_direct(kind, executable, &flags, &env, false)?;
+            if args.wait {
+                let status = child
+                    .wait()
+                    .await
+                    .map_err(|source| CliError::HarnessSpawn {
+                        tool: "codex-app",
+                        path: executable.clone(),
+                        source,
+                    })?;
+                if !status.success() {
+                    return Err(CliError::NativeLaunch(
+                        "native Codex App exited unsuccessfully",
+                    ));
+                }
+            }
+        }
+        #[cfg(windows)]
+        DesktopAppBinary::WindowsMsix { .. } => {
+            let pid = spawn_desktop_process(paths, kind, &binary, &flags, &env).await?;
+            if args.wait {
+                // MSIX can return an activator PID or no PID. Never wait
+                // on an unrelated process discovered by application name.
+                if let Some(pid) = pid {
+                    while is_pid_alive(pid) {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                } else if !reuse {
+                    let acquired = async {
+                        while !native_profile_running(&data) {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(8), acquired)
+                        .await
+                        .map_err(|_| {
+                            CliError::NativeLaunch("could not track the selected Codex App profile")
+                        })?;
+                }
+            }
+        }
+    }
+    if args.wait {
+        wait_for_native_profile_exit(&data).await;
+    }
+    Ok(DesktopLaunchOutcome {
+        kind,
+        headline: format!("Opened native Codex App · {}", account.name()),
+        rows: vec![("Login", account.name().to_owned())],
+        restored_sessions: None,
+        waited_foreground: args.wait,
+        watcher_fallback_warn: false,
+    })
+}
+
+/// Only this profile's owner matters, even when other accounts are open.
+fn native_profile_running(data: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        electron_lock_owner(data).is_some_and(is_pid_alive)
+    }
+    #[cfg(windows)]
+    {
+        is_electron_profile_locked(data)
+    }
+}
+
+/// A second Electron launch can exit after handing off to the original one.
+pub(crate) async fn wait_for_native_profile_exit(data: &Path) {
+    while native_profile_running(data) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// A session tool knows the native profile that registered it. Its own

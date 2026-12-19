@@ -51,7 +51,7 @@ impl ProviderRuntimeRegistry {
         proxy: Option<&ProxyUrl>,
         args: Vec<String>,
     ) -> Result<StdioSpawnConfig, ProviderProbeError> {
-        let data_dir = self.core.resolved_data_dir(profile);
+        let data_dir = self.core.checked_data_dir(profile)?;
         Ok(StdioSpawnConfig {
             program: require_cli(PiCli::Omp, profile).await?,
             args,
@@ -198,6 +198,11 @@ impl ProviderRuntimeRegistry {
         let id = || provider_id.as_str().to_owned();
         if profile.driver != ProviderDriverKind::OmpRpc {
             return Err(ProviderProbeError::NotOmp { provider_id: id() });
+        }
+        if profile.local_account.is_some() {
+            return Err(ProviderProbeError::Registry(
+                liftgate_provider_registry::ProviderRegistryError::LocalAccountBinding,
+            ));
         }
         if !is_valid_pi_provider_slug(omp_provider) {
             return Err(ProviderProbeError::InvalidOmpProvider { provider_id: id() });

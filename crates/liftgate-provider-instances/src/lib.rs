@@ -1,7 +1,8 @@
 //! Shared instance policy for configuration, native login and backend startup.
 //! Does not depend on the registry, a runtime, or a terminal implementation.
 use liftgate_types::provider::{
-    ApiKeySource, ProviderDriverKind, ProviderFamily, ProviderId, ProviderProfileConfig,
+    ApiKeySource, LocalAccountId, ProviderDriverKind, ProviderFamily, ProviderId,
+    ProviderProfileConfig,
 };
 use std::path::{Path, PathBuf};
 
@@ -70,7 +71,8 @@ pub fn fork(
     fork.display_name = source.driver.default_instance_display_name(&id);
     fork.id = id;
     fork.enabled = true;
-    let pinned = source.explicit_data_dir().is_some()
+    let pinned = source.local_account.is_some()
+        || source.explicit_data_dir().is_some()
         || (source.driver == ProviderDriverKind::AgyAcp && has_agy_state_dir_arg(source));
     if source.driver.uses_isolated_state_dir() && !pinned {
         if let Some(dir) = source_dir {
@@ -96,12 +98,51 @@ pub fn is_managed_dir(state_root: Option<&Path>, dir: &Path) -> bool {
     })
 }
 
+/// An account's login lives under the official CLI's name. Codex CLI and
+/// Codex App have separate selections and share the Codex login namespace.
+#[must_use]
+pub fn local_account_dir(
+    root: &Path,
+    driver: ProviderDriverKind,
+    id: &LocalAccountId,
+) -> Option<PathBuf> {
+    let client = driver
+        .default_binary_name()
+        .filter(|_| driver.uses_isolated_state_dir())?;
+    Some(root.join("accounts").join(client).join(id.as_str()))
+}
+
+/// Only plain directories are safe for a login. On Windows a directory
+/// junction can be a reparse point without being a symbolic link.
+#[must_use]
+pub fn plain_directory(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
+}
+
+/// Fail closed if a home or any of its parents below the state root was
+/// removed or replaced by a link. Never recreate a missing sign-in at launch.
+#[must_use]
+pub fn account_dir_available(dir: &Path) -> bool {
+    dir.ancestors()
+        .take(3)
+        .all(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| plain_directory(&meta)))
+}
+
 /// The profile starts the gateway's own executable with default arguments in a state location
 /// the gateway manages (its own instance directory, one it shares through a fork, or the CLI's
 /// default), so the gateway may launch it without a person choosing the command.
 #[must_use]
 pub fn uses_installation_launch(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
-    p.command.is_none()
+    p.local_account.is_none()
+        && p.command.is_none()
         && p.command_args.is_empty()
         && p.explicit_data_dir()
             .is_none_or(|dir| is_managed_dir(state_root, dir))
@@ -166,12 +207,28 @@ enum DirArg<'a> {
     Inline(&'a str),
 }
 
+/// Recognize directory overrides in both legacy and current CLI spellings.
+#[must_use]
+pub fn agy_state_dir_flag(flag: &str) -> bool {
+    let Some(name) = flag.strip_prefix("--").or_else(|| flag.strip_prefix('-')) else {
+        return false;
+    };
+    matches!(
+        name,
+        "gemini-dir"
+            | "gemini_dir"
+            | "app-data-dir"
+            | "app_data_dir"
+            | "cli_dir_name"
+            | "cli-dir-name"
+    )
+}
+
 fn dir_arg(arg: &str) -> Option<DirArg<'_>> {
     let (flag, value) = arg
         .split_once('=')
         .map_or((arg, None), |(flag, value)| (flag, Some(value)));
-    matches!(flag, "--gemini-dir" | "--gemini_dir")
-        .then(|| value.map_or(DirArg::Next, DirArg::Inline))
+    agy_state_dir_flag(flag).then(|| value.map_or(DirArg::Next, DirArg::Inline))
 }
 
 /// Whether the CLI arguments override the login directory, including relative paths.
@@ -209,6 +266,7 @@ pub fn absolute_agy_state_dirs(profile: &ProviderProfileConfig) -> impl Iterator
 /// Antigravity state directory, including legacy spelling in command arguments.
 pub fn detach_state_dir(profile: &mut ProviderProfileConfig) {
     profile.data_dir = None;
+    profile.local_account = None;
     if profile.driver == ProviderDriverKind::AgyAcp {
         let mut args = std::mem::take(&mut profile.command_args).into_iter();
         while let Some(arg) = args.next() {
@@ -235,14 +293,14 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
     }
 }
 
-/// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
+/// The variables that point a CLI at its own state: `CODEX_HOME` and `CODEX_SQLITE_HOME` for Codex;
 /// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
 /// `CODEBUDDY_CONFIG_DIR` and `HOME` (plus `USERPROFILE` on Windows, since CodeBuddy keeps its
 /// auth file under `os.homedir()`) for CodeBuddy Code; `PI_CODING_AGENT_DIR` for Pi and Oh My Pi.
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
-        ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
+        ProviderDriverKind::CodexAppServer => &["CODEX_HOME", "CODEX_SQLITE_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
         #[cfg(windows)]
         ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR", "HOME", "USERPROFILE"],
@@ -257,37 +315,111 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
     }
 }
 
+/// A new local process must not attach to the caller's gateway or desktop tool session.
+/// The launcher's own settings, if any, are applied after these names are removed.
+pub const PARENT_SESSION_VARS: &[&str] = &[
+    // A CLI can also start other clients or tools. Do not pass a sibling
+    // client's ambient login through an isolated launch.
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "GROK_API_KEY",
+    "CODEBUDDY_API_KEY",
+    "CODEBUDDY_AUTH_TOKEN",
+    "AGY_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OMP_AUTH_BROKER_TOKEN",
+    "PI_GATEWAY_API_KEY",
+    "LIFTGATE_SHUTDOWN_TOKEN",
+    "LIFTGATE_PI_API_KEY",
+    "LIFTGATE_DSH_API_KEY",
+    "LG_ASSISTANT_SEGMENT",
+    "AGY_REMOTE",
+    "CODEX_HOME",
+    "CODEX_SQLITE_HOME",
+    "CODEX_ACCESS_TOKEN",
+    "CODEX_API_KEY",
+    "AGY_GATEWAY_API_KEY",
+    "LIFTGATE_IMAGE_PROVIDER",
+    "LIFTGATE_LAUNCH_ID",
+    "CODEX_APP_SERVER_URL",
+    "LIFTGATE_API_KEY",
+    "LIFTGATE_REMOTE",
+    "LIFTGATE_URL",
+    "LIFTGATE_CODEX_SOURCE_HOME",
+    "CODEX_ELECTRON_USER_DATA_PATH",
+    "LIFTGATE_APP_CLI",
+    "LIFTGATE_APP_HOST",
+    "LIFTGATE_APP_SYNC",
+    "LIFTGATE_APP_PIPE",
+    "CODEX_APP_TOOLS_PIPE_PATH",
+    "CODEX_APP_TOOLS_TOKEN",
+    "CODEX_APP_TOOLS_CALLER_HOST_ID",
+    "CODEX_MCP_PARENT_PID",
+    "CODEX_MCP_PARENT_BINDING",
+    "CODEX_MCP_PARENT_BINDING_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CODEX_CLI_PATH",
+    "CODEX_APP_RUNTIME_CLI_PATH",
+    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+];
+
 /// The variables an instance in a state directory of its own runs without, because they would
-/// point its CLI back at the user's own state: the other homes CodeBuddy Code looks in (whichever
-/// the system has), and Oh My Pi's profile, credential broker and `lg omp` launch settings.
+/// point its CLI back at the user's own state. A Codex child must not attach to the
+/// launching thread's App Server, tool pipe or MCP parent. Apply explicit instance settings
+/// such as the upstream URL after clearing the inherited environment.
 #[must_use]
 pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
         ProviderDriverKind::CodeBuddyAcp => &[
             "WORKBUDDY_CONFIG_DIR",
+            "CODEBUDDY_BASE_URL",
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "CFFIXED_USER_HOME",
             "HOMEDRIVE",
             "HOMEPATH",
         ],
-        ProviderDriverKind::OmpRpc => &[
+        ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => &[
+            "PI_CODING_AGENT_SESSION_DIR",
+            "PI_CONFIG_DIR",
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_BASE_URL",
             "OMP_PROFILE",
             "OMP_AUTH_BROKER_URL",
-            "OMP_AUTH_BROKER_TOKEN",
             "OMP_AUTH_BROKER_ACCOUNT_POOL_FILE",
             "PI_CONFIG_FILES",
-            "PI_GATEWAY_API_KEY",
         ],
-        ProviderDriverKind::CodexAppServer
-        | ProviderDriverKind::GrokAcp
-        | ProviderDriverKind::PiRpc
-        | ProviderDriverKind::AgyAcp
+        ProviderDriverKind::CodexAppServer => &[
+            "OPENAI_IDENTITY_TOKEN_FILE",
+            "OPENAI_IDENTITY_TOKEN_SOURCE",
+            "OPENAI_FEDERATION_RULE_ID",
+            "OPENAI_ORGANIZATION",
+            "OPENAI_PROJECT",
+            "OPENAI_BASE_URL",
+        ],
+        ProviderDriverKind::GrokAcp => &["XAI_BASE_URL"],
+        ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],
     }
+}
+
+/// An isolated sign-in also discards any shell key that could take precedence over it.
+pub fn isolated_login_remove_vars(
+    driver: ProviderDriverKind,
+) -> impl Iterator<Item = &'static str> {
+    PARENT_SESSION_VARS
+        .iter()
+        .chain(state_dir_remove_vars(driver))
+        .chain(driver.credential_envs())
+        .copied()
 }
 
 /// The file in a new instance's directory naming the sign-in that made it, until that sign-in
@@ -400,6 +532,9 @@ pub fn agy_sign_in(
 ) -> AgySignIn {
     if let Some(home) = agy_home(profile, data_dir, state_root) {
         return AgySignIn::Own(home);
+    }
+    if profile.local_account.is_some() {
+        return AgySignIn::Unavailable;
     }
     let apart =
         data_dir.is_some() || has_agy_state_dir_arg(profile) || profile.uses_default_isolated_dir();

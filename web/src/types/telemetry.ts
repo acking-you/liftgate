@@ -121,6 +121,7 @@ export interface ProviderTelemetrySummary {
   /** Other instances signing in to the same account (same CLI login, variable or key). */
   shares_sign_in_with?: string[];
   /** The gateway can run this instance's official headless CLI sign-in. */
+  uses_local_account?: boolean;
   native_login?: boolean;
   /** The dashboard can run a zero-terminal Web UI sign-in session (CLI or vault key) for this instance. */
   web_login?: boolean;
@@ -178,6 +179,7 @@ export interface ProviderProfile {
   command?: string | null;
   command_args?: string[];
   data_dir?: string | null;
+  local_account?: string;
   /** Signs in with the CLI's default state, like the built-in instance (set on its forks). */
   cli_default_state?: boolean;
   auth: ProviderAuth;
@@ -305,7 +307,29 @@ export interface LoginStatus {
   metrics?: LoginAttemptMetrics;
 }
 
+export type LocalClient = "codex" | "codex-app" | "agy" | "agy-app" | "grok" | "codebuddy" | "pi" | "omp";
+export interface LocalLogin {
+  id: string;
+  instances: string[];
+  name: string;
+  driver: ProviderDriverKind;
+  available: boolean;
+}
+export interface ClientChoice {
+  client: LocalClient;
+  can_launch: boolean;
+  driver: ProviderDriverKind;
+  available: boolean;
+  selected: string | null;
+}
+export interface AccountBook {
+  command_prefix?: string | null;
+  accounts: LocalLogin[];
+  clients: ClientChoice[];
+  revision: number;
+}
 export interface StartLoginRequest {
+  local_account?: { client: LocalClient; name: string };
   provider_id?: string;
   driver?: ProviderDriverKind;
   method?: LoginMethodKind;

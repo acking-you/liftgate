@@ -170,6 +170,9 @@ pub struct ProviderTelemetrySummary {
     pub is_builtin: bool,
     #[serde(default)]
     pub isolated_state: bool,
+    /// Sign-in belongs to a shared native login. Never expose its home or label here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uses_local_account: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
     /// `data_dir` is the instance's own, `<state root>/providers/<id>`: deleting the instance with

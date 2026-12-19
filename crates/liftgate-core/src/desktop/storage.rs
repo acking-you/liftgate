@@ -63,19 +63,8 @@ pub(crate) fn launcher_storage(
             add(launcher, dir.to_owned());
         }
     }
-    let root = canonicalize_clean(state.root());
-    let command_prefix = if root == canonicalize_clean(&home.join(".liftgate")) {
-        "lg".to_owned()
-    } else {
-        // Copyable in the host's POSIX shell or PowerShell even when the path contains quotes.
-        let quote = if cfg!(windows) { "''" } else { "'\\''" };
-        format!(
-            "lg --state-dir '{}'",
-            root.to_string_lossy().replace('\'', quote)
-        )
-    };
     let mut inventory = LauncherInventory {
-        command_prefix,
+        command_prefix: state.command_prefix(),
         directories: rows,
         more_profiles: false,
     };

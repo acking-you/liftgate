@@ -50,9 +50,13 @@ pub(super) async fn probe_one(
         // Without a running gateway there is no `agy acp` process to ask: an instance with a
         // sign-in of its own answers `agy usage` in its home, others are only found.
         let settings = state_paths.read_settings().unwrap_or_default();
+        let data_dir = match reg.checked_data_dir(&profile) {
+            Ok(dir) => dir,
+            Err(err) => return probe_failure_row(id, "provider_state_error", err.to_string()),
+        };
         let home = liftgate_provider_instances::agy_home(
             &profile,
-            reg.resolved_data_dir(&profile).as_deref(),
+            data_dir.as_deref(),
             reg.state_root().as_deref(),
         );
         let proxy = reg.effective_proxy_for(&profile);
@@ -67,7 +71,11 @@ pub(super) async fn probe_one(
                     return probe_failure_row(
                         id,
                         "signed_out",
-                        format!("`{id}` is not signed in: run `lg provider login {id}`"),
+                        if profile.local_account.is_some() {
+                            format!("Check the linked login for `{id}` with `lg account list`.")
+                        } else {
+                            format!("`{id}` is not signed in: run `lg provider login {id}`")
+                        },
                     );
                 }
                 Err(err) => {

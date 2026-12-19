@@ -113,7 +113,10 @@ fn instance_of<B: AcpBackend>(
 
 /// Whether this request comes to a loopback listener by a loopback address, where the gateway
 /// installs for the dashboard.
-fn installs_here(local: Option<&axum::Extension<LocalDashboard>>, headers: &HeaderMap) -> bool {
+pub(super) fn installs_here(
+    local: Option<&axum::Extension<LocalDashboard>>,
+    headers: &HeaderMap,
+) -> bool {
     local.is_some_and(|axum::Extension(LocalDashboard(local))| *local)
         && headers
             .get(header::HOST)

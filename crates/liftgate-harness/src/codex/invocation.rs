@@ -206,6 +206,19 @@ pub fn conflicts_with_codex_gateway(args: &[String]) -> bool {
         .any(|key| liftgate_codex_home::is_gateway_owned_key(&split_toml_key_segments(key)))
 }
 
+/// Native launch also pins SQLite to the selected home. Quoted TOML keys
+/// and older inline profiles must follow the same rule as plain keys.
+#[must_use]
+pub fn conflicts_with_native_codex(args: &[String]) -> bool {
+    conflicts_with_codex_gateway(args)
+        || config_keys(args).any(|key| {
+            matches!(
+                split_toml_key_segments(key).as_slice(),
+                ["sqlite_home"] | ["profiles", _, "sqlite_home"]
+            )
+        })
+}
+
 /// The profile named by the last `-p` / `--profile` before `--`.
 #[must_use]
 pub fn explicit_codex_profile(args: &[String]) -> Option<&str> {

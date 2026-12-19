@@ -136,6 +136,11 @@ impl From<liftgate_agy_instances::AgyBackendResolveError<Self>> for AcpError {
     fn from(err: liftgate_agy_instances::AgyBackendResolveError<Self>) -> Self {
         match err {
             liftgate_agy_instances::AgyBackendResolveError::Factory(inner) => inner,
+            liftgate_agy_instances::AgyBackendResolveError::LocalAccountUnavailable => {
+                Self::UpstreamAgentTerminated {
+                    detail: err.to_string(),
+                }
+            }
             liftgate_agy_instances::AgyBackendResolveError::Invalidated { provider_id } => {
                 Self::UpstreamAgentTerminated {
                     detail: format!(
@@ -334,6 +339,14 @@ impl From<ProviderRegistryError> for GatewayError {
                 | ProxyRegistryError::InUse { .. }
                 | ProxyRegistryError::MaskedPassword(_)),
             ) => Self::Proxy { source },
+            source @ (ProviderRegistryError::LocalAccountBinding
+            | ProviderRegistryError::LocalAccountUnavailable) => Self::UpstreamProviderHttp {
+                status: StatusCode::CONFLICT,
+                openai_type: "invalid_request_error",
+                openai_code: "local_account_conflict",
+                anthropic_type: "invalid_request_error",
+                message: source.to_string(),
+            },
             source @ (ProviderRegistryError::InstanceLimit
             | ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. }

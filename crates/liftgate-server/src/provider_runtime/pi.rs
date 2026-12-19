@@ -202,7 +202,7 @@ impl ProviderRuntimeRegistry {
     ) -> Result<(PathBuf, Vec<PiRpcModelDescriptor>), ProviderProbeError> {
         let provider_id = || profile.id.as_str().to_owned();
         let program = require_cli(PiCli::Pi, profile).await?;
-        let data_dir = self.core.resolved_data_dir(profile);
+        let data_dir = self.core.checked_data_dir(profile)?;
         let mut args = StatefulDialect::PiRpc.default_args();
         args.push("--offline".to_owned());
         let spawn = StdioSpawnConfig {
@@ -302,6 +302,11 @@ impl ProviderRuntimeRegistry {
         let id = || provider_id.as_str().to_owned();
         if profile.driver != ProviderDriverKind::PiRpc {
             return Err(ProviderProbeError::NotPi { provider_id: id() });
+        }
+        if profile.local_account.is_some() {
+            return Err(ProviderProbeError::Registry(
+                liftgate_provider_registry::ProviderRegistryError::LocalAccountBinding,
+            ));
         }
         if !is_valid_pi_provider_slug(pi_provider) {
             return Err(ProviderProbeError::InvalidPiProvider { provider_id: id() });

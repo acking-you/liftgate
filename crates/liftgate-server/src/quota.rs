@@ -203,7 +203,7 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
             } => cache.begin_external(provider_id, &key, force, deadline, || {
                 let pool = Arc::clone(&state.agy_backends);
                 let sessions = Arc::clone(&state.pool);
-                let dir = registry.resolved_data_dir(profile);
+                let registry = Arc::clone(registry);
                 let profile = profile.clone();
                 let proxy = proxy.cloned();
                 async move {
@@ -220,10 +220,14 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
                         message: "A turn is in progress. Refresh the quota after it finishes."
                             .to_owned(),
                     })?;
-                    let backend = pool
-                        .resolve(&profile, dir.as_deref(), proxy.as_ref())
-                        .await
-                        .map_err(|err| acp_quota_failure(&err.into()))?;
+                    let backend = crate::provider_runtime::resolve_agy_instance(
+                        &pool,
+                        &registry,
+                        &profile,
+                        proxy.as_ref(),
+                    )
+                    .await
+                    .map_err(|err| acp_quota_failure(&err))?;
                     let turn = sessions.prepare_worker(&backend, Some(&pool), permit).await;
                     backend.read_plan_quota(turn.permit()).await
                 }
@@ -335,7 +339,8 @@ fn probe_for(
     proxy: Option<&ProxyUrl>,
 ) -> Option<(QuotaDriver, QuotaProbe)> {
     let driver = QuotaDriver::for_driver(profile.driver)?;
-    let dir = registry.resolved_data_dir(profile);
+    // A failed local binding becomes an unsupported probe, never a default-home probe.
+    let dir = registry.checked_data_dir(profile).unwrap_or_default();
     let probe = build_probe(driver, profile, dir.as_deref(), proxy, ctx, |k| {
         std::env::var(k).ok()
     });
@@ -616,11 +621,7 @@ fn build_probe(
         }
         // The turn child's environment minus the key: an API-key login answers `unsupported`
         // before anything starts.
-        QuotaDriver::Codex(_) | QuotaDriver::Grok(_) => (
-            stateful_child_env(profile, None, proxy, data_dir),
-            Vec::new(),
-        ),
-        QuotaDriver::Omp(_) => (
+        QuotaDriver::Codex(_) | QuotaDriver::Grok(_) | QuotaDriver::Omp(_) => (
             stateful_child_env(profile, None, proxy, data_dir),
             crate::provider_runtime::inherited_key_envs(profile, None, data_dir),
         ),
@@ -633,7 +634,9 @@ fn build_probe(
     });
     let unreadable = agy_sign_in == Some(AgySignIn::Unavailable)
         || (agy_sign_in.is_some() && liftgate_provider_instances::has_agy_state_dir_arg(profile));
-    let login = if profile.uses_default_isolated_dir() && data_dir.is_none() {
+    let login = if (profile.uses_default_isolated_dir() || profile.local_account.is_some())
+        && data_dir.is_none()
+    {
         ProbeLogin::Unsupported {
             reason: "isolated login directory is unavailable",
         }
@@ -642,7 +645,9 @@ fn build_probe(
             reason: "`agy usage` cannot read this instance's own sign-in",
         }
     } else {
-        probe_login(driver, profile, env)
+        probe_login(driver, profile, |key| {
+            if data_dir.is_none() { env(key) } else { None }
+        })
     };
     let home = match agy_sign_in {
         Some(AgySignIn::Own(home)) => Some(home),

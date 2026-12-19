@@ -117,6 +117,7 @@ pub struct AcpChildEnv {
 #[must_use]
 pub fn acp_child_env(agy_proxy: Option<&ProxyUrl>) -> AcpChildEnv {
     let mut remove = CLIENT_ENV_VARS_TO_STRIP.to_vec();
+    remove.extend_from_slice(liftgate_provider_instances::PARENT_SESSION_VARS);
     let mut set: Vec<(&'static str, String)> = ACP_CHILD_ISOLATION_ENV
         .iter()
         .map(|&(key, val)| (key, val.to_owned()))

@@ -143,6 +143,72 @@ lg agy mcp -- --help                    # 透传任意官方子命令（`mcp`、
 - **默认零代理直连**：Liftgate 默认**不设置任何代理**，并在拉起 `agy` 时清理父进程残留的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（也不会自动注入系统注册表代理）。只有当你通过 `lg proxy`（持久化于 `~/.liftgate/settings.json`）或 `--agy-proxy` / `AGY_PROXY` 显式配置后，Liftgate 才会在每次启动 `agy` 时强制注入代理环境变量，并自动将 `127.0.0.1,localhost,::1` 写入 `NO_PROXY`。
 - **空闲无感自动热更新**：网关运行时默认开启 `agy` 自动更新（`true`）。后台任务会定期检查官方 Antigravity 清单；发现新版本时**绝不打断进行中的请求**，而是等待网关完全空闲（0 活跃请求、0 活跃流且会话池静置），排空缓存空闲会话并优雅释放旧 `agy` 进程文件锁（含 Windows `.exe` 锁），完成 SHA-512 校验替换后立即拉起新进程——若新版本握手异常还会自动回滚旧二进制。
 
+## 本机账号
+
+想直接使用官方客户端的订阅，可以打开本机网关的**本机账号**（`#/accounts`）。
+点**添加账号**，给账号起名并完成官方登录。在对应客户端一行选择下次使用的账号，
+点**打开**启动桌面应用，或复制命令在终端运行。也可以按 **⌘K**（Windows 和 Linux
+用 **Ctrl+K**），输入 `codex cli work`，回车切号。
+
+网关未启动时也能在终端操作。首次为某个客户端添加账号，会自动选中该账号。
+CLI 与 App 各自保存选择，可以共用登录，也可以分别使用不同账号。
+
+每个 Liftgate 状态目录都有独立的账号和选择。如果网关使用自定义目录，
+从这个网关的页面复制命令即可保留 `--state-dir`。手动输入时记得为每一步
+指定相同的目录，例如 `lg --state-dir ~/work-lg account list`。
+
+```sh
+lg account add codex work
+lg account add codex-app personal
+lg cx --native                          # 工作号
+lg cxa --native                         # 个人号
+lg account use codex personal
+lg cx --native                          # CLI 改用个人号
+lg cx --native-account work             # 仅这次用工作号
+lg account use codex work
+lg cx --native                          # CLI 切回工作号
+lg account list                         # 星号标记下次使用的账号
+```
+
+| 本机客户端 | `lg account` 使用的名称 | 启动命令 |
+| --- | --- | --- |
+| Codex CLI | `codex` | `lg cx --native` |
+| Codex App | `codex-app` | `lg cxa --native [目录]` |
+| Antigravity CLI | `agy` | `lg native agy` |
+| Antigravity App | `agy-app` | `lg native agy-app` |
+| Grok Build | `grok` | `lg native grok` |
+| CodeBuddy Code | `codebuddy` | `lg native codebuddy` |
+| Pi | `pi` | `lg native pi` |
+| Oh My Pi | `omp` | `lg native omp` |
+
+临时指定账号用 `lg native <客户端> --account <名称>`。客户端的命令行参数放在 `--` 后。
+启动桌面应用时，加上 `--wait` 会等到所选账号的应用进程退出，即使它已经打开。
+模型和提示词选项照常传递。会改用其他登录、会话目录或服务的参数会被拒绝。
+例如，启动 Pi 时用 `lg native pi --account work` 选择账号，省去 `--agent-dir`。
+Pi 和 Oh My Pi 可用 `--upstream` 选择上游，如 `lg account add pi work --upstream anthropic`。
+CodeBuddy 可用同一选项指定登录站点。支持设备码或手动登录的客户端可以加 `--no-browser`。
+
+[Antigravity 的不同客户端共享登录](https://antigravity.google/docs/learn/choosing-a-surface/)。
+同时安装官方 CLI 和桌面应用后，先用 `lg account add agy work` 登录一次，再运行
+`lg account use agy-app work` 和 `lg native agy-app` 就能在 App 使用同一份登录。
+每个账号有自己的桌面数据目录。自定义安装路径可通过 `AGY_APP_BIN` 指定桌面可执行文件。
+Grok Bot 的桌面账号仍在原应用中切换。
+
+每份登录都有独立的客户端配置和历史记录。Codex CLI 需要支持 `--no-daemon` 的版本。
+本机切号只影响下次原生启动，已打开的窗口、网关路由、常规 `lg cx` 和 `lg cxa` 的用法保持不变。
+Liftgate 不会从现有应用导入凭据。
+
+### 复用登录创建 API 实例
+
+在 **Provider** 中找到对应的驱动，添加实例时点**使用本机账号**。
+终端也可运行 `lg account link codex work cx-work`。实例按原有路由规则参与调度，
+始终绑定创建时选择的登录，本机切号不会改变它。客户端和关联实例共享登录和额度，
+在官方客户端退出登录也会影响关联的实例。
+
+`lg account forget codex work` 会从 Codex CLI 和 App 的列表移除这份登录。
+本地文件和已关联的实例都会保留。同名重新添加会创建一份新登录。
+如果需要退出账号，请在移除前到相应的官方客户端退出登录。
+
 ## 零副作用临时启动（`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd` / `lg wb`）
 
 跨 Windows、macOS、Linux 在**任意目录**下零污染启动 Codex CLI、Claude Code、**OpenCode**、**Oh My Pi（`omp`）**、**Pi（`pi`）**、**DeepSeek Harness（`dsh`）**、**Codex App** 或 **Claude Desktop**，退出后**完全 0 残留**（不改动当前项目、`~/.claude/settings.json`、`~/.codex/config.toml`、`~/.config/opencode/opencode.json`、`~/.omp/agent/`、`~/.pi/agent/`、`~/.dsh/`、官方桌面端配置或父终端环境）：

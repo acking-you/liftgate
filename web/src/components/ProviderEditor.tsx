@@ -467,7 +467,9 @@ export function ProviderEditor({
             </Field>
           </div>
 
-          {!isCli ? (
+          {base?.local_account ? (
+            <Note>{m.accounts.linked}</Note>
+          ) : !isCli ? (
             <Field label={t.endpoint} htmlFor="pe-endpoint" hint={t.endpointHint}>
               <input
                 id="pe-endpoint"
@@ -535,7 +537,7 @@ export function ProviderEditor({
             </>
           )}
 
-          <div className="flex flex-col gap-2">
+          {!base?.local_account && <div className="flex flex-col gap-2">
             <span className="lg-label">{t.auth}</span>
             <Segmented<AuthKind>
               ariaLabel={t.auth}
@@ -581,7 +583,7 @@ export function ProviderEditor({
               />
             )}
             {isNew && isHttp && <p className="lg-hint m-0">{t.ownKeyHint}</p>}
-          </div>
+          </div>}
 
           <SwitchRow title={t.enabled} checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
           {draft.driver === "grok_bot" && (

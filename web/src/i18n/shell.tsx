@@ -7,6 +7,7 @@ const zh = {
   groups: { use: "使用", observe: "观测", infra: "基础设施" },
   views: {
     chat: "对话",
+    accounts: "本机账号",
     overview: "总览",
     host: "主机",
     live: "实时对话",
@@ -125,6 +126,7 @@ const en: ShellMessages = {
   groups: { use: "Use", observe: "Observe", infra: "Infrastructure" },
   views: {
     chat: "Chat",
+    accounts: "Local accounts",
     overview: "Overview",
     host: "Host",
     live: "Live conversations",

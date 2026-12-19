@@ -180,8 +180,34 @@ impl ClaudeDesktopArgs {
     }
 }
 
+#[derive(Clone, Debug, Default, Args)]
+#[group(id = "native_selection", multiple = true, conflicts_with_all = [
+    "listen", "remote", "local", "api_key", "provider", "opt",
+    "history_profile", "ephemeral", "gateway_info", "resume", "restart_app",
+    "approve_for_me", "full_access", "code_mode", "code_mode_only", "no_code_mode"
+])]
+pub struct NativeSelection {
+    /// Use the local login selected with `lg account use`, without a gateway.
+    #[arg(long)]
+    pub native: bool,
+
+    /// Use this saved local login just once. Implies --native.
+    #[arg(long, value_name = "NAME")]
+    pub native_account: Option<String>,
+}
+
+impl NativeSelection {
+    #[must_use]
+    pub fn requested(&self) -> bool {
+        self.native || self.native_account.is_some()
+    }
+}
+
 #[derive(Clone, Debug, Args)]
 pub struct CodexArgs {
+    #[command(flatten)]
+    pub selection: NativeSelection,
+
     /// Use a local port or socket address, overriding any saved remote.
     #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
@@ -212,7 +238,7 @@ pub struct CodexArgs {
 
     /// Give the harness Liftgate's MCP tools for this session (`lg mcp`), so its agent can read
     /// and tune its own routing. Nothing outside the session is configured.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "native_selection")]
     pub mcp: bool,
 
     /// Primary model ID override for this session.
@@ -288,6 +314,7 @@ impl CodexArgs {
     #[must_use]
     pub fn default_interactive() -> Self {
         Self {
+            selection: NativeSelection::default(),
             listen: None,
             remote: None,
             local: false,
@@ -323,6 +350,9 @@ impl CodexArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct CodexAppArgs {
+    #[command(flatten)]
+    pub selection: NativeSelection,
+
     /// Use a local port or socket address, overriding any saved remote.
     #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
@@ -419,6 +449,7 @@ pub struct CodexAppArgs {
 impl From<CodexArgs> for CodexAppArgs {
     fn from(args: CodexArgs) -> Self {
         Self {
+            selection: args.selection,
             listen: args.listen,
             remote: args.remote,
             local: args.local,
@@ -450,6 +481,7 @@ impl CodexAppArgs {
     #[must_use]
     pub fn default_interactive() -> Self {
         Self {
+            selection: NativeSelection::default(),
             listen: None,
             remote: None,
             local: false,

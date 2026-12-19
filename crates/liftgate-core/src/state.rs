@@ -73,6 +73,22 @@ impl StatePaths {
         &self.root
     }
 
+    /// Keep copyable commands on the same state directory as this process.
+    /// Quote paths for the host's POSIX shell or PowerShell.
+    #[must_use]
+    pub fn command_prefix(&self) -> String {
+        let root = canonicalize_clean(self.root());
+        if user_home_dir().is_ok_and(|home| root == canonicalize_clean(&home.join(".liftgate"))) {
+            return "lg".to_owned();
+        }
+        let root = std::path::absolute(&root).unwrap_or(root);
+        let quote = if cfg!(windows) { "''" } else { "'\\''" };
+        format!(
+            "lg --state-dir '{}'",
+            root.to_string_lossy().replace('\'', quote)
+        )
+    }
+
     #[must_use]
     pub fn daemon_file(&self) -> PathBuf {
         self.root.join("daemon.json")

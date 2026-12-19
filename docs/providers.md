@@ -77,6 +77,22 @@ to include the new Node and Pi executables and restart it when idle.
 
 **How agy instances stay apart.** agy keeps its Google sign-in in the system keychain, which `--gemini-dir` does not move. Every `agy` process of an instance (`acp`, `acp --login`, `usage`) therefore runs with the instance's directory as `HOME` (and `USERPROFILE` on Windows), where agy keeps that instance's data (`.gemini`) and its sign-in. On macOS the directory holds a keychain of its own, `Library/Keychains/liftgate-agy.keychain-db`, as that home's only and default keychain. It has no password: the directory's owner-only permissions protect it, as they protect agy's own token file. On Linux an instance runs without the D-Bus session bus, so agy keeps the sign-in in its file under that `HOME`. On Windows an instance sets `USERPROFILE` to that directory, clears `HOMEDRIVE`/`HOMEPATH`, and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so agy skips Windows Credential Manager and keeps the sign-in in its file under that home. Your own `agy`, the built-in `agy` instance and forks of it keep your `HOME`, data and sign-in. Before a sign-in the run makes sure a new, empty home starts signed out, and it checks again afterwards, so an agy version that kept one sign-in for every home would be refused instead of replacing yours. Where no home keeps a sign-in apart (an unsupported platform, or a profile whose arguments set `--gemini-dir`), an instance cannot sign in on its own: fork `agy` to add one on your own sign-in. Instances added before this change used your own sign-in; sign each one in again.
 
+## Share a local login
+
+Sign in to a [local client](usage.md#local-accounts) first. To use that login
+with the API, choose **Use a local account** when adding an instance of the
+same driver, or run `lg account link codex work cx-work`. Test the new
+instance like any other provider. A second link or a fork shares the login
+and quota. The next native launch choice is independent of every API route.
+
+The provider stores an opaque login ID. You can edit its models and proxy.
+To use other credentials or a custom executable, create another instance.
+Removing a linked provider, even with `--purge`, leaves the native login in place.
+If its login directory disappears or points to a symbolic link, requests,
+model probes and quota checks stop. Restore the original directory or link
+a new verified login. Reusing an instance ID for a new login starts a fresh
+client process, including when a previous turn was still running.
+
 ## One account under another name: fork
 
 An instance you add always signs in on its own: a local CLI (Antigravity, Codex,

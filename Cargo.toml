@@ -62,6 +62,7 @@ members = [
     "crates/liftgate-login-runner",
     "crates/liftgate-agy-home",
     "crates/liftgate-provider-instances",
+    "crates/liftgate-local-accounts",
     "crates/liftgate-agy-instances",
     "crates/liftgate-grok-bot-auth",
     "crates/liftgate-provider-grok-bot",
@@ -98,7 +99,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.52"
+version = "0.3.53"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -175,6 +176,7 @@ liftgate-login-sessions = { path = "crates/liftgate-login-sessions" }
 liftgate-login-runner = { path = "crates/liftgate-login-runner" }
 liftgate-agy-home = { path = "crates/liftgate-agy-home" }
 liftgate-provider-instances = { path = "crates/liftgate-provider-instances" }
+liftgate-local-accounts = { path = "crates/liftgate-local-accounts" }
 liftgate-agy-instances = { path = "crates/liftgate-agy-instances", default-features = false }
 liftgate-grok-bot-auth = { path = "crates/liftgate-grok-bot-auth", default-features = false }
 liftgate-provider-grok-bot = { path = "crates/liftgate-provider-grok-bot", default-features = false }
