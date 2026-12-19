@@ -538,6 +538,17 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     };
                     return Ok((guard, true, false, prompt_blocks, combined, route_meta));
                 }
+            } else if let Some(id) = req.previous_response_id.as_deref()
+                && let Some(history) = pool.acp_replay_history(&provider_id, id)
+                && !liftgate_provider_registry::is_self_contained_continuation(&req.messages)
+            {
+                // A repaired call has a client-visible history but no reusable ACP lease.
+                req.prepend_history_with_slots(
+                    history.messages.clone(),
+                    history.developer_slots.clone(),
+                );
+                req.detected_harness = req.detected_harness.or(history.harness);
+                task_guard.refresh_live_history(&[], &req.messages);
             }
 
             let routing = compute_routing_plan(

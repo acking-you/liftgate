@@ -57,10 +57,10 @@ use crate::{
         SEARCH_CLIENT_TOOLS_MCP_NAME, detect_harness, strip_call_prefix,
     },
     session_pool::{
-        CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry, McpDriverCommand,
-        McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession, ResumableSessionConfig,
-        ResumableSessionRecord, SessionLeaseGuard, SessionPool, SuspendedCheckoutGuard,
-        SuspendedMcpTurn,
+        AcpReplayHistory, CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry,
+        McpDriverCommand, McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession,
+        ResumableSessionConfig, ResumableSessionRecord, SessionLeaseGuard, SessionPool,
+        SuspendedCheckoutGuard, SuspendedMcpTurn,
     },
     spill_store::SpillStore,
     telemetry::{
@@ -130,6 +130,8 @@ pub enum TurnEvent {
         is_custom: bool,
     },
     Completed {
+        /// Private replay state for a successfully repaired XML response.
+        replay: Option<Arc<AcpReplayHistory>>,
         usage: AcpUsage,
         stop_reason: String,
     },

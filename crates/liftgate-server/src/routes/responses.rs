@@ -520,6 +520,7 @@ async fn collect_openai_response(
     let mut fetch_index_by_id: HashMap<String, usize> = HashMap::new();
     let mut final_usage = AcpUsage::default();
     let mut final_stop_reason = String::new();
+    let mut replay_history = None;
 
     while let Some(ev) = turn.rx.recv().await {
         match ev {
@@ -636,7 +637,12 @@ async fn collect_openai_response(
                     opts.emit_tool_search_items,
                 ));
             }
-            TurnEvent::Completed { usage, stop_reason } => {
+            TurnEvent::Completed {
+                usage,
+                stop_reason,
+                replay,
+            } => {
+                replay_history = replay;
                 final_usage = usage;
                 final_stop_reason = stop_reason;
                 break;
@@ -741,7 +747,7 @@ async fn collect_openai_response(
     finish_response(&mut resp, &final_stop_reason);
     resp.usage = Some(ResponsesUsage::from(final_usage));
     if resp.store {
-        pool.store_response(resp.clone());
+        pool.store_response_with_replay(&resp, replay_history);
     }
 
     render_json(resp)

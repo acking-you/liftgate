@@ -234,15 +234,23 @@ only when the argument object is already complete and unambiguous.
 Antigravity streams tool starts and custom input. At clean EOF it can also
 recover an object without the closing XML tag. An unrecoverable tail can
 be dropped only after an earlier call completed and before the tail's start
-reached the client. The gateway then retires the session. An open client
-item or a malformed closed block fails the turn.
+reached the client. An open client item or a malformed closed block fails
+the turn.
+
+After a repair or a dropped tail, the ACP transcript differs from the
+client's reply. Liftgate retires that worker. For stored Responses, the
+bounded in-memory response cache can also hold the canonical conversation.
+A follow-up using `previous_response_id` can then start a new session with
+the repaired history. This history is private to the serving provider and
+is omitted for `store: false` or when it exceeds the cache byte budget.
 
 Grok Bot waits for the closing tag and validates the entire batch before
-releasing client calls. The same bot can correct one rejected batch after
-the transcript settles. If a settled reply
-still fails validation and has released no client call, a retry can match
-the original input or the input with the streamed assistant text appended.
-An interrupted run or a run with outstanding calls cannot use this shortcut.
+releasing client calls. A delivered envelope repair also retires that bot.
+The same bot can correct one rejected batch after the transcript settles.
+If a settled reply still fails validation and has released no client call,
+a retry can match the original input or the input with the streamed assistant
+text appended. An interrupted run or a run with outstanding calls cannot use
+this shortcut.
 
 ## Dashboard assistant
 

@@ -1044,6 +1044,7 @@ pub(super) async fn execute_stateless_http_turn(
         task_guard.complete_with_diagnostics(final_stop_reason.clone(), total_usage, Some(diag));
         let _ = events_tx
             .send(TurnEvent::Completed {
+                replay: None,
                 usage: total_usage,
                 stop_reason: final_stop_reason,
             })

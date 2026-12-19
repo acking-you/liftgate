@@ -103,6 +103,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
     let mut last_step_started_ms: u64;
     let mut last_suppressed_banners: Vec<String>;
     let last_turn_error: Option<String>;
+    let repaired_xml;
 
     'attempt_loop: loop {
         last_step_started_ms = unix_timestamp_ms();
@@ -158,6 +159,10 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     let can_recycle_warm = req.auxiliary_task.is_none()
                         && !retire_after_turn
                         && !state.tainted_session
+                        // A disconnect can win the race with the final XML checks.
+                        && state.xml_failure.is_none()
+                        && parser.recovered_envelopes() == 0
+                        && !parser.awaiting_frame()
                         && state.seen_fetch_ids.is_empty()
                         && backend.cancel_prompt_for_reuse(&session_id);
                     if can_recycle_warm
@@ -638,7 +643,6 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
             task_guard.record_xml(XmlEvent::Rejected { issue, recovery });
             if recovery == Recovery::KeepDelivered {
                 tracing::warn!("discarding unpublished XML tail and retiring the session");
-                state.tainted_session = true;
                 dropped_tail = true;
             } else {
                 if let Some(old_lease) = lease.take() {
@@ -675,7 +679,11 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     .filter(|s| !s.is_empty() && s != "null" && s != "{}");
                 accumulate_usage(&mut cumulative_usage, turn_res.usage);
                 context_usage = turn_res.usage;
-                if state.emitted_client_tool && (dropped_tail || parser.recovered_envelopes() > 0) {
+                // ACP retains the model's incomplete XML. Caching that worker under
+                // the canonical reply hash would silently reuse a different history.
+                repaired_xml = dropped_tail || parser.recovered_envelopes() > 0;
+                state.tainted_session |= repaired_xml;
+                if state.emitted_client_tool && repaired_xml {
                     final_stop_reason = "tool_use".to_owned();
                 } else if !turn_res.stop_reason.is_empty() {
                     final_stop_reason = turn_res.stop_reason;
@@ -771,8 +779,14 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
     let req_reasoning_effort = req.reasoning_effort;
     let req_sys_inst = req.system_instructions.clone();
 
+    let mut replay = None;
     if let Some(final_lease) = lease.take() {
         if retire_after_turn || req.auxiliary_task.is_some() || state.tainted_session {
+            let replay_provider = (repaired_xml
+                && req.retain_response_history
+                && !retire_after_turn
+                && req_auxiliary.is_none())
+            .then(|| final_lease.provider_id().to_owned());
             final_lease.finish_ephemeral();
             let diag = TurnCompletionDiagnostics {
                 routing_strategy: route_meta.routing_strategy,
@@ -800,6 +814,18 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 cumulative_usage,
                 req_auxiliary.is_none().then_some(diag),
             );
+            if let Some(provider_id) = replay_provider {
+                full_messages.push(CanonicalMessage {
+                    role: CanonicalRole::Assistant,
+                    parts: state.assistant_parts,
+                });
+                replay = Some(Arc::new(AcpReplayHistory {
+                    provider_id,
+                    messages: full_messages,
+                    developer_slots: req.developer_slots,
+                    harness: req.detected_harness,
+                }));
+            }
         } else {
             let pre_reply_len = full_messages.len();
             let assistant_msg = CanonicalMessage {
@@ -902,6 +928,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
 
     let _ = events_tx
         .send(TurnEvent::Completed {
+            replay,
             usage: context_usage,
             stop_reason: final_stop_reason,
         })

@@ -709,6 +709,7 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
     #[derive(Clone, Copy, PartialEq)]
     enum Expected {
         Recovered,
+        RecoveredStateless,
         Duplicate,
         HiddenTail,
         Cancelled,
@@ -743,7 +744,7 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
         (
             "",
             r#"{"name":"read_file","input":{"limit":10,"query":"第一章 } \"一家子\""}</agy_tool_call_{NONCE}>"#,
-            Recovered,
+            RecoveredStateless,
         ),
         (
             first,
@@ -839,7 +840,12 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
                 &json!({"message":"upstream error"}),
             )?);
         }
-        let state = test_state(Arc::new(backend), 30, None);
+        let backend = Arc::new(backend);
+        let state = test_state(Arc::clone(&backend), 30, None);
+        let stateless = expected == RecoveredStateless;
+        let recovered = matches!(expected, Recovered | RecoveredStateless);
+        let mut body = request.clone();
+        body["store"] = json!(!stateless);
         let disabled = expected == Duplicate;
         state
             .config
@@ -852,7 +858,7 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
             .oneshot(
                 Request::post("/v1/responses")
                     .header("content-type", "application/json")
-                    .body(Body::from(request.to_string()))?,
+                    .body(Body::from(body.to_string()))?,
             )
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
@@ -891,7 +897,7 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
         if !earlier.is_empty() {
             assert_eq!(done.len(), 1, "{tail}: {events:?}");
             assert_eq!(done[0]["name"], "shell");
-        } else if expected == Recovered {
+        } else if recovered {
             assert_eq!(done.len(), 1, "{tail}: {events:?}");
             assert_eq!(done[0]["name"], "read_file");
             let args: Value = serde_json::from_str(done[0]["arguments"].as_str().unwrap())?;
@@ -909,11 +915,8 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
                 .unwrap();
             assert_eq!(completed["response"]["output"].as_array().unwrap().len(), 1);
         }
-        if expected == HiddenTail {
-            assert_eq!(pool.snapshot().idle_cached_sessions, 0);
-        }
-
         let snapshot = app
+            .clone()
             .oneshot(Request::get("/api/telemetry/snapshot").body(Body::empty())?)
             .await?;
         let snapshot: Value =
@@ -933,7 +936,7 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
         assert_eq!(counts["turns"], 1);
         assert_eq!(
             counts["recovered_envelopes"],
-            u64::from(expected == Recovered),
+            u64::from(recovered),
             "{tail}"
         );
         assert_eq!(
@@ -947,6 +950,60 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
             "{tail}"
         );
         assert_eq!(counts["aborts"], u64::from(fails), "{tail}");
+
+        if recovered || expected == HiddenTail {
+            assert_eq!(pool.snapshot().idle_cached_sessions, 0);
+            let response_id = task["task_id"].as_str().unwrap();
+            let stored = pool.get_response_json(response_id);
+            let (_, retained) = pool.retained_memory_bytes();
+            let output = json!({"type":"function_call_output", "call_id":done[0]["call_id"],
+                    "output":"checked in the client"});
+            let mut follow_up =
+                json!({"model":request["model"], "tools":request["tools"], "stream":false});
+            if stateless {
+                assert!(stored.is_none());
+                assert_eq!(retained, 0);
+                follow_up["input"] = json!([
+                    {"role":"user","content":request["input"]}, done[0], output
+                ]);
+            } else {
+                // A stateful client sends only the tool result. The canonical
+                // conversation remains private and shares the response budget.
+                let stored = stored.unwrap();
+                assert!(retained > stored.len() && retained <= pool.max_stored_response_bytes());
+                assert!(!String::from_utf8_lossy(&stored).contains("Check the workspace."));
+                follow_up["previous_response_id"] = json!(response_id);
+                follow_up["input"] = json!([output]);
+            }
+            let response = app
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header("content-type", "application/json")
+                        .body(Body::from(follow_up.to_string()))?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            response.into_body().collect().await?;
+            let prompts = backend.recorded_prompts.lock().unwrap();
+            assert_eq!(prompts.len(), 2);
+            assert_ne!(prompts[0].session_id, prompts[1].session_id);
+            let prompt = &prompts[1].text_joined;
+            assert!(
+                prompt.matches("Check the workspace.").count() == 1
+                    && prompt.contains("checked in the client"),
+                "{prompt}"
+            );
+            assert!(
+                prompt.contains(if recovered {
+                    "第一章"
+                } else {
+                    "cargo check"
+                }),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("cargo test"), "{prompt}");
+            assert_eq!(pool.snapshot().total_sessions_created, 2);
+        }
     }
     Ok(())
 }

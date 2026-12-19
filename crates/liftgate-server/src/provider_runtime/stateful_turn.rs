@@ -1216,7 +1216,11 @@ pub(super) fn execute_stateful_dialect_turn(
         };
         task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diag));
         let _ = events_tx
-            .send(TurnEvent::Completed { usage, stop_reason })
+            .send(TurnEvent::Completed {
+                replay: None,
+                usage,
+                stop_reason,
+            })
             .await;
     });
 

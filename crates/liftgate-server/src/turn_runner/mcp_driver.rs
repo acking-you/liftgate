@@ -896,6 +896,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 let _ = step
                     .events_tx
                     .send(TurnEvent::Completed {
+                        replay: None,
                         usage: wire_step_usage,
                         stop_reason: "tool_use".to_owned(),
                     })

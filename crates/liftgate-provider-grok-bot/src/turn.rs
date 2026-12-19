@@ -861,7 +861,15 @@ impl Driver {
 
     /// Keeps the bot for the session's next turn (not for auxiliary turns).
     fn commit(&mut self, retry: bool) {
-        if self.turn.ephemeral {
+        // A delivered repair changes the transcript. The next request can
+        // replay the canonical history, but cannot resume this bot by hash.
+        if self.turn.ephemeral
+            || (!retry
+                && self
+                    .xml
+                    .as_ref()
+                    .is_some_and(|p| p.recovered_envelopes() > 0))
+        {
             return;
         }
         let mut conversation = std::mem::take(&mut self.history);

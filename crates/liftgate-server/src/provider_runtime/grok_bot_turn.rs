@@ -456,7 +456,11 @@ pub(super) async fn execute_grok_bot_turn(
         let usage = AcpUsage::default();
         task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diagnostics));
         let _ = events_tx
-            .send(TurnEvent::Completed { usage, stop_reason })
+            .send(TurnEvent::Completed {
+                replay: None,
+                usage,
+                stop_reason,
+            })
             .await;
     });
 
