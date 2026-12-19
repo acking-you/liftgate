@@ -22,9 +22,10 @@ use std::path::{Path, PathBuf};
 
 use liftgate_types::{
     config::{ContextCaptureDiskMib, ContextCaptureRecordLimit},
+    harness_prompt::{CODEX_DISTILLED_PROMPT, PREVIOUS_CODEX_DISTILLED_PROMPT},
     telemetry::{
         ContextCaptureDetailResponse, ContextCaptureRecord, ContextCaptureSummary,
-        ContextCapturesResponse, FullContextPayload,
+        ContextCapturesResponse, FullContextPayload, PromptTemplateReference,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -490,5 +491,14 @@ pub fn read_payload(
             path: path.to_path_buf(),
             source,
         })?;
-    Ok(ContextCaptureDetailResponse { record, payload })
+    let prompt_reference =
+        (record.harness_profile.as_deref() == Some("codex")).then_some(PromptTemplateReference {
+            previous: PREVIOUS_CODEX_DISTILLED_PROMPT.into(),
+            current: CODEX_DISTILLED_PROMPT.into(),
+        });
+    Ok(ContextCaptureDetailResponse {
+        record,
+        payload,
+        prompt_reference,
+    })
 }

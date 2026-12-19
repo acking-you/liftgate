@@ -275,11 +275,10 @@ pub(super) fn build_full_request_payload(
         for part in &msg.parts {
             match part {
                 CanonicalPart::Text(t) => {
-                    let is_dev = is_developer_instructions_text(t);
                     let bytes = t.len();
                     let text = bound_part_string(t, &mut budget, per_part, &mut truncated);
                     parts.push(CapturedFullPart::Text {
-                        is_developer_instructions: is_dev,
+                        is_developer_instructions: false,
                         bytes,
                         text,
                     });
@@ -361,6 +360,19 @@ pub(super) fn build_full_request_payload(
         });
     }
     messages.sort_by_key(|m| m.index);
+    // Only protocol slots identify system instructions. User text may quote
+    // the very same tags and must stay out of the prompt comparison.
+    for slot in diag.developer_slots {
+        if let Some(CapturedFullPart::Text {
+            is_developer_instructions,
+            ..
+        }) = messages
+            .get_mut(slot.msg_index)
+            .and_then(|message| message.parts.get_mut(slot.part_index))
+        {
+            *is_developer_instructions = true;
+        }
+    }
 
     let mut client_tools = Vec::with_capacity(diag.client_tools.len());
     for tool in diag.client_tools {

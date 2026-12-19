@@ -756,17 +756,23 @@ pub fn compact_system_reminder_skills_in_slice(slice: &mut [CanonicalMessage]) {
     }
 }
 
-/// Bytes of the text parts of `messages` that carry a `<developer_instructions>` block: the system
-/// slot an upstream provider receives.
+/// Bytes of the original system/developer slots in the selected message range.
+/// A literal copy of the surrounding tags in conversation text has no slot.
 #[must_use]
-pub fn system_slot_bytes(messages: &[CanonicalMessage]) -> usize {
-    messages
+pub fn system_slot_bytes(
+    messages: &[CanonicalMessage],
+    slots: &[ProtocolDeveloperSlot],
+    range_start: usize,
+) -> usize {
+    slots
         .iter()
-        .flat_map(|msg| msg.parts.iter())
-        .map(|part| match part {
-            CanonicalPart::Text(text) if text.contains("<developer_instructions>") => text.len(),
-            _ => 0,
-        })
+        .filter(|slot| slot.msg_index >= range_start)
+        .filter_map(
+            |slot| match messages.get(slot.msg_index)?.parts.get(slot.part_index)? {
+                CanonicalPart::Text(text) => Some(text.len()),
+                _ => None,
+            },
+        )
         .sum()
 }
 

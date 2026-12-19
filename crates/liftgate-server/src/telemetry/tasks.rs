@@ -121,8 +121,8 @@ impl ActiveTaskGuard {
         self.hub.notify_change();
     }
 
-    /// Attaches Stage-3 upstream wire delivery metrics for full-context 3-stage comparison; a turn
-    /// that keeps no capture drops them.
+    /// Providers supply only their own additions in `forwarded_system_bytes`.
+    /// Capture completion adds the caller's slots once their rewrites are known.
     pub fn set_upstream_wire_summary(&self, summary: UpstreamWireSummary) {
         if !self.captures_context() {
             return;

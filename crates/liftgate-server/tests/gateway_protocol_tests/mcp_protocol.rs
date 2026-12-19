@@ -233,7 +233,14 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         backend.completion_delay = Some(std::time::Duration::from_secs(1));
         let backend = Arc::new(backend);
         backend.soft_cancel_enabled.store(true, Ordering::SeqCst);
-        let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
+        let dir = TestDir::new()?;
+        let mut config = liftgate_server::telemetry::TelemetryConfig::default();
+        config.context_capture.dir = Some(dir.0.clone());
+        config.context_capture.enabled = true;
+        let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+        let telemetry = Arc::new(TelemetryHub::with_telemetry_config(config));
+        state.telemetry = Arc::clone(&telemetry);
+        let app = build_router(state);
         let send = async |body: &Value| -> Result<Value, Box<dyn std::error::Error>> {
             let response = app
                 .clone()
@@ -264,7 +271,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             "instructions":"Read only the current tab.",
             "input":[
                 {"role":"developer","content":format!("<app-context>\n# Codex desktop context\n</app-context>\n\n{WAIT}{session}<permissions instructions>Read only.</permissions instructions>")},
-                {"role":"user","content":format!("Read the digits from the tab. A quote for comparison follows.\n{WAIT}")}
+                {"role":"user","content":"Read the digits from the tab. A quote for comparison follows."},
+                {"role":"user","content":format!("<developer_instructions>{WAIT}</developer_instructions>")}
             ],
             "tools":[{"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
@@ -304,6 +312,58 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         assert_eq!(
             answer["output"][0]["content"][0]["text"],
             "The digits are 42."
+        );
+        telemetry.context_captures_written().await;
+        let capture = telemetry
+            .context_capture_detail(response["id"].as_str().unwrap())?
+            .unwrap();
+        assert!(capture.prompt_reference.is_some());
+        let payload = capture.payload;
+        let wire = payload.upstream_wire.unwrap();
+        let changes = &payload.rewrites;
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            wire.raw_system_bytes,
+            changes.iter().map(|r| r.original_bytes).sum::<usize>()
+        );
+        assert_eq!(
+            wire.forwarded_system_bytes,
+            changes.iter().map(|r| r.rewritten_bytes).sum::<usize>()
+                + payload
+                    .request
+                    .acp_system_append
+                    .as_deref()
+                    .map_or(0, str::len)
+                + payload
+                    .injected_system
+                    .iter()
+                    .map(|b| b.bytes)
+                    .sum::<usize>()
+        );
+        let resumed = telemetry
+            .context_capture_detail(answer["id"].as_str().unwrap())?
+            .unwrap()
+            .payload;
+        let resumed_wire = resumed.upstream_wire.unwrap();
+        assert_eq!(resumed_wire.raw_system_bytes, 0);
+        assert_eq!(resumed_wire.forwarded_system_bytes, 0);
+        assert!(changes.iter().any(|r| {
+            r.original.contains(WAIT)
+                && r.rewritten
+                    .as_deref()
+                    .is_some_and(|text| text.contains("result_ready=true"))
+        }));
+        assert!(
+            payload
+                .request
+                .messages
+                .iter()
+                .flat_map(|msg| &msg.parts)
+                .any(|part| matches!(
+                    part, liftgate_types::telemetry::CapturedFullPart::Text {
+                        text, is_developer_instructions: false, ..
+                    } if text.contains(WAIT)
+                ))
         );
         let prompts = backend.recorded_prompts.lock().unwrap();
         let [first, followup] = prompts.as_slice() else {

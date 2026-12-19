@@ -273,6 +273,38 @@ pub(super) fn collect_context_rewrites(
     (out, truncated)
 }
 
+/// Count the same protocol slots used by the comparison, before capture clipping.
+/// Use the rewrite lengths rather than re-rendering or searching for tags in
+/// ordinary conversation. Warm ACP requests carry only the new message range.
+pub(super) fn account_prompt_slots(
+    wire: &mut UpstreamWireSummary,
+    diag: &TurnCompletionDiagnostics<'_>,
+    rewrites: &[ContextRewrite],
+) {
+    let start = if wire.driver == liftgate_types::provider::ProviderDriverKind::AgyAcp {
+        diag.clamped_delta_start()
+    } else {
+        0
+    };
+    wire.raw_system_bytes = liftgate_types::harness_prompt::system_slot_bytes(
+        diag.messages,
+        diag.developer_slots,
+        start,
+    );
+    // A suspended MCP call resumes via a tool reply, not a message replay.
+    if diag.routing_strategy == LowCacheRoutingStrategy::McpSuspendedContinuation {
+        return;
+    }
+    let sent = rewrites
+        .iter()
+        .filter(|rw| rw.slot.is_some() && rw.message_index.is_some_and(|index| index >= start))
+        .fold(wire.raw_system_bytes, |sum, rw| {
+            sum.saturating_sub(rw.original_bytes)
+                .saturating_add(rw.rewritten_bytes)
+        });
+    wire.forwarded_system_bytes = wire.forwarded_system_bytes.saturating_add(sent);
+}
+
 /// A completed turn's capture, waiting for its payload to be written off the async workers.
 pub(super) struct PendingContextCapture {
     /// Write slot taken before the payload was materialized; released when the write finishes.
