@@ -384,7 +384,7 @@ impl Pair {
                 id,
                 message_id,
                 timeout,
-            } => self.wait_task(id, message_id, timeout).await?,
+            } => self.wait_task(id, message_id, timeout, None).await?,
             Action::RunTask { .. } => return self.run_task(desktop).await,
             Action::List {
                 side,

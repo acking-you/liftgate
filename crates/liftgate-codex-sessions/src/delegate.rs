@@ -78,7 +78,9 @@ impl Pair {
             "effort":receipt.selected.effort,"status":"started"});
         // Never lose a dispatch receipt on a read timeout or replay failure.
         if wait > 0
-            && let Ok(state) = self.wait_task(receipt.thread, receipt.message, wait).await
+            && let Ok(state) = self
+                .wait_task(receipt.thread, receipt.message, wait, None)
+                .await
             && state["turnId"] == result["turnId"]
         {
             result["status"] = state["status"].clone();
@@ -95,11 +97,14 @@ impl Pair {
         id: Uuid,
         message: Uuid,
         seconds: u64,
+        deadline: Option<Instant>,
     ) -> Result<Value, Error> {
-        self.with_client(Side::Liftgate, async |client| {
+        // Keep the receipt outside the cancellable client lifetime. A slow
+        // shutdown must not discard an answer we have already observed.
+        let mut result =
+            json!({"side":"liftgate","threadId":id,"messageId":message,"status":"unknown"});
+        let poll = self.with_client(Side::Liftgate, async |client| {
             let end = Instant::now() + Duration::from_secs(seconds);
-            let mut result =
-                json!({"side":"liftgate","threadId":id,"messageId":message,"status":"unknown"});
             loop {
                 // The desktop indexes a newly persisted thread asynchronously.
                 let deadline = if seconds == 0 {
@@ -144,8 +149,12 @@ impl Pair {
                 }
                 sleep_until(end.min(Instant::now() + Duration::from_secs(1))).await;
             }
-            Ok(result)
-        })
-        .await
+            Ok(())
+        });
+        match deadline {
+            Some(by) => timeout_at(by, poll).await.unwrap_or(Ok(()))?,
+            None => poll.await?,
+        }
+        Ok(result)
     }
 }

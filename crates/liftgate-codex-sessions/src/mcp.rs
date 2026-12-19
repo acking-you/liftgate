@@ -9,6 +9,7 @@ use liftgate_cli_args::CodexSessionApprovals as Approvals;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader};
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::{Desktop, Error, Pair, Side, client::read_frame};
@@ -403,15 +404,22 @@ impl Pair {
         approvals: Approvals,
         params: &Value,
     ) -> Result<Value, Error> {
+        let deadline = Instant::now() + Duration::from_secs(MAX_POLL_SECS);
         self.validate()?;
-        self.update_entry(Side::Native, Registration::Check(approvals))
-            .await?;
-        super::transfer::reap_snapshots(&self.state);
         let tool = serde_json::from_value(json!({
             "name":params["name"],
             "arguments":params.get("arguments").cloned().unwrap_or_else(|| json!({}))
         }))
         .map_err(|_| Error::Arguments)?;
+        // Checking the grant starts its own App Server. Charge it to the
+        // same budget as the recipient and fail closed if it times out.
+        let check = self.update_entry(Side::Native, Registration::Check(approvals));
+        if matches!(tool, Tool::WaitTask { .. }) {
+            timeout_at(deadline, check).await??;
+        } else {
+            check.await?;
+        }
+        super::transfer::reap_snapshots(&self.state);
         let caller = params["_meta"]["threadId"]
             .as_str()
             .and_then(|s| s.parse::<Uuid>().ok());
@@ -456,7 +464,8 @@ impl Pair {
                 // Codex can request a CLI-sized wait. Keep the stdio server
                 // responsive and return the same receipt for the next poll.
                 let seconds = timeout.unwrap_or(DEFAULT_WAIT_SECS).min(MAX_POLL_SECS);
-                self.wait_task(id, message_id, seconds).await
+                self.wait_task(id, message_id, seconds, Some(deadline))
+                    .await
             }
             Tool::ListSessions {
                 parent,
