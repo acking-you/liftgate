@@ -240,11 +240,16 @@ impl ImageProvider for AgyImages {
                         if Some(turn.conversation_id) != id {
                             return Err(Error::Failed);
                         }
-                        let failure = turn.reported_failure();
-                        if turn.status != "SUCCESS" {
-                            return Err(failure.unwrap_or(Error::Failed));
+                        // A failed subagent can leave a reference or an earlier
+                        // attempt in the same directory. Never return it as
+                        // the requested edit, even if the parent exited cleanly.
+                        if let Some(failure) = turn.reported_failure() {
+                            return Err(failure);
                         }
-                        result = Some((turn.conversation_id, turn.usage, failure));
+                        if turn.status != "SUCCESS" {
+                            return Err(Error::Failed);
+                        }
+                        result = Some((turn.conversation_id, turn.usage));
                     }
                     "init" | "result" => return Err(Error::Failed),
                     _ => {}
@@ -252,7 +257,7 @@ impl ImageProvider for AgyImages {
             }
             result.ok_or(Error::Failed)
         };
-        let ((), (id, usage, failure)) = tokio::try_join!(send, receive)?;
+        let ((), (id, usage)) = tokio::try_join!(send, receive)?;
         if !child.wait().await?.success() {
             return Err(Error::Failed);
         }
@@ -260,10 +265,7 @@ impl ImageProvider for AgyImages {
             .home
             .join(".gemini/antigravity-cli/brain")
             .join(id.to_string());
-        let bytes = match read_artifact(&dir, started, self.max_bytes.min(64 * 1024 * 1024)).await {
-            Err(Error::Missing) => return Err(failure.unwrap_or(Error::Missing)),
-            other => other?,
-        };
+        let bytes = read_artifact(&dir, started, self.max_bytes.min(64 * 1024 * 1024)).await?;
         Ok(GeneratedImage { bytes, usage })
     }
 }
@@ -275,8 +277,8 @@ async fn read_artifact(dir: &Path, started: SystemTime, limit: usize) -> Result<
     let mut files = fs::read_dir(dir).await?;
     let mut newest = None;
     let mut floor = started;
-    // The generator may revise its first attempt. Use its last image, never
-    // scratch files, uploaded references or anything from other conversations.
+    // The generator may revise its first attempt. Only consider fresh
+    // regular image files at the root of this conversation's directory.
     for _ in 0..64 {
         let Some(entry) = files.next_entry().await? else {
             break;

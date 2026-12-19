@@ -34,6 +34,7 @@ dir="$HOME/.gemini/antigravity-cli/brain/$id"
 mkdir -p "$dir"
 case "$line" in
   *at-capacity*)
+    cp "$HOME/fixture.png" "$dir/earlier-attempt.png"
     printf '{"event":"init","conversation_id":"%s"}\n' "$id"
     printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"503 UNAVAILABLE: No capacity available for model private-detail"}}\n' "$id"
     exit 0 ;;
