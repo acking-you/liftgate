@@ -7,6 +7,7 @@ import { HostTerminal } from "@/components/host/HostTerminal";
 import { Button, Field, Note } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
 import { useGateway } from "@/hooks/gateway";
+import { useResource } from "@/hooks/useResource";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
@@ -14,6 +15,7 @@ import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint } f
 import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
+  LocalClient,
   PiAuthProviderEntry,
   ProviderDriverKind,
   ProviderTelemetrySummary,
@@ -25,7 +27,7 @@ import { removalPlan } from "./model";
 import { SignInProgress, isFinalLogin, reserveCodeBuddyTab, useLoginStatus } from "./SignInProgress";
 
 export type SignInDialogTarget =
-  | { kind: "new"; driver: ProviderDriverKind }
+  | { kind: "new"; driver: ProviderDriverKind; local?: { client: LocalClient; label: string; names: readonly string[] } }
   | { kind: "existing"; provider: ProviderTelemetrySummary; initialUpstream?: string };
 
 type Step =
@@ -164,8 +166,14 @@ export function WebSignInDialog({
       : target.provider.driver
     : null;
   const isNew = target?.kind === "new";
+  const local = isNew ? target.local : undefined;
+  const saved = useResource(isNew && !local && !isHttpDriver(driver) && driver !== "grok_bot"
+    ? client.accounts?.list ?? null : null, client);
+  const reusable = saved.data?.accounts.filter((a) => a.available && a.driver === driver) ?? [];
+  const [shared, setShared] = useState("");
+  const linking = isNew && !local && Boolean(shared);
   const existingId = target?.kind === "existing" ? target.provider.id : null;
-  const openKey = target ? (target.kind === "new" ? `new:${target.driver}` : `ex:${target.provider.id}`) : null;
+  const openKey = target ? (target.kind === "new" ? `new:${local?.client ?? target.driver}` : `ex:${target.provider.id}`) : null;
 
   const [id, setId] = useState("");
   const [suggested, setSuggested] = useState("");
@@ -200,6 +208,7 @@ export function WebSignInDialog({
     if (!target || !driver) return;
     let cancelled = false;
     touched.current = false;
+    setShared("");
     setStep({ kind: "form" });
     setApiKey("");
     // A vendor's variable is offered only where its key goes to that vendor: a CLI, or an API
@@ -232,7 +241,10 @@ export function WebSignInDialog({
       setUpstreamProvider("");
     }
 
-    if (target.kind === "new") {
+    if (local) {
+      setId("");
+      setSuggested("");
+    } else if (target.kind === "new") {
       setId("");
       setSuggested("");
       client
@@ -281,9 +293,9 @@ export function WebSignInDialog({
     if (!session || !status || announced.current === session) return;
     if (status.state === "ready" || status.state === "saved_unverified" || status.state === "disabled") {
       announced.current = session;
-      onCompleted(status.provider_id);
+      onCompleted(local ? id.trim() : status.provider_id);
     }
-  }, [session, status, onCompleted]);
+  }, [session, status, onCompleted, local, id]);
 
   const running = session !== null && !(status && isFinalLogin(status.state));
   // Once it has saved its instance, a sign-in is being tested and can no longer be cancelled.
@@ -320,8 +332,29 @@ export function WebSignInDialog({
   const submit = async (): Promise<void> => {
     if (!driver || !target || busy) return;
     const wanted = isNew ? id.trim() : target.provider.id;
-    if (isNew && wanted && !PROVIDER_ID_PATTERN.test(wanted)) {
+    if (local) {
+      if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u.test(wanted)) {
+        setError(m.accounts.invalidName);
+        return;
+      }
+      if (local.names.includes(wanted)) {
+        setError(m.accounts.duplicate);
+        return;
+      }
+    } else if (isNew && (wanted || linking) && !PROVIDER_ID_PATTERN.test(wanted)) {
       setError(t.editor.invalidId);
+      return;
+    }
+    const accounts = client.accounts;
+    if (linking) {
+      if (!accounts || !reusable.some((a) => a.id === shared)) {
+        setError(m.accounts.changed);
+        return;
+      }
+      await run(() => accounts.link(shared, wanted), ({ provider_id }) => {
+        onClose();
+        onCompleted(provider_id);
+      });
       return;
     }
     if (method === "env_var" && !envVar.trim()) {
@@ -343,7 +376,8 @@ export function WebSignInDialog({
       () =>
         client.startLogin({
           driver: isNew ? driver : undefined,
-          provider_id: wanted || undefined,
+          provider_id: local ? undefined : wanted || undefined,
+          local_account: local ? { client: local.client, name: wanted } : undefined,
           method,
           upstream_provider: upstream,
           api_key: method === "api_key" && apiKey.trim() ? apiKey.trim() : undefined,
@@ -359,7 +393,7 @@ export function WebSignInDialog({
         failed: (e) => {
           pendingTab.current?.();
           pendingTab.current = null;
-          if (!(e instanceof ApiError && e.status === 422)) return false;
+          if (local || !(e instanceof ApiError && e.status === 422)) return false;
           setApiKey("");
           setStep({
             kind: "host",
@@ -412,6 +446,7 @@ export function WebSignInDialog({
           : [];
   const title = !target || !driver
     ? ""
+    : local ? m.accounts.loginTitle(local.label)
     : target.kind === "new"
       ? t.addInstance.title(driverLabel(driver))
       : t.addInstance.signInTitle(target.provider.id);
@@ -434,7 +469,7 @@ export function WebSignInDialog({
       )}
       {driver && step.kind === "session" && (
         <div className="mt-4 flex flex-col gap-4">
-          <SignInProgress status={status} session={step.session} />
+          <SignInProgress status={status} session={step.session} localName={local ? id.trim() : undefined} />
           <div className="flex justify-end gap-2">
             {running ? (
               <Button variant="ghost" onClick={close}>
@@ -474,10 +509,19 @@ export function WebSignInDialog({
         >
           <div className="flex items-start gap-3 rounded-lg bg-sunken p-3">
             <ProviderLogo provider={{ id: existingId ?? driver, driver }} size={24} />
-            <p className="m-0 text-[12.5px] text-fg-2">{t.addInstance.body}</p>
+            <p className="m-0 text-[12.5px] text-fg-2">{local ? m.accounts.loginHint : linking ? m.accounts.linkHint : t.addInstance.body}</p>
           </div>
 
-          {CLI_INSTALL_DRIVERS.includes(driver) && (
+          {isNew && !local && reusable.length > 0 && (
+            <Field label={m.accounts.reuse} htmlFor="lg-instance-account">
+              <select id="lg-instance-account" className="lg-input w-full" value={shared}
+                onChange={(ev) => { setShared(ev.target.value); setError(null); }}>
+                <option value="">{m.accounts.newLogin}</option>
+                {reusable.map((a) => <option value={a.id} key={a.id}>{a.name}</option>)}
+              </select>
+            </Field>
+          )}
+          {!linking && CLI_INSTALL_DRIVERS.includes(driver) && (
             <CliSetupCard
               driver={driver}
               returnedFromTerminal={step.returnedFromTerminal}
@@ -492,24 +536,27 @@ export function WebSignInDialog({
           )}
 
           {isNew && (
-            <Field label={t.addInstance.id} htmlFor="lg-new-instance-id" hint={t.editor.idHint}>
+            <Field label={local ? m.accounts.name : t.addInstance.id} htmlFor="lg-new-instance-id" hint={local ? undefined : t.editor.idHint}>
               <input
                 id="lg-new-instance-id"
                 className="lg-input lg-num w-full"
                 value={id}
                 autoComplete="off"
+                placeholder={local ? m.accounts.placeholder : undefined}
                 onChange={(ev) => {
                   touched.current = true;
-                  setId(ev.target.value.toLowerCase());
+                  setError(null);
+                  setId(local ? ev.target.value : ev.target.value.toLowerCase());
                 }}
               />
             </Field>
           )}
 
-          {(driver === "pi_rpc" || driver === "omp_rpc") && (
+          {!linking && (driver === "pi_rpc" || driver === "omp_rpc") && (
             <PiProviderPicker
-              providers={piProviders}
-              connectedProviders={piConnected}
+              providers={local ? piProviders.filter((p) => p.supports_oauth || p.supports_headless_code)
+                .map((p) => ({ ...p, supports_api_key: false })) : piProviders}
+              connectedProviders={local ? [] : piConnected}
               selectedId={upstreamProvider}
               method={method}
               onSelectProvider={(nextId, defaultMethod) => {
@@ -520,9 +567,9 @@ export function WebSignInDialog({
             />
           )}
 
-          {methodChoices.length > 0 && <MethodChoices label={t.addInstance.methodLabel} choices={methodChoices} />}
+          {!linking && methodChoices.length > 0 && <MethodChoices label={t.addInstance.methodLabel} choices={methodChoices} />}
 
-          {method === "api_key" && (
+          {!linking && method === "api_key" && (
             <Field label={t.addInstance.apiKeyLabel} htmlFor="lg-signin-apikey">
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-4" />
@@ -539,7 +586,7 @@ export function WebSignInDialog({
             </Field>
           )}
 
-          {method === "env_var" && (
+          {!linking && method === "env_var" && (
             <Field label={t.addInstance.envVarLabel} htmlFor="lg-signin-envvar">
               <input
                 id="lg-signin-envvar"
@@ -554,7 +601,7 @@ export function WebSignInDialog({
             </Field>
           )}
 
-          {isNew && (
+          {isNew && !local && !linking && (
             <p className="lg-hint m-0 flex items-center gap-1.5">
               <GitFork className="size-3.5 shrink-0" aria-hidden="true" />
               {t.addInstance.forkTip}
@@ -571,9 +618,9 @@ export function WebSignInDialog({
             <Button variant="ghost" onClick={close}>
               {t.editor.cancel}
             </Button>
-            <Button type="submit" variant="primary" disabled={busy}>
+            <Button type="submit" variant="primary" disabled={busy || (Boolean(local || linking) && !id.trim())}>
               <LogIn />
-              {isNew ? t.addInstance.create : t.addInstance.startSignIn}
+              {linking ? m.accounts.link : isNew && !local ? t.addInstance.create : t.addInstance.startSignIn}
             </Button>
           </div>
         </form>

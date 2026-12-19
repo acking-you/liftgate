@@ -202,6 +202,13 @@ function SignIn({
   const { m } = useI18n();
   const t = m.providers;
   const remote = useWebAccess() !== null;
+  if (p.uses_local_account) {
+    return (
+      <Section title={t.sheet.login}>
+        <p className="lg-hint m-0">{m.accounts.linked}</p>
+      </Section>
+    );
+  }
   const kind = signInKind(p);
   if (kind === null) return null;
   const shares = p.shares_sign_in_with ?? [];
@@ -317,7 +324,7 @@ export function InstancePanel({
       </>,
     ],
     [t.endpoint, p.endpoint ?? t.localCli, p.endpoint ?? undefined],
-    [t.credentials, <CredentialLabel source={p.auth_source} />],
+    [t.credentials, p.uses_local_account ? m.accounts.linkedLabel : <CredentialLabel source={p.auth_source} />],
     [
       t.proxyFact,
       <a href="#/proxies" className="lg-link">

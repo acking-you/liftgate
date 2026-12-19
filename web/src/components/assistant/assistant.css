@@ -114,6 +114,12 @@
     /* Explicit drag coordinates take precedence over this default. */
     bottom: min(calc(100dvh - 1em - 8px), calc(var(--lg-chat-dock-height, 141px) + 4px));
   }
+  /* Keep account actions reachable on narrow screens until the user moves the companion. */
+  @media (max-width: 767px) {
+    .lg-main[data-view="accounts"] .lg-companion:not([data-placed]) {
+      font-size: min(64px, var(--lg-companion-size));
+    }
+  }
   /* Keep the last message and action row clear of the default resting spot. */
   .lg-main:not([data-view="chat"], [data-view="live"]):has(> [data-companion-size]) {
     padding-bottom: calc(var(--lg-companion-size) + 24px + env(safe-area-inset-bottom));

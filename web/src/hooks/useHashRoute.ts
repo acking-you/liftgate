@@ -5,6 +5,7 @@ export const VIEW_IDS = [
   "host",
   "live",
   "chat",
+  "accounts",
   "usage",
   "scheduler",
   "tools",

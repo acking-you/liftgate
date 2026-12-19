@@ -23,6 +23,7 @@ import {
   ScrollText,
   Settings2,
   Server,
+  UsersRound,
   Wrench,
 } from "lucide-react";
 import { useWebAccess } from "@/hooks/webAccess";
@@ -60,6 +61,7 @@ function PageSkeleton() {
 }
 
 // Keep the startup path to the shell, overview and conversation. Other views load on first use.
+const AccountsView = React.lazy(() => import("@/views/Accounts"));
 const CacheView = React.lazy(() => import("@/views/Cache").then((m) => ({ default: m.CacheView })));
 const CatalogView = React.lazy(() => import("@/views/Catalog").then((m) => ({ default: m.CatalogView })));
 const ConnectView = React.lazy(() => import("@/views/Connect").then((m) => ({ default: m.ConnectView })));
@@ -87,7 +89,7 @@ interface NavItem {
 const NAV: ReadonlyArray<{ group: "use" | "observe" | "infra"; items: ReadonlyArray<NavItem> }> = [
   {
     group: "use",
-    items: [{ id: "chat", icon: BotMessageSquare }],
+    items: [{ id: "chat", icon: BotMessageSquare }, { id: "accounts", icon: UsersRound }],
   },
   {
     group: "observe",
@@ -121,6 +123,24 @@ export function App(): React.JSX.Element {
   const { m } = useI18n();
   const access = useWebAccess();
   const { view, arg, navigate } = useHashRoute();
+  const [quickAccounts, setQuickAccounts] = useState(false);
+  const localAccounts = Boolean(client.accounts && !access);
+  useEffect(() => {
+    if (!localAccounts) {
+      setQuickAccounts(false);
+      return;
+    }
+    const shortcut = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.altKey || ev.shiftKey || !(ev.metaKey || ev.ctrlKey)
+        || ev.key.toLowerCase() !== "k" || document.querySelector('[role="dialog"]')
+        || (ev.target instanceof HTMLElement && (ev.target.isContentEditable
+          || ev.target.closest("input,textarea,select,.xterm")))) return;
+      ev.preventDefault();
+      setQuickAccounts(true);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [localAccounts]);
   const [loads, setLoads] = useState(0);
   const page = view === "chat" && arg === "assistant" ? "assistant" : view;
   const busy = loads > 0 || (!snapshot && !lastError);
@@ -245,6 +265,7 @@ export function App(): React.JSX.Element {
               <div className="lg-nav-label">{m.shell.groups[group.group]}</div>
               {group.items.map((item) => {
                 if (item.id === "host" && client.demo) return null;
+                if (item.id === "accounts" && !localAccounts) return null;
                 const Icon = item.icon;
                 const count = counts[item.id];
                 const label = m.shell.views[item.id];
@@ -351,6 +372,9 @@ export function App(): React.JSX.Element {
           <PageLoads value={setLoads}>
             <React.Suspense key={page} fallback={<PageSkeleton />}>
               {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
+              {view === "accounts" && (
+                <AccountsView page quick={quickAccounts} setQuick={setQuickAccounts} navigate={navigate} />
+              )}
               {view === "chat" && arg !== "assistant" && <ChatView key={arg?.startsWith("instance:") ? arg : "chat"} arg={arg} navigate={navigate} />}
               {view === "host" && <HostView />}
               {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
@@ -387,6 +411,11 @@ export function App(): React.JSX.Element {
               )}
             </React.Suspense>
           </PageLoads>
+          {view !== "accounts" && quickAccounts && localAccounts && (
+            <React.Suspense fallback={null}>
+              <AccountsView page={false} quick setQuick={setQuickAccounts} navigate={navigate} />
+            </React.Suspense>
+          )}
           {!access && <Assistant key={client.demo ? "demo" : client.origin} view={view} arg={arg} navigate={navigate} />}
         </main>
       </div>

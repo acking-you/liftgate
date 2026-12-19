@@ -378,8 +378,10 @@ function ChallengeWait(): React.JSX.Element {
 export function SignInProgress({
   status,
   session,
+  localName,
   onSubmitInput,
 }: {
+  localName?: string;
   status: LoginStatus | null;
   session?: string | null;
   onSubmitInput?: (payload: { prompt_seq: number; value: string }) => Promise<void>;
@@ -393,13 +395,13 @@ export function SignInProgress({
   const fresh = status?.new_instance ?? false;
   const text: Record<LoginState, string> = {
     waiting: t.waiting,
-    signing_in: fresh ? t.signingInNew : t.signingIn,
-    testing: t.testing,
-    ready: t.ready(id),
+    signing_in: fresh && !localName ? t.signingInNew : t.signingIn,
+    testing: localName ? m.accounts.verifying : t.testing,
+    ready: localName ? m.accounts.saved(localName) : t.ready(id),
     saved_unverified: t.savedUnverified(id),
     disabled: t.disabled(id, why),
-    failed: fresh ? t.failedNew(why) : t.failed(why),
-    cancelled: fresh ? t.cancelledNew : t.cancelled,
+    failed: localName ? why || m.accounts.failed : fresh ? t.failedNew(why) : t.failed(why),
+    cancelled: fresh && !localName ? t.cancelledNew : t.cancelled,
   };
   const icon =
     state === "ready" ? (
