@@ -47,7 +47,9 @@ Liftgate 的 Codex 模型目录声明 `multi_agent_version = "v2"`。网关保�
 | --- | --- | --- |
 | `list_models` | 可选 `provider`、`search`、`refresh` 和 `offset` | 每页最多 40 个归属明确的可见模型、档位、默认值和 `nextOffset` |
 | `delegate_task` | `model`、`task`，可选 `provider` 和 `effort` | 托管侧的 `threadId`、`messageId` 和 `turnId` |
-| `wait_task` | `id`（线程 ID）、`messageId`，可选 `timeout`（0 到 30 秒） | 状态和匹配的已完成回复，最多 64 KiB，标明是否截断 |
+| `wait_task` | 把回执的 `threadId` 填入 `id`，沿用 `messageId`。可选 `timeout`，单位为秒 | 状态和匹配的已完成回复，最多 64 KiB，标明是否截断 |
+
+`wait_task` 默认等 15 秒，传 0 只检查一次。即使传 60，单次调用的总等待时间也限制在 30 秒，包括配对检查和 App Server 的启动、退出。配对检查超时会报错。通过检查后，超时会返回原回执和已知状态。任务仍在运行时，用同一回执继续查询，避免重复委派。终端的 `lg cxs wait` 仍支持一次等待最多 600 秒。
 
 后台进程从 App Server 读取发送者的工作目录，核对配对权限后在托管侧执行 `thread/start` 和 `turn/start`。通过私有管道交付任务正文。保留提交时的网关、路由和 SSH 隧道。进程无法替用户处理交互式审批，运行一小时后会中断自己的任务。可在托管窗口打开此会话继续。
 
