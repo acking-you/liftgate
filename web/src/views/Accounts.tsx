@@ -397,7 +397,7 @@ export default function AccountsView({
                   );
                 })}
               </section>
-              <p className="lg-hint m-0">{t.independent}</p>
+              <p className="lg-hint m-0 pr-14 md:pr-0">{t.independent}</p>
               {book.accounts.length > 0 && (
                 <details className="lg-card group">
                   <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-[13px] font-medium">

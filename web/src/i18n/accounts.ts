@@ -30,6 +30,7 @@ const zh = {
   removed: (name: string) => `已从本机列表移除 ${name}。`,
   activeIn: "下次启动时使用",
   linkedLabel: "本机账号",
+  keepLogin: "绑定的本机登录、登录文件和其他实例",
   linked: "此实例绑定了一个本机账号。切换本机客户端的账号不会改变此实例的登录。",
   linkedInstances: "关联的 API 实例",
   bot: "Grok Bot 的桌面账号请在原应用切换。",
@@ -82,6 +83,7 @@ const en: typeof zh = {
   removed: (name) => `Removed ${name} from the local list.`,
   activeIn: "Selected for",
   linkedLabel: "Local account",
+  keepLogin: "The linked local login, its files and all other instances",
   linked:
     "This instance uses a linked local login. Switching accounts in a local client leaves this binding unchanged.",
   linkedInstances: "Linked API instances",

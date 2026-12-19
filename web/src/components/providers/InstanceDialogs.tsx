@@ -809,7 +809,7 @@ export function DeleteInstanceDialog({
             <dd className="m-0 flex min-w-0 flex-col gap-1.5 text-fg-2">
               {plan.shared.length > 0 && <span>{t.shared(plan.shared.join(", "))}</span>}
               {plan.customDir && path(t.customDir, plan.customDir)}
-              <span>{plan.cli ? t.own(plan.cli) : t.others}</span>
+              <span>{target.uses_local_account ? m.accounts.keepLogin : plan.cli ? t.own(plan.cli) : t.others}</span>
             </dd>
           </dl>
           <p className="lg-hint m-0">{t.clients(target.id)}</p>

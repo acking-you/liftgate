@@ -1396,13 +1396,18 @@ impl ProviderRegistry {
     /// is deleted: a real directory (not a symlink) `<state root>/providers/<id>` that no
     /// remaining profile's directory lies in or around. Any other directory is kept, and the
     /// outcome says why. `None` for a built-in, a profile that kept no directory (an API key, the
-    /// CLI's default state), or a directory that does not exist.
+    /// CLI's default state), a login managed in Local accounts, or a directory
+    /// that does not exist.
     pub fn settle_removed_state_dir(
         &self,
         removed: &ProviderProfileConfig,
         delete: bool,
     ) -> Result<Option<RemovedStateDir>, ProviderRegistryError> {
-        if ProviderId::is_builtin_id_or_alias(removed.id.as_str()) {
+        // The selector owns the login. Exclude its private home even from
+        // the removal report, including when another instance still uses it.
+        if removed.local_account.is_some()
+            || ProviderId::is_builtin_id_or_alias(removed.id.as_str())
+        {
             return Ok(None);
         }
         let (dir, own, peer) = {
@@ -2309,8 +2314,8 @@ mod tests {
             reg.resolved_data_dir(&fork).as_deref(),
             Some(home.as_path())
         );
-        remove(&linked, true);
-        remove(&fork, true);
+        assert!(remove(&linked, true).is_none());
+        assert!(remove(&fork, true).is_none());
         assert!(home.is_dir());
 
         // A built-in, an API instance and a directory that is not there leave nothing to settle.
