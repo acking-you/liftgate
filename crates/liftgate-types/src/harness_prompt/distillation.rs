@@ -375,7 +375,11 @@ fn compact_developer_tags(harness: DetectedHarness, raw: &str) -> String {
             .split_once("</app-context>")
             .map(|(_, tail)| tail.trim_start())
         && let Some(rest) = paragraph.strip_prefix(WAIT)
-        && (rest.is_empty() || rest.starts_with(['\n', '\r']))
+        // The app may concatenate the next context block without a newline.
+        && (rest.is_empty()
+            || rest.starts_with(['\n', '\r'])
+            || rest.starts_with("<command_sessions>")
+            || rest.starts_with("<skills_instructions>"))
     {
         let start = text.len() - paragraph.len();
         text.replace_range(start..start + WAIT.len(), SHORT);

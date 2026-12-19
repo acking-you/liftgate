@@ -253,11 +253,17 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 .unwrap();
             Ok(done["response"].clone())
         };
+        // With a live command, the app can append its status without a line break.
+        let session = if store {
+            "<command_sessions>running 123</command_sessions>"
+        } else {
+            "\n"
+        };
         let mut body = json!({
             "model":"gpt-5-codex", "store":store, "stream":true,
             "instructions":"Read only the current tab.",
             "input":[
-                {"role":"developer","content":format!("<app-context>\n# Codex desktop context\n</app-context>\n\n{WAIT}\n<permissions instructions>Read only.</permissions instructions>")},
+                {"role":"developer","content":format!("<app-context>\n# Codex desktop context\n</app-context>\n\n{WAIT}{session}<permissions instructions>Read only.</permissions instructions>")},
                 {"role":"user","content":format!("Read the digits from the tab. A quote for comparison follows.\n{WAIT}")}
             ],
             "tools":[{"type":"namespace","name":"mcp__cua_repl","tools":[
@@ -317,6 +323,9 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         );
         assert_eq!(first.text_joined.matches(WAIT).count(), 1);
         assert!(first.text_joined.contains("result_ready=true"));
+        if store {
+            assert!(first.text_joined.contains(session));
+        }
         assert!(followup.text_joined.contains("Verified"));
         assert!(!followup.text_joined.contains("iVBOR"));
         assert_eq!(
