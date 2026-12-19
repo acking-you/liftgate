@@ -287,6 +287,8 @@ printf '%s' '哪些检查已经通过？' | lg cxs send THREAD_UUID --wait 60
 lg cxs status THREAD_UUID MESSAGE_UUID
 ```
 
+新配对允许两边的模型发送消息和续接指定会话，无需为这两项操作再次点批准。消息可以在接收方启动新一轮对话。请只连接可信的账号和模型提供商。重复运行 `link` 会保留现有选择，0.3.44 的旧配对仍使用 Codex 审批。用 `lg cxs link --approvals direct` 开启直通，或用 `lg cxs link --approvals codex` 改回跟随 Codex 权限。切换后在原窗口新建聊天，等 Liftgate 实例空闲后用 `lg cxa --restart-app` 重启。
+
 - **原地打开或跨实例续聊**　`open` 回到原会话。`continue` 把已完成轮次的用户和助手文本带到另一边，在新线程中使用接收方的登录、模型和权限。重复执行会回到已有分支。两边后续的变化独立保存。加 `--fresh` 可以重新取最新历史，加 `--last 5` 会只取最近五轮新建分支。
 - **确认送达**　`send` 从标准输入读取消息，排入目标原会话。加 `--queue-only` 可避免切换窗口。休眠中的会话可能要等下次打开才处理。保留 `messageId`，用 `status` 核对进度，再用 `read` 查看回复。`queued` 表示已排队，`delivered` 表示已进入会话，都不代表回复已经完成。
 - **控制访问**　[跨实例工具及限制](harness-tools.zh-CN.md#跨实例会话)说明对侧模型可以看到什么。续接的历史和工具结果可能发送到接收方的模型提供商。`lg cxs unlink` 可撤销 MCP 连接。已有会话和发过的消息会保留。

@@ -348,9 +348,12 @@ impl Pair {
                 let side = self.locate(id, false).await?;
                 self.status(side, id, message_id).await?
             }
-            Action::Link => self.registration(mcp::Registration::Link).await?,
+            Action::Link { approvals } => {
+                self.registration(mcp::Registration::Link(approvals))
+                    .await?
+            }
             Action::Unlink => self.registration(mcp::Registration::Unlink).await?,
-            Action::Mcp { client, .. } => return self.serve(desktop, client).await,
+            Action::Mcp { client, direct, .. } => return self.serve(desktop, client, direct).await,
         };
         use std::io::Write as _;
         writeln!(

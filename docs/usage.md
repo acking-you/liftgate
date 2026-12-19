@@ -378,6 +378,8 @@ printf '%s' 'Which checks passed?' | lg cxs send THREAD_UUID --wait 60
 lg cxs status THREAD_UUID MESSAGE_UUID
 ```
 
+A new link lets either model send messages and continue selected chats without a second approval prompt. Messages can start a turn on the receiving side. Link only profiles and providers you trust. Repeat `link` to keep the current policy. Existing v0.3.44 links keep Codex review. Choose `lg cxs link --approvals direct` for direct delivery or `lg cxs link --approvals codex` to use the current Codex approval policy. After a change, start a new native chat and restart the managed App when idle.
+
 - **Resume or branch.** `open` returns to the owner. `continue` takes completed user and assistant text into a new thread with the receiving profile's login, model and permissions. Repeat it to reuse the branch. Later edits are independent. Use `--fresh` for a new snapshot or `--last 5` for a new branch with only the last five completed turns.
 - **Check delivery.** `send` reads standard input and queues a new user turn in the original thread. `--queue-only` skips opening the window. A sleeping chat can wait until you resume it. Save `messageId`, check `status` before retrying and use `read` for the reply. `queued` and `delivered` do not confirm that the turn finished.
 - **Control access.** [Session tools and limits](harness-tools.md#between-profiles) covers what the other model can see. Tool results and continued history may reach its provider. `lg cxs unlink` revokes the managed MCP connection. It keeps existing conversations and previously sent messages.
