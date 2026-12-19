@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.53] - 2026-12-20
+
+### Added
+
+- Choose a saved login for the next native launch in **Local accounts** or with `lg account`. Codex CLI and Codex App keep independent choices, as do Antigravity CLI and Antigravity App. Open either desktop app from the local dashboard without closing existing windows.
+- Use `lg cx --native`, `lg cxa --native` or `lg native <client>` with the gateway stopped. Grok Build, CodeBuddy Code, Pi and Oh My Pi also support native launches. Use `--account` with `lg native` to override the selection once.
+- Create a fixed API instance from a saved login in **Providers** or with `lg account link codex work cx-work`. The instance stays on that login when the local client switches accounts.
+
+### Fixed
+
+- Isolated clients and quota checks discard inherited API keys and parent tool connections. A missing or redirected login directory stops the request.
+- An in-flight response from a previous login can no longer return a reusable client process to an instance that has since changed accounts.
+
 ## [0.3.52] - 2026-12-20
 
 ### Added
