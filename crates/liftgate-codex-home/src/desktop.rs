@@ -80,8 +80,47 @@ pub struct DesktopConfig<'a> {
     pub primary_model: &'a str,
     pub catalog_path: &'a Path,
     pub no_bypass: bool,
+    pub approve_for_me: bool,
     pub no_code_mode: bool,
     pub code_mode_only: bool,
+}
+
+// Only the enrolled persistent profile is the other side of this pair.
+// Disposables, saved profiles and other installations must not inherit it.
+fn project_session_tools(config: &mut Table, home: &Path, native: Option<&Path>) {
+    let Some(servers) = config.get_mut("mcp_servers").and_then(Value::as_table_mut) else {
+        return;
+    };
+    let Some(args) = servers
+        .get_mut("liftgate_sessions")
+        .and_then(|m| m.get_mut("args"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let [state, root, command, mode, source, original, client, side] = args.as_mut_slice() else {
+        return;
+    };
+    if state.as_str() != Some("--state-dir")
+        || command.as_str() != Some("codex-sessions")
+        || mode.as_str() != Some("mcp")
+        || source.as_str() != Some("--native-home")
+        || client.as_str() != Some("--client")
+        || side.as_str() != Some("native")
+    {
+        return;
+    }
+    let paired = root
+        .as_str()
+        .is_some_and(|root| liftgate_launcher_history::default_codex_home(Path::new(root)) == home)
+        && native
+            .and_then(|dir| dunce::canonicalize(dir).ok())
+            .is_some_and(|dir| original.as_str().map(Path::new) == Some(dir.as_path()));
+    if paired {
+        *side = Value::from("liftgate");
+    } else {
+        servers.remove("liftgate_sessions");
+    }
 }
 
 impl DesktopConfig<'_> {
@@ -95,10 +134,9 @@ impl DesktopConfig<'_> {
             }
             _ => None,
         };
-        write_config(
-            &home.join(CONFIG_FILE),
-            &self.merge(template, profile.as_ref()),
-        )
+        let mut config = self.merge(template, profile.as_ref());
+        project_session_tools(&mut config, home, native);
+        write_config(&home.join(CONFIG_FILE), &config)
     }
 
     /// Render a caller-provided template without reading either Codex home.
@@ -138,10 +176,23 @@ impl DesktopConfig<'_> {
             Value::from(self.catalog_path.to_string_lossy().replace('\\', "/")),
         );
         config.insert("check_for_update_on_startup".into(), Value::Boolean(false));
-        // "never" can reject desktop MCP requests that require a decision.
-        // Retain the user's approval policy regardless of the sandbox option.
-        if !self.no_bypass {
-            config.insert("sandbox_mode".into(), Value::from("danger-full-access"));
+        // Full Access requires both Never and the unrestricted profile.
+        // The reviewer is a per-mode choice, never a global MCP policy.
+        if self.approve_for_me || !self.no_bypass {
+            let (policy, reviewer, sandbox, profile) = if self.approve_for_me {
+                ("on-request", "auto_review", "workspace-write", ":workspace")
+            } else {
+                ("never", "user", "danger-full-access", ":danger-full-access")
+            };
+            config.insert("approval_policy".into(), Value::from(policy));
+            config.insert("approvals_reviewer".into(), Value::from(reviewer));
+            // Named and legacy permission selection are mutually exclusive.
+            if config.contains_key("default_permissions") || config.contains_key("permissions") {
+                config.remove("sandbox_mode");
+                config.insert("default_permissions".into(), Value::from(profile));
+            } else {
+                config.insert("sandbox_mode".into(), Value::from(sandbox));
+            }
         }
         if !self.no_code_mode {
             config.insert(

@@ -357,7 +357,30 @@ Only list settings the service supports. The recognized levels are `none`, `mini
 
 For [Browser Use](https://learn.chatgpt.com/docs/browser), open the target chat in a desktop window. For [Computer Use](https://learn.chatgpt.com/docs/computer-use) on macOS, check Settings → Computer use → Any App, Accessibility and Screen Recording. The persistent launcher remembers the bundled browser and computer plugin switches. Explicit settings in your source profile take precedence. It does not save new site or app approvals in those switches. Tool results and screenshots can reach the gateway and its model provider. Use a trusted endpoint.
 
-The launcher preserves an explicit approval policy. `--no-bypass` also keeps the configured sandbox, which otherwise defaults to `danger-full-access` in the launcher. With `approval_policy = "never"`, Codex can reject cross-thread actions that need approval. See [threads and subagents](harness-tools.md#codex-app).
+**Choose permissions.** A fresh `lg cxa` launch defaults to [Full Access](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/utils/approval-presets/src/lib.rs#L50-L61). With `approval_policy = "never"` and unrestricted file and network access, Codex can act outside the project without prompting. Use a trusted provider. The original window keeps its own settings.
+
+- `lg cxa --approve-for-me` uses the workspace-write sandbox, `approval_policy = "on-request"` and `approvals_reviewer = "auto_review"`. [Codex](https://learn.chatgpt.com/docs/config-file/config-reference) decides what needs review. Guardian runs separately with its selected model and effort. It can deny a request or refer it to the user. For a single CLI session use `lg cx --approve-for-me`.
+- `lg cxa --full-access --restart-app` switches the managed profile back to Full Access. `lg cxa --no-bypass --restart-app` instead inherits the configured sandbox and review policy. Save active work before restarting. Reusing a running window or changing its gateway keeps its current mode. Pass `--approve-for-me` again after a full quit to opt in on a new launch.
+- The App can select permissions for an individual thread. Organization requirements, browser, desktop and operating system permissions still apply. Session tools use native MCP approval rules. Waking a closed managed window for a peer message uses the configured policy.
+
+### Use both Codex windows
+
+`lg cxs` pairs the original Codex home (`native`) and the default `lg cxa` home (`liftgate`) on this computer. Start each desktop once. Use the CLI directly for individual operations. To let both models use the tools, opt in with `lg cxs link` from the installed binary. This changes one MCP entry in the original Codex configuration. Open a new native chat and start the managed window. If it is already running, wait for its work to finish and add `--restart-app`.
+
+```sh
+lg cxs link
+lg cxa --remote sg --approve-for-me  # substitute your remote, or use --local
+lg cxs list --side native --search 'release'
+lg cxs read THREAD_UUID --limit 3
+lg cxs continue THREAD_UUID
+lg cxs open THREAD_UUID
+printf '%s' 'Which checks passed?' | lg cxs send THREAD_UUID --wait 60
+lg cxs status THREAD_UUID MESSAGE_UUID
+```
+
+- **Resume or branch.** `open` returns to the owner. `continue` takes completed user and assistant text into a new thread with the receiving profile's login, model and permissions. Repeat it to reuse the branch. Later edits are independent. Use `--fresh` for a new snapshot or `--last 5` for a new branch with only the last five completed turns.
+- **Check delivery.** `send` reads standard input and queues a new user turn in the original thread. `--queue-only` skips opening the window. A sleeping chat can wait until you resume it. Save `messageId`, check `status` before retrying and use `read` for the reply. `queued` and `delivered` do not confirm that the turn finished.
+- **Control access.** [Session tools and limits](harness-tools.md#between-profiles) covers what the other model can see. Tool results and continued history may reach its provider. `lg cxs unlink` revokes the managed MCP connection. It keeps existing conversations and previously sent messages.
 
 ## Providers (`lg provider`, `-P`)
 

@@ -68,6 +68,7 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
         cli_bin: None,
         tool_mode: "direct".to_owned(),
         no_bypass: true,
+        approve_for_me: false,
     };
     route.save(&path).unwrap();
     let _server = AbortOnDropHandle::new(tokio::spawn(serve(

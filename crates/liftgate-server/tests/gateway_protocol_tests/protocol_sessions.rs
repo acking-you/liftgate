@@ -260,6 +260,9 @@ fn responses_routing_keeps_spawned_threads_out_of_the_parent_session() {
         TurnKeys::responses(&headers, &plain, None).keys,
         ["sess:thread:worker-3"]
     );
+    headers.insert("x-openai-subagent", "guardian".parse().unwrap());
+    let reviewer = TurnKeys::responses(&headers, &body, Some("shared-anchor"));
+    assert!(reviewer.keys.is_empty() && !reviewer.anchored && !reviewer.caller);
     headers.insert("x-openai-subagent", "memory".parse().unwrap());
     let auxiliary = TurnKeys::responses(&headers, &plain, None);
     assert_eq!(auxiliary.keys[0], "sess:thread:root-thread");

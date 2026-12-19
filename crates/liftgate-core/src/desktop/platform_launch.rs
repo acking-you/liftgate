@@ -12,6 +12,10 @@ pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String,
             .into_iter()
             .chain([
                 "LIFTGATE_API_KEY",
+                "LIFTGATE_REMOTE",
+                "LIFTGATE_URL",
+                "LIFTGATE_CODEX_SOURCE_HOME",
+                "CODEX_ELECTRON_USER_DATA_PATH",
                 "LIFTGATE_APP_CLI",
                 "LIFTGATE_APP_HOST",
                 "LIFTGATE_APP_SYNC",

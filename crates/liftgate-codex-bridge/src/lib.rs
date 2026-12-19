@@ -51,6 +51,8 @@ pub struct Route {
     pub cli_bin: Option<PathBuf>,
     pub tool_mode: String,
     pub no_bypass: bool,
+    #[serde(default)]
+    pub approve_for_me: bool,
 }
 
 impl Route {

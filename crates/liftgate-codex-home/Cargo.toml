@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 liftgate-home-links = { workspace = true }
+liftgate-launcher-history.workspace = true
 liftgate-state-file = { workspace = true }
 dunce = { workspace = true }
 serde = { workspace = true }
