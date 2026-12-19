@@ -445,6 +445,12 @@ wire_api = "responses"
 
 **Code Mode（`exec` + `wait`）**：Liftgate 已完整适配最新 Codex Code Mode（完整保留 `exec` 内嵌的 `declare const tools` TypeScript 类型声明，超过 16 KB `systemPrompt.append` 上限时无损溢出至首轮 `<client_tools_update>`，流式下发带 `call_id` 的 `response.custom_tool_call_input.delta`，支持 `wait` 异步单元轮询、图文/音频输出、`tool_search`、`configuration_update` 热切换推理强度，并将 Guardian 嵌套安全审查分流至极速临时 Flash 会话）。可直接用 `lg cx --code-mode`（混合模式）或 `lg cx --code-mode-only`（纯 Code Mode）启动，也可手动传 `-c features.code_mode=true`（导出 `/v1/codex-models` 时还支持可选参数 `?tool_mode=code_mode`）。
 
+**在 Codex App 和 CLI 中查看进度。** Liftgate 会提示外部模型用你的语言简述第一步，在有新发现或遇到阻碍时更新进展。多步任务可以通过 `update_plan` 显示原生计划，前提是当前模式允许使用该工具。你要求保持安静或只输出指定格式时，模型会收到优先遵守该要求的指令。
+
+等待外部任务时，模型可以用 `clock.sleep` 暂停，并在应用提供 `update_up_next` 时显示下一次检查的安排。已有命令进程用 `write_stdin` 加原会话 ID 和 `chars=""` 查询。暂停的 JavaScript 单元用 `wait` 和原单元 ID 继续。
+
+在 agy 交互会话中，如果距上次对话进展或提醒已满一分钟，网关可在工作区操作完成时附上一条提醒，请模型在有变化时告诉你。原生休眠、仍在运行的命令和等待续接的代码单元会跳过提醒。在对应请求的**系统提示词 → 长任务进度提醒**中可以查看原文。
+
 ## Claude Code
 
 推荐使用 `lg cc` 获取逐模型设置。下列手工示例对所有模型采用保守的 110k 自动压缩窗口，仅作用于当前终端：
