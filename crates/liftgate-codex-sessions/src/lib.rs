@@ -141,10 +141,22 @@ impl Pair {
         // before opening either account's database, even for UUID lookups.
         let native = liftgate_codex_home::profile_sqlite_home(&self.native, &self.native_sqlite)?;
         let managed = liftgate_codex_home::profile_sqlite_home(&self.liftgate, &self.liftgate)?;
+        let overlaps = |path: &Path| {
+            if cfg!(any(windows, target_os = "macos")) {
+                let mut parts = path.components();
+                self.liftgate.components().all(|base| {
+                    parts
+                        .next()
+                        .is_some_and(|part| base.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
+                })
+            } else {
+                path.starts_with(&self.liftgate)
+            }
+        };
         if managed != self.liftgate
-            || native.starts_with(&self.liftgate)
-            || self.native.starts_with(&self.liftgate)
-            || self.native_sqlite.starts_with(&self.liftgate)
+            || overlaps(&native)
+            || overlaps(&self.native)
+            || overlaps(&self.native_sqlite)
         {
             return Err(Error::Overlap);
         }

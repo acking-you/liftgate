@@ -156,6 +156,45 @@ pub fn sqlite_home(native_home: &Path) -> PathBuf {
         .map_or_else(|| native_home.to_owned(), PathBuf::from)
 }
 
+/// Resolve a Codex storage path even before the first launch creates it.
+/// Codex resolves parent components lexically. Then compare physical paths
+/// through the deepest existing ancestor, refusing unresolved symlinks.
+pub fn storage_path(path: &Path) -> Result<PathBuf, CodexHomeError> {
+    let absolute = std::path::absolute(path).map_err(|e| io_error(path, e))?;
+    let mut normalized = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(part.as_os_str()),
+        }
+    }
+    let mut base = normalized.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        match dunce::canonicalize(base) {
+            Ok(mut resolved) => {
+                resolved.extend(suffix.into_iter().rev());
+                return Ok(resolved);
+            }
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(base)
+                        .is_err_and(|m| m.kind() == io::ErrorKind::NotFound) =>
+            {
+                let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
+                    return Err(io_error(base, e));
+                };
+                suffix.push(name);
+                base = parent;
+            }
+            Err(e) => return Err(io_error(base, e)),
+        }
+    }
+}
+
 /// Match the official App Server's precedence for a profile's state store.
 /// Configuration paths are relative to the containing home. The environment
 /// override has already been resolved relative to the caller's directory.
@@ -165,13 +204,21 @@ pub fn profile_sqlite_home(home: &Path, fallback: &Path) -> Result<PathBuf, Code
         return Err(CodexHomeError::RedirectedHome { path: file });
     }
     let config = read_config(&file)?;
-    let path = config
+    let configured = config
         .as_ref()
         .and_then(|t| t.get("sqlite_home"))
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| fallback.to_owned(), |p| home.join(p));
-    Ok(dunce::canonicalize(&path).unwrap_or(path))
+        .map(Path::new);
+    let path = configured.unwrap_or(fallback);
+    if let Ok(suffix) = path.strip_prefix("~") {
+        let user = std::env::home_dir().ok_or(CodexHomeError::InvalidConfig { path: file })?;
+        return storage_path(&user.join(suffix));
+    }
+    if configured.is_some() {
+        storage_path(&home.join(path))
+    } else {
+        storage_path(path)
+    }
 }
 
 /// Whether a configuration key, split into its TOML segments, picks the endpoint or the login.

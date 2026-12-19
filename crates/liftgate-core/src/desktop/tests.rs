@@ -157,6 +157,13 @@ enabled = true
     let state = dunce::canonicalize(&tmp).unwrap();
     let native = dunce::canonicalize(&fake_user_codex).unwrap();
     let home = liftgate_launcher_history::default_codex_home(&state);
+    // Neither the managed profile nor the temporary parent exists yet.
+    let alias = native.join("../absent/../desktop/sessions/codex-app-default/codex-home");
+    assert!(!home.exists());
+    assert_eq!(
+        liftgate_codex_home::profile_sqlite_home(&native, &alias).unwrap(),
+        home
+    );
     fs::create_dir_all(&home).unwrap();
     let args = json!([
         "--state-dir",
