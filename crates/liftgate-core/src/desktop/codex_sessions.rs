@@ -27,6 +27,7 @@ fn active_native_bundle(bin: &DesktopAppBinary) -> Option<&Path> {
 struct Profiles<'a> {
     state: &'a StatePaths,
     native: &'a Path,
+    sqlite: &'a Path,
 }
 
 impl Desktop for Profiles<'_> {
@@ -40,8 +41,11 @@ impl Desktop for Profiles<'_> {
                 let home = self.native.display().to_string();
                 let args = [format!("codex://threads/{thread}")];
                 let env = [
-                    ("CODEX_HOME".into(), home.clone()),
-                    ("CODEX_SQLITE_HOME".into(), home),
+                    ("CODEX_HOME".into(), home),
+                    (
+                        "CODEX_SQLITE_HOME".into(),
+                        self.sqlite.display().to_string(),
+                    ),
                 ];
                 #[cfg(target_os = "macos")]
                 if let Some(bundle) = active_native_bundle(&bin) {
@@ -93,16 +97,38 @@ impl Desktop for Profiles<'_> {
 pub async fn codex_sessions(paths: &StatePaths, args: CodexSessionsArgs) -> Result<i32, CliError> {
     let state = canonicalize_clean(paths.root());
     let liftgate = liftgate_launcher_history::default_codex_home(&state);
-    let native = match &args.action {
-        CodexSessionAction::Mcp { native_home, .. } => native_home.clone(),
-        _ => native_codex_home()?,
+    let absolute = |p: &Path| {
+        std::path::absolute(p).map_err(|source| CliError::StateIo {
+            path: p.to_owned(),
+            source,
+        })
     };
-    let native = canonicalize_clean(&native);
-    let native = if native == liftgate {
-        user_home_dir()?.join(".codex")
-    } else {
-        native
+    let (native, sqlite) = match &args.action {
+        CodexSessionAction::Mcp {
+            native_home,
+            native_sqlite_home,
+            ..
+        } => {
+            // Never adopt the managed App's environment as the original store.
+            (
+                native_home.clone(),
+                native_sqlite_home.as_ref().unwrap_or(native_home).clone(),
+            )
+        }
+        _ => {
+            let home = native_codex_home()?;
+            if canonicalize_clean(&home) == liftgate {
+                let native = user_home_dir()?.join(".codex");
+                (native.clone(), native)
+            } else {
+                let sqlite = liftgate_codex_home::sqlite_home(&home);
+                (home, sqlite)
+            }
+        }
     };
+    let native = canonicalize_clean(&absolute(&native)?);
+    let native_sqlite = liftgate_codex_home::profile_sqlite_home(&native, &absolute(&sqlite)?)?;
+    let explicit_cli = args.codex_bin.as_deref().map(absolute).transpose()?;
     let bundled = args
         .codex_bin
         .is_none()
@@ -110,12 +136,15 @@ pub async fn codex_sessions(paths: &StatePaths, args: CodexSessionsArgs) -> Resu
         .flatten()
         .as_ref()
         .and_then(bundled_codex_cli);
-    let resolved = resolve_codex_command(args.codex_bin.as_deref().or(bundled.as_deref()))?;
+    let resolved = resolve_codex_command(explicit_cli.as_deref().or(bundled.as_deref()))?;
     let hosts = Profiles {
         state: paths,
         native: &native,
+        sqlite: &native_sqlite,
     };
     Pair {
+        explicit_cli,
+        native_sqlite: native_sqlite.clone(),
         cli: resolved.program,
         cli_args: resolved.prefix_args,
         native: native.clone(),

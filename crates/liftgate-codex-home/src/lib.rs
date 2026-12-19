@@ -27,7 +27,9 @@ use thiserror::Error;
 use toml::{Table, Value};
 
 mod desktop;
-pub use desktop::{DesktopConfig, remember_desktop_plugins, update_desktop_model};
+pub use desktop::{
+    DesktopConfig, remember_desktop_plugins, session_tool_pair, update_desktop_model,
+};
 
 /// Set in the Codex child of `lg cx` to the user's own Codex home, which `CODEX_HOME` no longer
 /// names there.
@@ -152,6 +154,24 @@ pub fn sqlite_home(native_home: &Path) -> PathBuf {
     std::env::var_os("CODEX_SQLITE_HOME")
         .filter(|value| !value.is_empty())
         .map_or_else(|| native_home.to_owned(), PathBuf::from)
+}
+
+/// Match the official App Server's precedence for a profile's state store.
+/// Configuration paths are relative to the containing home. The environment
+/// override has already been resolved relative to the caller's directory.
+pub fn profile_sqlite_home(home: &Path, fallback: &Path) -> Result<PathBuf, CodexHomeError> {
+    let file = home.join(CONFIG_FILE);
+    if liftgate_home_links::is_redirected(&[&file]) {
+        return Err(CodexHomeError::RedirectedHome { path: file });
+    }
+    let config = read_config(&file)?;
+    let path = config
+        .as_ref()
+        .and_then(|t| t.get("sqlite_home"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| fallback.to_owned(), |p| home.join(p));
+    Ok(dunce::canonicalize(&path).unwrap_or(path))
 }
 
 /// Whether a configuration key, split into its TOML segments, picks the endpoint or the login.

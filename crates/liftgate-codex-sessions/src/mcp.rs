@@ -112,6 +112,18 @@ fn registration_change(
         }
         let mut original = owned.clone();
         original["command"] = current["command"].clone();
+        // Revocation still works without an old CLI or environment override.
+        // Never execute such a path just to remove the managed registration.
+        if matches!(request, Registration::Unlink) {
+            fn pair(value: &Value) -> Option<(&str, &str)> {
+                liftgate_codex_home::session_tool_pair(
+                    value["args"].as_array()?.iter().map(Value::as_str),
+                )
+            }
+            if pair(current).is_some_and(|key| Some(key) == pair(owned)) {
+                original["args"] = current["args"].clone();
+            }
+        }
         if original != *current {
             return Err(Error::Registration);
         }
@@ -127,9 +139,25 @@ impl Pair {
     // Checking the live native registration also revokes tools in running
     // desktop processes whose MCP configuration predates an unlink.
     pub(super) async fn registration(&self, requested: Registration) -> Result<Value, Error> {
+        let mut args = vec![
+            json!("--state-dir"),
+            json!(self.state),
+            json!("codex-sessions"),
+            json!("mcp"),
+            json!("--native-home"),
+            json!(self.native),
+            json!("--client"),
+            json!("native"),
+        ];
+        if self.native_sqlite != self.native {
+            args.extend([json!("--native-sqlite-home"), json!(self.native_sqlite)]);
+        }
+        if let Some(path) = &self.explicit_cli {
+            args.extend([json!("--codex-bin"), json!(path)]);
+        }
+        let program = std::env::current_exe()?;
         let owned = json!({
-            "command":std::env::current_exe()?,
-            "args":["--state-dir",self.state,"codex-sessions","mcp","--native-home",self.native,"--client","native"],
+            "command":dunce::simplified(&program), "args":args,
             "default_tools_approval_mode":"auto"
         });
         self.with_client(Side::Native, async |c| {

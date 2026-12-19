@@ -45,6 +45,7 @@ impl Client {
         binary: &Path,
         prefix: &[std::path::PathBuf],
         home: &Path,
+        sqlite: &Path,
     ) -> Result<Self, Error> {
         let mut cmd = Command::new(binary);
         // Do not forward either launcher's gateway credentials, CODEX_* overrides,
@@ -78,7 +79,7 @@ impl Client {
             .args(["app-server", "--listen", "stdio://"])
             .current_dir(home)
             .env("CODEX_HOME", home)
-            .env("CODEX_SQLITE_HOME", home)
+            .env("CODEX_SQLITE_HOME", sqlite)
             .env("NO_PROXY", "127.0.0.1,localhost,::1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

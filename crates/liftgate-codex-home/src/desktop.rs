@@ -85,6 +85,40 @@ pub struct DesktopConfig<'a> {
     pub code_mode_only: bool,
 }
 
+/// Validate the managed MCP invocation, including the optional absolute
+/// paths that survive a change of launcher environment. Reject other flags.
+pub fn session_tool_pair<'a>(
+    args: impl Iterator<Item = Option<&'a str>>,
+) -> Option<(&'a str, &'a str)> {
+    let mut args = args.fuse();
+    let [
+        Some("--state-dir"),
+        Some(root),
+        Some("codex-sessions"),
+        Some("mcp"),
+        Some("--native-home"),
+        Some(home),
+        Some("--client"),
+        Some("native"),
+    ] = std::array::from_fn(|_| args.next().flatten())
+    else {
+        return None;
+    };
+    let mut sqlite = false;
+    let mut cli = false;
+    while let Some(flag) = args.next() {
+        match flag? {
+            "--native-sqlite-home" if !sqlite => sqlite = true,
+            "--codex-bin" if !cli => cli = true,
+            _ => return None,
+        }
+        if !Path::new(args.next()??).is_absolute() {
+            return None;
+        }
+    }
+    Some((root, home))
+}
+
 // Only the enrolled persistent profile is the other side of this pair.
 // Disposables, saved profiles and other installations must not inherit it.
 fn project_session_tools(config: &mut Table, home: &Path, native: Option<&Path>) {
@@ -98,26 +132,15 @@ fn project_session_tools(config: &mut Table, home: &Path, native: Option<&Path>)
     else {
         return;
     };
-    let [state, root, command, mode, source, original, client, side] = args.as_mut_slice() else {
+    let Some((root, original)) = session_tool_pair(args.iter().map(Value::as_str)) else {
         return;
     };
-    if state.as_str() != Some("--state-dir")
-        || command.as_str() != Some("codex-sessions")
-        || mode.as_str() != Some("mcp")
-        || source.as_str() != Some("--native-home")
-        || client.as_str() != Some("--client")
-        || side.as_str() != Some("native")
-    {
-        return;
-    }
-    let paired = root
-        .as_str()
-        .is_some_and(|root| liftgate_launcher_history::default_codex_home(Path::new(root)) == home)
+    let paired = liftgate_launcher_history::default_codex_home(Path::new(root)) == home
         && native
             .and_then(|dir| dunce::canonicalize(dir).ok())
-            .is_some_and(|dir| original.as_str().map(Path::new) == Some(dir.as_path()));
+            .is_some_and(|dir| Path::new(original) == dir);
     if paired {
-        *side = Value::from("liftgate");
+        args[7] = Value::from("liftgate");
     } else {
         servers.remove("liftgate_sessions");
     }

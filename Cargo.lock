@@ -1366,6 +1366,7 @@ version = "0.3.44"
 dependencies = [
  "dunce",
  "liftgate-cli-args",
+ "liftgate-codex-home",
  "liftgate-home-links",
  "liftgate-process-group",
  "liftgate-state-file",

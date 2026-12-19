@@ -101,6 +101,8 @@ pub enum CodexSessionAction {
         #[arg(long)]
         native_home: PathBuf,
         #[arg(long)]
+        native_sqlite_home: Option<PathBuf>,
+        #[arg(long)]
         client: CodexSide,
     },
 }

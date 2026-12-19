@@ -233,6 +233,7 @@ impl Pair {
         create_private_dir_all(&dir)?;
         let name = home_id(&[
             self.native.as_os_str().as_encoded_bytes(),
+            self.native_sqlite.as_os_str().as_encoded_bytes(),
             source.label().as_bytes(),
             id.as_bytes(),
         ]);

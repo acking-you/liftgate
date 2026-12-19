@@ -25,6 +25,8 @@ const MESSAGE_BYTES: usize = 64 * 1024;
 pub enum Error {
     #[error("Codex profile or App Server I/O failed")]
     Io(#[from] std::io::Error),
+    #[error("could not check Codex storage configuration")]
+    Profile(#[from] liftgate_codex_home::CodexHomeError),
     #[error("cannot isolate Codex App Server")]
     Process(#[from] liftgate_process_group::ProcessGroupError),
     #[error("invalid Codex session data")]
@@ -81,7 +83,9 @@ pub trait Desktop {
 pub struct Pair {
     pub cli: PathBuf,
     pub cli_args: Vec<PathBuf>,
+    pub explicit_cli: Option<PathBuf>,
     pub native: PathBuf,
+    pub native_sqlite: PathBuf,
     pub liftgate: PathBuf,
     pub state: PathBuf,
 }
@@ -103,7 +107,11 @@ impl Pair {
         if !home.is_dir() {
             return Err(Error::Offline);
         }
-        let mut client = Client::start(&self.cli, &self.cli_args, home).await?;
+        let sqlite = match side {
+            Side::Native => &self.native_sqlite,
+            Side::Liftgate => &self.liftgate,
+        };
+        let mut client = Client::start(&self.cli, &self.cli_args, home, sqlite).await?;
         let result = operation(&mut client).await;
         client.close().await;
         result
@@ -126,6 +134,17 @@ impl Pair {
             || (self.liftgate.exists()
                 && self.native.exists()
                 && dunce::canonicalize(&self.native)? == dunce::canonicalize(&self.liftgate)?)
+        {
+            return Err(Error::Overlap);
+        }
+        // The config can change during a long-lived MCP session. Check again
+        // before opening either account's database, even for UUID lookups.
+        let native = liftgate_codex_home::profile_sqlite_home(&self.native, &self.native_sqlite)?;
+        let managed = liftgate_codex_home::profile_sqlite_home(&self.liftgate, &self.liftgate)?;
+        if managed != self.liftgate
+            || native.starts_with(&self.liftgate)
+            || self.native.starts_with(&self.liftgate)
+            || self.native_sqlite.starts_with(&self.liftgate)
         {
             return Err(Error::Overlap);
         }

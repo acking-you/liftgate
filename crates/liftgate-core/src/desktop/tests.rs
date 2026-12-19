@@ -166,11 +166,16 @@ enabled = true
         "--native-home",
         native,
         "--client",
-        "native"
+        "native",
+        "--native-sqlite-home",
+        state.join("personal database"),
+        "--codex-bin",
+        state.join("selected CLI")
     ]);
     let paired = format!(
         r#"approval_policy = "never"
 sandbox_mode = "danger-full-access"
+sqlite_home = "../personal database"
 [mcp_servers.demo]
 command = "keep"
 [mcp_servers.liftgate_sessions]
@@ -180,13 +185,28 @@ default_tools_approval_mode = "auto"
 "#
     );
     fs::write(native.join("config.toml"), &paired).unwrap();
+    let personal_db = state.join("personal database");
+    fs::create_dir_all(&personal_db).unwrap();
+    assert_eq!(
+        liftgate_codex_home::profile_sqlite_home(&native, &state).unwrap(),
+        personal_db
+    );
     let review = liftgate_codex_home::DesktopConfig {
         approve_for_me: true,
         ..settings
     };
     review.write(Some(&native), &home).unwrap();
     let actual = fs::read_to_string(home.join("config.toml")).unwrap();
+    assert!(!actual.contains("sqlite_home ="));
+    assert_eq!(
+        liftgate_codex_home::profile_sqlite_home(&home, &home).unwrap(),
+        home
+    );
     for value in [
+        "--native-sqlite-home",
+        "personal database",
+        "--codex-bin",
+        "selected CLI",
         r#"approval_policy = "on-request""#,
         r#"approvals_reviewer = "auto_review""#,
         r#"sandbox_mode = "workspace-write""#,
