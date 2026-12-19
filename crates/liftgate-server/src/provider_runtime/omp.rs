@@ -161,6 +161,8 @@ impl ProviderRuntimeRegistry {
             }
         };
         if models.is_empty() {
+            self.core
+                .publish_catalog(&profile.id, generation, Vec::new());
             return Err(ProviderProbeError::OmpSignedOut {
                 provider_id: profile.id.as_str().to_owned(),
             });

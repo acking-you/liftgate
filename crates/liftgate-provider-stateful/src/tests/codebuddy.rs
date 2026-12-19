@@ -89,6 +89,7 @@ fn spawn_codebuddy(
                                     "modelId": "gpt-6.2-astra",
                                     "name": "GPT-6.2-Astra",
                                     "_meta": {
+                                        "effortOptions": [{"value":"low"},{"value":"high"},{"value":"max"}],
                                         "supportsImages": true,
                                         "supportsReasoning": true,
                                         "maxInputTokens": 1000000,
@@ -331,6 +332,14 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
     let prompt = method("session/prompt").expect("session/prompt");
     assert!(prompt.to_string().contains("Be brief."), "{prompt}");
 
+    let initial =
+        crate::adapters::start_dialect_session(&peer, &codebuddy_input(), false, false).await?;
+    let (entries, _) = initial.codebuddy_catalog();
+    use liftgate_types::canonical::ReasoningEffort::{High, Low, Max};
+    assert_eq!(
+        entries[1].efforts.as_deref(),
+        Some([High, Low, Max].as_slice())
+    );
     let handle = crate::adapters::start_dialect_session(
         &peer,
         &StatefulTurnInput {
@@ -347,6 +356,8 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
     assert_eq!(catalog.len(), 3);
     assert_eq!(catalog[0].max_input_tokens, Some(300_000));
     assert_eq!(catalog[1].default_context_window, Some(272_000));
+    // The post-switch option narrows the initial list on this CLI.
+    assert_eq!(catalog[1].efforts.as_ref().map(Vec::len), Some(2));
     // A fixed model may receive the same session-wide setting but must
     // never be sent an unsupported effort command.
     for id in ["glm-5", "fixed-thinking"] {

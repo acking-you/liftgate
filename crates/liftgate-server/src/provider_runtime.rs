@@ -783,7 +783,9 @@ impl ProviderRuntimeRegistry {
                 }
             }
         };
-        let _ = tokio::time::timeout(Duration::from_secs(4), wait).await;
+        // Leave room for transport and model serialization within the
+        // launcher's ten-second request timeout.
+        let _ = tokio::time::timeout(Duration::from_secs(7), wait).await;
     }
 
     /// Refreshes the live model catalog of each enabled API and CLI provider
@@ -829,15 +831,14 @@ impl ProviderRuntimeRegistry {
                 (*family == ProviderFamily::StatelessHttp, !verified)
             });
         }
-        for (id, family, _done, _) in targets {
+        let guarded = liftgate_resource_budget::limits().quota_guard;
+        let refresh = async |id: ProviderId,
+                             family: ProviderFamily,
+                             _done: Option<tokio::sync::watch::Sender<()>>| {
             if self.core.readiness(&id) != Some(ProviderReadiness::Ready) {
-                continue;
+                return;
             }
-            // Startup and profile edits can refresh a CLI catalog at the
-            // same time as the dashboard requests quota.
-            let _serial = if family != ProviderFamily::StatelessHttp
-                && liftgate_resource_budget::limits().quota_guard
-            {
+            let _serial = if family != ProviderFamily::StatelessHttp && guarded {
                 Some(liftgate_resource_budget::worker_probe().await)
             } else {
                 None
@@ -845,6 +846,26 @@ impl ProviderRuntimeRegistry {
             let no_agy: Option<Arc<crate::acp_client::LiveAcpClient>> = None;
             if let Err(err) = self.probe_provider(&id, &no_agy).await {
                 tracing::debug!(provider = %id, error = ?err, "model catalog refresh failed");
+            }
+        };
+        // Two cold probes at most, only on hosts with spare capacity. The
+        // sender lives inside its own future so the corresponding picker is
+        // released as soon as that provider finishes, even if its peer hangs.
+        let mut pending = targets.into_iter();
+        while let Some((id, family, done, _)) = pending.next() {
+            let first = refresh(id, family, done);
+            if cold
+                && !guarded
+                && family != ProviderFamily::StatelessHttp
+                && pending
+                    .as_slice()
+                    .first()
+                    .is_some_and(|next| next.1 != ProviderFamily::StatelessHttp)
+                && let Some((other, family, done, _)) = pending.next()
+            {
+                tokio::join!(first, refresh(other, family, done));
+            } else {
+                first.await;
             }
         }
     }

@@ -224,6 +224,8 @@ impl ProviderRuntimeRegistry {
     ) -> Result<(), ProviderProbeError> {
         let (program, models) = self.list_pi_models(profile, api_key, proxy).await?;
         if models.is_empty() {
+            self.core
+                .publish_catalog(&profile.id, generation, Vec::new());
             return Err(ProviderProbeError::PiSignedOut {
                 provider_id: profile.id.as_str().to_owned(),
             });

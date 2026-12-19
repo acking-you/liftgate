@@ -340,10 +340,10 @@ The launcher isolates `CODEX_HOME`, SQLite and Electron data, including on macOS
 
 **Choose a model once, then set Effort.** Codex App and CLI share the picker. Hydrogen offers Low through XHigh when the provider lists all four variants. Carbon with three variants ends at High. Old suffixed IDs still work in saved threads and as `-m` defaults. Shared catalogs qualify families with `@instance` to keep similarly named models on the intended provider. Direct API clients can still use the original IDs from `/v1/models`.
 
-To use [Grok Build](https://github.com/xai-org/grok-build), sign in to the official CLI on the gateway host and run `lg provider test grok-acp` there. Launch `lg cxa -P grok-acp` for just that account. For a shared picker use the default route with verified providers. Run the launcher again to refresh an existing menu. The provider test opens an ACP session without sending a prompt.
+To use [Grok Build](https://github.com/xai-org/grok-build), sign in to the official CLI on the gateway host and run `lg provider test grok-acp` there. Launch `lg cxa -P grok-acp` for just that account. For a shared picker use the default route with verified providers. Use `lg cxs models --refresh` to update the running App’s menu without changing its gateway. The provider test opens an ACP session without sending a prompt.
 
 - Grok Build supplies the account's available models, active windows and per-model presets. For example, a CLI listing Low through XHigh for Grok 4.7 and Low through High for Grok 4.5 produces exactly those two menus. A fixed model has no Effort control. Selecting a model never requires appending the effort to its ID.
-- CodeBuddy uses ACP model metadata and the selected model's thought-level options. [Pi](https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1316-L1329) maps `off` to Codex `none`, removes disabled levels and opts into XHigh or Max per model. Oh My Pi uses each model's own `thinking` list.
+- CodeBuddy uses each model’s ACP `effortOptions` and reads the updated thought-level setting after a model switch. When no specific default is supplied, the picker prefers High if supported. [Pi](https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1316-L1329) maps `off` to Codex `none`, removes disabled levels and opts into XHigh or Max per model. Oh My Pi uses the listed `thinking` choices or the RPC effort list and default. An explicit signed-out response from either Pi CLI clears unavailable models.
 - To delegate from a Liftgate chat, ask Codex to use the model ID in `list_agent_models` with a separate reasoning effort. For example, ask a Gemini parent to spawn a `grok-4.7` worker with Low effort, wait for its answer, and follow up with that worker. Use an explicit `@instance` where the picker supplies one. The parent and child can use different gateway providers and consume their respective quotas.
 
 For a verified Codex App Server subscription, Liftgate asks the official CLI for its visible models, effort levels and defaults through `model/list` at startup and on `lg provider test`. If the CLI is unavailable it keeps the last successful list in memory, falling back to built-in presets on a cold start. API key profiles use their own settings. An explicit `codex_efforts` entry can set the preferred level within the supported list.
@@ -389,6 +389,34 @@ A new link lets either model send messages and continue selected chats without a
 - **Resume or branch.** `open` returns to the owner. `continue` takes completed user and assistant text into a new thread with the receiving profile's login, model and permissions. Repeat it to reuse the branch. Later edits are independent. Use `--fresh` for a new snapshot or `--last 5` for a new branch with only the last five completed turns.
 - **Check delivery.** `send` reads standard input and queues a new user turn in the original thread. `--queue-only` skips opening the window. A sleeping chat can wait until you resume it. Save `messageId`, check `status` before retrying and use `read` for the reply. `queued` and `delivered` do not confirm that the turn finished.
 - **Control access.** [Session tools and limits](harness-tools.md#between-profiles) covers what the other model can see. Tool results and continued history may reach its provider. `lg cxs unlink` revokes the managed MCP connection. It keeps existing conversations and previously sent messages.
+
+### Ask a subscription chat to run a Liftgate task
+
+Keep your ChatGPT subscription as the original window's provider. Start your persistent Liftgate App once and explicitly enable delegation on this computer. This requires a gateway with individual provider IDs in its catalog (v0.3.46 or later) and the v0.3.47 launcher.
+
+```sh
+lg cxa --remote sg .       # or lg cxa --local .
+lg cxs link --approvals delegate
+lg cxs models --refresh --provider grok-acp
+```
+
+Start a new chat in the original App. Try asking “Use the Liftgate session tools to start an independent task with Grok Build `grok-4.7` at Low effort. Review the pending diff without editing files. Wait for the reply and summarize it.” The task runs in the sender's workspace with the **managed profile's permissions**. Full Access lets it execute commands and change files on this computer. Its provider receives the task, workspace instructions and any context the agent reads. The helper passes no parent conversation history.
+
+The original App's [native subagents inherit their parent's provider](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/core/src/tools/handlers/multi_agents_tests.rs#L989-L1040). A delegated Liftgate conversation has its own persistent ID. It appears in the managed profile and can be reopened, messaged or continued. A worker requiring desktop interaction should be continued in its owning App. Browser and Computer Use depend on the desktop and operating system granting access.
+
+The CLI can start the same kind of task without enabling MCP delegation. Run it inside the project, or pass `--cwd`. Use standard input for the task.
+
+```sh
+lg cxs models --search carbon
+printf '%s\n' 'Review the diff and report regressions. Leave files unchanged.' |
+  lg cxs start --provider grok-acp --model grok-4.7 --effort low --wait 60
+lg cxs wait THREAD_ID MESSAGE_ID --timeout 60
+lg cxs open THREAD_ID
+```
+
+- `start` returns the model, provider, effective effort and a receipt. Omit `--effort` for the picker default. A fixed model takes no effort. Use a listed `@instance` ID or `--provider` to disambiguate identical names. Hidden aliases and multi-owner routes are excluded.
+- `--wait` controls how long the caller waits. The worker continues after the terminal exits. A timeout is not a reason to start another task. Reuse the receipt with `wait`. For a follow-up, ask to send a message to the thread and open it to wake the managed App.
+- `lg cxs link --approvals direct` turns off new delegation while retaining messages and continuations. `lg cxs unlink` removes the pairing. Neither operation cancels work already accepted.
 
 ## Providers (`lg provider`, `-P`)
 

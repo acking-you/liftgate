@@ -110,7 +110,7 @@ pub fn session_tool_pair<'a>(
         match flag? {
             "--native-sqlite-home" if !sqlite => sqlite = true,
             "--codex-bin" if !cli => cli = true,
-            "--direct" if args.next().is_none() => return Some((root, home)),
+            "--direct" | "--delegate" if args.next().is_none() => return Some((root, home)),
             _ => return None,
         }
         if !Path::new(args.next()??).is_absolute() {

@@ -34,6 +34,8 @@ impl CodexSide {
 pub enum CodexSessionApprovals {
     /// Preapprove only sending messages and continuing chats in the linked pair.
     Direct,
+    /// Also let the original App start independent tasks in the Liftgate profile.
+    Delegate,
     /// Let Codex decide when the paired tools require review.
     Codex,
 }
@@ -63,6 +65,42 @@ pub enum CodexSessionAction {
         cursor: Option<String>,
         #[arg(long)]
         archived: bool,
+    },
+    /// Show selectable models, provider IDs and native effort levels in the running Liftgate App.
+    Models {
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        /// Update the active App catalog in place without switching gateways or focusing a window.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Start a persistent Liftgate conversation. Read one task from stdin.
+    #[command(visible_alias = "delegate")]
+    Start {
+        /// A visible ID from lg cxs models, with or without its provider qualifier.
+        #[arg(long, short)]
+        model: String,
+        /// Restrict selection to this exact Liftgate provider ID.
+        #[arg(long, short)]
+        provider: Option<String>,
+        /// Select one of the advertised levels. Omit to use this model's default.
+        #[arg(long, short)]
+        effort: Option<String>,
+        /// Use this workspace instead of the current directory.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Wait for a reply for up to this many seconds. The task continues in the background.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=600))]
+        wait: u64,
+    },
+    /// Wait for a specific Liftgate message and return its final text reply.
+    Wait {
+        id: Uuid,
+        message_id: Uuid,
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(0..=600))]
+        timeout: u64,
     },
     /// Read the visible conversation. Tool output, instructions and reasoning are excluded.
     Read {
@@ -109,6 +147,13 @@ pub enum CodexSessionAction {
     /// Remove only the managed local session tool entry.
     Unlink,
     #[command(hide = true)]
+    RunTask {
+        #[arg(long)]
+        native_home: PathBuf,
+        #[arg(long)]
+        native_sqlite_home: Option<PathBuf>,
+    },
+    #[command(hide = true)]
     Mcp {
         #[arg(long)]
         native_home: PathBuf,
@@ -119,5 +164,7 @@ pub enum CodexSessionAction {
         /// Bind this process to the exact permission mode it was started with.
         #[arg(long)]
         direct: bool,
+        #[arg(long, conflicts_with = "direct")]
+        delegate: bool,
     },
 }

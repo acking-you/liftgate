@@ -66,6 +66,7 @@ members = [
     "crates/liftgate-timing-wheel",
     "crates/liftgate-home-links",
     "crates/liftgate-codex-bridge",
+    "crates/liftgate-codex-delegation",
     "crates/liftgate-codex-home",
     "crates/liftgate-codex-models",
     "crates/liftgate-codex-sessions",
@@ -91,7 +92,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.46"
+version = "0.3.47"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -171,6 +172,7 @@ liftgate-timing-wheel = { path = "crates/liftgate-timing-wheel", default-feature
 liftgate-launcher-history = { path = "crates/liftgate-launcher-history" }
 liftgate-home-links = { path = "crates/liftgate-home-links" }
 liftgate-codex-bridge = { path = "crates/liftgate-codex-bridge" }
+liftgate-codex-delegation = { path = "crates/liftgate-codex-delegation" }
 liftgate-codex-home = { path = "crates/liftgate-codex-home" }
 liftgate-codex-models = { path = "crates/liftgate-codex-models" }
 liftgate-codex-sessions = { path = "crates/liftgate-codex-sessions" }

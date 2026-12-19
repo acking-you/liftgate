@@ -19,7 +19,7 @@ pub fn effort_id(option: &Value) -> Option<&'static str> {
     }
 }
 
-fn levels(choices: &Value, current: Option<&Value>) -> Option<Vec<ReasoningEffort>> {
+fn levels(choices: &Value, current: Option<&str>) -> Option<Vec<ReasoningEffort>> {
     let mut levels = Vec::new();
     let mut default = None;
     for choice in choices.as_array()? {
@@ -39,8 +39,7 @@ fn levels(choices: &Value, current: Option<&Value>) -> Option<Vec<ReasoningEffor
             default = Some(level);
         }
     }
-    let preferred =
-        default.or_else(|| current?.as_str().and_then(ReasoningEffort::from_effort_str));
+    let preferred = default.or_else(|| current.and_then(ReasoningEffort::from_effort_str));
     if let Some(pos) = levels.iter().position(|&v| Some(v) == preferred) {
         levels.swap(0, pos);
     }
@@ -80,7 +79,18 @@ impl Model {
                 if meta.get("supportsReasoningEffort").and_then(Value::as_bool) == Some(false) {
                     return Some(Vec::new());
                 }
-                levels(meta.get("reasoningEfforts")?, meta.get("reasoningEffort"))
+                if let Some(options) = meta.get("reasoningEfforts") {
+                    return levels(options, meta.get("reasoningEffort").and_then(Value::as_str));
+                }
+                // CodeBuddy exposes a separate native list per model.
+                // Its session-wide "enabled" means CLI default and isn't
+                // a Codex level. Preserve the usual high preset if available.
+                let preferred = meta
+                    .get("thoughtLevel")
+                    .and_then(Value::as_str)
+                    .filter(|v| ReasoningEffort::from_effort_str(v).is_some())
+                    .unwrap_or("high");
+                levels(meta.get("effortOptions")?, Some(preferred))
             }),
         })
     }
@@ -139,7 +149,7 @@ impl Models {
             && let Some(option) = options.iter().find(|o| effort_id(o).is_some())
             && let Some(choices) = option.get("options")
         {
-            model.efforts = levels(choices, option.get("currentValue"));
+            model.efforts = levels(choices, option.get("currentValue").and_then(Value::as_str));
         }
     }
 
@@ -177,7 +187,7 @@ impl Models {
                 .find(|m| m.id.eq_ignore_ascii_case(id))
                 && let Some(option) = setting
                 && let Some(choices) = option.get("options")
-                && let Some(allowed) = levels(choices, option.get("currentValue"))
+                && let Some(allowed) = levels(choices, option.get("currentValue").and_then(Value::as_str))
                 // A model can reason with a fixed budget. A session-wide
                 // selector must never override that model's explicit opt-out.
                 && model.efforts.as_ref().is_none_or(|known| {

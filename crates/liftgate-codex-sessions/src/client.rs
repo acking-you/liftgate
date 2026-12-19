@@ -48,6 +48,11 @@ impl Client {
         sqlite: &Path,
     ) -> Result<Self, Error> {
         let mut cmd = Command::new(binary);
+        Self::clean_env(&mut cmd);
+        Self::connect(cmd, prefix, home, sqlite).await
+    }
+
+    pub(super) fn clean_env(cmd: &mut Command) {
         // Do not forward either launcher's gateway credentials, CODEX_* overrides,
         // desktop pipes or caller identity into the other account's server.
         cmd.env_clear();
@@ -75,6 +80,14 @@ impl Client {
                 cmd.env(key, v);
             }
         }
+    }
+
+    pub(super) async fn connect(
+        mut cmd: Command,
+        prefix: &[std::path::PathBuf],
+        home: &Path,
+        sqlite: &Path,
+    ) -> Result<Self, Error> {
         cmd.args(prefix)
             .args(["app-server", "--listen", "stdio://"])
             .current_dir(home)
@@ -126,18 +139,10 @@ impl Client {
         self.write(&json!({"method":method,"params":params,"id":self.sequence}))
             .await?;
         loop {
-            let mut response = read_frame(&mut self.output, FRAME_LIMIT)
-                .await?
-                .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+            let mut response = self.receive().await?;
             let Some(id) = response.get("id") else {
                 continue;
             };
-            if response.get("method").is_some() {
-                // A session helper cannot grant approvals, refresh a token, or
-                // answer a question on behalf of the desktop.
-                self.write(&json!({"id":id,"error":{"code":-32601,"message":"Requires the desktop client"}})).await?;
-                continue;
-            }
             if id.as_u64() != Some(self.sequence) {
                 return Err(Error::Protocol);
             }
@@ -151,6 +156,22 @@ impl Client {
                 .get_mut("result")
                 .map(Value::take)
                 .ok_or(Error::Protocol);
+        }
+    }
+
+    pub(super) async fn receive(&mut self) -> Result<Value, Error> {
+        loop {
+            let response = read_frame(&mut self.output, FRAME_LIMIT)
+                .await?
+                .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+            if let Some(id) = response.get("id")
+                && response.get("method").is_some()
+            {
+                // Never approve actions or answer questions on behalf of the desktop.
+                self.write(&json!({"id":id,"error":{"code":-32601,"message":"Requires the desktop client"}})).await?;
+                continue;
+            }
+            return Ok(response);
         }
     }
 

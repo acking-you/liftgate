@@ -1,7 +1,8 @@
 //! Desktop operations kept outside the App Server wire client.
 use super::*;
 use crate::cli::{CodexSessionAction, CodexSessionsArgs, CodexSide};
-use liftgate_codex_sessions::{Desktop, Error, Pair};
+use liftgate_codex_bridge::Route;
+use liftgate_codex_sessions::{Desktop, Error, Gateway, Pair};
 
 /// The normal macOS instance can acknowledge a secondary Electron process
 /// without actually receiving its URL. Use Launch Services for the existing
@@ -54,6 +55,65 @@ impl Desktop for Profiles<'_> {
         profile_is_running(&journal, session, &data)
             .ok()?
             .then_some(lock)
+    }
+
+    fn detach(&self, cmd: &mut std::process::Command) {
+        configure_detached_command(cmd);
+    }
+
+    async fn gateway(&self, home: &Path, refresh: bool) -> Result<Gateway, Error> {
+        let lock = self.lock_running_profile(home).ok_or(Error::Offline)?;
+        let journal = self
+            .state
+            .desktop_journals_dir()
+            .join(format!("{DEFAULT_CODEX_PROFILE}.json"));
+        let file = home.join("agy-models.json");
+        if liftgate_home_links::is_redirected(&[&journal.with_extension("route"), &file]) {
+            return Err(Error::Overlap);
+        }
+        let owner = read_journal_file(&journal).map_err(|_| Error::Offline)?;
+        let route = Route::load(&journal)?
+            .filter(|r| r.session_id == owner.session_id && !r.app_token.is_empty() && r.port != 0)
+            .ok_or(Error::Offline)?;
+        if !owner.watcher_pid.is_some_and(is_pid_alive) {
+            return Err(Error::Offline);
+        }
+        // Use the existing authenticated loopback bridge. This preserves
+        // SSH, launch scope and provider selection without opening a new route.
+        let cached = read_bounded_bytes(&file, MAX_DESKTOP_CONFIG_BYTES * 16).ok();
+        let mut notified = None;
+        let bytes = if refresh {
+            let client = crate::client::GatewayClient::new(
+                ([127, 0, 0, 1], route.port).into(),
+                Some(route.app_token.clone()),
+            );
+            let bytes = client
+                .fetch_codex_catalog_json_with_mode(
+                    route.model_alias.as_deref().unwrap_or(&route.model),
+                    Some(&route.tool_mode),
+                )
+                .await
+                .map_err(|_| Error::Catalog)?;
+            if !is_journal_session_still_running(&owner) {
+                return Err(Error::Offline);
+            }
+            if cached.as_deref() != Some(&bytes) {
+                write_file_atomic(&file, &bytes, false).map_err(|_| Error::Catalog)?;
+                #[cfg(unix)]
+                let changed = liftgate_codex_bridge::app_server::refresh(&control_socket(
+                    &journal,
+                    &owner.session_id,
+                ))
+                .await;
+                #[cfg(not(unix))]
+                let changed = false;
+                notified = Some(changed);
+            }
+            bytes
+        } else {
+            cached.ok_or(Error::Catalog)?
+        };
+        Gateway::new(lock, route.port, route.app_token, &bytes, notified)
     }
 
     async fn open(&self, side: CodexSide, thread: Option<Uuid>) -> Result<(), Error> {
@@ -133,6 +193,10 @@ pub async fn codex_sessions(paths: &StatePaths, args: CodexSessionsArgs) -> Resu
             native_home,
             native_sqlite_home,
             ..
+        }
+        | CodexSessionAction::RunTask {
+            native_home,
+            native_sqlite_home,
         } => {
             // Never adopt the managed App's environment as the original store.
             (
@@ -168,6 +232,7 @@ pub async fn codex_sessions(paths: &StatePaths, args: CodexSessionsArgs) -> Resu
         sqlite: &native_sqlite,
     };
     Pair {
+        workers: liftgate_codex_sessions::Workers::default(),
         explicit_cli,
         native_sqlite: native_sqlite.clone(),
         cli: resolved.program,

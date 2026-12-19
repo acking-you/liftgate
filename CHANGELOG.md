@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.47] - 2026-12-19
+
+### Added
+
+- Use `lg cxs link --approvals delegate` to let subscription chats start a separate task with a selected Liftgate provider, model and Effort. Existing pair permissions stay unchanged on upgrade.
+- `lg cxs models --refresh` updates the running App's menu in place. `lg cxs start` and `lg cxs wait` run background tasks with stable receipts and retrieve the corresponding reply.
+
+### Fixed
+
+- Honor CodeBuddy's per-model ACP efforts, hide signed-out Pi and Oh My Pi model lists, and reduce startup delays for multiple CLI catalogs on machines with spare capacity.
+
 ## [0.3.46] - 2026-12-19
 
 ### Added

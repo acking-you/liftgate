@@ -267,6 +267,14 @@ impl ProviderProfileConfig {
         if self.driver == ProviderDriverKind::CodexAppServer && self.auth != ApiKeySource::None {
             return self.effective_models();
         }
+        if matches!(
+            self.driver,
+            ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
+        ) && discovered.is_some_and(<[ProviderModelEntry]>::is_empty)
+        {
+            // The CLI confirmed that no signed-in upstream can be selected.
+            return Vec::new();
+        }
         let Some(live) = discovered.filter(|d| !d.is_empty()) else {
             return self.effective_models();
         };
