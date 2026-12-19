@@ -46,11 +46,11 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
 "#,
     )?;
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
-    let generate = |prompt: &str| MockScript::McpInteractive {
+    let generate = |prompt: &str, pre_text_templates| MockScript::McpInteractive {
         steps: vec![McpMockStep::CallTool {
             usage_used: 128,
             thoughts: vec![],
-            pre_text_templates: vec![],
+            pre_text_templates,
             mcp_name: "liftgate_hosted_image".to_owned(),
             arguments: json!({"prompt":prompt}),
             expect_reply_substrings: vec![],
@@ -58,10 +58,14 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         cancelled_usage: AcpUsage::default(),
     };
     let mut backend = MockAcpBackend::new(vec![
-        generate("private-prompt"),
-        generate("private-prompt"),
-        generate("private-prompt"),
-        generate("at-capacity private-prompt"),
+        generate("private-prompt", vec![]),
+        generate("private-prompt", vec![]),
+        generate("private-prompt", vec![]),
+        generate("at-capacity private-prompt", vec![]),
+        generate(
+            "at-capacity private-prompt",
+            vec!["Drawing the icon.".into()],
+        ),
     ]);
     backend.launch = Some(liftgate_server::acp_client::AgyLaunch {
         binary,
@@ -308,18 +312,46 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
     assert!(home.0.join("used-reference").exists());
 
     // A failed hosted image must not cause an SDK to replay the planner and generator.
-    let (status, bytes) = send(
-        responses,
-        key,
-        json!({
-            "input":"Draw another icon","model":"gemini-4-carbon-high",
-            "tools":[{"type":"image_generation"}],"tool_choice":{"type":"image_generation"}
-        }),
-    )
-    .await;
+    let mut failure = json!({
+        "input":"Draw another icon","model":"gemini-4-carbon-high",
+        "tools":[{"type":"image_generation"}],"tool_choice":{"type":"image_generation"}
+    });
+    let (status, bytes) = send(responses, key, failure.clone()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         serde_json::from_slice::<Value>(&bytes)?["error"]["code"],
+        "image_model_at_capacity"
+    );
+    // A client may already be displaying a placeholder after the planner's
+    // commentary. Finalize that exact item before failing the response.
+    failure["stream"] = json!(true);
+    let (status, bytes) = send(responses, key, failure).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = mcp_protocol::parse_sse_events(&bytes);
+    let [
+        (added, start),
+        (progress, _),
+        (generating, active),
+        (done, end),
+        (failed, terminal),
+    ] = events.last_chunk::<5>().unwrap();
+    assert_eq!(added, "response.output_item.added");
+    assert_eq!(progress, "response.image_generation_call.in_progress");
+    assert_eq!(generating, "response.image_generation_call.generating");
+    assert_eq!(done, "response.output_item.done");
+    assert_eq!(failed, "response.failed");
+    assert_eq!(start["output_index"], 1);
+    assert_eq!(end["output_index"], start["output_index"]);
+    assert_eq!(active["item_id"], start["item"]["id"]);
+    assert_eq!(
+        end["item"],
+        json!({
+            "type":"image_generation_call","id":active["item_id"],"status":"failed","result":null
+        })
+    );
+    assert_eq!(terminal["response"]["output"][1], end["item"]);
+    assert_eq!(
+        terminal["response"]["error"]["code"],
         "image_model_at_capacity"
     );
 

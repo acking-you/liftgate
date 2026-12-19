@@ -158,7 +158,30 @@ pub fn previous_image(bytes: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A failed generation has no delivered pixels or output metadata.
+#[must_use]
+pub fn failed(id: String) -> ResponseOutputItem {
+    ResponseOutputItem::ImageGenerationCall {
+        id,
+        status: "failed".into(),
+        result: None,
+        size: None,
+        output_format: None,
+        background: None,
+    }
+}
+
 pub fn completed(id: String, response: ImageResponse) -> Result<ResponseOutputItem, Error> {
+    let format = match response.output_format {
+        Format::Png => "png",
+        Format::Jpeg => "jpeg",
+        Format::Webp => "webp",
+    };
+    let background = match response.background {
+        Background::Auto => "auto",
+        Background::Opaque => "opaque",
+        Background::Transparent => "transparent",
+    };
     Ok(ResponseOutputItem::ImageGenerationCall {
         id,
         status: "completed".into(),
@@ -170,18 +193,8 @@ pub fn completed(id: String, response: ImageResponse) -> Result<ResponseOutputIt
                 .ok_or(Error::Call)?
                 .b64_json,
         ),
-        size: response.size,
-        output_format: match response.output_format {
-            Format::Png => "png",
-            Format::Jpeg => "jpeg",
-            Format::Webp => "webp",
-        }
-        .into(),
-        background: match response.background {
-            Background::Auto => "auto",
-            Background::Opaque => "opaque",
-            Background::Transparent => "transparent",
-        }
-        .into(),
+        size: Some(response.size),
+        output_format: Some(format.into()),
+        background: Some(background.into()),
     })
 }

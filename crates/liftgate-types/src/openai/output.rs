@@ -71,9 +71,12 @@ pub enum ResponseOutputItem {
         id: String,
         status: String,
         result: Option<String>,
-        size: String,
-        output_format: String,
-        background: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<String>,
     },
     Reasoning {
         id: String,

@@ -1052,11 +1052,24 @@ impl ResponseItems {
                 "type":event, "sequence_number":next_seq(&mut self.seq), "output_index":index,"item_id":id,
             })).await;
         }
-        let item = turn.generate(id.clone(), usage).await?;
-        let event = "response.image_generation_call.completed";
-        send_sse_frame(tx,event,&json!({
-            "type":event,"sequence_number":next_seq(&mut self.seq),"output_index":index,"item_id":id,
-        })).await;
+        // Once announced, the item must close at the same output index even
+        // when the enclosing response fails. Only a success has image data.
+        let (item, outcome) = match turn.generate(id.clone(), usage).await {
+            Ok(item) => {
+                let event = "response.image_generation_call.completed";
+                send_sse_frame(
+                    tx,
+                    event,
+                    &json!({
+                        "type":event, "sequence_number":next_seq(&mut self.seq),
+                        "output_index":index, "item_id":id,
+                    }),
+                )
+                .await;
+                (item, Ok(()))
+            }
+            Err(err) => (liftgate_response_images::failed(id), Err(err)),
+        };
         #[derive(serde::Serialize)]
         struct Done<'a> {
             r#type: &'static str,
@@ -1078,6 +1091,6 @@ impl ResponseItems {
         .await;
         self.finalized_items.push(item);
         self.output_index += 1;
-        Ok(())
+        outcome
     }
 }

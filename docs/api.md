@@ -353,7 +353,10 @@ the following body to `POST /p/agy/v1/responses` with an available chat model.
 
 Read the base64 `result` on the `output` item of type `image_generation_call`.
 Streaming includes the in-progress, generating and completed events plus
-`response.output_item.done`. Set `stream` at the request level. The tool
+`response.output_item.done`. If generation fails after the item was added,
+`response.output_item.done` closes the same ID and output index with
+`status: "failed"` and `result: null`. The final `response.failed` includes
+that item and the error. Set `stream` at the request level. The tool
 accepts image model, visual and encoding controls. A hosted call generates
 one image, separately from other tool calls. Use Images for batches.
 
