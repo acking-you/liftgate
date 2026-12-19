@@ -8,12 +8,15 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use liftgate_provider_registry::{ProviderRegistry, launch_revision};
+use liftgate_route_graph::ErrorClass;
+use liftgate_types::acp::AvailableModel;
 use liftgate_types::config::ProxyUrl;
 use liftgate_types::provider::{ProviderId, ProviderProfileConfig};
 use thiserror::Error;
+use tokio::{sync::watch, task::JoinSet};
 
 // Retain the existing public API for downstream callers.
 pub use liftgate_provider_instances::{build_agy_extra_args, ensure_instance_dir};
@@ -78,10 +81,19 @@ struct PendingSpawn {
     invalidated: bool,
 }
 
+type Catalog = Result<Vec<AvailableModel>, ErrorClass>;
+
+struct CatalogProbe<B> {
+    backend: Weak<B>,
+    result: Weak<watch::Sender<Option<Catalog>>>,
+}
+
 struct AgyBackendPoolInner<B> {
     instances: HashMap<String, CachedAgyInstance<B>>,
     pending: Vec<PendingSpawn>,
     next_spawn_token: u64,
+    probes: Vec<CatalogProbe<B>>,
+    tasks: JoinSet<()>,
 }
 
 impl<B> AgyBackendPoolInner<B> {
@@ -90,6 +102,8 @@ impl<B> AgyBackendPoolInner<B> {
             instances: HashMap::new(),
             pending: Vec::new(),
             next_spawn_token: 1,
+            probes: Vec::new(),
+            tasks: JoinSet::new(),
         }
     }
 
@@ -192,6 +206,53 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
     #[must_use]
     pub fn default_backend(&self) -> &Arc<B> {
         &self.default_backend
+    }
+
+    /// Own one cold read per live backend. A short-lived picker can stop
+    /// waiting while ACP finishes session/new, caches the reply and closes
+    /// that session under its own deadline. Never share across replacements.
+    pub async fn probe_catalog<Fut>(
+        &self,
+        backend: &Arc<B>,
+        read: impl FnOnce(Arc<B>) -> Fut + Send + 'static,
+    ) -> Result<Vec<AvailableModel>, ErrorClass>
+    where
+        Fut: Future<Output = Catalog> + Send + 'static,
+    {
+        let mut result = {
+            let mut inner = lock_inner(&self.inner);
+            while inner.tasks.try_join_next().is_some() {}
+            inner
+                .probes
+                .retain(|probe| probe.result.strong_count() != 0);
+            let key = Arc::downgrade(backend);
+            if let Some(sender) = inner
+                .probes
+                .iter()
+                .find(|probe| probe.backend.ptr_eq(&key))
+                .and_then(|probe| probe.result.upgrade())
+            {
+                sender.subscribe()
+            } else {
+                let (sender, receiver) = watch::channel(None);
+                let sender = Arc::new(sender);
+                inner.probes.push(CatalogProbe {
+                    backend: key,
+                    result: Arc::downgrade(&sender),
+                });
+                let backend = Arc::clone(backend);
+                inner.tasks.spawn(async move {
+                    sender.send_replace(Some(read(backend).await));
+                });
+                receiver
+            }
+        };
+        result
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|value| value.clone())
+            .unwrap_or(Err(ErrorClass::UpstreamUnavailable))
     }
 
     /// Returns the cached backend for `provider_id`, or `default_backend` for the built-in

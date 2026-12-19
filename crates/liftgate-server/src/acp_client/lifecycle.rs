@@ -314,7 +314,7 @@ impl LiveAcpClient {
         let probe = async {
             let active = self.ensure_generation().await?;
             let session = active.create_session_once("", &[], &self.models_tx).await?;
-            let _ = self.close_session_inner(&session.session_id).await;
+            let _ = active.inner.close(&session.session_id).await;
             Ok::<_, AcpError>(())
         };
         let class = match timeout(Duration::from_secs(policy.catalog_timeout_secs), probe).await {

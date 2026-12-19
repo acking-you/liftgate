@@ -199,26 +199,36 @@ pub(super) async fn read_agy_catalog<B: AcpBackend>(
     backend: &Arc<B>,
 ) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
     let limits = liftgate_resource_budget::limits();
-    if limits.max_workers == 0 && !limits.quota_guard {
-        return backend.live_catalog().await;
-    }
     let cached = backend.available_models();
     if !cached.is_empty() {
         return Ok(cached);
     }
-    let _serial = liftgate_resource_budget::worker_probe().await;
-    let cached = backend.available_models();
-    if !cached.is_empty() {
-        return Ok(cached);
-    }
-    let permit = liftgate_resource_budget::Permit::try_turn()
-        .ok_or(liftgate_route_graph::ErrorClass::UpstreamUnavailable)?;
-    state.telemetry.provider_registry().release_idle_cli().await;
-    let _turn = state
-        .pool
-        .prepare_worker(backend, Some(&state.agy_backends), permit)
-        .await;
-    backend.live_catalog().await
+    let admission = if limits.max_workers == 0 && !limits.quota_guard {
+        None
+    } else {
+        let serial = liftgate_resource_budget::worker_probe().await;
+        let cached = backend.available_models();
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+        let permit = liftgate_resource_budget::Permit::try_turn()
+            .ok_or(liftgate_route_graph::ErrorClass::UpstreamUnavailable)?;
+        state.telemetry.provider_registry().release_idle_cli().await;
+        let turn = state
+            .pool
+            .prepare_worker(backend, Some(&state.agy_backends), permit)
+            .await;
+        Some((turn, serial))
+    };
+    state
+        .agy_backends
+        .probe_catalog(backend, |worker| async move {
+            // Keep the worker reservation and global probe guard until cleanup,
+            // even if every HTTP reader has stopped waiting.
+            let _admission = admission;
+            worker.live_catalog().await
+        })
+        .await
 }
 
 /// One instance's models; `start` starts its `agy` backend when it is not running yet.

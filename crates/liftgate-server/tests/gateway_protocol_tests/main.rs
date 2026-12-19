@@ -151,6 +151,7 @@ struct RecordedPrompt {
 
 struct MockAcpBackend {
     catalog: Vec<AvailableModel>,
+    slow_catalog_calls: Option<AtomicUsize>,
     next_session_num: AtomicUsize,
     aborted_count: AtomicUsize,
     fail_model_on_session: Option<&'static str>,
@@ -173,6 +174,7 @@ impl MockAcpBackend {
     fn new(scripts: Vec<MockScript>) -> Self {
         Self {
             catalog: mock_available_models(),
+            slow_catalog_calls: None,
             next_session_num: AtomicUsize::new(1),
             aborted_count: AtomicUsize::new(0),
             fail_model_on_session: None,
@@ -211,7 +213,18 @@ impl liftgate_server::agy_instances::ManagedAgyBackend for MockAcpBackend {}
 
 impl AcpBackend for MockAcpBackend {
     fn available_models(&self) -> Vec<AvailableModel> {
+        if self.slow_catalog_calls.is_some() {
+            return Vec::new();
+        }
         self.catalog.clone()
+    }
+
+    async fn live_catalog(&self) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
+        if let Some(calls) = &self.slow_catalog_calls {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        }
+        Ok(self.catalog.clone())
     }
 
     async fn create_session(&self, system_append: &str) -> Result<SessionNewResult, AcpError> {

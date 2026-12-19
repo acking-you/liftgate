@@ -558,6 +558,44 @@ async fn models_count_tokens_and_api_key_enforcement() {
         }));
     }
 
+    // The second picker joins the first request's delayed ACP session.
+    // It gets the account model at t=6s, two seconds into its own budget.
+    let mut delayed = MockAcpBackend::new(Vec::new());
+    delayed.slow_catalog_calls = Some(AtomicUsize::new(0));
+    delayed.catalog = vec![AvailableModel {
+        model_id: "only-after-login".to_owned(),
+        name: "Account model".to_owned(),
+    }];
+    let delayed = Arc::new(delayed);
+    let slow = test_app_with_key(Arc::clone(&delayed), 30, Some("secret-key"));
+    for (path, visible) in [("models", false), ("codex-models", true)] {
+        let request = Request::get(format!("/p/agy/v1/{path}?client_version=0.179.0"))
+            .header("authorization", "Bearer secret-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = slow.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(
+            body["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["slug"] == "only-after-login"),
+            visible
+        );
+    }
+    assert_eq!(
+        delayed
+            .slow_catalog_calls
+            .as_ref()
+            .unwrap()
+            .load(Ordering::SeqCst),
+        1
+    );
+
     let codex_models = codex_catalog_json["models"].as_array().unwrap();
     let visible: Vec<_> = codex_models
         .iter()
