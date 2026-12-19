@@ -421,19 +421,15 @@ async fn models_count_tokens_and_api_key_enforcement() {
     ));
     let app = test_app_with_key(Arc::clone(&backend), 30, Some("secret-key"));
 
-    // Missing API key -> 401
-    let unauth = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/v1/models")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    // A Codex discovery request is subject to the same API key check.
+    for uri in ["/v1/models", "/v1/models?client_version=0.179.0"] {
+        let unauth = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    }
 
     // Bearer token -> 200 `/v1/models`
     let models_resp = app
@@ -452,6 +448,7 @@ async fn models_count_tokens_and_api_key_enforcement() {
     let models_json: Value =
         serde_json::from_slice(&models_resp.into_body().collect().await.unwrap().to_bytes())
             .unwrap();
+    assert!(models_json.get("models").is_none());
     let live_count = models_json["data"].as_array().unwrap().len();
     assert!(live_count > 0);
     let carbon_card = models_json["data"]
@@ -498,6 +495,22 @@ async fn models_count_tokens_and_api_key_enforcement() {
             .to_bytes(),
     )
     .unwrap();
+    let discovery = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models?client_version=0.179.0&default_model=claude-sonnet-5-5-high")
+                .header("authorization", "Bearer secret-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(discovery.status(), StatusCode::OK);
+    let discovery: Value =
+        serde_json::from_slice(&discovery.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(discovery["object"], "list");
+    assert_eq!(discovery["data"].as_array().unwrap().len(), live_count);
+    assert_eq!(discovery["models"], codex_catalog_json["models"]);
     let codex_models = codex_catalog_json["models"].as_array().unwrap();
     let visible: Vec<_> = codex_models
         .iter()

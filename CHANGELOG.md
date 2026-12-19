@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.50] - 2026-12-19
+
+### Added
+
+- Recent Codex clients can discover models and Effort presets from a compatible HTTPS gateway. Versioned model probes receive the Codex picker and the ordinary OpenAI model list for the same route.
+- For local HTTP gateways, `lg cxa --gateway-info` prints a provider-specific `model_catalog_url`. The saved catalog file is still available for older clients.
+
 ## [0.3.49] - 2026-12-19
 
 ### Fixed
