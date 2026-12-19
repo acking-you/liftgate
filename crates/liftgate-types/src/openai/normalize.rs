@@ -329,6 +329,7 @@ pub fn normalize_responses_request_with_options(
     }
 
     let mut declared_tools = Vec::new();
+    let mut hosted_image_tool = false;
     let mut enable_native_web_search = false;
     let mut enable_native_web_fetch = false;
     let mut hosted_web_policy = crate::canonical::HostedWebPolicy::default();
@@ -339,6 +340,19 @@ pub fn normalize_responses_request_with_options(
 
     for tool in &req.tools {
         match tool.tool_type.as_str() {
+            "image_generation" if !tool_choice_is_none => {
+                if hosted_image_tool {
+                    return Err(ProtocolError::InvalidToolChoice);
+                }
+                hosted_image_tool = true;
+                declared_tools.push(CanonicalToolSpec {
+                    name: HOSTED_IMAGE_TOOL.to_owned(),
+                    description: Some("Generate an image when the user asks for one. Supply a detailed standalone image prompt. The gateway supplies reference images and output options, and returns the image directly. Call this tool alone, once.".to_owned()),
+                    kind: CanonicalToolKind::Function {
+                        parameters_json: r#"{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","maxLength":32000}},"additionalProperties":false}"#.to_owned(),
+                    },
+                });
+            }
             "function" | "custom" => {
                 push_function_or_custom_spec(&mut declared_tools, None, tool, None);
             }
@@ -461,6 +475,15 @@ pub fn normalize_responses_request_with_options(
     }
 
     let detected_harness = crate::harness_prompt::detect_harness_by_tools(&declared_tools);
+    if hosted_image_tool
+        && declared_tools
+            .iter()
+            .filter(|t| t.name == HOSTED_IMAGE_TOOL)
+            .count()
+            != 1
+    {
+        return Err(ProtocolError::InvalidToolChoice);
+    }
     let mut client_tools = if tool_choice_is_none {
         Vec::new()
     } else {
@@ -482,6 +505,18 @@ pub fn normalize_responses_request_with_options(
                 .ok_or(ProtocolError::InvalidToolChoice)
         })
         .transpose()?;
+    let named =
+        if choice.and_then(|v| v.get("type")).and_then(Value::as_str) == Some("image_generation") {
+            if !hosted_image_tool {
+                return Err(ProtocolError::InvalidToolChoice);
+            }
+            Some((
+                HOSTED_IMAGE_TOOL,
+                ClientToolKind::Function { strict: false },
+            ))
+        } else {
+            named
+        };
     let tool_constraints = ToolCallConstraints::select(
         &mut client_tools,
         named,
@@ -490,6 +525,7 @@ pub fn normalize_responses_request_with_options(
             && !enable_native_web_fetch,
         req.parallel_tool_calls.unwrap_or(true),
     )?;
+    hosted_image_tool &= client_tools.iter().any(|t| t.name == HOSTED_IMAGE_TOOL);
     if named.is_some() {
         enable_native_web_search = false;
         enable_native_web_fetch = false;
@@ -593,6 +629,7 @@ pub fn normalize_responses_request_with_options(
         .any(|i| i == "reasoning.encrypted_content");
 
     Ok(NormalizedTurnRequest {
+        hosted_image_tool,
         codex_thread: None,
         trailing_agent_messages,
         requested_model: req.model.clone(),

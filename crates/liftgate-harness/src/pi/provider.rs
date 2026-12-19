@@ -170,9 +170,8 @@ pub fn build_pi_provider_extension_ts(
     Ok(out)
 }
 
-/// `extension` (a provider extension ending in its export's closing brace) also registering the
-/// stdio MCP server `name` (`command` `args`) for the session, when the running Pi (or Oh My Pi)
-/// offers `pi.registerMcpServer`; an older one loads the extension as before.
+/// Extend this launch's provider only. Keep the optional management server on
+/// native MCP. Image-only launches also work on headless Pi and Oh My Pi.
 #[must_use]
 pub fn extension_with_mcp_server(
     extension: &str,
@@ -181,12 +180,27 @@ pub fn extension_with_mcp_server(
     args: &[String],
 ) -> String {
     let config = serde_json::json!({ "command": command, "args": args });
-    let name = serde_json::to_string(name).unwrap_or_else(|_| "\"liftgate\"".to_owned());
-    let call = format!(
-        "  if (typeof pi.registerMcpServer === \"function\") {{\n    pi.registerMcpServer({name}, {config});\n  }}\n"
+    let Some(body) = extension.trim_end().strip_suffix('}') else {
+        return extension.to_owned();
+    };
+    let body = body.replacen(
+        PI_EXTENSION_EXPORT_HEAD,
+        "export default async function liftgateAgyProvider(pi) {",
+        1,
     );
-    match extension.trim_end().strip_suffix('}') {
-        Some(body) => format!("{body}{call}}}\n"),
-        None => extension.to_owned(),
-    }
+    let register = if name == "liftgate_images" {
+        format!("  await registerLiftgateImages(pi, {config});")
+    } else {
+        let name = serde_json::to_string(name).unwrap_or_else(|_| "\"liftgate\"".to_owned());
+        format!(
+            r#"  const server = {config};
+  if (typeof pi.registerMcpServer === "function") {{
+    pi.registerMcpServer({name}, server);
+  }} else {{
+    server.args.push("--images-only");
+    await registerLiftgateImages(pi, server);
+  }}"#
+        )
+    };
+    format!("{body}{register}\n}}\n{}", include_str!("images.ts"))
 }

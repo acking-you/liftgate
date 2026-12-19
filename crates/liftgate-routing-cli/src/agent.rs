@@ -4,17 +4,21 @@
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
 use liftgate_core::cli::{GuideArgs, McpArgs};
+use liftgate_core::client::GatewayClient;
 use liftgate_core::client::LAUNCH_ID_ENV;
 use liftgate_core::error::CliError;
 use liftgate_core::provider_cmd::{DEFAULT_GATEWAY_BASE_URL, GatewayLink, gateway_link};
 use liftgate_core::state::StatePaths;
-use liftgate_mcp_gateway::bridge_error;
+use liftgate_mcp_gateway::{IMAGE_TOOL, Outcome, bridge_error};
+use std::path::Path;
+use std::time::Duration;
 
 use crate::error::RoutingError;
 use crate::gateway;
 
 /// The longest MCP message read from standard input.
 const MAX_MCP_LINE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_IMAGE_MCP_LINE_BYTES: u64 = 17 * 1024 * 1024;
 
 /// What `lg guide` prints.
 #[derive(Clone, Debug)]
@@ -111,13 +115,30 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
         .or_else(|| std::env::var(LAUNCH_ID_ENV).ok())
         .map(|l| l.trim().to_owned())
         .filter(|l| grant.is_none() && !l.is_empty());
+    let images = ImageBridge {
+        client: &client,
+        paths: state_paths,
+        prefix: match &args.image_route {
+            Some(raw) => {
+                let route = liftgate_types::provider::ProviderRouteSpec::parse(raw)
+                    .ok_or(RoutingError::ImageRoute)?;
+                format!("/p/{}", route.to_route_segment())
+            }
+            None => String::new(),
+        },
+        headers: launch
+            .as_deref()
+            .map(|id| ("x-liftgate-launch", id))
+            .into_iter()
+            .collect(),
+    };
     let mut input = BufReader::new(tokio::io::stdin());
     let mut output = tokio::io::stdout();
     let mut line = Vec::with_capacity(4096);
     loop {
         line.clear();
         let read = (&mut input)
-            .take(MAX_MCP_LINE_BYTES + 1)
+            .take(MAX_IMAGE_MCP_LINE_BYTES + 1)
             .read_until(b'\n', &mut line)
             .await
             .map_err(RoutingError::McpStdio)?;
@@ -125,14 +146,25 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
             return Ok(());
         }
         // Never turn the tail of one oversized line into a separate authorized call.
-        if line.len() as u64 > MAX_MCP_LINE_BYTES {
-            return Err(RoutingError::McpLineTooLong.into());
-        }
         let message = line.trim_ascii();
+        let image = args.images_only || is_image_call(message);
+        let limit = if image {
+            MAX_IMAGE_MCP_LINE_BYTES
+        } else {
+            MAX_MCP_LINE_BYTES
+        };
+        if line.len() as u64 > limit {
+            return Err(RoutingError::McpLineTooLong {
+                mib: limit / (1024 * 1024),
+            }
+            .into());
+        }
         if message.is_empty() {
             continue;
         }
-        let answer =
+        let answer = if image {
+            images.reply(message).await
+        } else {
             match gateway::post_mcp(&client, message, launch.as_deref(), grant.as_deref()).await {
                 Ok((200, body)) if !body.trim_ascii().is_empty() => Some(body),
                 Ok((200 | 202, _)) => None,
@@ -141,7 +173,8 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
                     &format!("the Liftgate gateway answered HTTP {status}"),
                 ),
                 Err(_) => bridge_error(message, "the Liftgate gateway is unreachable"),
-            };
+            }
+        };
         if let Some(mut answer) = answer {
             answer.retain(|b| *b != b'\n' && *b != b'\r');
             answer.push(b'\n');
@@ -152,4 +185,132 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
             output.flush().await.map_err(RoutingError::McpStdio)?;
         }
     }
+}
+
+// Regular management bridges also save image results on the harness machine.
+// Avoid allocating other tools' arguments just to identify the call.
+fn is_image_call(input: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Frame<'a> {
+        method: &'a str,
+        #[serde(borrow)]
+        params: Params<'a>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Params<'a> {
+        name: &'a str,
+    }
+    serde_json::from_slice::<Frame<'_>>(input)
+        .is_ok_and(|frame| frame.method == "tools/call" && frame.params.name == IMAGE_TOOL)
+}
+
+struct ImageBridge<'a> {
+    client: &'a GatewayClient,
+    paths: &'a StatePaths,
+    prefix: String,
+    headers: Vec<(&'static str, &'a str)>,
+}
+
+impl ImageBridge<'_> {
+    async fn reply(&self, input: &[u8]) -> Option<Vec<u8>> {
+        let Ok(message) = serde_json::from_slice::<serde_json::Value>(input) else {
+            return serde_json::to_vec(&liftgate_mcp_gateway::parse_error()).ok();
+        };
+        let available = message.get("method").and_then(|v| v.as_str()) != Some("tools/list")
+            || self.available().await;
+        let value = match liftgate_mcp_gateway::handle_images(
+            &message,
+            env!("CARGO_PKG_VERSION"),
+            available,
+        ) {
+            Outcome::Accepted => return None,
+            Outcome::Reply(value) => value,
+            Outcome::Call(call) => {
+                let path = format!("{}{}", self.prefix, call.path_and_query);
+                let dir = self.paths.root().join("images");
+                let refs = dir.clone();
+                let encoded = tokio::task::spawn_blocking(move || {
+                    let mut call = call;
+                    let body = image_body(&refs, call.body.take()?)?;
+                    Some((call, body))
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some((call, body)) = encoded else {
+                    return bridge_error(
+                        input,
+                        "Use inline image data or a previously saved Liftgate image path within the reference size limit.",
+                    );
+                };
+                let answer = self
+                    .client
+                    .request(
+                        "POST",
+                        &path,
+                        &self.headers,
+                        Some(&body),
+                        Duration::from_secs(liftgate_types::config::DEFAULT_TURN_TIMEOUT_SECS),
+                    )
+                    .await;
+                match answer {
+                    Ok((200, body)) => {
+                        return tokio::task::spawn_blocking(move || {
+                            let result = call.finish_image(&body, |data, format| {
+                                let path = liftgate_image_files::save(&dir, data, format).ok()?;
+                                Some(format!("Generated image saved locally at {}. Show it using Markdown image syntax with this absolute path.",path.display()))
+                            });
+                            serde_json::to_vec(&result).ok()
+                        }).await.ok().flatten();
+                    }
+                    Ok((status, body)) => call.finish(status, &body),
+                    Err(_) => {
+                        return bridge_error(
+                            input,
+                            "Image request interrupted. Check the result before retrying.",
+                        );
+                    }
+                }
+            }
+        };
+        serde_json::to_vec(&value).ok()
+    }
+
+    async fn available(&self) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Models {
+            data: Vec<serde::de::IgnoredAny>,
+        }
+        let path = format!("{}/v1/images/models", self.prefix);
+        self.client
+            .request("GET", &path, &self.headers, None, Duration::from_secs(5))
+            .await
+            .is_ok_and(|(status, body)| {
+                status == 200
+                    && serde_json::from_slice::<Models>(&body)
+                        .is_ok_and(|models| !models.data.is_empty())
+            })
+    }
+}
+
+fn image_body(dir: &Path, mut body: serde_json::Value) -> Option<Vec<u8>> {
+    if let Some(value) = body.get_mut("reference_images") {
+        let images = value.as_array_mut()?;
+        if images.len() > 14 {
+            return None;
+        }
+        let mut budget = 16 * 1024 * 1024_usize;
+        for image in images {
+            let input = image.as_str()?;
+            // Only recognizable inline raster data may cross the network as-is.
+            // In particular, an absolute path can consist of base64 digits alone.
+            if !liftgate_image_files::is_inline(input) {
+                *image = serde_json::Value::String(
+                    liftgate_image_files::reference(dir, Path::new(input), budget * 3 / 4).ok()?,
+                );
+            }
+            budget = budget.checked_sub(image.as_str()?.len())?;
+        }
+    }
+    serde_json::to_vec(&body).ok()
 }

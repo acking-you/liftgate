@@ -1,6 +1,6 @@
 # API
 
-Liftgate serves OpenAI Responses, OpenAI Chat Completions and Anthropic Messages
+Liftgate serves OpenAI Responses, Images, Chat Completions and Anthropic Messages
 at `http://127.0.0.1:8787` by default. Every `/v1/...` route also answers
 without the `/v1` prefix, and every client route also answers under
 `/p/<spec>/...` to pin a provider (see [Providers](#providers)).
@@ -8,6 +8,8 @@ without the `/v1` prefix, and every client route also answers under
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/responses` | OpenAI Responses, streamed (SSE) or not |
+| `GET /v1/images/models` | Image models available to this route, separate from the chat catalog |
+| `POST /v1/images/generations` | [Generate images](#images) from text and optional reference images |
 | `POST /delegate/<owner>/v1/responses` | Codex task within one catalog owner. Preserves the outer route and its model mappings. Fails if the owner leaves the graph or cannot serve the request. |
 | `POST /v1/chat/completions` | [OpenAI Chat Completions](#openai-chat-completions) over Responses, streamed (SSE) or not |
 | `GET /v1/responses/{id}` | a completed response, kept in memory (16, 64 or 256 by [machine capacity](resources.md)) |
@@ -177,7 +179,7 @@ including notifications. Larger batches return HTTP 413 before any call runs.
 The gateway sends replies in order as one JSON array, one result at a time.
 A batch of notifications alone returns HTTP 202. If the connection breaks,
 check the state before retrying any operation that changes it. The stdio
-bridge stops on an input line longer than 8 MiB, including the newline.
+bridge accepts up to 8 MiB per line, or 17 MiB for an image call, including the newline.
 
 ## Authentication
 
@@ -258,6 +260,102 @@ updated status. Restart the service when idle to apply it.
 At capacity, generation requests return HTTP 503 with `gateway_busy` (OpenAI)
 or `overloaded_error` (Messages).
 
+## Images
+
+Use a signed-in Antigravity CLI with image generation enabled.
+`GET /p/agy/v1/images/models` lists `nano-banana` when the instance can serve
+images. This checks routing and configuration. Account access and capacity
+are checked by the official CLI when it runs. The installed CLI selects the
+[Nano Banana version](https://antigravity.google/blog/nano-banana-3/).
+
+Only `prompt` is required. This example uses the local gateway with no key
+configured. For other gateways see [Authentication](#authentication).
+Turn off SDK retries because each generation may use quota.
+
+```python
+import base64
+from pathlib import Path
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/p/agy/v1",
+                api_key="local-agy", max_retries=0)
+result = client.images.generate(
+    model="nano-banana",
+    prompt="A small white sailboat at dawn on a teal sea",
+    quality="high",
+    output_format="webp",
+    output_compression=88,
+    extra_body={"aspect_ratio": "16:9", "image_size": "1K",
+                "style": "woodblock print", "negative_prompt": "lettering"},
+)
+Path("sailboat.webp").write_bytes(base64.b64decode(result.data[0].b64_json))
+```
+
+The Images endpoint accepts JSON. The same image controls are available on
+the [local image tool](harness-tools.md#image-generation).
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `prompt` | required | Include composition, exact text, colors and font names. The prompt, style and negative prompt share 32,000 UTF-8 bytes. |
+| `model` | `auto` | Choose an image model from the route. On agy, `gpt-image-1`, `gpt-image-1.5` and `gpt-image-2` are compatibility aliases for `nano-banana`. |
+| `n` | `1` | 1–10 independent generations on the same instance. Limit of 16,777,216 delivered pixels per request. |
+| `size` | `auto` | Exact output in `WIDTHxHEIGHT`, 64–4096 per side and at most 8:1 in either direction. |
+| `aspect_ratio` | `auto` | `W:H`, e.g. `16:9`, `9:16` or `3:2`. Also accepts `aspectRatio`. |
+| `image_size` | `auto` | Long edge of `512px`, `1K`, `2K` or `4K` (512, 1024, 2048, 4096 pixels). Aliases include `imageSize` and `resolution`. |
+| `fit` | `cover` | Center crop with `cover`, pad with `contain`, or rescale the whole picture with `stretch`. |
+| `reference_images` | empty | Up to 14 inline PNG, JPEG or WebP images as base64 strings or data URLs, 16 MiB encoded and 16,777,216 pixels total. No file reads or URL fetching through HTTP. |
+| `style`, `negative_prompt` | omitted | Free text describing the visual style and elements to avoid. |
+| `quality` | `auto` | Requested detail level, `low`, `medium` or `high`. Also accepts `standard` and `hd`. |
+| `background` | `auto` | `opaque` flattens onto white. `transparent` requires actual transparency in the output and PNG or WebP. |
+| `output_format` | `png` | `png`, `jpeg` (also `jpg`) or `webp`. |
+| `output_compression` | `100` | JPEG or WebP encoding quality, 0–100. WebP at 100 is lossless. JPEG uses a minimum quality of 1. |
+| `response_format` | `b64_json` | Inline output only. |
+| `stream`, `partial_images` | `false`, `0` | SSE with `stream: true` sends one `image_generation.completed` per finished image. Incremental previews are unavailable. |
+| `moderation`, `user` | `auto`, omitted | The provider's moderation applies. The optional client identifier is ignored. |
+
+Explicit dimensions, aspect ratio and long edge must agree. Automatic
+dimensions follow the source within the batch pixel budget. The gateway
+passes composition, style, detail and references to agy as guidance. It
+enforces final pixel dimensions and encoding locally. Upscaling cannot
+add native detail. Unknown options such as `seed`, URLs for output and
+unsupported combinations fail with HTTP 400.
+
+JSON returns `created`, `data[].b64_json`, `size`, `background`, `output_format`
+and reported token `usage`. Capacity and quota failures recognized by the CLI
+surface as HTTP 503 and 429 respectively, or an error event on an open stream.
+A batch stops on failure. Streamed images arrive as each one finishes, with
+its own `output_index` and usage. An error after an image does not revoke
+that result. Check usage before resubmitting.
+
+### Images in Responses
+
+Declare `image_generation` on an image-capable chat route. The chat model
+chooses whether to draw and supplies the prompt. To require a picture, send
+the following body to `POST /p/agy/v1/responses` with an available chat model.
+
+```json
+{
+  "model": "gemini-4-carbon-high",
+  "input": "Draw a red origami crane icon.",
+  "tools": [{"type": "image_generation", "size": "512x512", "background": "transparent"}],
+  "tool_choice": {"type": "image_generation"}
+}
+```
+
+Read the base64 `result` on the `output` item of type `image_generation_call`.
+Streaming includes the in-progress, generating and completed events plus
+`response.output_item.done`. Set `stream` at the request level. The tool
+accepts image model, visual and encoding controls. A hosted call generates
+one image, separately from other tool calls. Use Images for batches.
+
+With `action: "auto"` (default), the last user message's inline `input_image`
+parts are references. If absent, an explicit `previous_response_id` can
+supply the last image from a [stored response](#openai-responses) still in
+the gateway's memory. Use `action: "edit"` to require a reference, or
+`"generate"` to ignore references. Edits rely on reference-guided generation.
+The planner and generator run on the same instance. For a separate
+image provider in a chat client, use [the launcher](usage.md#generate-images-in-chat).
+
 ## OpenAI Responses
 
 Base URL `http://127.0.0.1:8787/v1`.
@@ -272,8 +370,8 @@ print(reply.output_text)
 
 - Tools: `function`, `custom` and `namespace` tools, plus Codex `local_shell`
   and `apply_patch`; the client runs them and sends the results back.
-- Built in: `web_search`, and server-side page fetching for the `open_page`
-  action.
+- Hosted tools include `web_search`, server-side page fetching for `open_page`
+  and [image generation](#images-in-responses) on supported routes.
 - Reasoning: the model's thoughts stream as reasoning summary events. When a
   client asks for `reasoning.encrypted_content`, it gets a fixed placeholder;
   the thoughts themselves are only in the summary.

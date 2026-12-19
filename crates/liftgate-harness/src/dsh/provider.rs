@@ -98,6 +98,16 @@ pub const DSH_MCP_ROW_ID: &str = "liftgate-mcp";
 /// serves the stdio MCP server `command` `args` as `mcp__liftgate__*` tools, for this session.
 #[must_use]
 pub fn dsh_overlay_with_mcp_server(overlay: &str, command: &str, args: &[String]) -> String {
+    dsh_overlay_with_named_mcp_server(overlay, "liftgate", command, args)
+}
+
+#[must_use]
+pub fn dsh_overlay_with_named_mcp_server(
+    overlay: &str,
+    server: &str,
+    command: &str,
+    args: &[String],
+) -> String {
     let quoted = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned());
     let args = args
         .iter()
@@ -105,7 +115,8 @@ pub fn dsh_overlay_with_mcp_server(overlay: &str, command: &str, args: &[String]
         .collect::<Vec<_>>()
         .join(", ");
     let row = format!(
-        "- insert:\n    - id: {DSH_MCP_ROW_ID}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: liftgate\n        transport: stdio\n        command: {}\n        args: [{args}]\n",
+        "- insert:\n    - id: {DSH_MCP_ROW_ID}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: {}\n        transport: stdio\n        command: {}\n        args: [{args}]\n",
+        quoted(server),
         quoted(command)
     );
     match overlay.find(DSH_MANAGED_END_MARKER) {

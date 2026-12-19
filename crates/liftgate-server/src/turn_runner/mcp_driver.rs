@@ -858,6 +858,26 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     step.req.auxiliary_task.is_none().then_some(diag),
                 );
 
+                if step.req.hosted_image_tool
+                    && pending_infos
+                        .iter()
+                        .any(|info| info.client_name == liftgate_types::openai::HOSTED_IMAGE_TOOL)
+                {
+                    // A hosted call has no client tool_result continuation.
+                    // Release the planner before the image CLI needs its slot.
+                    drop(parked_replies);
+                    step.lease.finish_ephemeral();
+                    let _ = step
+                        .events_tx
+                        .send(TurnEvent::Completed {
+                            replay: None,
+                            usage: wire_step_usage,
+                            stop_reason: "tool_use".to_owned(),
+                        })
+                        .await;
+                    return;
+                }
+
                 let codex_wait = liftgate_types::session_key::CodexWait::pending(
                     &step.req,
                     step.lease.model_id().as_str(),

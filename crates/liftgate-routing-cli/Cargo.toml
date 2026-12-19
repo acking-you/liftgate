@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+liftgate-image-files.workspace = true
 liftgate-api-catalog = { workspace = true }
 liftgate-cli-ui = { workspace = true }
 liftgate-core = { workspace = true }

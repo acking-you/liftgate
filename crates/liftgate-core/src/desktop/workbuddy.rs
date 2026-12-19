@@ -107,6 +107,7 @@ pub async fn launch_workbuddy(
     )
     .await?
     .with_launch(LAUNCH_HARNESS);
+    let image_server = target.desktop_image_server(state_paths, args.image_provider.as_deref())?;
     let entries = gateway_entries(&target).await?;
     let endpoint = target.client.scoped_base_url(target.route_spec.as_deref());
     let home = liftgate_workbuddy_home::prepare(&HomeSpec {
@@ -126,6 +127,7 @@ pub async fn launch_workbuddy(
         }
     }
     let synced = sync_models(&home.home, &entries.sync())?;
+    liftgate_workbuddy_home::sync_image_server(&home.home, image_server.as_ref())?;
 
     let mut env = vec![
         (

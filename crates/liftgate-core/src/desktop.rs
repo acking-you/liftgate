@@ -215,6 +215,11 @@ struct ClaudePathSetBackup {
     prior_normal_deployment_mode: Option<Value>,
     threep_config_existed: bool,
     prior_threep_deployment_mode: Option<Value>,
+    /// Only our exact addition is eligible for removal after exit or a crash.
+    #[serde(default)]
+    image_server: Option<Value>,
+    #[serde(default)]
+    had_mcp_servers: bool,
     meta_existed: bool,
     prior_applied_id: Option<Value>,
     had_prior_liftgate_entry: bool,

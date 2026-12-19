@@ -131,6 +131,7 @@ pub(super) async fn launch_from_home(
                 || args.remote.is_some()
                 || args.listen.is_some()
                 || args.provider.is_some()
+                || args.image_provider.is_some()
                 || args.opt.is_some()
                 || args.model.is_some()
                 || args.api_key.is_some()
@@ -264,11 +265,26 @@ pub(super) async fn launch_from_home(
         Some(home) => home.to_owned(),
         None => native_codex_home()?,
     };
+    let image_program = std::env::current_exe()
+        .ok()
+        .filter(|_| crate::daemon::images_enabled());
+    let image_args = [
+        "mcp".to_owned(),
+        "--images-only".to_owned(),
+        "--gateway".to_owned(),
+        route.origin(),
+        "--state-dir".to_owned(),
+        canonicalize_clean(state_paths.root()).display().to_string(),
+    ];
     seed_desktop_profile(
         &codex_home,
         Some(&native),
         &route.app_token,
         &catalog,
+        image_program
+            .as_deref()
+            .and_then(Path::to_str)
+            .map(|p| (p, image_args.as_slice())),
         liftgate_codex_home::DesktopConfig {
             gateway_base_url: &route.origin(),
             primary_model: &route.model,
@@ -512,6 +528,7 @@ pub async fn launch_claude_desktop(
     // harness without guessing.
     .with_launch("claude-desktop");
 
+    let image_server = target.desktop_image_server(state_paths, args.image_provider.as_deref())?;
     let primary_model = args
         .model
         .as_deref()
@@ -558,7 +575,7 @@ pub async fn launch_claude_desktop(
         tracked_pids: Vec::new(),
         explicit_bin: args.claude_desktop_bin.clone(),
         payload: DesktopSessionPayload::ClaudeDesktop {
-            backups: snapshot_claude_desktop_path_sets(&path_sets)?,
+            backups: snapshot_claude_desktop_path_sets(&path_sets, image_server.as_ref())?,
         },
     };
     let mut guard = ForegroundJournalGuard::create(journal_path, journal, Some(reservation))?;
@@ -567,9 +584,14 @@ pub async fn launch_claude_desktop(
     let gateway_3p_url = format!("{}/claude-desktop", scoped_base_url.trim_end_matches('/'));
     let profile_doc =
         build_claude_desktop_3p_profile(&gateway_3p_url, &auth_token, &primary_model, &discovered);
-    apply_claude_desktop_3p_profile(&path_sets, &profile_doc)?;
+    if let DesktopSessionPayload::ClaudeDesktop { backups } = &guard.journal.payload {
+        apply_claude_desktop_3p_profile(backups, &profile_doc)?;
+    }
 
-    let proxy_env = desktop_no_proxy(target.client.base_url());
+    let mut proxy_env = Vec::from(desktop_no_proxy(target.client.base_url()));
+    if image_server.is_some() {
+        proxy_env.extend(target.launch_env());
+    }
 
     let tracked_pids = spawn_desktop_application(
         state_paths,

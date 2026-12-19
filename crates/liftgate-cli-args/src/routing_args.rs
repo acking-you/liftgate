@@ -583,6 +583,12 @@ pub struct GuideArgs {
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct McpArgs {
+    /// Serve the image tool only, with no routing, host tools or resources.
+    #[arg(long, conflicts_with = "terminal_key_file")]
+    pub images_only: bool,
+    /// Pin image requests to an instance or route graph.
+    #[arg(long)]
+    pub image_route: Option<String>,
     /// The exact gateway chosen when the parent launched. No secrets in argv.
     #[arg(long, hide = true)]
     pub gateway: Option<String>,

@@ -119,12 +119,13 @@ pub(super) async fn build_pi_invocation(
     };
 
     let mut provider_ts = build_pi_provider_extension_ts(&sync_params, true)?;
-    if args.mcp {
+    if let Some((server, program, mcp_args)) =
+        target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
+    {
         // Pi registers MCP servers an extension names for the session it runs.
-        let (program, mcp_args) = target.mcp_command(state_paths);
         provider_ts = liftgate_harness::pi::extension_with_mcp_server(
             &provider_ts,
-            "liftgate",
+            server,
             &program,
             &mcp_args,
         );

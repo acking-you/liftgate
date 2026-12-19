@@ -153,6 +153,7 @@ impl Call {
                 },
             }),
             ResponseOutputItem::Message { .. }
+            | ResponseOutputItem::ImageGenerationCall { .. }
             | ResponseOutputItem::Reasoning { .. }
             | ResponseOutputItem::WebSearchCall { .. }
             | ResponseOutputItem::ToolSearchCall { .. }

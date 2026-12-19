@@ -268,13 +268,14 @@ pub(super) async fn build_codex_invocation(
             push_cfg(&mut full_args, format!("{remote_feature}=false"));
         }
     }
-    if args.mcp {
+    if let Some((server, program, mcp_args)) =
+        target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
+    {
         // Liftgate's MCP tools for this session only: `lg mcp` with the launch scope.
-        let (program, mcp_args) = target.mcp_command(state_paths);
         push_cfg(
             &mut full_args,
             format!(
-                "mcp_servers.liftgate.command={}",
+                "mcp_servers.{server}.command={}",
                 toml_inline_string(&program)
             ),
         );
@@ -285,7 +286,15 @@ pub(super) async fn build_codex_invocation(
             .join(", ");
         push_cfg(
             &mut full_args,
-            format!("mcp_servers.liftgate.args=[{list}]"),
+            format!("mcp_servers.{server}.args=[{list}]"),
+        );
+        push_cfg(
+            &mut full_args,
+            format!("mcp_servers.{server}.tool_timeout_sec=1800"),
+        );
+        push_cfg(
+            &mut full_args,
+            format!(r#"mcp_servers.{server}.env_vars=["LIFTGATE_URL","LIFTGATE_API_KEY"]"#),
         );
     }
     if args.no_code_mode {

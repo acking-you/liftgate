@@ -134,6 +134,16 @@ are described in the prompt and its XML tool calls are parsed from its reply.
 
 If a turn settles before its reply arrives, Liftgate checks the current bot's transcript for the missing rows. It does not resend the user message. It waits for a final transcript row before accepting a simulated tool call. The dashboard can show searches and page reads reported by the bot, including any result details it provides.
 
+### Antigravity images
+
+The [image generator](api.md#images) uses the official
+[headless CLI](https://antigravity.google/docs/cli/headless/) with the selected
+instance's sign-in and proxy. It supports the normal agy home and isolated
+homes managed by Liftgate. Profiles with extra ACP arguments or a custom
+`--gemini-dir` cannot share that sign-in reliably and are excluded from
+image discovery. Verify account access in agy and check image quota if an
+otherwise available route fails.
+
 ### CodeBuddy (WorkBuddy plans)
 
 The `codebuddy` instance serves a WorkBuddy or CodeBuddy plan through the official

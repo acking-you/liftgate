@@ -14,6 +14,10 @@ members = [
     "crates/liftgate-resource-budget",
     "crates/liftgate-remotes",
     "crates/liftgate-headless-pty",
+    "crates/liftgate-response-images",
+    "crates/liftgate-image-files",
+    "crates/liftgate-images",
+    "crates/liftgate-provider-agy-images",
     "crates/liftgate-host-metrics",
     "crates/liftgate-host-terminal",
     "crates/liftgate-acp-banners",
@@ -117,10 +121,16 @@ getrandom = { version = "0.4.3", default-features = false }
 liftgate-mcp-gateway = { path = "crates/liftgate-mcp-gateway" }
 liftgate-acp-catalog = { path = "crates/liftgate-acp-catalog" }
 liftgate-api-catalog = { path = "crates/liftgate-api-catalog" }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+webp-rust = { version = "0.5.0", default-features = false }
 indexmap = { version = "2.14.2", features = ["serde"] }
 liftgate-process-group = { path = "crates/liftgate-process-group" }
 liftgate-resource-budget = { path = "crates/liftgate-resource-budget" }
 liftgate-headless-pty = { path = "crates/liftgate-headless-pty" }
+liftgate-response-images = { path = "crates/liftgate-response-images" }
+liftgate-image-files = { path = "crates/liftgate-image-files" }
+liftgate-images = { path = "crates/liftgate-images" }
+liftgate-provider-agy-images = { path = "crates/liftgate-provider-agy-images" }
 liftgate-host-metrics = { path = "crates/liftgate-host-metrics" }
 liftgate-host-terminal = { path = "crates/liftgate-host-terminal" }
 liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
@@ -227,6 +237,7 @@ sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
 sysinfo = { version = "0.40.5", default-features = false }
 tar = { version = "0.4.46", default-features = false }
+tempfile = { version = "3.27.0", default-features = false }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 toml = { version = "1.2.0", default-features = false, features = ["std", "serde", "parse", "display"] }
 time = { version = "0.3.55", default-features = false }

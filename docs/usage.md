@@ -310,6 +310,31 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
   arguments. Pass `--` (`lg cx -- --help`, `lg cc -- --help`) whenever you want
   verbatim raw argument forwarding.
 
+### Generate images in chat
+
+After signing in with `lg agy login`, start a new chat with one of these commands.
+
+```bash
+lg cx -P agy                         # Codex CLI
+lg cxa -P agy                        # Codex App
+lg cc -P grok --image-provider agy   # Grok for chat, Antigravity for pictures
+```
+
+Try “Draw a 512×512 red origami crane icon on a transparent background. Return a PNG.”
+For a variation, ask the agent to use the previous file as a reference.
+The tool returns the picture and saves a private copy under `<state-dir>/images/`
+on the harness computer, even with a remote gateway. Remote generation sends
+the prompt and reference pixels to the selected gateway and provider.
+
+The image tool follows the launch route. Use `--image-provider` or
+`LIFTGATE_IMAGE_PROVIDER` to select an image route independently. Each output
+uses provider quota. Existing approval settings still apply. For a running
+Codex App that has not loaded the tool, save work and relaunch with
+`lg cxa -P agy --restart-app`.
+
+See [tool discovery](harness-tools.md#image-generation) for other harnesses,
+manual MCP setup and opt-out, and [Images](api.md#images) for the full parameter list.
+
 ### Codex App
 
 **Use your existing window and history.** Run `lg cxa --gateway-info -P agy` (also `lg cx --app --gateway-info`). In Settings → Model Providers & Gateways → Add → Gateway or custom provider, enter the name and Base URL as described in the [official setup guide](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway?gateway-auth=api-key). Keep the selected route and `/v1`, for example `http://127.0.0.1:8787/p/agy/v1`. Avoid copying a temporary `/l/codex/…` launch URL. Start a new chat to check the default. Existing threads can retain their provider.

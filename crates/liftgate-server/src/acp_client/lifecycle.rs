@@ -494,6 +494,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
         Some(AgyLaunch {
             binary: self.cfg.binary_path.clone(),
             proxy: self.cfg.agy_proxy.clone(),
+            home: self.cfg.home.as_ref().map(|home| home.dir().to_owned()),
         })
     }
 

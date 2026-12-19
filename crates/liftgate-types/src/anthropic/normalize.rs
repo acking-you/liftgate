@@ -438,6 +438,7 @@ pub fn normalize_anthropic_request_with_policy(
     };
 
     Ok(NormalizedTurnRequest {
+        hosted_image_tool: false,
         codex_thread: None,
         trailing_agent_messages: 0,
         requested_model: Some(req.model),

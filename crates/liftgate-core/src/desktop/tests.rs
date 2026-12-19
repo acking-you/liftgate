@@ -121,9 +121,17 @@ enabled = true
         code_mode_only: false,
     };
     settings
-        .write(Some(&fake_user_codex), &ephemeral_home)
+        .write_with_images(
+            Some(&fake_user_codex),
+            &ephemeral_home,
+            Some(("/bin/lg", &["mcp".into(), "--images-only".into()])),
+        )
         .unwrap();
     let restored = fs::read_to_string(ephemeral_home.join("config.toml")).unwrap();
+    assert!(
+        restored.contains("[mcp_servers.liftgate_images]") && restored.contains("--images-only")
+    );
+    assert!(!restored.contains("native-secret"));
     assert!(restored.contains(example));
     assert!(restored.contains("web_search = \"disabled\""));
     assert!(restored.contains("[plugins.\"computer-use@openai-bundled\"]\nenabled = true"));
@@ -142,6 +150,7 @@ enabled = true
         .write(Some(&fake_user_codex), &ephemeral_home)
         .unwrap();
     let projected = fs::read_to_string(ephemeral_home.join("config.toml")).unwrap();
+    assert!(!projected.contains("liftgate_images"));
     assert!(projected.contains("web_search_cached = true"));
     assert!(!projected.contains("web_search =") && !projected.contains("approval_policy"));
     let inline = settings
@@ -266,4 +275,33 @@ default_tools_approval_mode = "auto"
     }
     assert!(!unrestricted.contains("sandbox_mode") && !unrestricted.contains("auto_review"));
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn claude_image_registration_restores_only_the_entry_it_added() -> Result<(), CliError> {
+    let root = std::env::temp_dir().join(format!("lg-claude-images-{}", Uuid::new_v4()));
+    let sets = [ClaudeDesktopPathSet::from_dirs(
+        root.join("normal"),
+        root.join("3p"),
+    )];
+    let path = &sets[0].threep_config_path;
+    let images = json!({"command":"lg", "args":["mcp", "--images-only"]});
+    let prior = json!({"mine":{"command":"original"}});
+    patch_json_key_atomic(path, "mcpServers", Some(prior.clone()), true)?;
+    let backups = snapshot_claude_desktop_path_sets(&sets, Some(&images))?;
+    apply_claude_desktop_3p_profile(&backups, &json!({}))?;
+    let servers = read_optional_json_key(path, "mcpServers")?.1.unwrap();
+    assert_eq!(servers["liftgate_images"], images);
+    assert_eq!(servers["mine"], prior["mine"]);
+    restore_claude_desktop_backups(&backups);
+    assert_eq!(read_optional_json_key(path, "mcpServers")?.1, Some(prior));
+
+    // A replacement made while the app was running belongs to the user.
+    apply_claude_desktop_3p_profile(&backups, &json!({}))?;
+    let edited = json!({"liftgate_images":{"command":"user-supplied"}});
+    patch_json_key_atomic(path, "mcpServers", Some(edited.clone()), true)?;
+    restore_claude_desktop_backups(&backups);
+    assert_eq!(read_optional_json_key(path, "mcpServers")?.1, Some(edited));
+    std::fs::remove_dir_all(root).unwrap();
+    Ok(())
 }

@@ -207,15 +207,16 @@ pub(super) async fn send_sse_frame<T: serde::Serialize>(
     event_name: &str,
     payload: &T,
 ) -> bool {
-    let Ok(json_str) = serde_json::to_string(payload) else {
+    // A completed image may carry several MiB. Serialize directly into
+    // the outgoing frame so the base64 never needs a second full copy.
+    let mut frame = Vec::with_capacity(256);
+    frame.extend_from_slice(b"event: ");
+    frame.extend_from_slice(event_name.as_bytes());
+    frame.extend_from_slice(b"\ndata: ");
+    if serde_json::to_writer(&mut frame, payload).is_err() {
         return false;
-    };
-    let mut frame = String::with_capacity(event_name.len() + json_str.len() + 16);
-    frame.push_str("event: ");
-    frame.push_str(event_name);
-    frame.push_str("\ndata: ");
-    frame.push_str(&json_str);
-    frame.push_str("\n\n");
+    }
+    frame.extend_from_slice(b"\n\n");
     tx.send(Ok(Bytes::from(frame))).await.is_ok()
 }
 

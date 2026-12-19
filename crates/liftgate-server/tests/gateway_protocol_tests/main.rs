@@ -150,6 +150,7 @@ struct RecordedPrompt {
 }
 
 struct MockAcpBackend {
+    launch: Option<liftgate_server::acp_client::AgyLaunch>,
     catalog: Vec<AvailableModel>,
     slow_catalog_calls: Option<AtomicUsize>,
     next_session_num: AtomicUsize,
@@ -173,6 +174,7 @@ struct MockAcpBackend {
 impl MockAcpBackend {
     fn new(scripts: Vec<MockScript>) -> Self {
         Self {
+            launch: None,
             catalog: mock_available_models(),
             slow_catalog_calls: None,
             next_session_num: AtomicUsize::new(1),
@@ -212,6 +214,10 @@ impl MockAcpBackend {
 impl liftgate_server::agy_instances::ManagedAgyBackend for MockAcpBackend {}
 
 impl AcpBackend for MockAcpBackend {
+    fn agy_launch(&self) -> Option<liftgate_server::acp_client::AgyLaunch> {
+        self.launch.clone()
+    }
+
     fn available_models(&self) -> Vec<AvailableModel> {
         if self.slow_catalog_calls.is_some() {
             return Vec::new();
@@ -808,6 +814,9 @@ fn test_app(backend: Arc<MockAcpBackend>, timeout_secs: u64) -> axum::Router {
 mod protocol_sessions;
 
 mod gateway_admin;
+
+#[cfg(unix)]
+mod images;
 
 mod request_limits;
 

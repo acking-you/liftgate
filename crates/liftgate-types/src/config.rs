@@ -13,6 +13,9 @@ use crate::provider::{SlugFault, check_id_slug};
 
 pub use liftgate_config_defaults::*;
 
+/// 16 megapixels of RGBA, base64 overhead, PNG framing and JSON.
+pub const MAX_IMAGE_RESPONSE_BYTES: usize = 96 * 1024 * 1024;
+
 /// Validated non-empty ACP session identifier.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

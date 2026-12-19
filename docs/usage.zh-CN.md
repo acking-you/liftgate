@@ -219,6 +219,22 @@ lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy
 - Codex CLI 与 Claude Code 默认开启全自动免确认模式（Codex CLI 传 `--dangerously-bypass-approvals-and-sandbox`，Claude Code 传 `--dangerously-skip-permissions`）；加 `--no-bypass`（或显式传入权限/沙箱参数）即可保留常规权限确认。
 - 原生子命令与选项无需额外写 `--`：本地管理/查询类子命令（如 `lg cx queue|archive|delete|mcp|plugin|features|-V`、`lg cx resume --help`、`lg cc logs|attach|stop|rm|mcp|plugin|purge|-v`、`lg cc agents --json`）会保持原生子命令位置并直接离线秒开（无需拉起网关）；Liftgate 自身参数（`-m`、`--no-bypass`、`--no-code-mode`、`--code-mode-only` 等）放在原生子命令前或后均可识别。如需完全禁用别名转换并原样透传参数（如查看完整原生帮助 `lg cx -- --help` / `lg cc -- --help`），显式加上 `--` 即可。
 
+### 在对话中生图
+
+用 `lg agy login` 登录后，任选一条命令开启新对话。
+
+```bash
+lg cx -P agy                         # Codex CLI
+lg cxa -P agy                        # Codex App
+lg cc -P grok --image-provider agy   # 用 Grok 对话，单独交给 agy 画图
+```
+
+试试说“画一个 512×512 的红色折纸鹤图标，背景透明，输出 PNG”。想继续修改时，可以说“把刚才的文件作为参考图，改成蓝色，保留构图”。工具会返回图片，并在运行客户端的机器上保存到 `<state-dir>/images/`。使用远端网关时，提示词和参考图像素会发送给所选网关及 provider。
+
+生图默认沿用本次启动的路由，可用 `--image-provider` 或 `LIFTGATE_IMAGE_PROVIDER` 单独指定。每张图都会消耗额度，审批沿用客户端设置。已打开的 Codex App 如果看不到工具，先保存工作，再用 `lg cxa -P agy --restart-app` 重启。
+
+其他客户端、手动接入 MCP 和关闭方法见[生图工具](harness-tools.zh-CN.md#生图工具)。完整参数和默认值见[图片 API](api.md#images)。
+
 ### Codex App
 
 **在原有窗口保留现有会话。** 运行 `lg cxa --gateway-info -P agy`（也可用 `lg cx --app --gateway-info`），按[官方接入说明](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway?gateway-auth=api-key)在 Settings → Model Providers & Gateways → Add → Gateway or custom provider 填入名称与 Base URL。地址包含 `/v1` 和所选路由，例如 `http://127.0.0.1:8787/p/agy/v1`。不要复制某次启动专用的 `/l/codex/…` 地址。切换默认提供商后新建对话验证，已存在的会话可能仍沿用原提供商。

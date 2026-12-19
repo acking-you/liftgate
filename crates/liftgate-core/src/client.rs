@@ -613,6 +613,12 @@ impl GatewayClient {
         }
         req_buf.push_str("\r\n");
 
+        // A bounded full-resolution base64 image can exceed the control-plane cap.
+        let max_response = if path_and_query.ends_with("/images/generations") {
+            liftgate_types::config::MAX_IMAGE_RESPONSE_BYTES as u64
+        } else {
+            MAX_RESPONSE_BYTES
+        };
         let io_fut = async {
             let (mut stream, _tunnel) =
                 liftgate_codex_bridge::connect(&self.endpoint, self.ssh.as_ref()).await?;
@@ -621,13 +627,10 @@ impl GatewayClient {
                 stream.write_all(body_slice).await?;
             }
             let mut raw = Vec::with_capacity(4096);
-            let bytes = stream
-                .take(MAX_RESPONSE_BYTES + 1)
-                .read_to_end(&mut raw)
-                .await?;
-            if bytes as u64 > MAX_RESPONSE_BYTES {
+            let bytes = stream.take(max_response + 1).read_to_end(&mut raw).await?;
+            if bytes as u64 > max_response {
                 return Err(GatewayTransportError::ResponseTooLarge {
-                    max_bytes: MAX_RESPONSE_BYTES,
+                    max_bytes: max_response,
                 });
             }
             framing::finish(raw, method)

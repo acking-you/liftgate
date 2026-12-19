@@ -1,0 +1,15 @@
+[package]
+name = "liftgate-images"
+description = "Image provider contract, validated generation options and bounded raster processing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+image.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+webp-rust.workspace = true

@@ -19,7 +19,7 @@ pub use config::{
 pub use invocation::*;
 pub use provider::{
     DSH_MCP_ROW_ID, build_dsh_ephemeral_overlay_yaml, dsh_overlay_with_mcp_server,
-    render_dsh_managed_patch_block,
+    dsh_overlay_with_named_mcp_server, render_dsh_managed_patch_block,
 };
 
 /// Provider route identifier registered with `@deepseek-ai/dsh-llm-pi-ai/provider`.

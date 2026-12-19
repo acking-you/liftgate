@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Generate images with Antigravity's Nano Banana in Codex CLI, Codex App and other harnesses. Choose a separate route with `--image-provider agy` and reuse saved pictures as references.
+- Discover models with `GET /v1/images/models`, call `POST /v1/images/generations` or declare `image_generation` in Responses. The image tool and API share controls for composition, dimensions, transparency, quality and encoding.
+
 ## [0.3.51] - 2026-12-19
 
 ### Fixed

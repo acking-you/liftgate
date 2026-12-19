@@ -138,12 +138,19 @@ impl McpOrchestratorContract<'_> {
                 has_apply_patch,
                 has_update_plan,
                 has_thread_tools,
+                nested_image_tool,
             } => {
                 let _ = write!(
                     out,
                     "- Codex `{prefix}{mcp_name}` takes raw JavaScript in `code`. Each call has a fresh V8 isolate. Await declared `tools.<name>` calls and emit bounded output with `text(...)` or `image(...)`. No Node globals, shell source or code fences. "
                 );
                 out.push_str("If a cell yields, resume that cell with `wait(cell_id)`. A running command instead needs `write_stdin(session_id)`. Use the declared surface for each, including nested-only tools.");
+                if let Some(tool) = nested_image_tool {
+                    let _ = write!(
+                        out,
+                        " For image generation pass explicit output settings (size as WIDTHxHEIGHT, background, output_format, n) as separate arguments. Use `const r = await tools.{tool}(args); for (const c of r.content) {{ if (c.type === 'image') image(c); else if (c.type === 'text') text(c.text); }}` inside `{mcp_name}`. Show the returned local path as a Markdown image. Never print base64 or repeat a generation after a refusal."
+                    );
+                }
                 if has_thread_tools {
                     out.push_str(" For Codex App chats, inspect `text(ALL_TOOLS.filter(t => t.name.startsWith('mcp__codex_app__') && t.name.includes('thread')))` in this cell, then use only the declared `tools` methods. ");
                     out.push_str(CODEX_THREAD_RULES);
@@ -442,6 +449,13 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     );
 
     append_signatures(&mut header_rules, mcp_spec.wire_tools);
+    if let Some((_, wire)) = mcp_spec.bridged_tools.iter().find(|(client, wire)| {
+        crate::canonical::is_liftgate_image_tool(client) && prompt_identifier(wire)
+    }) {
+        header_rules.push_str("- For drawing or image generation, call `");
+        header_rules.push_str(wire);
+        header_rules.push_str("` with prompt. Pass every requested setting as a separate tool argument, especially size (e.g. '512x512'), aspect_ratio, image_size, background, output_format and n. Use reference_images for earlier generated paths. Skip resource discovery. Show the returned absolute path as a Markdown image. Never print base64, use host artifacts, or repeat a generation after a refusal.\n");
+    }
     let aliases_start = header_rules.len();
     for (client, wire) in mcp_spec.bridged_tools {
         if client == wire || !prompt_identifier(client) || !prompt_identifier(wire) {

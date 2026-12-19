@@ -39,6 +39,7 @@ pub(super) struct Selection {
     pub(super) mode: String,
     pub(super) catalog: Vec<u8>,
     model_alias: Option<String>,
+    image_provider: Option<String>,
 }
 
 impl Selection {
@@ -149,8 +150,12 @@ impl Selection {
         };
         let model_alias = liftgate_codex_models::primary(&catalog, &target.default_model)
             .map(|primary| std::mem::replace(&mut target.default_model, primary));
+        let image_provider = resolve_session_route_spec(args.image_provider.as_deref(), None)?
+            .0
+            .or_else(|| keep.and_then(|route| route.image_provider.clone()));
         Ok(Self {
             target,
+            image_provider,
             model_alias,
             mode: mode.to_owned(),
             catalog,
@@ -161,6 +166,7 @@ impl Selection {
         route.upstream = self.target.client.profile();
         route.ssh.clone_from(&self.target.client.ssh);
         route.provider.clone_from(&self.target.route_spec);
+        route.image_provider.clone_from(&self.image_provider);
         route.model.clone_from(&self.target.default_model);
         route.model_alias.clone_from(&self.model_alias);
         route.tool_mode.clone_from(&self.mode);
@@ -186,6 +192,7 @@ impl Selection {
                 .launch
                 .ok_or(CliError::CodexAppConfig("missing launch scope"))?,
             provider: self.target.route_spec,
+            image_provider: self.image_provider,
             model: self.target.default_model,
             model_alias: self.model_alias,
             cli_bin,

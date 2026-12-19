@@ -218,6 +218,34 @@ crashing the gateway never leaves children behind. Stateful agents run in the
 same isolated empty directory as `agy` sessions, never in the gateway's own
 working directory.
 
+## Image generation
+
+The image catalog projects the same route graph onto image-capable
+instances. A generation is an auxiliary operation. It preserves the coding
+session's affinity and never retries a billable call. A hosted Responses
+image stays on the planner's instance. The planner releases its worker
+before image generation starts, including on single-worker machines.
+
+To add a provider, implement `ImageProvider` with its public model ids,
+compatibility aliases and one asynchronous generation operation. Register
+the driver and its eligibility, preparation and error mapping in
+`liftgate-server/src/provider_runtime/images.rs`. The generic runner owns
+batching and bounded pixel processing. HTTP, Responses and MCP share the
+same request validation and renderer.
+
+In Antigravity App 2.42.0, the Electron entry point (`dist/main.js`)
+starts and monitors the language server and loads the Hub. The Hub UI
+served by agy 1.6.1 recognizes the `image-generator` subagent and renders
+`generateImage` using the prompt, model name and returned media. These are
+display fields. Google [describes Nano Banana as a built-in subagent](https://antigravity.google/blog/nano-banana-3/).
+Liftgate does not depend on the app bundle or its UI protocol.
+
+With agy, the official [headless CLI](https://antigravity.google/docs/cli/headless/)
+receives the prompt on stdin in a private workspace. Only newly written
+raster files under the conversation identified by both structured CLI
+events are eligible. Model text never identifies a file to read. The stdio
+client independently chooses the local result filename.
+
 ## Provider activity and transcript delivery
 
 The provider codecs report the start, progress and outcome of hosted tools through `liftgate-provider-activity`. It projects bounded display fields from provider events. The server keys ledger updates by turn and provider operation id, so a repeated completion can supply missing sources without adding a second call. Web events share their existing wire item across updates. An unfinished hosted tool ends with its turn and cannot wait for a client reply.
@@ -334,6 +362,10 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-resumable-sessions` | bounded owner-only ledger of cleanly completed ACP sessions (`resumable-sessions.json`) resumable via `session/resume` across idle reaps, `agy` upgrades and gateway restarts; no async runtime or HTTP |
 | `crates/liftgate-media-retention` | outbound multimodal retention pass keeping the 10 most recent media parts without mutating stored/hashed history |
 | `crates/liftgate-live-conversations` | bounded memory-only copy of watched turns (history, streamed answer and reasoning) behind the dashboard's Live page; nothing kept unless a page watches |
+| `crates/liftgate-images` | Image provider contract, validated options, bounded raster processing and result encoding |
+| `crates/liftgate-provider-agy-images` | Official Antigravity image subagent and conversation artifact selection |
+| `crates/liftgate-response-images` | Hosted Responses image tool options, planner arguments, references and result items |
+| `crates/liftgate-image-files` | Private local image storage and bounded reads of provider artifacts and saved references |
 | `crates/liftgate-provider-instances` | Shared instance defaults, managed state paths, how each Antigravity instance signs in (`AgySignIn`: the user's own sign-in, one of its own in its home, or none) and official Antigravity argument policy. No registry, terminal, HTTP or async dependencies. |
 | `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus; on Windows `USERPROFILE` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Windows Credential Manager is bypassed. agy then keeps the instance's sign-in apart from the user's. No async runtime or HTTP. |
 | `crates/liftgate-agy-instances` | Revisioned, cancel-safe lifecycle pool for AGY backends. |

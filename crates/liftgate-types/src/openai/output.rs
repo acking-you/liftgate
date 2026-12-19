@@ -67,6 +67,14 @@ pub struct ResponseFormatTag {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponseOutputItem {
+    ImageGenerationCall {
+        id: String,
+        status: String,
+        result: Option<String>,
+        size: String,
+        output_format: String,
+        background: String,
+    },
     Reasoning {
         id: String,
         summary: Vec<ReasoningSummaryPart>,

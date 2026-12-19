@@ -52,12 +52,12 @@ const MAX_STDERR_LINES: usize = 100;
 /// What a request for an `agy` session answers when the CLI is not installed.
 const AGY_NOT_INSTALLED: &str = "Antigravity CLI (`agy`) is not installed; run `lg agy install` or select another provider (`lg provider use <id>`, or `-P <id>` on a launcher)";
 
-/// How a backend launches `agy`, so `agy usage` quota reads run the same program behind the
-/// same proxy as its turns.
+/// Use the same program, home and proxy for auxiliary CLI operations as for ACP.
 #[derive(Clone, Debug)]
 pub struct AgyLaunch {
     pub binary: PathBuf,
     pub proxy: Option<ProxyUrl>,
+    pub home: Option<PathBuf>,
 }
 
 /// Static-dispatch trait abstracting ACP agent operations so HTTP handlers & session pooling

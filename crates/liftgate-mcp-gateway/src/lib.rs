@@ -22,6 +22,9 @@ pub fn supports_version(version: &str) -> bool {
     PROTOCOL_VERSIONS.contains(&version.trim())
 }
 
+pub const IMAGE_TOOL: &str = "liftgate_generate_image";
+pub const IMAGE_PATH: &str = "/v1/images/generations";
+
 const RESOURCE_PREFIX: &str = "liftgate://guide/";
 const ROUTES_URI: &str = "liftgate://routes";
 const ROUTE_PREFIX: &str = "liftgate://routes/";
@@ -59,6 +62,9 @@ impl ApiCall {
     #[must_use]
     pub fn finish(self, status: u16, body: &[u8]) -> Value {
         let ok = (200..300).contains(&status);
+        if ok && self.path_and_query == IMAGE_PATH {
+            return self.finish_image(body, |_, _| None);
+        }
         if let Some(uri) = self.resource {
             return if ok {
                 reply(
@@ -102,6 +108,55 @@ impl ApiCall {
         ) {
             obj.insert("structuredContent".to_owned(), Value::Object(structured));
         }
+        reply(self.id, result)
+    }
+    /// The stdio client may also save the bytes locally. No path from the
+    /// server, the model or a tool argument ever controls that write.
+    pub fn finish_image(
+        self,
+        body: &[u8],
+        mut save: impl FnMut(&str, &str) -> Option<String>,
+    ) -> Value {
+        #[derive(serde::Deserialize)]
+        struct Item<'a> {
+            b64_json: &'a str,
+        }
+        #[derive(serde::Deserialize)]
+        struct Response<'a> {
+            #[serde(borrow)]
+            data: Vec<Item<'a>>,
+            output_format: &'a str,
+            size: &'a str,
+            background: &'a str,
+        }
+        let Ok(Response {
+            data,
+            output_format: format @ ("png" | "jpeg" | "webp"),
+            size,
+            background: background @ ("auto" | "opaque" | "transparent"),
+        }) = serde_json::from_slice(body)
+        else {
+            return error(self.id, INTERNAL_ERROR, "Invalid image response");
+        };
+        if !(1..=10).contains(&data.len())
+            || !(size == "auto"
+                || (size.len() <= 9 && size.bytes().all(|b| b.is_ascii_digit() || b == b'x')))
+        {
+            return error(self.id, INTERNAL_ERROR, "Invalid image metadata");
+        }
+        let mime = format!("image/{format}");
+        let mut content = Vec::with_capacity(2 * data.len());
+        for item in data {
+            let location = save(item.b64_json, format)
+                .unwrap_or_else(|| "Generated image attached.".to_owned());
+            let text = format!("Generated {size} {format} ({background}). {location}");
+            content.push(json!({"type":"text","text":text}));
+            let mut image = json!({"type":"image","mimeType":mime});
+            image["data"] = Value::String(item.b64_json.to_owned());
+            content.push(image);
+        }
+        let mut result = json!({"isError":false});
+        result["content"] = Value::Array(content);
         reply(self.id, result)
     }
 }
@@ -261,6 +316,32 @@ pub fn handle(message: &Value, version: &str) -> Outcome {
     })
 }
 
+/// A local launcher exposes images without routing, host or management access.
+/// In particular, never forward an arbitrary resources/read to the gateway.
+pub fn handle_images(message: &Value, version: &str, available: bool) -> Outcome {
+    let method = message.get("method").and_then(Value::as_str);
+    if method.is_some_and(|m| m.starts_with("resources/")) {
+        return message.get("id").map_or(Outcome::Accepted, |id| {
+            Outcome::Reply(error(
+                id.clone(),
+                METHOD_NOT_FOUND,
+                "No resources on the image server",
+            ))
+        });
+    }
+    let mut outcome = handle_visible(message, version, |op| available && op.path == IMAGE_PATH);
+    if method == Some("initialize")
+        && let Outcome::Reply(value) = &mut outcome
+        && let Some(result) = value.get_mut("result")
+    {
+        result["capabilities"] = json!({"tools":{"listChanged":false}});
+        result["instructions"] = json!(
+            "Use liftgate_generate_image for drawing. Pass requested dimensions as size (e.g. 512x512), and background, output_format, n and other options as separate fields. Display the saved local file with Markdown image syntax and an absolute path. Never print base64."
+        );
+    }
+    outcome
+}
+
 /// Use the same caller policy for discovery and invocation, including direct calls by name.
 #[must_use]
 pub fn handle_visible(
@@ -348,17 +429,22 @@ pub fn tools_matching(visible: impl Fn(&Operation) -> bool) -> Vec<Value> {
             } else {
                 format!("{}. {}", op.summary, op.description)
             };
+            let image = op.path == IMAGE_PATH;
+            let mut schema = op.input_schema();
+            if image && let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+                props.retain(|key,_| !matches!(key.as_str(), "response_format" | "stream" | "partial_images" | "moderation" | "user"));
+            }
             json!({
                 "name": op.tool_name(),
                 "title": op.summary,
                 "description": description,
-                "inputSchema": op.input_schema(),
+                "inputSchema": schema,
                 "annotations": {
                     "title": op.summary,
                     "readOnlyHint": op.kind == Kind::Read,
-                    "destructiveHint": op.destructive || matches!(op.kind, Kind::Commit | Kind::Immediate),
+                    "destructiveHint": !image && (op.destructive || matches!(op.kind, Kind::Commit | Kind::Immediate)),
                     "idempotentHint": op.kind == Kind::Read,
-                    "openWorldHint": op.tag == liftgate_api_catalog::Tag::Terminal,
+                    "openWorldHint": image || op.tag == liftgate_api_catalog::Tag::Terminal,
                 },
             })
         })
@@ -499,6 +585,13 @@ fn call(id: Value, params: &Value, visible: impl Fn(&Operation) -> bool) -> Outc
             return Outcome::Reply(error(id, INVALID_PARAMS, "`arguments` must be an object"));
         }
     };
+    if op.path == IMAGE_PATH && args.contains_key("stream") {
+        return Outcome::Reply(error(
+            id,
+            INVALID_PARAMS,
+            "MCP returns one complete image. Omit stream.",
+        ));
+    }
     let mut path = op.path.to_owned();
     let mut query: Vec<String> = Vec::new();
     for p in op.params {

@@ -234,6 +234,20 @@ impl HarnessToolProfile for CodexToolProfile {
                 description.contains("ALL_TOOLS")
                     && description.contains("mcp__codex_app__list_threads")
             }),
+            nested_image_tool: spec.description.as_deref().and_then(|description| {
+                if client_tools
+                    .iter()
+                    .any(|t| liftgate_types::canonical::is_liftgate_image_tool(&t.name))
+                {
+                    return None;
+                }
+                [
+                    "mcp__liftgate_images__liftgate_generate_image",
+                    "mcp__liftgate__liftgate_generate_image",
+                ]
+                .into_iter()
+                .find(|name| description.contains(name))
+            }),
         })
     }
 

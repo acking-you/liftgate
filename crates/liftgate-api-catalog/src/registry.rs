@@ -1887,6 +1887,27 @@ static OPERATIONS: &[Operation] = &[
         "Used by the Codex launcher.",
     )),
     no_tool(op(
+        "image_models",
+        Get,
+        "/v1/images/models",
+        Tag::Models,
+        Read,
+        "List image generation models",
+        "Lists only image models available on this route.",
+    )),
+    with_body(
+        op(
+            "generate_image",
+            Post,
+            "/v1/images/generations",
+            Tag::Models,
+            Immediate,
+            "Generate an image",
+            "Create an illustration, photo, logo or other visual using the route's image provider (Antigravity Nano Banana). Pass requested dimensions as size (e.g. 512x512), transparency as background, and other settings as separate parameters. Each output consumes image quota.",
+        ),
+        Body::Fields(schema::image_generation),
+    ),
+    no_tool(op(
         "responses_create",
         Post,
         "/v1/responses",

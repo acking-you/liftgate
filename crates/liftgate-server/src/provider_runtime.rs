@@ -923,6 +923,7 @@ impl ProviderRuntimeRegistry {
 mod tests;
 
 mod dispatch;
+pub(crate) mod images;
 pub use dispatch::*;
 
 mod routing;

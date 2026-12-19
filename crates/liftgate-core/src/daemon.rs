@@ -64,6 +64,9 @@ impl std::fmt::Debug for ActiveGatewayTarget {
     }
 }
 
+/// Name, executable and arguments for the selected launch's stdio registration.
+type HarnessMcp = (&'static str, String, Vec<String>);
+
 impl ActiveGatewayTarget {
     /// Gives this launch of `harness` a scope of its own (`/l/<harness>/<id>`): the gateway then
     /// knows the harness and launch of every request, and `/api/sessions/self` finds them.
@@ -138,6 +141,42 @@ impl ActiveGatewayTarget {
         env
     }
 
+    /// Register the narrow image server unless the user requested the full
+    /// management surface. Discovery checks the launch's actual image catalog.
+    pub(crate) fn harness_mcp(
+        &self,
+        paths: &StatePaths,
+        full: bool,
+        image_provider: Option<&str>,
+    ) -> Result<Option<HarnessMcp>, CliError> {
+        if !full && !images_enabled() {
+            return Ok(None);
+        }
+        let (program, mut args) = self.mcp_command(paths);
+        if !full {
+            args.push("--images-only".into());
+        }
+        let (requested, _) = resolve_session_route_spec(image_provider, None)?;
+        if let Some(route) = requested.or_else(|| self.route_spec.clone()) {
+            args.extend(["--image-route".into(), route]);
+        }
+        Ok(Some((
+            if full { "liftgate" } else { "liftgate_images" },
+            program,
+            args,
+        )))
+    }
+
+    pub(crate) fn desktop_image_server(
+        &self,
+        paths: &StatePaths,
+        image_provider: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, CliError> {
+        Ok(self
+            .harness_mcp(paths, false, image_provider)?
+            .map(|(_, command, args)| serde_json::json!({ "command": command, "args": args })))
+    }
+
     /// The command that serves Liftgate's MCP tools to this launch: this `lg` running `mcp`
     /// with the launch scope and the state directory (no key on the command line).
     #[must_use]
@@ -155,9 +194,21 @@ impl ActiveGatewayTarget {
             args.push(launch.clone());
         }
         args.push("--state-dir".to_owned());
-        args.push(state_paths.root().to_string_lossy().into_owned());
+        args.push(
+            canonicalize_clean(state_paths.root())
+                .to_string_lossy()
+                .into_owned(),
+        );
         (program, args)
     }
+}
+
+pub(crate) fn images_enabled() -> bool {
+    std::env::var_os("LG_ASSISTANT_SEGMENT").is_none()
+        && !matches!(
+            std::env::var("LIFTGATE_IMAGES").as_deref(),
+            Ok("off" | "false" | "0")
+        )
 }
 
 #[derive(Clone, Debug, Serialize)]

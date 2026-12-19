@@ -59,6 +59,7 @@ enum OwnedOrchestratorContract {
         has_apply_patch: bool,
         has_update_plan: bool,
         has_thread_tools: bool,
+        nested_image_tool: Option<&'static str>,
     },
     ClaudeBashFirst {
         bash_mcp_name: String,
@@ -93,11 +94,13 @@ impl OwnedOrchestratorContract {
                 has_apply_patch,
                 has_update_plan,
                 has_thread_tools,
+                nested_image_tool,
             } => Self::CodexExec {
                 mcp_name: mcp_name.to_owned(),
                 has_apply_patch,
                 has_update_plan,
                 has_thread_tools,
+                nested_image_tool,
             },
             McpOrchestratorContract::ClaudeBashFirst {
                 bash_mcp_name,
@@ -144,11 +147,13 @@ impl OwnedOrchestratorContract {
                 has_apply_patch,
                 has_update_plan,
                 has_thread_tools,
+                nested_image_tool,
             } => McpOrchestratorContract::CodexExec {
                 mcp_name,
                 has_apply_patch: *has_apply_patch,
                 has_update_plan: *has_update_plan,
                 has_thread_tools: *has_thread_tools,
+                nested_image_tool: *nested_image_tool,
             },
             Self::ClaudeBashFirst {
                 bash_mcp_name,
@@ -483,7 +488,13 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
     let mut eligible: Vec<EligibleCandidate> = Vec::with_capacity(client_tools.len());
 
     for (orig_idx, spec) in client_tools.iter().enumerate() {
-        let placement = profile.classify_tool(spec, &prepass);
+        let placement = if spec.name == liftgate_types::openai::HOSTED_IMAGE_TOOL
+            || liftgate_types::canonical::is_liftgate_image_tool(&spec.name)
+        {
+            ToolPlacement::CoreDirect { rank: 7 }
+        } else {
+            profile.classify_tool(spec, &prepass)
+        };
         let v4a_patch = if config.disable_virtualization && config.disable_code_mode_enhancements {
             None
         } else {

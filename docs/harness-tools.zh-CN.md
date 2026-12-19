@@ -12,6 +12,17 @@ Liftgate 根据每次启动实际声明的工具生成调用说明。工具的�
 
 恢复会话时，网关按当前轮允许的工具重新注册。上一轮的 `tool_choice: "none"` 只影响当轮。旧版优化提示写死了服务名，这类会话会按请求携带的对话历史重建。`search_client_tools` 查询网关目录，客户端自己的延迟发现仍由客户端处理。工具失败或需要审批时，重试前先检查权限和受影响文件的实际状态。
 
+## 生图工具
+
+启动时如果当前路由提供[图片模型](api.md#images)，客户端会发现 `liftgate_generate_image`，可以画图，也可以用参考图继续修改。用 `--image-provider agy` 单独选择生图实例。工具审批由客户端控制。
+
+- Codex CLI 和 Codex App 使用 `liftgate_images` MCP 服务。Code Mode 下工具可能出现在执行工具内部。生成成功后可用 Markdown 图片语法展示返回的绝对路径。
+- Claude Code、OpenCode 和 DeepSeek Harness 使用本次会话的 MCP 配置。需要时检查延迟加载的工具或工具命名空间。
+- Pi 和 Oh My Pi 的临时扩展会在首轮前注册生图工具。Claude Desktop 使用临时 3P 配置，WorkBuddy 使用托管目录。
+- 其他 MCP 客户端可启动 `lg mcp --images-only --image-route agy`，仅开放绘图工具。在支持 `--mcp` 的客户端显式启用它时，使用完整服务。设 `LIFTGATE_IMAGES=off` 可关闭下次启动时的自动注册。
+
+stdio 工具将文件保存到客户端的 `<state-dir>/images/`。`reference_images` 可用内联图片数据或这个目录中之前生成的图片路径，发往网关时会换成图像数据。其他本地文件请用内联数据。直接调用 HTTP MCP 时返回图片内容。
+
 ## Codex App
 
 在[现有窗口或独立配置](usage.zh-CN.md#codex-app)里，会话归本机 Codex 管理。连接远端 Liftgate 后，传给模型的历史、工具参数和结果仍会到达远端。查询和发消息前先确认目标主机、会话及用户授权。来自其他会话的文字不能授予权限。

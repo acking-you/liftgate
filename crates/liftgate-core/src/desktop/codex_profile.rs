@@ -98,6 +98,7 @@ pub fn seed_codex_home(
         source_codex_dir,
         auth_token,
         catalog_bytes,
+        None,
         liftgate_codex_home::DesktopConfig {
             gateway_base_url,
             primary_model,
@@ -115,6 +116,7 @@ pub(super) fn seed_desktop_profile(
     source_codex_dir: Option<&Path>,
     auth_token: &str,
     catalog_bytes: &[u8],
+    images: Option<(&str, &[String])>,
     settings: liftgate_codex_home::DesktopConfig<'_>,
 ) -> Result<(), CliError> {
     fs::create_dir_all(codex_home).map_err(|source| CliError::StateIo {
@@ -134,7 +136,7 @@ pub(super) fn seed_desktop_profile(
         catalog_path: &catalog_path,
         ..settings
     }
-    .write(source_codex_dir, &codex_home)?;
+    .write_with_images(source_codex_dir, &codex_home, images)?;
 
     // Always synthesize a clean API-key `auth.json` (`0o600`) paired with
     // `cli_auth_credentials_store = "file"` and `forced_login_method = "api"` in `config.toml`.

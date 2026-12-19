@@ -119,11 +119,16 @@ pub(super) async fn build_dsh_invocation(
     };
 
     let mut overlay_yaml = build_dsh_ephemeral_overlay_yaml(&sync_params, !args.no_code_mode);
-    if args.mcp {
+    if let Some((server, program, mcp_args)) =
+        target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
+    {
         // An MCP client row in this session's own `--patch` layer only.
-        let (program, mcp_args) = target.mcp_command(state_paths);
-        overlay_yaml =
-            liftgate_harness::dsh::dsh_overlay_with_mcp_server(&overlay_yaml, &program, &mcp_args);
+        overlay_yaml = liftgate_harness::dsh::dsh_overlay_with_named_mcp_server(
+            &overlay_yaml,
+            server,
+            &program,
+            &mcp_args,
+        );
     }
     let overlay_guard =
         EphemeralFileGuard::create(state_paths, "dsh-overlay", "yml", overlay_yaml.as_bytes())?;
