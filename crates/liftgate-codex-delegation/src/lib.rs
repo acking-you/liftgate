@@ -48,6 +48,14 @@ pub enum Prepared {
     Selection(SelectionError),
     Offline,
     Catalog,
+}
+
+/// Once a message has been handed to the worker, a missing acknowledgement
+/// is ambiguous. Only an explicit refusal rules out delivery.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Submitted {
+    Accepted { turn: String },
     Revoked,
 }
 

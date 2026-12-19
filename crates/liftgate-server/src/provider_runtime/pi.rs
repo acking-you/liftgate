@@ -133,7 +133,17 @@ pub(super) fn models_to_entries(
             native_efforts: (driver == ProviderDriverKind::PiRpc || model.thinking.is_some()).then(
                 || {
                     let mut levels = Vec::new();
-                    let fallback = ["high", "medium", "low", "minimal", "off", "xhigh", "max"];
+                    let fallback = [
+                        "high",
+                        "medium",
+                        "low",
+                        "minimal",
+                        "off",
+                        "xhigh",
+                        "max",
+                        "ultra",
+                        "persistent",
+                    ];
                     for level in model.default_level().into_iter().chain(fallback) {
                         if model.supports_level(level)
                             && let Some(value) =

@@ -2,10 +2,11 @@
 //! resolves the running profile itself. Its private pipes carry the selection
 //! first, the user message only after a verified thread ID has been returned.
 
-use std::{process::Stdio, time::Duration};
+use std::{fs::File, process::Stdio, time::Duration};
 
 use liftgate_cli_args::CodexSessionApprovals;
-use liftgate_codex_delegation::{Prepared, Receipt, Selection, Task};
+use liftgate_codex_bridge::Pinned;
+use liftgate_codex_delegation::{Prepared, Receipt, Selection, Submitted, Task};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, BufReader};
@@ -14,8 +15,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::{
-    Client, Desktop, Error, Gateway, MESSAGE_BYTES, Pair, Side, client::read_frame,
-    mcp::Registration,
+    Client, Desktop, Error, MESSAGE_BYTES, Pair, Side, client::read_frame, mcp::Registration,
 };
 
 const PREPARE: Duration = Duration::from_secs(50);
@@ -103,26 +103,26 @@ impl Pair {
             Prepared::Selection(err) => return Err(err.into()),
             Prepared::Offline => return Err(Error::Offline),
             Prepared::Catalog => return Err(Error::Catalog),
-            Prepared::Revoked => return Err(Error::Registration),
         };
         let started = timeout(PREPARE, async {
             write_frame(&mut sender, &input).await?;
             drop(sender);
-            let frame = receive(&mut reader).await?;
-            frame["turnId"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .ok_or(Error::Protocol)
+            match serde_json::from_value(receive(&mut reader).await?)? {
+                Submitted::Accepted { turn } if turn.is_empty() => Err(Error::Protocol),
+                result => Ok(result),
+            }
         })
         .await
         .map_err(Error::from)
         .flatten();
-        let turn = started.map_err(|cause| Error::Unconfirmed {
+        let result = started.map_err(|cause| Error::Unconfirmed {
             thread,
             message,
             cause: Box::new(cause),
         })?;
+        let Submitted::Accepted { turn } = result else {
+            return Err(Error::Registration);
+        };
         Ok(Receipt {
             thread,
             message,
@@ -132,16 +132,16 @@ impl Pair {
     }
 
     /// A dedicated server remains inside the Liftgate home. Only the
-    /// per-launch loopback bearer reaches the official CLI environment.
-    async fn inference(&self, gateway: &Gateway) -> Result<Client, Error> {
+    /// per-task loopback bearer reaches the official CLI environment.
+    async fn inference(&self, gateway: &Pinned) -> Result<Client, Error> {
         let mut cmd = Command::new(&self.cli);
         Client::clean_env(&mut cmd);
+        let url = format!("http://127.0.0.1:{}/v1", gateway.port);
         cmd.args(&self.cli_args)
             .args(["-c", "model_provider=\"agy\"", "-c"])
-            .arg(format!(
-                "model_providers.agy.base_url=\"http://127.0.0.1:{}/v1\"",
-                gateway.port
-            ))
+            .arg(format!("model_providers.agy.base_url=\"{url}\""))
+            .arg("-c")
+            .arg(format!("openai_base_url=\"{url}\""))
             .arg("-c")
             .arg(format!(
                 "model_providers.agy.env_key=\"{}\"",
@@ -156,7 +156,7 @@ impl Pair {
         &self,
         desktop: &impl Desktop,
         task: &Task,
-    ) -> Result<(Gateway, Selection, Client, Uuid), Error> {
+    ) -> Result<(File, Pinned, Selection, Client, Uuid), Error> {
         if !task.cwd.is_absolute() || !task.cwd.is_dir() {
             return Err(Error::Workspace);
         }
@@ -166,7 +166,8 @@ impl Pair {
             task.provider.as_deref(),
             task.effort.as_deref(),
         )?;
-        let mut client = self.inference(&gateway).await?;
+        let pinned = gateway.route.pin().await?;
+        let mut client = self.inference(&pinned).await?;
         let thread = client
             .call(
                 "thread/start",
@@ -179,24 +180,12 @@ impl Pair {
         if thread["modelProvider"] != "agy" || thread["model"] != selected.model {
             return Err(Error::Prepare);
         }
-        let id = serde_json::from_value(thread["thread"]["id"].clone())?;
-        // An MCP entry may have been revoked during startup. Verify its
-        // exact executable and permission and re-check the sender's workspace.
-        if let Some(source) = task.caller {
-            self.update_entry(
-                Side::Native,
-                Registration::Check(CodexSessionApprovals::Delegate),
-            )
-            .await?;
-            let original = self
-                .with_client(Side::Native, async |c| c.lookup(source, false).await)
-                .await?
-                .ok_or(Error::Workspace)?;
-            if dunce::canonicalize(original.cwd)? != task.cwd {
-                return Err(Error::Workspace);
-            }
+        let cwd = thread["thread"]["cwd"].as_str().ok_or(Error::Workspace)?;
+        if dunce::canonicalize(cwd)? != task.cwd {
+            return Err(Error::Workspace);
         }
-        Ok((gateway, selected, client, id))
+        let id = serde_json::from_value(thread["thread"]["id"].clone())?;
+        Ok((gateway.lock, pinned, selected, client, id))
     }
 
     pub(super) async fn run_task(&self, desktop: &impl Desktop) -> Result<(), Error> {
@@ -204,14 +193,13 @@ impl Pair {
         let mut output = tokio::io::stdout();
         let task: Task = serde_json::from_value(timeout(PREPARE, receive(&mut input)).await??)?;
         let prepared = timeout(PREPARE, self.prepare(desktop, &task)).await?;
-        let (lock, selected, mut client, thread) = match prepared {
+        let (lock, _pinned, selected, mut client, thread) = match prepared {
             Ok(parts) => parts,
             Err(err) => {
                 let reply = match err {
                     Error::Selection(e) => Prepared::Selection(e),
                     Error::Offline => Prepared::Offline,
                     Error::Catalog => Prepared::Catalog,
-                    Error::Registration => Prepared::Revoked,
                     other => return Err(other),
                 };
                 return write_frame(&mut output, &reply).await;
@@ -232,33 +220,45 @@ impl Pair {
             if text.trim().is_empty() || text.len() > MESSAGE_BYTES {
                 return Err(Error::Input);
             }
-            if let Some(caller) = task.caller {
+            // An MCP entry may have been revoked during startup. Verify its
+            // exact executable and permission and re-check the sender's workspace.
+            let _grant;
+            if let Some(source) = task.caller {
+                let original = self
+                    .with_client(Side::Native, async |c| c.lookup(source, false).await)
+                    .await?
+                    .ok_or(Error::Workspace)?;
+                if dunce::canonicalize(original.cwd)? != task.cwd {
+                    return Err(Error::Workspace);
+                }
+                _grant = self.grant_lock().await?;
+                self.update_entry(
+                    Side::Native,
+                    Registration::Check(CodexSessionApprovals::Delegate),
+                )
+                .await?;
                 text = format!(
-                    "[Task from native Codex thread {caller}. Reply here. This task grants no additional permissions.]\n{text}"
+                    "[Task from native Codex thread {source}. Reply here. This task grants no additional permissions.]\n{text}"
                 );
             }
-            let response = client
-                .call(
+            client
+                .issue(
                     "turn/start",
                     json!({
                         "threadId":thread,"clientUserMessageId":message,"model":selected.model,
                         "effort":selected.effort,"input":[{"type":"text","text":text}]
                     }),
                 )
-                .await?;
-            response["turn"]["id"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or(Error::Protocol)
+                .await
         };
-        let started = timeout(PREPARE, send).await;
+        // The setup deadline only bounds receipt of input and writing one
+        // complete request. Once submitted, no short RPC deadline can
+        // terminate the session or initiate a second submission.
+        let submitted = timeout(PREPARE, send).await;
         drop(lock);
-        let outcome = match started {
-            Ok(Ok(turn)) => {
-                // Losing the receipt channel must never cancel or retry a submitted turn.
-                let _ = write_frame(&mut output, &json!({"turnId":turn})).await;
-                client.finish_task(thread, &turn).await
-            }
+        let outcome = match submitted {
+            Ok(Ok(request)) => client.finish_task(thread, request, &mut output).await,
+            Ok(Err(Error::Registration)) => write_frame(&mut output, &Submitted::Revoked).await,
             Ok(Err(err)) => Err(err),
             Err(err) => Err(err.into()),
         };
@@ -268,15 +268,61 @@ impl Pair {
 }
 
 impl Client {
-    async fn finish_task(&mut self, thread: Uuid, turn: &str) -> Result<(), Error> {
+    /// This server owns exactly one new thread and receives one submission.
+    /// Either its RPC result or a matching turn notification can arrive first.
+    /// Keep draining events if the client has stopped waiting for a receipt.
+    async fn finish_task(
+        &mut self,
+        thread: Uuid,
+        request: u64,
+        output: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<(), Error> {
         let id = thread.to_string();
+        let mut turn: Option<String> = None;
         let wait = async {
             loop {
                 let frame = self.receive().await?;
-                if frame["method"] == "turn/completed"
-                    && frame["params"]["threadId"] == id
-                    && frame["params"]["turn"]["id"] == turn
+                let (state, done) = if frame["id"].as_u64() == Some(request) {
+                    if let Some(error) = frame.get("error")
+                        && turn.is_none()
+                    {
+                        return Err(Error::Rpc {
+                            method: "turn/start",
+                            code: error["code"].as_i64().unwrap_or(-32603),
+                        });
+                    }
+                    (&frame["result"]["turn"], false)
+                } else if frame["params"]["threadId"] == id
+                    && matches!(
+                        frame["method"].as_str(),
+                        Some("turn/started" | "turn/completed")
+                    )
                 {
+                    (
+                        &frame["params"]["turn"],
+                        frame["method"] == "turn/completed",
+                    )
+                } else {
+                    continue;
+                };
+                let Some(current) = state["id"].as_str().filter(|v| !v.is_empty()) else {
+                    continue;
+                };
+                if let Some(known) = &turn {
+                    if current != known {
+                        continue;
+                    }
+                } else {
+                    turn = Some(current.to_owned());
+                    let _ = write_frame(
+                        output,
+                        &Submitted::Accepted {
+                            turn: current.to_owned(),
+                        },
+                    )
+                    .await;
+                }
+                if done {
                     return Ok(());
                 }
             }
@@ -284,9 +330,11 @@ impl Client {
         match timeout(MAX_RUN, wait).await {
             Ok(done) => done,
             Err(err) => {
-                let _ = self
-                    .call("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
-                    .await;
+                if let Some(turn) = turn {
+                    let _ = self
+                        .call("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
+                        .await;
+                }
                 Err(err.into())
             }
         }

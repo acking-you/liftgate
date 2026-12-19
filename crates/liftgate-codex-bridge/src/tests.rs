@@ -81,6 +81,10 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
     let mut control = issue(port, "/api/shutdown", &route.app_token).await;
     assert!(headers(&mut control).await.starts_with("http/1.1 404"));
 
+    let pinned = Route::load(&path).unwrap().unwrap().pin().await.unwrap();
+    let mut wrong = issue(pinned.port, "/v1/responses", &route.app_token).await;
+    assert!(headers(&mut wrong).await.starts_with("http/1.1 401"));
+
     let mut original = issue(port, "/v1/responses", &route.app_token).await;
     let mut old = upstream(&first, Some("upstream-only")).await;
     old.write_all(
@@ -116,4 +120,18 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
     let mut stale = issue(port, "/v1/responses", &route.app_token).await;
     assert!(headers(&mut stale).await.starts_with("http/1.1 503"));
     std::fs::remove_file(path.with_extension("route")).unwrap();
+
+    // A later tool result still goes to the same endpoint, even after the
+    // desktop switched and then closed.
+    let mut followup = issue(pinned.port, "/v1/responses", &pinned.token).await;
+    let mut peer = timeout(
+        Duration::from_secs(5),
+        upstream(&first, Some("upstream-only")),
+    )
+    .await
+    .unwrap();
+    peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        .await
+        .unwrap();
+    assert!(headers(&mut followup).await.starts_with("http/1.1 200"));
 }

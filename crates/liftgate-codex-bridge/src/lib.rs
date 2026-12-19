@@ -87,10 +87,43 @@ pub fn app_token() -> io::Result<String> {
 type Reply = Response<Either<Incoming, Empty<Bytes>>>;
 type Driver = OnceLock<AbortOnDropHandle<()>>;
 
-/// One request per connection. A switch replaces the route atomically. An
-/// in-flight turn keeps its original upstream and is never replayed.
+enum Owner {
+    Desktop(PathBuf, String),
+    Task(Box<Route>),
+}
+
+/// A dedicated local origin for a single worker. It has a fresh key and
+/// never follows a desktop switch. Drop after the last tool round.
+pub struct Pinned {
+    pub port: u16,
+    pub token: String,
+    _task: AbortOnDropHandle<io::Result<()>>,
+}
+
+impl Route {
+    pub async fn pin(mut self) -> io::Result<Pinned> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        self.port = listener.local_addr()?.port();
+        self.app_token = app_token()?;
+        Ok(Pinned {
+            port: self.port,
+            token: self.app_token.clone(),
+            _task: AbortOnDropHandle::new(tokio::spawn(serve_inner(
+                listener,
+                Owner::Task(Box::new(self)),
+            ))),
+        })
+    }
+}
+
+/// One request per connection. A switch replaces the desktop route atomically.
+/// An in-flight request keeps its original upstream and is never replayed.
 pub async fn serve(listener: TcpListener, journal: PathBuf, session_id: String) -> io::Result<()> {
-    let owner = Arc::new((journal, session_id));
+    serve_inner(listener, Owner::Desktop(journal, session_id)).await
+}
+
+async fn serve_inner(listener: TcpListener, owner: Owner) -> io::Result<()> {
+    let owner = Arc::new(owner);
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
@@ -100,7 +133,7 @@ pub async fn serve(listener: TcpListener, journal: PathBuf, session_id: String) 
                 clients.spawn(async move {
                     let driver = Driver::new();
                     let service = service_fn(|request| async {
-                        let reply = forward(request, &owner.0, &owner.1, &driver).await
+                        let reply = forward(request, &owner, &driver).await
                             .unwrap_or_else(|status| {
                                 let mut res = Response::new(Either::Right(Empty::new()));
                                 *res.status_mut() = status;
@@ -210,16 +243,22 @@ fn prepare(request: &mut Request<Incoming>, route: &Route) -> Result<(), StatusC
 
 async fn forward(
     mut request: Request<Incoming>,
-    journal: &Path,
-    session_id: &str,
+    owner: &Owner,
     driver: &Driver,
 ) -> Result<Reply, StatusCode> {
-    let route = Route::load(journal)
-        .ok()
-        .flatten()
-        .filter(|r| r.session_id == session_id)
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    prepare(&mut request, &route)?;
+    let loaded;
+    let route = match owner {
+        Owner::Desktop(journal, session_id) => {
+            loaded = Route::load(journal)
+                .ok()
+                .flatten()
+                .filter(|r| &r.session_id == session_id)
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            &loaded
+        }
+        Owner::Task(route) => route.as_ref(),
+    };
+    prepare(&mut request, route)?;
     let (stream, tunnel) = timeout(
         Duration::from_secs(12),
         connect(&route.upstream.endpoint, route.ssh.as_ref()),

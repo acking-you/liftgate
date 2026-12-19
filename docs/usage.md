@@ -415,8 +415,8 @@ lg cxs open THREAD_ID
 ```
 
 - `start` returns the model, provider, effective effort and a receipt. Omit `--effort` for the picker default. A fixed model takes no effort. Use a listed `@instance` ID or `--provider` to disambiguate identical names. Hidden aliases and multi-owner routes are excluded.
-- `--wait` controls how long the caller waits. The worker continues after the terminal exits. A timeout is not a reason to start another task. Reuse the receipt with `wait`. For a follow-up, ask to send a message to the thread and open it to wake the managed App.
-- `lg cxs link --approvals direct` turns off new delegation while retaining messages and continuations. `lg cxs unlink` removes the pairing. Neither operation cancels work already accepted.
+- `--wait` controls how long the caller waits. The worker continues after the terminal exits. It keeps the gateway and provider route selected at startup for every tool round, even if the managed window switches gateways. A timeout is not a reason to start another task. Reuse the receipt with `wait`. For a follow-up, ask to send a message to the thread and open it to wake the managed App.
+- `lg cxs link --approvals direct` turns off new delegation while retaining messages and continuations. `lg cxs unlink` removes the pairing. The grant is checked again after the task text arrives. Revocation waits for a submission already being written. Accepted tasks keep running.
 
 ## Providers (`lg provider`, `-P`)
 

@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::time::Duration;
 
+use liftgate_codex_bridge::Route;
 use liftgate_codex_delegation::{Menu, Task};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -11,12 +12,11 @@ use uuid::Uuid;
 
 use super::{Desktop, Error, MESSAGE_BYTES, Pair, Side};
 
-/// Short-lived capability for an already running managed profile. No Debug,
-/// cloning, serialization, endpoint overrides or raw upstream credentials.
+/// A locked snapshot of an already running managed profile. Neither its
+/// route nor credentials may appear in a response or debug output.
 pub struct Gateway {
-    _lock: File,
-    pub(super) port: u16,
-    pub(super) token: String,
+    pub(super) lock: File,
+    pub(super) route: Route,
     pub(super) menu: Menu,
     notified: Option<bool>,
 }
@@ -24,16 +24,14 @@ pub struct Gateway {
 impl Gateway {
     pub fn new(
         lock: File,
-        port: u16,
-        token: String,
+        route: Route,
         data: &[u8],
         notified: Option<bool>,
     ) -> Result<Self, Error> {
         let menu = serde_json::from_slice(data).map_err(|_| Error::Catalog)?;
         Ok(Self {
-            _lock: lock,
-            port,
-            token,
+            lock,
+            route,
             menu,
             notified,
         })

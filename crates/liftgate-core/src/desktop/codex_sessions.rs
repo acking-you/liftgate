@@ -113,7 +113,7 @@ impl Desktop for Profiles<'_> {
         } else {
             cached.ok_or(Error::Catalog)?
         };
-        Gateway::new(lock, route.port, route.app_token, &bytes, notified)
+        Gateway::new(lock, route, &bytes, notified)
     }
 
     async fn open(&self, side: CodexSide, thread: Option<Uuid>) -> Result<(), Error> {

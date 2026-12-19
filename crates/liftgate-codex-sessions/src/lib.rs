@@ -70,7 +70,11 @@ pub enum Error {
     Changed,
     #[error("a continuation for this source is already being prepared")]
     Busy,
-    #[error("the session tool registration belongs to another installation or has been edited")]
+    #[error("another session registration or submission is in progress. Retry when it finishes")]
+    GrantBusy,
+    #[error(
+        "the session tool registration has changed, been revoked or belongs to another installation"
+    )]
     Registration,
     #[error(
         "the active Liftgate catalog is unavailable. Check lg cxa and run lg cxs models --refresh"

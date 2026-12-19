@@ -1384,6 +1384,7 @@ version = "0.3.47"
 dependencies = [
  "dunce",
  "liftgate-cli-args",
+ "liftgate-codex-bridge",
  "liftgate-codex-delegation",
  "liftgate-codex-home",
  "liftgate-home-links",

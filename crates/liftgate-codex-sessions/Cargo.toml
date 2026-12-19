@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 dunce.workspace = true
 liftgate-cli-args.workspace = true
+liftgate-codex-bridge.workspace = true
 liftgate-codex-delegation.workspace = true
 liftgate-codex-home.workspace = true
 liftgate-home-links.workspace = true

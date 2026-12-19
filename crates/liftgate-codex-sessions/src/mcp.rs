@@ -1,5 +1,9 @@
 //! Local stdio MCP transport. No generic RPC forwarding, shell or remote endpoint.
-use std::path::Path;
+use std::{
+    fs::{File, TryLockError},
+    path::Path,
+    time::Duration,
+};
 
 use liftgate_cli_args::CodexSessionApprovals as Approvals;
 use serde::Deserialize;
@@ -240,6 +244,36 @@ fn registration_change(
 }
 
 impl Pair {
+    /// Serialize native registration writes with the final grant check and
+    /// the single turn/start write. Never wait for the model under this lock.
+    pub(super) async fn grant_lock(&self) -> Result<File, Error> {
+        let dir = self.state.join("codex-handoffs");
+        let lock = dir.join("registration.lock");
+        if liftgate_home_links::is_redirected(&[&dir, &lock]) {
+            return Err(Error::Overlap);
+        }
+        liftgate_state_file::create_private_dir_all(&dir)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock)?;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match file.try_lock() {
+                    Ok(()) => return Ok(file),
+                    Err(TryLockError::WouldBlock) => {
+                        tokio::time::sleep(Duration::from_millis(25)).await
+                    }
+                    Err(TryLockError::Error(err)) => return Err(Error::Io(err)),
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::GrantBusy)?
+    }
+
     pub(super) async fn registration(
         &self,
         desktop: &impl Desktop,
@@ -247,7 +281,10 @@ impl Pair {
     ) -> Result<Value, Error> {
         let lock = desktop.lock_running_profile(&self.liftgate);
         // The native registration is authoritative, including for revocation.
-        let (mut changed, mode) = self.update_entry(Side::Native, request).await?;
+        let (mut changed, mode) = {
+            let _grant = self.grant_lock().await?;
+            self.update_entry(Side::Native, request).await?
+        };
         let enable = matches!(request, Registration::Link(_));
         let (refresh, next) = if let Some(_guard) = lock {
             let mirror = if enable {

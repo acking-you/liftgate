@@ -134,16 +134,25 @@ impl Client {
         timeout(RPC_TIMEOUT, self.exchange(method, params)).await?
     }
 
-    async fn exchange(&mut self, method: &'static str, params: Value) -> Result<Value, Error> {
+    pub(super) async fn issue(
+        &mut self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<u64, Error> {
         self.sequence += 1;
         self.write(&json!({"method":method,"params":params,"id":self.sequence}))
             .await?;
+        Ok(self.sequence)
+    }
+
+    async fn exchange(&mut self, method: &'static str, params: Value) -> Result<Value, Error> {
+        let request = self.issue(method, params).await?;
         loop {
             let mut response = self.receive().await?;
             let Some(id) = response.get("id") else {
                 continue;
             };
-            if id.as_u64() != Some(self.sequence) {
+            if id.as_u64() != Some(request) {
                 return Err(Error::Protocol);
             }
             if let Some(error) = response.get("error") {
