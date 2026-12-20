@@ -259,7 +259,7 @@ impl McpSessionHandle {
         let text = directive.get_or_insert_with(String::new);
         let _ = write!(
             text,
-            "\n<caller_workspace>For lazy tools use call_mcp_tool with ServerName=`{server}`, bare ToolName and an Arguments object. These names belong to this MCP server."
+            "\n<caller_workspace>Lazy caller tools require `call_mcp_tool` with ServerName=`{server}`, ToolName and Arguments. Never call a lazy ToolName as a native function."
         );
         if let Some(McpOrchestratorContract::CodexExec {
             mcp_name, tools, ..
@@ -268,10 +268,10 @@ impl McpSessionHandle {
         {
             let _ = write!(
                 text,
-                " For related steps use ToolName=`{mcp_name}`, Arguments {{\"code\":\"...\"}}. Combine discovery and inspection, then changes and checks where possible. Avoid one cell per command."
+                " Use ToolName=`{mcp_name}`, Arguments {{\"code\":\"...\"}} to combine related checks and follow references in one cell."
             );
             if tools.image && tools.view_image.nested() {
-                text.push_str(" For visual work check a compact preview in the render cell with `if (r.exit_code === 0) image(await tools.view_image({path}))` using the render result and absolute path.");
+                text.push_str(" For visual checks combine render and inspection. With cmd and an absolute path use `const r=await tools.exec_command({cmd}); if(r.exit_code===0) image(await tools.view_image({path})); else text(r)`.");
             }
             if tools.plan.nested() {
                 text.push_str(" Close any tracked plan via tools.update_plan after verification.");
@@ -285,7 +285,7 @@ impl McpSessionHandle {
             if let Some(view) = self.direct_name("view_image") {
                 let _ = write!(
                     text,
-                    " To inspect a local preview use ToolName=`{view}` with its absolute path."
+                    " For an existing image use call_mcp_tool with the same ServerName, ToolName=`{view}`, Arguments {{\"path\":\"...\"}}."
                 );
             }
         }

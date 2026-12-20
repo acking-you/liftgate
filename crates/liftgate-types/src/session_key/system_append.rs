@@ -187,7 +187,7 @@ impl McpOrchestratorContract<'_> {
                     );
                 }
                 if tools.image && tools.view_image.nested() {
-                    out.push_str("\n- To verify visual work, inspect the render in the same cell using `image(await tools.view_image({path}))` with an absolute path. Never print base64.");
+                    out.push_str("\n- Inspect a local image in the cell using `image(await tools.view_image({path}))` with an absolute path. Never print base64.");
                 }
                 if let Some(tool) = nested_image_tool {
                     let _ = write!(
