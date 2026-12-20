@@ -187,11 +187,11 @@ impl ClaudeDesktopArgs {
     "approve_for_me", "full_access", "code_mode", "code_mode_only", "no_code_mode"
 ])]
 pub struct NativeSelection {
-    /// Use the local login selected with `lg account use`, without a gateway.
+    /// Use the official profile or the login selected with `lg account use`, without a gateway.
     #[arg(long)]
     pub native: bool,
 
-    /// Use this saved local login just once. Implies --native.
+    /// Use a saved login or @local (the original profile) once. Implies --native.
     #[arg(long, value_name = "NAME")]
     pub native_account: Option<String>,
 }

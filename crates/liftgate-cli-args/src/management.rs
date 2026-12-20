@@ -3,7 +3,7 @@ use super::*;
 /// Native clients share sign-in machinery with providers, not routing state.
 #[derive(Debug, Subcommand)]
 pub enum AccountCommand {
-    /// Show saved logins and which one each local client will open next.
+    /// Show official sign-in status, saved logins and each client’s next launch.
     #[command(visible_alias = "ls")]
     List,
     /// Sign in using the official client, without creating an API provider.
@@ -19,7 +19,7 @@ pub enum AccountCommand {
         #[arg(long)]
         upstream: Option<String>,
     },
-    /// Select a login for the next native launch. CLI and desktop apps select independently.
+    /// Select a saved login or @local for the official profile. CLI and App select independently.
     #[command(visible_alias = "switch")]
     Use { client: String, name: String },
     /// Forget a login in all local selectors. Keep its files and any API instances.
@@ -37,7 +37,7 @@ pub enum AccountCommand {
 pub struct NativeArgs {
     /// codex, codex-app, agy, agy-app, grok, codebuddy, pi or omp.
     pub client: String,
-    /// Use this login for one launch without changing the selection.
+    /// Use a saved login or @local for one launch without changing the selection.
     #[arg(long)]
     pub account: Option<String>,
     /// Wait for a launched desktop app to exit.

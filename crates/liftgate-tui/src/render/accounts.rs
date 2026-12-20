@@ -1,7 +1,7 @@
 //! Local client choices. No gateway discovery, even when a remote is selected.
 use liftgate_cli_args::AccountCommand;
 use liftgate_core::{
-    accounts::{Accounts, Client, Login, Name},
+    accounts::{Accounts, Client, LOCAL, Login, Name},
     error::CliError,
     provider_cmd::{GatewaySync, add_local_account, link_account},
     state::StatePaths,
@@ -13,39 +13,36 @@ pub async fn run_account(paths: &StatePaths, command: AccountCommand) -> Result<
     match command {
         AccountCommand::List => {
             let index = Accounts::read(root)?;
-            if index.iter().next().is_none() {
-                println!("No local accounts. Start with `{prefix} account add codex work`.");
-            }
+            let statuses = liftgate_core::harness::local_sign_ins(paths).await;
             for client in Client::ALL {
-                let choices: Vec<_> = index
-                    .iter()
-                    .filter(|a| a.supports(client))
-                    .map(|a| {
-                        let selected = if index.selected(client) == Some(a.id()) {
-                            "*"
-                        } else {
-                            ""
-                        };
-                        let status = if a.home(root).is_err() {
-                            " (unavailable)"
-                        } else {
-                            ""
-                        };
-                        format!("{selected}{}{status}", a.name())
-                    })
-                    .collect();
-                if !choices.is_empty() {
-                    println!(
-                        "{:<14} {}   ·   {prefix} native {}",
-                        client.slug(),
-                        choices.join("  "),
-                        client.slug()
-                    );
+                let mark = if index.uses_local(client) { "*" } else { "" };
+                let status = match statuses.get(&client) {
+                    Some(true) => "signed in",
+                    Some(false) => "signed out",
+                    None => "status unknown",
+                };
+                print!("{:<14} {mark}{LOCAL} ({status})", client.slug());
+                let choices = index.iter().filter(|a| a.supports(client)).map(|a| {
+                    let selected = if index.selected(client) == Some(a.id()) {
+                        "*"
+                    } else {
+                        ""
+                    };
+                    let status = if a.home(root).is_err() {
+                        " (unavailable)"
+                    } else {
+                        ""
+                    };
+                    format!("{selected}{}{status}", a.name())
+                });
+                for choice in choices {
+                    print!("  {choice}");
                 }
+                println!("   ·   {prefix} native {}", client.slug());
             }
-            if index.iter().next().is_some() {
-                println!("* Next launch. Choose with {prefix} account use <client> <name>.");
-            }
+            println!(
+                "* Next launch. {LOCAL} keeps the official client's projects and history. Choose with {prefix} account use <client> <name>."
+            );
         }
         AccountCommand::Add {
             client,
@@ -67,8 +64,11 @@ pub async fn run_account(paths: &StatePaths, command: AccountCommand) -> Result<
         AccountCommand::Use { client, name } => {
             let target = client.parse()?;
             let index = Accounts::read(root)?;
-            let account = index.find(target, Some(&name))?;
-            Accounts::select(root, target, account.id(), Some(index.revision()))?;
+            if let Some(account) = index.launch_account(target, Some(&name))? {
+                Accounts::select(root, target, account.id(), Some(index.revision()))?;
+            } else {
+                Accounts::select_local(root, target, index.revision())?;
+            }
             println!("Next {prefix} native {client} → {name}. Running clients keep their login.");
         }
         AccountCommand::Forget { client, name } => {

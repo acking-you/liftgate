@@ -141,7 +141,7 @@ impl Desktop for Profiles<'_> {
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null());
-                    apply_desktop_env(&mut cmd, &env);
+                    apply_desktop_env(&mut cmd, &env, true);
                     let status = tokio::time::timeout(
                         Duration::from_secs(8),
                         tokio::process::Command::from(cmd)

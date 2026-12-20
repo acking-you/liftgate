@@ -178,14 +178,24 @@ lg agy mcp -- --help                    # forwards to `agy mcp ...` (any subcomm
 ## Local accounts
 
 To run a client directly on its own subscription, open **Local accounts** on
-the loopback dashboard (`#/accounts`). Add a login, name it and complete the
+the loopback dashboard (`#/accounts`). **Local default** (`@local`) uses the
+official client’s existing login, projects and sessions. For example, run
+`lg cxa --native` without a directory to let Codex App restore its workspace.
+The dashboard and `lg account list` check sign-in through the official CLI.
+CodeBuddy has no standalone status check. Pi can confirm the default upstream
+only. If the status is unknown, you can still open the client.
+
+For a separate profile, add a login, name it and complete the
 official sign-in. Choose the login for the next launch, then **Open** the
 desktop app or copy the terminal command. **⌘K** (Windows/Linux **Ctrl+K**)
 finds a client and login together. Type `codex cli work` and press Enter.
 
-You can do this with the gateway stopped. The first login you add for a
-client becomes its selection. The CLI and App each keep their own choice.
-They can share a login or use different ones.
+Terminal commands work with the gateway stopped. Adding a login leaves the
+current choice in place. Previous selections are preserved on upgrade. Choose
+**Local default** to return to the original profile. The CLI and App each keep their own choice.
+They can share a login or use different ones. If a saved client replaced
+`HOME` for its shell, launch `@local` from your regular terminal so it can
+access the original profile.
 
 Each Liftgate state directory has its own list and selections. If the gateway
 uses a custom directory, copy the command from that dashboard to include
@@ -193,8 +203,11 @@ its `--state-dir`. In a terminal, use the same prefix for every step, for
 example `lg --state-dir ~/work-lg account list`.
 
 ```sh
+lg cxa --native-account @local          # original Codex App for one launch
 lg account add codex work
 lg account add codex-app personal
+lg account use codex work
+lg account use codex-app personal
 lg cx --native                          # work
 lg cxa --native                         # personal
 lg account use codex personal
@@ -202,6 +215,7 @@ lg cx --native                          # personal
 lg cx --native-account work             # one launch only
 lg account use codex work
 lg cx --native                          # work again
+lg account use codex-app @local         # return the App to its original profile
 lg account list                         # * marks the next launch
 ```
 
@@ -236,9 +250,10 @@ custom installation set `AGY_APP_BIN` to the desktop executable.
 Grok Bot's desktop login stays in its app.
 
 Each new login gets a fresh home, including its own client settings and
-history. Use a current Codex CLI with `--no-daemon` support. Native launches
+history. Separate Codex CLI logins require `--no-daemon` support. Native launches
 leave gateway settings, regular `lg cx` / `lg cxa` behavior and already open
 windows unchanged. Liftgate does not import credentials from existing apps.
+`@local` is a launch option. It cannot be removed or linked to an API instance.
 
 ### Optional API instance
 

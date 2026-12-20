@@ -267,7 +267,8 @@ const PACKAGE_JSON_MAX_BYTES: u64 = 16 * 1024;
 
 /// The version of the Pi at `pi`: its package's when the package is found beside it (no process
 /// started), else what `pi --version` prints.
-fn pi_version(pi: &Path) -> Option<Version> {
+#[must_use]
+pub fn pi_version(pi: &Path) -> Option<Version> {
     packaged_pi_version(pi).or_else(|| printed_version(pi, PI_VERSION_TIMEOUT))
 }
 

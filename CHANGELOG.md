@@ -13,6 +13,17 @@ All notable changes to this project will be documented in this file.
 
 - Native HTTP requests that preserve a forced tool or strict schema keep the full result when the gateway cannot offer its spill reader.
 
+## [0.3.55] - 2026-12-20
+
+### Fixed
+
+- Native launches now default to the official client's existing profile. Run `lg cxa --native` without a directory to let Codex App restore its workspace and conversations. Gateway launches keep their separate configurations.
+- Adding a login leaves the next launch unchanged. Existing selections are preserved. Choose **Local default** or run `lg account use codex-app @local` to return to the original profile. Use `lg cxa --native-account @local` for one launch.
+
+### Added
+
+- **Local accounts** and `lg account list` check the original sign-in through supported official CLIs. An unknown status does not block launching the client. Liftgate does not import credentials or expose the original profile as a linked API instance.
+
 ## [0.3.54] - 2026-12-20
 
 ### Fixed

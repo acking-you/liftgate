@@ -140,7 +140,7 @@ lg resources                     # 查看网关的推荐值、手动设置与生
 
 本机默认免密。用 SSH 管理服务器时，也可以运行 `lg agy login`。使用[远端网关](docs/remote.zh-CN.md)时，运行 `lg remote add sg 192.0.2.7` 配对一次，之后直接用 `lg cx` 或 `lg cc`。用 `lg remote local` 切回本机。网关会按内存和 CPU [自动调整资源限制](docs/resources.zh-CN.md)。各客户端的工具调用和审批区别见[本机工具和远端模型](docs/harness-tools.zh-CN.md)。
 
-要切换[本机账号](docs/usage.zh-CN.md#本机账号)，可用 `lg account add codex work` 登录，再运行 `lg cx --native`。Codex 和 Antigravity 的 CLI 与 App 可以分别切号，网关未启动也能使用。
+`lg cx --native` 和 `lg cxa --native` 默认沿用官方客户端的登录和项目历史。要切换[本机账号](docs/usage.zh-CN.md#本机账号)，可用 `lg account add codex work` 登录，再运行 `lg account use codex work`。Codex 和 Antigravity 的 CLI 与 App 可以分别切号，网关未启动也能使用。
 
 运行 `lg cx -P agy` 或 `lg cxa -P agy` 后可直接在对话中要求画图。想保留其他对话模型，可单独加 `--image-provider agy`。详见[对话生图](docs/usage.zh-CN.md#在对话中生图)和[图片 API 参数](docs/api.md#images)。
 
