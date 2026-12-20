@@ -5,8 +5,8 @@
 //! adds one sample per meter: when it was read, the share left, when the window resets and
 //! whether the meter applies. Between two samples of the same window, the share used is the
 //! drop in the share left, and the usage ledger knows what the instance's usage cost over the
-//! same span at API prices. Summed over every such span, USD divided by share used is what a
-//! full window is worth ([`QuotaLedger::estimate`]).
+//! same span at API prices. Prefer spans with full pricing. If only mixed spans provide
+//! enough evidence, the priced share still gives a low-confidence estimate.
 //!
 //! The estimate holds only while all of the account's usage passes through the gateway: usage
 //! from elsewhere lowers the share left without adding cost, so the window reads smaller.
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 pub use liftgate_types::pricing::Spend;
 use liftgate_types::quota::{InstanceQuotaEstimate, MeterStatus, QuotaGroup, QuotaSnapshot};
+use liftgate_usage_ledger::SpendHistory;
 use serde::{Deserialize, Serialize};
 
 mod estimate;
@@ -442,16 +443,16 @@ impl QuotaLedger {
     }
 
     /// The estimates of `instance`'s meters, in the order its provider last listed them;
-    /// `None` when it was never sampled. `spend(from, to, models)` is what the instance's usage
-    /// of the models `models` takes cost within `[from, to)`. A group that does not say which
-    /// models draw from it, beside other groups, gets none ([`GroupModels`]).
+    /// `None` when it was never sampled. `history(from, models)` prices the group's usage
+    /// since the earliest time its meters need. A group that does not say which models
+    /// draw from it, beside other groups, gets none ([`GroupModels`]).
     #[must_use]
     pub fn estimate(
         &self,
         instance: &str,
         now_ms: u64,
         lookback_ms: u64,
-        spend: impl Fn(u64, u64, &GroupModels) -> Spend,
+        history: impl Fn(u64, &GroupModels) -> SpendHistory,
     ) -> Option<InstanceQuotaEstimate> {
         let layout = self.layouts.get(instance)?;
         let mut meters = Vec::new();
@@ -459,18 +460,21 @@ impl QuotaLedger {
             let Some(models) = GroupModels::new(layout, &group.id) else {
                 continue;
             };
-            for meter in &group.meters {
+            let tracks = group.meters.iter().filter_map(|meter| {
                 let key = MeterKey {
                     instance: instance.to_owned(),
                     group: group.id.clone(),
                     meter: meter.clone(),
                 };
-                let Some(track) = self.tracks.get(&key) else {
-                    continue;
-                };
-                let Some(mut found) = estimate::meter(track, now_ms, lookback_ms, |from, to| {
-                    spend(from, to, &models)
-                }) else {
+                self.tracks.get(&key).map(|track| (meter, track))
+            });
+            let oldest = tracks
+                .clone()
+                .filter_map(|(_, track)| track.window_ms())
+                .fold(lookback_ms.max(estimate::HOUR_MS), u64::max);
+            let spend = history(now_ms.saturating_sub(oldest), &models);
+            for (meter, track) in tracks {
+                let Some(mut found) = estimate::meter(track, now_ms, lookback_ms, &spend) else {
                     continue;
                 };
                 found.group_id.clone_from(&group.id);

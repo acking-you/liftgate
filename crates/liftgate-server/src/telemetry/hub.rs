@@ -693,8 +693,8 @@ impl TelemetryHub {
         let instances = instances
             .iter()
             .filter_map(|id| {
-                quota_samples.estimate(id, now_ms, lookback_ms, |from, to, models| {
-                    usage.spend_between(pricing, id, (from, to), now_ms, |m| models.takes(m))
+                quota_samples.estimate(id, now_ms, lookback_ms, |from, models| {
+                    usage.spend_history(pricing, id, from, now_ms, |m| models.takes(m))
                 })
             })
             .collect();

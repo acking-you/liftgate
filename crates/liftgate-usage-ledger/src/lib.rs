@@ -359,6 +359,70 @@ fn overlap_share(bucket_start: u64, from: u64, to: u64, now: u64) -> f64 {
     overlap as f64 / end.saturating_sub(bucket_start) as f64
 }
 
+/// A group's usage priced once for repeated reads across many quota samples. Each key
+/// is a quarter-hour start, regardless of how many models contributed to that bucket.
+#[derive(Debug, Default)]
+pub struct SpendHistory {
+    buckets: BTreeMap<u64, Spend>,
+    now: u64,
+}
+
+impl SpendHistory {
+    /// Read spans in time order. Adjacent spans may share a bucket, so expose its calls
+    /// on every read but count them only once in the running total.
+    pub fn reader(&self) -> SpendReader<'_> {
+        SpendReader {
+            history: self,
+            counted_until: 0,
+            unpriced_calls: 0,
+        }
+    }
+
+    /// What the gateway priced in `[from, to)`, prorating partially overlapping buckets.
+    #[must_use]
+    pub fn between(&self, from: u64, to: u64) -> Spend {
+        self.reader().read(from, to)
+    }
+}
+
+/// A pass over one meter's sampled spans, which may have gaps.
+pub struct SpendReader<'a> {
+    history: &'a SpendHistory,
+    counted_until: u64,
+    unpriced_calls: u64,
+}
+
+impl SpendReader<'_> {
+    /// Calls on unpriced models across all spans read so far.
+    #[must_use]
+    pub const fn unpriced_calls(&self) -> u64 {
+        self.unpriced_calls
+    }
+
+    /// The cost and unpriced calls in `[from, to)`. A bucket's usage is spread evenly
+    /// over the quarter hour (or its elapsed part for the bucket still filling).
+    pub fn read(&mut self, from: u64, to: u64) -> Spend {
+        let mut spend = Spend::default();
+        if from >= to {
+            return spend;
+        }
+        let first = from - from % HISTORY_BUCKET_MS;
+        for (&start, bucket) in self.history.buckets.range(first..to) {
+            let share = overlap_share(start, from, to, self.history.now);
+            if share <= 0.0 {
+                continue;
+            }
+            spend.cost_usd += bucket.cost_usd * share;
+            spend.unpriced_calls = spend.unpriced_calls.saturating_add(bucket.unpriced_calls);
+            if start >= self.counted_until {
+                self.unpriced_calls = self.unpriced_calls.saturating_add(bucket.unpriced_calls);
+            }
+        }
+        self.counted_until = self.counted_until.max(to);
+        spend
+    }
+}
+
 impl UsageLedger {
     /// Restores the ledger persisted at `path` (kept in memory only without one); a ledger
     /// without a start time starts at `now_ms`.
@@ -905,48 +969,40 @@ impl UsageLedger {
         }
     }
 
-    /// What `provider_id`'s usage of the models `takes` accepts cost within `[from, to)`, asked
-    /// at `now`.
-    ///
-    /// History is kept in quarter-hour buckets: a bucket the span cuts through counts by the
-    /// share of it inside the span, as if its usage were spread evenly over it (over its part
-    /// before `now` for the bucket still filling). `unpriced_calls` counts the calls on unpriced
-    /// models in every bucket the span touches.
+    /// Price the selected models of `provider_id` from `from` through `now` once.
+    /// Quota sampling can read thousands of subranges of the same history under the hub lock.
     #[must_use]
-    pub fn spend_between(
+    pub fn spend_history(
         &self,
         prices: &PriceBook,
         provider_id: &str,
-        (from, to): (u64, u64),
+        from: u64,
         now: u64,
         takes: impl Fn(&str) -> bool,
-    ) -> Spend {
-        let mut spend = Spend::default();
-        if from >= to {
-            return spend;
-        }
-        let first_start = from.saturating_sub(HISTORY_BUCKET_MS.saturating_sub(1));
+    ) -> SpendHistory {
+        let mut history = SpendHistory {
+            now,
+            ..SpendHistory::default()
+        };
+        let first = from - from % HISTORY_BUCKET_MS;
         for (raw_key, buckets) in &self.history {
             let (prov_id, model_id) = split_history_key(raw_key);
             if prov_id != provider_id || !takes(model_id) {
                 continue;
             }
             let rule = prices.rule_for(pricing_key(model_id));
-            for bucket in buckets_within(buckets, first_start, to) {
+            for bucket in buckets_within(buckets, first, now) {
                 let start = bucket.start_unix_ms();
-                let share = overlap_share(start, from, to, now);
-                if share <= 0.0 {
-                    continue;
-                }
+                let spend = history.buckets.entry(start).or_default();
                 match rule.at(start) {
-                    Some(price) => spend.cost_usd += price.cost_usd(&bucket.tokens) * share,
+                    Some(price) => spend.cost_usd += price.cost_usd(&bucket.tokens),
                     None => {
                         spend.unpriced_calls = spend.unpriced_calls.saturating_add(bucket.calls);
                     }
                 }
             }
         }
-        spend
+        history
     }
 
     /// Snapshot for an atomic rewrite of the ledger file; `None` when kept in memory only.

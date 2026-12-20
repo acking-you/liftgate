@@ -9,7 +9,7 @@ import { formatDateTime, formatPct, formatUsd } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { isStatefulProvider } from "@/lib/provider";
 import { nextQuotaRead, takeDueQuotaReads, type PendingQuotaTurns } from "@/lib/quota-turns";
-import { findEstimate, groupPace, pricingIncomplete, resetSinceSample, runsOutBeforeReset } from "@/lib/quotaUsd";
+import { findEstimate, groupPace, hasUnpricedCalls, resetSinceSample, runsOutBeforeReset } from "@/lib/quotaUsd";
 import { cn } from "@/lib/utils";
 import type {
   ProviderQuota,
@@ -507,8 +507,8 @@ function meterTone(meter: QuotaMeter): MeterTone {
 
 /**
  * The USD reading under a meter: what is left of what a window is worth, with a warning when
- * the last hour's pace would use the window up before it resets. No figure while pricing is
- * incomplete: it would be too small.
+ * the last hour's pace would use the window up before it resets. Unpriced calls qualify
+ * the reading without hiding it.
  */
 function MeterUsd({
   estimate,
@@ -524,13 +524,7 @@ function MeterUsd({
   const u = t.usd;
   // The window reset since the sample: its figures describe the window before.
   if (resetSinceSample(estimate, now)) return null;
-  if (pricingIncomplete(estimate)) {
-    return (
-      <span className="col-[1/-1] text-[11.5px] text-warn @min-[520px]:col-[2/-1]" title={u.unpricedNote}>
-        {u.unpriced(estimate.unpriced_calls)}
-      </span>
-    );
-  }
+  const mixed = (estimate.mixed_intervals ?? 0) > 0;
   const parts: string[] = [];
   let runsOut: string | null = null;
   if (estimate.window_usd != null) {
@@ -538,20 +532,34 @@ function MeterUsd({
     parts.push(exhausted ? u.window(window) : u.left(formatUsd(estimate.remaining_usd ?? 0), window));
     const hours = exhausted ? null : runsOutBeforeReset(estimate, now);
     if (hours !== null) runsOut = u.runsOut(formatSpan(hours * 3_600_000, t));
-    if (estimate.confidence === "low") parts.push(u.lowConfidence);
-  } else if (estimate.observed_fraction > 0) {
-    parts.push(u.collecting(formatPct(estimate.observed_fraction)));
+    if (!mixed && estimate.confidence === "low") parts.push(u.lowConfidence);
+  } else if (estimate.observed_fraction > 0 && estimate.confidence !== "unpriced") {
+    parts.push(u.collecting(formatShare(estimate.observed_fraction)));
   } else if (estimate.window_spend_usd) {
     parts.push(u.spent(formatUsd(estimate.window_spend_usd)));
-  } else {
-    return null;
   }
+
+  const calls = estimate.unpriced_calls;
+  const pricing = !hasUnpricedCalls(estimate)
+    ? null
+    : estimate.window_usd == null
+      ? u.unpriced(calls)
+      : mixed
+        ? u.mixed(calls)
+        : u.excluded(calls);
+  if (!parts.length && !pricing) return null;
+  const basis = estimate.intervals > 0
+    ? u.basis(formatPct(estimate.observed_fraction, 1), estimate.windows, estimate.intervals)
+    : null;
   return (
     <span
       className="col-[1/-1] text-[11.5px] text-fg-3 @min-[520px]:col-[2/-1]"
-      title={u.basis(formatPct(estimate.observed_fraction), estimate.windows, estimate.intervals)}
+      title={[basis, pricing && u.unpricedNote].filter(Boolean).join("\n")}
     >
       {parts.join(" · ")}
+      {pricing && <span className={mixed || estimate.window_usd == null ? "text-warn" : undefined}>
+        {parts.length > 0 && " · "}{pricing}
+      </span>}
       {runsOut && <span className="text-warn"> · {runsOut}</span>}
     </span>
   );
@@ -903,8 +911,8 @@ export function QuotaPanel({ quota, solo = false }: { quota: QuotaState; solo?: 
   const now = useMinuteClock();
   // The Usage view explains the USD figures once; an instance's panel only shows them.
   const estimated = solo ? [] : (quota.estimates?.instances.flatMap((i) => i.meters) ?? []);
-  const incomplete = estimated.some(pricingIncomplete);
-  const priced = estimated.some((meter) => meter.window_usd != null && !pricingIncomplete(meter));
+  const incomplete = estimated.some(hasUnpricedCalls);
+  const priced = estimated.some((meter) => meter.window_usd != null);
   return (
     <Card bodyClassName="@container">
       <div className={cn("divide-y divide-line transition-opacity", quota.forcing && "opacity-60")}>

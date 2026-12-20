@@ -1170,7 +1170,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Instances,
             Read,
             "What each plan-quota window is worth in USD",
-            "The USD size of each window, from the gateway's quota samples and the usage it priced between them. `window_usd` is absent until 3 % of a window was observed, and while calls on unpriced models hide part of the cost (`confidence: unpriced`). Holds only while all of the account's usage goes through the gateway. Never starts a CLI.",
+            "The USD size of each quota window from matching API costs and quota drops. Estimates require 3% of a window. Fully priced periods take priority. If `mixed_intervals` is positive, partial pricing may understate the estimate and confidence is capped at low. `unpriced_calls` also counts skipped periods. Usage outside Liftgate may affect accuracy. Never starts a CLI.",
         ),
         &[
             query("provider", ParamType::String, "Only this instance."),

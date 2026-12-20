@@ -491,12 +491,15 @@ quota and are not shown. The data is also available from
 Under each meter the dashboard also says what is left in USD. The gateway keeps the
 quota answers it reads as samples and sets how far a window fell between two of them
 against what the instance's usage cost meanwhile at API prices, which gives what a
-full window is worth (`GET /api/telemetry/quota/estimates`). The figure appears once
-3 % of a window has been observed, and it holds only while all of the account's usage
-goes through Liftgate: usage elsewhere lowers the share left without adding cost. For
-the same reason there is no figure while some of that usage ran on a model without a
-price: the meter says **Pricing incomplete** until the model is priced under
-**Usage**, which prices the recorded calls again.
+full window is worth (`GET /api/telemetry/quota/estimates`). The gateway
+first uses periods when every call had a price. Once matching costs and quota drops
+cover 3% of a window, the estimate appears. For example, $8 spent over a 20% drop
+implies a $40 window, even if other periods include unpriced calls.
+
+If those samples fall short, the gateway includes periods with partial pricing and
+flags the result as potentially low. A drop with no matching cost adds no evidence.
+Using the same account outside Liftgate can still affect accuracy. Setting missing
+prices under **Usage** recalculates the recorded costs and the estimate.
 
 ### Background reads and the Scheduler
 

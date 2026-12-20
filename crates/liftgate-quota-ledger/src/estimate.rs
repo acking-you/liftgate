@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use liftgate_types::pricing::Spend;
 use liftgate_types::quota::{EstimateConfidence, QuotaMeterEstimate, RemainingFraction};
 
-use crate::{GroupLayout, Sample, Track};
+use crate::{GroupLayout, Sample, SpendHistory, Track};
 
 /// A rise in the share left smaller than this (0.5 %) is rounding, not a refill.
 pub(crate) const REFILL_TOLERANCE_PPM: u32 = 5_000;
@@ -14,7 +14,7 @@ pub(crate) const REFILL_TOLERANCE_PPM: u32 = 5_000;
 pub(crate) const RESET_TOLERANCE_MS: u64 = 10 * 60 * 1000;
 /// Below this share of a window observed, the ratio is mostly rounding: no estimate.
 pub(crate) const MIN_OBSERVED_FRACTION: f64 = 0.03;
-const HOUR_MS: u64 = 60 * 60 * 1000;
+pub(crate) const HOUR_MS: u64 = 60 * 60 * 1000;
 
 /// Which models draw from one quota group of an instance.
 ///
@@ -69,18 +69,15 @@ fn family(model_id: &str) -> Option<String> {
     words(model_id.rsplit('/').next().unwrap_or(model_id)).next()
 }
 
-/// Whether the share of a window observed (`observed_fraction`) and what the usage over the
-/// same spans cost (`observed`) make an estimate, and how far it can be trusted.
-///
-/// Calls on unpriced models make none: the meter fell for them too, but their cost is not in
-/// `observed`, so the window would read too small however much of it was seen.
+/// Confidence in the spans used for the estimate. Mixed pricing yields a conservative
+/// estimate at most, even when the observed drop is large.
 #[must_use]
 pub fn confidence_of(observed_fraction: f64, observed: Spend) -> EstimateConfidence {
-    if observed.unpriced_calls > 0 {
+    if observed.cost_usd <= 0.0 && observed.unpriced_calls > 0 {
         EstimateConfidence::Unpriced
     } else if observed.cost_usd <= 0.0 || observed_fraction < MIN_OBSERVED_FRACTION {
         EstimateConfidence::None
-    } else if observed_fraction < 0.10 {
+    } else if observed.unpriced_calls > 0 || observed_fraction < 0.10 {
         EstimateConfidence::Low
     } else if observed_fraction < 0.30 {
         EstimateConfidence::Medium
@@ -89,74 +86,138 @@ pub fn confidence_of(observed_fraction: f64, observed: Spend) -> EstimateConfide
     }
 }
 
-/// Consecutive samples of one window between which the meter counted usage.
-struct Run {
-    from: u64,
-    to: u64,
-    start_ppm: u32,
-    end_ppm: u32,
+/// Totals over matching spans. Differences are summed in millionths so the 3 %, 10 %
+/// and 30 % thresholds do not depend on how a window was sampled.
+#[derive(Default)]
+struct Observed {
+    drop_ppm: u64,
+    cost_usd: f64,
+    intervals: u32,
+    windows: u32,
+    mixed_intervals: u32,
 }
 
-/// The estimate of one meter from its samples within `lookback_ms` before `now_ms`; `None`
-/// without samples.
-///
-/// A span between consecutive samples counts when both read the same window
-/// ([`Sample::continues_into`]) and the meter counted usage over it
-/// ([`crate::SampleState::counts_into`]). Spans that follow each other form a run: the share
-/// used is how far the meter fell from the run's start to its end (so rounding up and down in
-/// between adds nothing), and the ledger is read once per run.
+impl Observed {
+    fn fraction(&self) -> f64 {
+        self.drop_ppm as f64 / 1_000_000.0
+    }
+}
+
+/// Keep a run together while it is priced and the meter is counting in the same window.
+/// Measuring the net drop cancels rounding wobble between consecutive samples.
+struct Run {
+    start: Sample,
+    end: Sample,
+    cost_usd: f64,
+    intervals: u32,
+    mixed_intervals: u32,
+}
+
+#[derive(Default)]
+struct Evidence {
+    observed: Observed,
+    run: Option<Run>,
+    counted_window: bool,
+}
+
+impl Evidence {
+    fn add(&mut self, start: Sample, end: Sample, spend: Spend) {
+        let run = self.run.get_or_insert(Run {
+            start,
+            end,
+            cost_usd: 0.0,
+            intervals: 0,
+            mixed_intervals: 0,
+        });
+        run.end = end;
+        run.cost_usd += spend.cost_usd;
+        run.intervals += 1;
+        run.mixed_intervals += u32::from(spend.unpriced_calls > 0);
+    }
+
+    fn finish_run(&mut self) {
+        let Some(run) = self.run.take() else { return };
+        let drop = run
+            .start
+            .remaining_ppm
+            .saturating_sub(run.end.remaining_ppm);
+        if drop == 0 {
+            return;
+        }
+        self.observed.drop_ppm += u64::from(drop);
+        self.observed.cost_usd += run.cost_usd;
+        self.observed.intervals += run.intervals;
+        self.observed.mixed_intervals += run.mixed_intervals;
+        self.observed.windows += u32::from(!self.counted_window);
+        self.counted_window = true;
+    }
+}
+
+/// Match each sampled change with the cost of the same time span. A gap in coverage
+/// must not reduce the estimate or count towards its confidence.
+fn observations(track: &Track, from: u64, history: &SpendHistory) -> (Observed, u64) {
+    let first = track.samples.partition_point(|s| s.at < from);
+    let mut samples = track.samples.range(first..).copied();
+    let mut reader = history.reader();
+    let mut complete = Evidence::default();
+    let mut combined = Evidence::default();
+    let window_ms = track.window_ms();
+
+    for (start, end) in samples.clone().zip(samples.by_ref().skip(1)) {
+        let same_window = start.continues_into(end, window_ms);
+        let span = if same_window && start.state.counts_into(end.state) {
+            reader.read(start.at, end.at)
+        } else {
+            Spend::default()
+        };
+        if span.cost_usd > 0.0 {
+            combined.add(start, end, span);
+            if span.unpriced_calls == 0 {
+                complete.add(start, end, span);
+            } else {
+                complete.finish_run();
+            }
+        } else {
+            complete.finish_run();
+            combined.finish_run();
+            if !same_window {
+                complete.counted_window = false;
+                combined.counted_window = false;
+            }
+        }
+    }
+    complete.finish_run();
+    combined.finish_run();
+    let observed = if complete.observed.fraction() >= MIN_OBSERVED_FRACTION {
+        complete.observed
+    } else {
+        combined.observed
+    };
+    (observed, reader.unpriced_calls())
+}
+
+/// The estimate of one meter from its samples within `lookback_ms` before `now_ms`.
 pub(crate) fn meter(
     track: &Track,
     now_ms: u64,
     lookback_ms: u64,
-    spend: impl Fn(u64, u64) -> Spend,
+    history: &SpendHistory,
 ) -> Option<QuotaMeterEstimate> {
     let latest = *track.samples.back()?;
-    let from = now_ms.saturating_sub(lookback_ms);
-    let first = track.samples.partition_point(|s| s.at < from);
-    let window_ms = track.window_ms();
-
-    let mut runs: Vec<Run> = Vec::new();
-    let mut intervals = 0u32;
-    let mut windows = 0u32;
-    let mut window_counted = false;
-    let mut prev: Option<Sample> = None;
-    for &sample in track.samples.range(first..) {
-        if let Some(start) = prev {
-            if !start.continues_into(sample, window_ms) {
-                window_counted = false;
-            } else if start.state.counts_into(sample.state) {
-                intervals = intervals.saturating_add(1);
-                match runs.last_mut() {
-                    Some(run) if run.to == start.at => {
-                        run.to = sample.at;
-                        run.end_ppm = sample.remaining_ppm;
-                    }
-                    _ => runs.push(Run {
-                        from: start.at,
-                        to: sample.at,
-                        start_ppm: start.remaining_ppm,
-                        end_ppm: sample.remaining_ppm,
-                    }),
-                }
-                if !window_counted {
-                    windows = windows.saturating_add(1);
-                    window_counted = true;
-                }
-            }
-        }
-        prev = Some(sample);
-    }
-
-    let mut fraction = 0.0;
-    let mut observed = Spend::default();
-    for run in runs {
-        fraction += f64::from(run.start_ppm.saturating_sub(run.end_ppm)) / 1_000_000.0;
-        let span = spend(run.from, run.to);
-        observed.cost_usd += span.cost_usd;
-        observed.unpriced_calls = observed.unpriced_calls.saturating_add(span.unpriced_calls);
-    }
-    let confidence = confidence_of(fraction, observed);
+    let (observed, unpriced_calls) =
+        observations(track, now_ms.saturating_sub(lookback_ms), history);
+    let fraction = observed.fraction();
+    let confidence = confidence_of(
+        fraction,
+        Spend {
+            cost_usd: observed.cost_usd,
+            unpriced_calls: if observed.mixed_intervals > 0 || observed.cost_usd == 0.0 {
+                unpriced_calls
+            } else {
+                0
+            },
+        },
+    );
     let window_usd = match confidence {
         EstimateConfidence::None | EstimateConfidence::Unpriced | EstimateConfidence::Unknown => {
             None
@@ -170,7 +231,7 @@ pub(crate) fn meter(
     // Once the sampled window has reset, nothing here says when the current one began.
     let window_start = resets_at
         .filter(|reset| *reset > now_ms)
-        .zip(window_ms)
+        .zip(track.window_ms())
         .and_then(|(reset, window)| reset.checked_sub(window))
         .filter(|start| *start < now_ms);
     Some(QuotaMeterEstimate {
@@ -184,13 +245,16 @@ pub(crate) fn meter(
         used_usd: window_usd.map(|w| w * (1.0 - remaining)),
         observed_fraction: fraction,
         observed_usd: observed.cost_usd,
-        intervals,
-        windows,
+        intervals: observed.intervals,
+        windows: observed.windows,
+        mixed_intervals: observed.mixed_intervals,
         confidence,
-        unpriced_calls: observed.unpriced_calls,
+        unpriced_calls,
         window_start_unix_ms: window_start,
-        window_spend_usd: window_start.map(|start| spend(start, now_ms).cost_usd),
-        last_hour_usd: spend(now_ms.saturating_sub(HOUR_MS), now_ms).cost_usd,
+        window_spend_usd: window_start.map(|start| history.between(start, now_ms).cost_usd),
+        last_hour_usd: history
+            .between(now_ms.saturating_sub(HOUR_MS), now_ms)
+            .cost_usd,
         ..QuotaMeterEstimate::default()
     })
 }

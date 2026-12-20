@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.54] - 2026-12-20
+
+### Fixed
+
+- A few calls without a model price no longer hide the USD estimate under a quota meter. Liftgate uses fully priced periods first and skips quota drops with no matching cost.
+- When only a mix of priced and unpriced calls provides enough data, the dashboard displays a low-confidence estimate and explains why it may be low. The quota API reports how many mixed periods it used in `mixed_intervals`.
+
 ## [0.3.53] - 2026-12-20
 
 ### Added
