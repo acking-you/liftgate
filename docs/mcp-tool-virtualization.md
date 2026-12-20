@@ -1,6 +1,6 @@
 # Adaptive MCP Tool Virtualization for `agy acp`
 
-This document specifies how Liftgate virtualizes large caller tool catalogs onto the session’s loopback MCP server so Antigravity ACP (`agy acp`) never evicts high-value coding tools (`exec`, `exec_command`, `Bash`, `spawn_agent`) while cutting cold-start schema overhead by ~85%+.
+Liftgate gives high-priority coding tools a direct place in the session’s loopback MCP catalog and groups less frequently used tools. The ACP host decides whether to show each mounted tool eagerly or lazily.
 
 ## Server names
 
@@ -25,7 +25,7 @@ Live production telemetry on 128-tool Codex App sessions (`exec` + `wait` + `exe
 
 ## 2. Design Goals
 
-- **Zero Eager Eviction**: Strictly bound `lg` `tools/list` to **`<= 40` tools** and **`<= 34 KiB` wire schema bytes** (leaving 10+ tool slots and `21+ KiB` of headroom for host MCP plugins) while compacting wire descriptions so `exec`, `execute`, `eval`, `exec_command`, `Bash`, and every mounted `lg` tool remain **100% Eager** in `agy acp`.
+- **Keep core tools reachable.** The default planner targets up to 40 tools and 34 KiB of wire schemas. When the host lists tools under `Lazy`, use the current server heading and the mounted tool name with `call_mcp_tool`. Codex bridge rules include the nested command result shape so the model can write its first cell without a separate schema lookup.
 - **Zero Overhead on Small & Medium Sessions**: Sessions with **`<= 36` eligible tools** and **`<= 28 KiB` non-orchestrator wire schema** (`30 KiB` for `omp`) bypass virtualization completely and expose every tool 1:1 with zero `ns__*` hub wrapping.
 - **100% Client Protocol Transparency**: Callers still send flat `tools` arrays on `/v1/responses` or `/v1/messages` and still receive standard `function_call` / `custom_tool_call` / `tool_use` items with exact original tool names (`mcp__codex_apps__github._fetch_pr`, `exec`, etc.).
 - **Zero Client Round-Trips for Discovery, Spill Slices & Preflight**: Resolve `search_client_tools`, `read_context_spill`, and V4A/JSON schema preflight errors **inside Liftgate's loopback MCP driver (`< 0.1 ms`)** without ending or suspending the caller's HTTP stream.
@@ -59,7 +59,7 @@ Caller Tool Catalog (e.g. 128 tools, 183.7 KB)
 
 All virtualization planning, harness adaptation, 0-RTT lexical search, and schema preflight validation live in the standalone, zero-I/O crate **`crates/liftgate-tool-virtualizer`** (`liftgate_tool_virtualizer` → `liftgate_types`, zero `tokio`/`axum` dependencies). Each coding harness is modeled as a zero-sized unit struct (`size_of::<P>() == 0`) implementing `HarnessToolProfile: Copy + Default + Send + Sync + 'static`, monomorphized directly into `plan_virtualization<P, S>`:
 
-- **`CodexToolProfile` (`"codex"`)**: Emits `McpOrchestratorContract::CodexExec` when `exec` is present; prioritizes Code Mode (`exec` + `wait`) at Tier 0 and PTY/workspace primitives (`apply_patch`, `exec_command`, `write_stdin`, `local_shell`/`shell`, `view_image`, `update_plan`, `tool_search`) at Tier 1 (`max_direct_core_tools = 16`); strips `mcp__codex_apps__` cleanly (`ns__github`, `ns__linear`); unifies dotted (`multi_agent_v1.*`, `clock.*`) and top-level un-namespaced Codex families (`spawn_agent`..`close_agent`, `request_user_input*`, `get_goal*`, `js_repl*`); and dehydrates trailing `exec tool declaration:` TypeScript footers out of wire `tools/list` while preserving them in 0-RTT search.
+- **`CodexToolProfile` (`"codex"`)**: Emits `McpOrchestratorContract::CodexExec` when `exec` is present; prioritizes Code Mode (`exec` + `wait`) at Tier 0 and PTY/workspace primitives (`apply_patch`, `exec_command`, `write_stdin`, `local_shell`/`shell`, `view_image`, `update_plan`, `tool_search`) at Tier 1 (`max_direct_core_tools = 26`); strips `mcp__codex_apps__` cleanly (`ns__github`, `ns__linear`); unifies dotted (`multi_agent_v1.*`, `clock.*`) and top-level un-namespaced Codex families (`spawn_agent`..`close_agent`, `request_user_input*`, `get_goal*`, `js_repl*`); and dehydrates trailing `exec tool declaration:` TypeScript footers out of wire `tools/list` while preserving them in 0-RTT search.
   - Freeform `apply_patch` (`CanonicalToolKind::Custom`) is bridged natively at Tier 1 (`mcp_lg_apply_patch` with `custom_unwrap_key: Some("patch")`), coalescing surgical edits across `1–4` files into a single atomic call, auto-merging duplicate `*** Update File:` targets, repairing stripped Lark blank context lines (`""` -> `" "`), translating unified git diffs, and validating hunk syntax in 0-RTT preflight.
 - **`ClaudeCodeToolProfile` (`"claude-code"`)**: Emits `McpOrchestratorContract::ClaudeCodeRepl` (`"claude_repl"`) when Claude Code Mode declares `REPL`, making one `REPL` script the default for multi-step workspace work (direct `Read`/`Edit`/`Write`/`Bash` only for single steps, images/PDFs/notebooks and checkpointed edits), and `McpOrchestratorContract::ClaudeBashFirst` when `Bash` is declared alongside `Read`/`Edit`/`Write` without `REPL` (its rules name `Grep`/`Glob`/`MultiEdit` only when declared, via `ClaudeFileTools`; Claude Code 2.1.3xx declares none of them and searches through `Bash`); prioritizes `REPL` (Tier 0) and `Bash`, `Read`, `Edit`, `Write`, `MultiEdit`, `Grep`, `Glob`, `LS`, `Agent`/`Task`, `LSP`, `NotebookEdit`, `ToolSearch` (Tier 1, `max_direct_core_tools = 18`); groups underscore-free PascalCase built-in families into inline-`enum` hubs (`ns__tasks`, `ns__workflow`, `ns__teams`, `ns__schedule`, `ns__mcp_resources`); deduplicates repeated plugin server slugs (`mcp__plugin_playwright_playwright__*` → `ns__playwright`) and `mcp__claude_ai_*` cloud connectors (`ns__linear`); and ranks `AskUserQuestion`, `Skill`, `SlashCommand`, and `Config` first for **Slack-Slot Backfill** into 1:1 Direct Eager slots.
 - **`OpenCodeToolProfile` (`"opencode"`)**: Prioritizes `@opencode/codemode` / `@opencode-ai/codemode` `execute` at Tier 0 (emitting `McpOrchestratorContract::OpenCodeExecute` for both v2 `full_codemode` `FullInput` with `Bun.file`/`tools.*` and partial/v1 MCP catalog mode while preserving `36 KiB` inline catalog descriptions) and lowercase core coding primitives (`shell`/`bash`, `read`, `edit`/`multiedit`/`patch`/`apply_patch`, `write`, `grep`/`glob`/`ls`/`list`, `subagent`/`task`/`batch`, `lsp`/`codesearch`) at Tier 1 (`max_direct_core_tools = 18`); groups built-in OpenCode families (`ns__session`, `ns__opencode`, `ns__automation`, `ns__machine`, `ns__todo`) and `<server>_<tool>` MCP registrations (`ns__playwright`, `ns__github`) at Tier 2; prioritizes `question`, `skill`, `websearch`, and `webfetch` for **Slack-Slot Backfill**; and applies 0-RTT Lark V4A preflight self-healing + duplicate-file coalescing to OpenCode's `patch` (`{ "patchText": "..." }`).
@@ -100,6 +100,34 @@ Gemini (agy acp)                 Liftgate (Loopback MCP + Driver)              C
 - `split_code_mode_ts_declaration(raw_desc)` separates a tool's primary prose from any trailing `\nexec tool declaration:\n```ts...` block injected by Codex `code_mode_host`.
 - `is_code_mode_orchestrator_tool` inspects **only** primary prose (plus `exec` / `*.exec` / `REPL` tool names), preventing ordinary nested tools from being misclassified as `tier = 0` orchestrators.
 - Non-orchestrator MCP `wire_tools` descriptions strip the duplicate trailing TypeScript block (since `wire_tools` already carry structured JSON `inputSchema`), while the extracted TypeScript signature is retained in Liftgate's in-memory search index so `search_client_tools` can return it when the model writes multi-tool Code Mode `exec` scripts.
+
+Codex can declare a nested workspace method in the corresponding direct
+tool's TypeScript footer (hybrid) or in `exec` itself (strict). The bridge
+checks both before advertising it. A top-level name alone gives no evidence
+of a JavaScript binding. For a warm MCP session, a change in the availability
+of a nested command, terminal, patch or plan method travels with the tool
+delta, even if no top-level name changed.
+
+#### Codex cell output
+
+Responses can carry a header followed by separate text items for `exec` and
+`wait`. Liftgate keeps their byte offsets outside the canonical history.
+For a single report, standalone `=== title ===` lines can supply boundaries.
+When Code Mode enhancements and a spill reader are active, the budget is
+9,600 bytes for agy MCP or 16 KiB for stateless HTTP with `spill_truncation`
+explicitly enabled. Smaller results follow the ordinary path.
+
+1. If rendering a recognized command envelope as status fields and unescaped
+   output fits the whole result, forward it inline. Keep exit codes, running
+   session IDs, chunk IDs, timing and token counts.
+2. Otherwise retain a single copy of the complete result received after
+   normal cleanup. Reserve space for the header and reader reference, keep
+   short items intact, then share the remainder evenly across long items.
+   A loop emitting more than 48 items is grouped into contiguous runs.
+3. Each clipped section shows its start and end, with one-based line numbers
+   in the shared result. Use `read_context_spill` with the indicated `path`,
+   `start_line` and `max_lines`. HTTP stores the result only for the current
+   request. If boundaries cannot be verified, ordinary clipping applies.
 
 ### 4.2 Deterministic Namespace Clustering & Hub Schemas (`liftgate-server::mcp_bridge`)
 

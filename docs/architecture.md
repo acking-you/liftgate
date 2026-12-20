@@ -340,6 +340,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | Path | Owns |
 | --- | --- |
 | `crates/liftgate-codemode-js` | zero-dependency Code Mode JavaScript healer (template literals, V4A patches) and the bare-V8 `btoa`/`atob` polyfill |
+| `crates/liftgate-codex-output` | Codex `exec` and `wait` text boundaries, command result formatting and byte budgets for multi-item previews |
 | `crates/liftgate-prompt-compact` | structural prompt and XML skills/docs catalog compaction |
 | `crates/liftgate-ts-sdk-compact` | lossless TypeScript tool declaration compaction |
 | `crates/liftgate-v4a` | validation and repair shared by native and streamed patch tools |
@@ -485,7 +486,8 @@ liftgate-provider-instances -> liftgate-agy-home
 liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
-                              liftgate-prompt-compact, liftgate-codemode-js
+                              liftgate-prompt-compact, liftgate-codemode-js,
+                              liftgate-codex-output
 ```
 
 Leaf crates compile in parallel; heavy dependencies (`axum`, `clap`,

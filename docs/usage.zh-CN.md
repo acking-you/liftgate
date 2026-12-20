@@ -216,7 +216,7 @@ Liftgate 不会从现有应用导入凭据。
 ```bash
 cd /path/to/your/project
 liftgate codex                              # 在当前目录启动交互式 Codex CLI（默认开启 Code Mode：`exec` + `wait`）
-liftgate codex --code-mode-only             # 启动纯 Code Mode（仅暴露 `exec` + `wait`）的 Codex CLI
+liftgate codex --code-mode-only             # 工作区工具通过 Code Mode 执行
 liftgate codex --no-code-mode               # 当前会话关闭 Code Mode，恢复直连工具模式（`direct`）
 liftgate claude                             # 在当前目录启动交互式 Claude Code（默认注入 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`）
 liftgate opencode                           # 在当前目录启动交互式 OpenCode TUI（短别名 `lg oc`；默认开启 `@opencode/codemode`）
@@ -509,7 +509,11 @@ wire_api = "responses"
 
 迁移已有配置时，删除旧的统一 `model_context_window` / `model_auto_compact_token_limit` 覆盖值，或重新执行 `lg config codex --global` 更新托管配置项。新版模型目录的 `max_context_window` 也会在当前 Codex 版本中限制旧全局覆盖；旧客户端可能不支持此上限，仍建议清理残留覆盖。导出的模型目录应与网关当前模式保持一致。
 
-**Code Mode（`exec` + `wait`）**：Liftgate 已完整适配最新 Codex Code Mode（完整保留 `exec` 内嵌的 `declare const tools` TypeScript 类型声明，超过 16 KB `systemPrompt.append` 上限时无损溢出至首轮 `<client_tools_update>`，流式下发带 `call_id` 的 `response.custom_tool_call_input.delta`，支持 `wait` 异步单元轮询、图文/音频输出、`tool_search`、`configuration_update` 热切换推理强度，并将 Guardian 嵌套安全审查分流至极速临时 Flash 会话）。可直接用 `lg cx --code-mode`（混合模式）或 `lg cx --code-mode-only`（纯 Code Mode）启动，也可手动传 `-c features.code_mode=true`（导出 `/v1/codex-models` 时还支持可选参数 `?tool_mode=code_mode`）。
+**CLI 和 App 的 Code Mode。** `lg cx` 和新建的 `lg cxa` 配置默认使用混合模式。可用 `--code-mode` 显式选择混合模式，用 `--code-mode-only` 让工作区工具通过 JavaScript 执行，或用 `--no-code-mode` 直连工具。严格模式下，Codex 仍可能单独提供协作等宿主工具。手动配置时，可将 `-c features.code_mode=true` 与 `/v1/codex-models?tool_mode=code_mode` 搭配使用。
+
+开启 Code Mode 增强时，Liftgate 会核对 Codex 在 `exec` 中实际声明的方法。遇到多项快速读取、先搜索再按结果定位，或检查时需要同步计划的任务，模型会收到在同一段简短脚本中完成相关操作的建议。相互独立的读取可以并行。单条命令、长时间构建、交互式终端和补丁操作在有直连工具时优先直连。计划更新仍受当前模式和工具权限限制。
+
+读取大文件时，先筛选所需内容，再用独立的 `text()` 输出每个片段。启用溢出存储后，网关会尽量完整保留短结果，将剩余空间分配给长结果。需要查看全文时，同一个单元只需一份 `read_context_spill` 引用。网关只能找回 Codex 实际发送的内容。详见[输出预算](mcp-tool-virtualization.md#codex-cell-output)。
 
 **在 Codex App 和 CLI 中查看进度。** Liftgate 会提示外部模型用你的语言简述第一步，在有新发现或遇到阻碍时更新进展。多步任务可以通过 `update_plan` 显示原生计划，前提是当前模式允许使用该工具。你要求保持安静或只输出指定格式时，模型会收到优先遵守该要求的指令。
 

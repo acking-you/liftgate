@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Codex CLI and App can combine quick checks and plan updates in one Code Mode cell when the client declares the nested tools. Hybrid mode keeps direct commands and patches available.
+- Oversized `exec` and `wait` results share the preview across text items. Short checks stay visible between long logs. When a spill is needed, line ranges point into one copy of the cell output.
+
+### Fixed
+
+- Native HTTP requests that preserve a forced tool or strict schema keep the full result when the gateway cannot offer its spill reader.
+
 ## [0.3.54] - 2026-12-20
 
 ### Fixed

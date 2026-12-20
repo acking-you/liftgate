@@ -263,7 +263,7 @@ across Windows, macOS, and Linux without polluting project files,
 ```bash
 cd /path/to/your/project
 liftgate codex                              # interactive Codex CLI with Code Mode (`exec` + `wait`) enabled by default
-liftgate codex --code-mode-only             # strict Code Mode (`exec` + `wait` JavaScript orchestration only)
+liftgate codex --code-mode-only             # run workspace tools through Code Mode
 liftgate codex --no-code-mode               # disable Code Mode (`tool_mode = "direct"`) for this session
 liftgate claude                             # interactive Claude Code (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` by default)
 liftgate opencode                           # interactive OpenCode TUI (alias: `lg oc`; `@opencode/codemode` active by default)
@@ -690,14 +690,26 @@ old global overrides in current Codex versions; older clients may not honor
 that cap, so clearing stale overrides is still recommended. Keep the exported
 catalog synchronized with the gateway's current mode.
 
-**Code Mode (`exec` + `wait`)**: Liftgate supports Codex Code Mode end-to-end
-(preserving the full generated `declare const tools` TypeScript declarations
-inside `exec`, spilling large MCP catalogs past the 16 KB `systemPrompt.append`
-cap without truncation, streaming `response.custom_tool_call_input.delta` with
-`call_id`, handling yielded cells via `wait`, and routing recursive Guardian
-security reviews to fast Flash ephemerally). Launch with `lg cx --code-mode`
-(hybrid) or `lg cx --code-mode-only` (strict), or pass `-c features.code_mode=true`
-(and optional `?tool_mode=code_mode` when exporting `/v1/codex-models`).
+**Code Mode in the CLI and App.** `lg cx` and new `lg cxa` profiles default to
+hybrid mode. Select it explicitly with `--code-mode`, use `--code-mode-only`
+to run workspace tools through JavaScript, or use `--no-code-mode` for direct
+tools. Codex may keep host controls such as collaboration separate even in
+strict mode. For manual setup, pair `-c features.code_mode=true` with
+`/v1/codex-models?tool_mode=code_mode`.
+
+With Code Mode enhancements on, Liftgate checks which methods Codex actually
+declares inside `exec`. It suggests one short cell for several quick reads,
+a search followed by a lookup, or a check with a permitted plan update.
+Independent reads can run together. A standalone command, long build, terminal
+session or patch can use its direct tool when available. Use `wait` with a
+cell ID and `write_stdin` with a command session ID.
+
+For large results, filter at the source and use a separate `text()` for
+each excerpt. When spilling is enabled, the gateway can keep short items in
+view and share the remaining space across long ones. If the full result
+still needs a spill, one `read_context_spill` reference serves the whole
+cell. It can recover only the data Codex sent. See the
+[output limits](mcp-tool-virtualization.md#codex-cell-output).
 
 **Progress in Codex App and CLI.** Liftgate asks external models for a short
 chat update before the first tool call and at meaningful milestones. For
