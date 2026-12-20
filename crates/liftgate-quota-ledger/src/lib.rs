@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 
 pub use liftgate_types::pricing::Spend;
 use liftgate_types::quota::{InstanceQuotaEstimate, MeterStatus, QuotaGroup, QuotaSnapshot};
-use liftgate_usage_ledger::SpendHistory;
 use serde::{Deserialize, Serialize};
 
 mod estimate;
@@ -443,16 +442,32 @@ impl QuotaLedger {
     }
 
     /// The estimates of `instance`'s meters, in the order its provider last listed them;
-    /// `None` when it was never sampled. `history(from, models)` prices the group's usage
-    /// since the earliest time its meters need. A group that does not say which models
-    /// draw from it, beside other groups, gets none ([`GroupModels`]).
+    /// `None` when it was never sampled. `spend(from, to, models)` reads the selected
+    /// models' usage within `[from, to)`. See [`Self::estimate_with_history`] for callers
+    /// that can index a group's usage once for all of its meters.
     #[must_use]
     pub fn estimate(
         &self,
         instance: &str,
         now_ms: u64,
         lookback_ms: u64,
-        history: impl Fn(u64, &GroupModels) -> SpendHistory,
+        spend: impl Fn(u64, u64, &GroupModels) -> Spend,
+    ) -> Option<InstanceQuotaEstimate> {
+        self.estimate_with_history(instance, now_ms, lookback_ms, |_, models| {
+            let spend = &spend;
+            move |from, to| spend(from, to, &models)
+        })
+    }
+
+    /// Like [`Self::estimate`], but `history(from, models)` builds one cost lookup per
+    /// quota group, starting at the earliest instant needed by any of its meters.
+    #[must_use]
+    pub fn estimate_with_history<F: Fn(u64, u64) -> Spend>(
+        &self,
+        instance: &str,
+        now_ms: u64,
+        lookback_ms: u64,
+        history: impl Fn(u64, GroupModels) -> F,
     ) -> Option<InstanceQuotaEstimate> {
         let layout = self.layouts.get(instance)?;
         let mut meters = Vec::new();
@@ -468,11 +483,11 @@ impl QuotaLedger {
                 };
                 self.tracks.get(&key).map(|track| (meter, track))
             });
-            let oldest = tracks
+            let horizon = tracks
                 .clone()
                 .filter_map(|(_, track)| track.window_ms())
                 .fold(lookback_ms.max(estimate::HOUR_MS), u64::max);
-            let spend = history(now_ms.saturating_sub(oldest), &models);
+            let spend = history(now_ms.saturating_sub(horizon), models);
             for (meter, track) in tracks {
                 let Some(mut found) = estimate::meter(track, now_ms, lookback_ms, &spend) else {
                     continue;

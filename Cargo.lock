@@ -1982,7 +1982,6 @@ version = "0.3.54"
 dependencies = [
  "liftgate-state-file",
  "liftgate-types",
- "liftgate-usage-ledger",
  "serde",
  "serde_json",
  "tracing",

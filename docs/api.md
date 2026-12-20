@@ -65,7 +65,7 @@ Captured image parts use `media_type` for the format sent to the provider. If
 the original request specified a different format, `declared_media_type` records
 that label even when the image exceeded the capture preview limit.
 
-### Quota estimates
+## Quota estimates
 
 Each meter uses the same instance, quota group and reset window for each pair of samples.
 Groups that cannot be mapped to models alongside other groups have no estimate.
