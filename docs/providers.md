@@ -148,6 +148,13 @@ desktop MCP server named `lg` (shell, file, message and URL operations stay off,
 so commands run only in your harness); where the bot cannot attach it, the tools
 are described in the prompt and its XML tool calls are parsed from its reply.
 
+**Gemini App (`gemini-app`).** Gemini App is an opt-in provider that talks only
+to the user-visible Gemini App web chat (`gemini.google.com` `/app` and
+`StreamGenerate`) with a cookie the user pastes as the instance credential.
+Client tools are emulated through the conversation (liftgate owns tool
+execution), and a sign-in or quota refusal is reported, never silently switched
+to the Gemini Developer API.
+
 If a turn settles before its reply arrives, Liftgate checks the current bot's transcript for the missing rows. It does not resend the user message. It waits for a final transcript row before accepting a simulated tool call. The dashboard can show searches and page reads reported by the bot, including any result details it provides.
 
 ### Antigravity images

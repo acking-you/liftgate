@@ -70,6 +70,7 @@ const DRIVER_ORDER = [
   "grok_acp",
   "codebuddy_acp",
   "grok_bot",
+  "gemini_app",
   "pi_rpc",
   "omp_rpc",
   "agy_acp",

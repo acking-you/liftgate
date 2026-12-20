@@ -16,6 +16,7 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   grok_acp: "Grok ACP",
   codebuddy_acp: "CodeBuddy Code ACP",
   grok_bot: "Grok Bot",
+  gemini_app: "Gemini App",
   pi_rpc: "Pi Agent",
   omp_rpc: "Oh My Pi",
 };
@@ -29,6 +30,7 @@ const CANONICAL_DRIVER_ORDER: readonly string[] = [
   "grok_acp",
   "codebuddy_acp",
   "grok_bot",
+  "gemini_app",
   "pi_rpc",
   "omp_rpc",
 ];
@@ -41,6 +43,7 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
   "codex-app-server",
   "grok-acp",
   "grok-bot",
+  "gemini-app",
   "pi",
   "omp",
 ]);
@@ -87,11 +90,12 @@ const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
   "codex-app-server": { id: "codex-app-server", label: "Codex App-Server", short: "codex", color: "#14b8a6" },
   "grok-acp": { id: "grok-acp", label: "Grok ACP", short: "grok", color: "#8b5cf6" },
   "grok-bot": { id: "grok-bot", label: "Grok Bot", short: "grok-bot", color: "#6366f1" },
+  "gemini-app": { id: "gemini-app", label: "Gemini App", short: "gemini-app", color: "#3b82f6" },
   pi: { id: "pi", label: "Pi Coding Agent", short: "pi", color: "#4f46e5" },
   omp: { id: "omp", label: "Oh My Pi (omp)", short: "omp", color: "#06b6d4" },
 };
 
-const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot", "omp", "pi"];
+const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "gemini-app", "codex-app-server", "grok-acp", "grok-bot", "omp", "pi"];
 
 /** Fallback swatches for custom providers, picked deterministically from the id. */
 const CUSTOM_COLORS = ["#64748b", "#e11d48", "#0ea5e9", "#a855f7", "#84cc16", "#f97316"];

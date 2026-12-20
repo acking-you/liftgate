@@ -82,6 +82,8 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 如果上游已结束本轮但回复还没送达，Liftgate 会回读同一个 Bot 的会话记录，不重发用户消息。模拟工具调用需要正式记录确认参数，预览不会触发执行。Bot 报告的网页搜索、读取和返回内容可在工具记录中查看。
 
+**Gemini App（`gemini-app`）。** Gemini App 是一个按需启用的 Provider，仅通过用户粘贴为实例凭据的 Cookie 访问用户可见的 Gemini App 网页聊天（`gemini.google.com` 的 `/app` 和 `StreamGenerate`）。客户端工具通过对话模拟（由 Liftgate 负责工具执行），遇到登录或额度拒绝时会直接报错，绝不会静默切换到 Gemini Developer API。
+
 ### Antigravity 生图
 
 [生图接口](api.md#images)通过[官方无界面 CLI](https://antigravity.google/docs/cli/headless/) 使用所选实例的登录状态及代理。支持 agy 默认目录和 Liftgate 管理的独立主目录。带有额外 ACP 启动参数或自定义 `--gemini-dir` 的实例无法保证使用同一账号，因此不会出现在生图目录里。已列出的路由如果调用失败，请检查 agy 账号的权限和图片额度。

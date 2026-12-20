@@ -101,6 +101,7 @@ export const CLI_DRIVERS: readonly ProviderDriverKind[] = [
   "pi_rpc",
   "omp_rpc",
   "grok_bot",
+  "gemini_app",
 ];
 /** Drivers of the vendors' own APIs: a new instance gets its own key. */
 export const API_DRIVERS: readonly ProviderDriverKind[] = ["openai_responses", "anthropic_messages", "google_gemini"];

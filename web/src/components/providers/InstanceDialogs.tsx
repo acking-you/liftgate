@@ -167,7 +167,7 @@ export function WebSignInDialog({
     : null;
   const isNew = target?.kind === "new";
   const local = isNew ? target.local : undefined;
-  const saved = useResource(isNew && !local && !isHttpDriver(driver) && driver !== "grok_bot"
+  const saved = useResource(isNew && !local && !isHttpDriver(driver) && driver !== "grok_bot" && driver !== "gemini_app"
     ? client.accounts?.list ?? null : null, client);
   const reusable = saved.data?.accounts.filter((a) => a.available && a.driver === driver) ?? [];
   const [shared, setShared] = useState("");
