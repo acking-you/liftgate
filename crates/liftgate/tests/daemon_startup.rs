@@ -100,11 +100,27 @@ fn native_logins_isolate_cli_app_and_explicit_provider_links() {
         let path = dir.join(binary);
         fs::write(&path, r#"#!/bin/sh
 set -eu
-test -d "$CODEX_HOME"
-test "$CODEX_SQLITE_HOME" = "$CODEX_HOME"
 test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_ACCESS_TOKEN-}${OPENAI_BASE_URL-}"
 test -z "${CODEX_APP_TOOLS_TOKEN-}${CODEX_MCP_PARENT_PID-}${CODEX_APP_SERVER_URL-}${CODEX_THREAD_ID-}"
 test -z "${XAI_API_KEY-}${CODEBUDDY_AUTH_TOKEN-}${AGY_API_KEY-}"
+if [ "$LABEL" = default ]; then
+    test -z "${CODEX_HOME-}${CODEX_SQLITE_HOME-}${CODEX_ELECTRON_USER_DATA_PATH-}"
+    test "$#" = 0
+    exit 0
+fi
+test -d "$CODEX_HOME"
+if [ "$CODEX_HOME" = "$HOME/outside" ]; then
+    test "$CODEX_SQLITE_HOME" = "$HOME/database"
+    test -z "${CODEX_ELECTRON_USER_DATA_PATH-}"
+    if [ "${1-} ${2-}" = "login status" ]; then
+        echo test-credential-marker >&2
+        exit 0
+    fi
+    test "$#" = 0
+    cat "$CODEX_HOME/history" >> "$HOME/original"
+    exit 0
+fi
+test "$CODEX_SQLITE_HOME" = "$CODEX_HOME"
 case "$CODEX_HOME" in "$HOME"/accounts/codex/*) ;; *) exit 21;; esac
 case "$1" in
   login)
@@ -139,7 +155,7 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
             .env("LABEL", label)
             .env("LIFTGATE_IMAGE_PROVIDER", "agy")
             .env("CODEX_HOME", dir.join("outside"))
-            .env("CODEX_SQLITE_HOME", dir.join("outside"));
+            .env("CODEX_SQLITE_HOME", dir.join("database"));
         for var in [
             "OPENAI_API_KEY",
             "CODEX_API_KEY",
@@ -165,11 +181,49 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
         }
         output
     };
+    let mut original = command(&["cxa", "--native", "--wait"], "default");
+    original
+        .env_remove("CODEX_HOME")
+        .env_remove("CODEX_SQLITE_HOME");
+    success(original.output().unwrap());
+    let mut nested = command(&["cxa", "--native", "--wait"], "default");
+    let gateway_home = dir.join("desktop/sessions/codex-app/codex-home");
+    nested
+        .env("CODEX_HOME", &gateway_home)
+        .env("CODEX_SQLITE_HOME", &gateway_home)
+        .env(
+            "CODEX_ELECTRON_USER_DATA_PATH",
+            dir.join("desktop/codex-app-isolated"),
+        );
+    success(nested.output().unwrap());
+    fs::create_dir(dir.join("outside")).unwrap();
+    fs::write(dir.join("outside/history"), "existing-project\n").unwrap();
+    success(run(&["cx", "--native"], ""));
+    success(run(&["cxa", "--native", "--wait"], ""));
+    assert!(!dir.join("accounts").exists() && !dir.join("accounts.json").exists());
     success(run(&["account", "add", "codex", "work"], "A"));
     success(run(&["account", "add", "codex-app", "home"], "B"));
     let list = success(run(&["account", "list"], ""));
     let commands = String::from_utf8(list.stdout).unwrap();
     assert!(commands.contains("--state-dir") && commands.contains("native codex-app"));
+    assert!(
+        commands
+            .lines()
+            .any(|line| line.starts_with("codex-app ") && line.contains("*@local (signed in)"))
+    );
+    success(run(&["cxa", "--native", "--wait"], ""));
+    success(run(&["account", "use", "codex", "work"], ""));
+    success(run(&["account", "use", "codex-app", "home"], ""));
+    success(run(&["cx", "--native-account", "@local"], ""));
+    assert_eq!(
+        fs::read_to_string(dir.join("original")).unwrap(),
+        "existing-project\n".repeat(4)
+    );
+    assert!(
+        !run(&["account", "link", "codex", "@local", "cx-default"], "")
+            .status
+            .success()
+    );
     let failure = run(&["account", "add", "codex", "bad"], "failed");
     assert!(!failure.status.success());
     let error = String::from_utf8_lossy(&failure.stderr);
@@ -199,7 +253,7 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
         fs::read_to_string(&events).unwrap(),
         "A\nB\nB\nA\nB\nB\nA\n"
     );
-    assert!(!providers.exists() && host.state().is_none() && !dir.join("outside").exists());
+    assert!(!providers.exists() && host.state().is_none() && !dir.join("database").exists());
 
     // A second Electron opener exits after a handoff. The original profile
     // still owns its lock, even when the CLI selected another login.
@@ -226,6 +280,12 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
     );
     success(waiter.wait_with_output().unwrap());
 
+    ok(&["account", "use", "codex-app", "@local"]);
+    ok(&["cxa", "--native", "--wait"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("original")).unwrap(),
+        "existing-project\n".repeat(5)
+    );
     ok(&["account", "link", "codex", "work", "cx-work"]);
     let before = fs::read(&providers).unwrap();
     ok(&["account", "use", "codex", "home"]);

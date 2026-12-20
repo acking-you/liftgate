@@ -38,6 +38,14 @@ const clients: Record<LocalClient, string> = {
 const command = (client: LocalClient): string =>
   client === "codex" ? "cx --native" : client === "codex-app" ? "cxa --native" : `native ${client}`;
 
+const LOCAL = "@local";
+
+function choices(book: AccountBook, target: ClientChoice, label: string): LocalLogin[] {
+  const saved = book.accounts.filter((a) => a.driver === target.driver);
+  if (target.local) saved.unshift({ id: LOCAL, name: label, driver: target.driver, available: true, instances: [] });
+  return saved;
+}
+
 function accountLabel(book: AccountBook, login: LocalLogin): string {
   const owner = book.clients.find((c) => c.driver === login.driver);
   if (!owner) return login.name;
@@ -59,11 +67,13 @@ function QuickPicker({ book, busy, pick }: { book: AccountBook; busy: boolean; p
   const [cursor, setCursor] = useState(0);
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const options = book.clients.flatMap((target) =>
-    target.available
-      ? book.accounts
+    target.available || target.local
+      ? choices(book, target, t.local)
           .filter((login) => {
-            const text = [target.client, clients[target.client], login.name].join(" ").toLowerCase();
-            return login.available && login.driver === target.driver && words.every((part) => text.includes(part));
+            const text = [target.client, clients[target.client], login.name, login.id === LOCAL ? LOCAL : ""]
+              .join(" ")
+              .toLowerCase();
+            return login.available && (target.available || login.id === LOCAL) && words.every((part) => text.includes(part));
           })
           .map((login) => ({ target, login }))
       : [],
@@ -168,14 +178,22 @@ export default function AccountsView({
   const t = m.accounts;
   const api = useWebAccess() ? undefined : client.accounts;
   const { data: book, status, error, reload, refreshing } = useResource(api?.list ?? null, client);
+  const { data: signIns, refreshing: checking, reload: detect } = useResource(
+    page && book?.clients.some((c) => c.local) ? api?.localStatus ?? null : null,
+    client,
+  );
   const [adding, setAdding] = useState<SignInDialogTarget | null>(null);
   const [removing, setRemoving] = useState<LocalLogin | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, [reload]);
+    const refresh = () => {
+      reload();
+      detect();
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [reload, detect]);
   useEffect(() => {
     if (!feedback) return;
     const timeout = window.setTimeout(() => setFeedback(null), feedback.undo || feedback.error ? 9000 : 5000);
@@ -211,7 +229,7 @@ export default function AccountsView({
       setQuick(false);
       return;
     }
-    const previous = book.accounts.find((a) => a.id === target.selected && a.available);
+    const previous = choices(book, target, t.local).find((a) => a.id === target.selected && a.available);
     void apply(() => api.select(target.client, login.id, book.revision), {
       text: t.switched(clients[target.client], login.name),
       undo: previous ? { target: { ...target, selected: login.id }, login: previous } : undefined,
@@ -276,12 +294,15 @@ export default function AccountsView({
                   variant="ghost"
                   aria-label={t.refresh}
                   title={t.refresh}
-                  disabled={refreshing || busy}
-                  onClick={reload}
+                  disabled={refreshing || checking || busy}
+                  onClick={() => {
+                    reload();
+                    detect();
+                  }}
                 >
-                  <RefreshCw className={refreshing ? "animate-spin" : ""} />
+                  <RefreshCw className={refreshing || checking ? "animate-spin" : ""} />
                 </Button>
-                {book && book.accounts.length > 0 && (
+                {book && (book.accounts.length > 0 || book.clients.some((c) => c.local)) && (
                   <Button onClick={() => setQuick(true)}>
                     <ArrowRightLeft />
                     {t.quick}
@@ -311,7 +332,9 @@ export default function AccountsView({
                   <span>{t.command}</span>
                 </div>
                 {book.clients.map((row) => {
-                  const logins = book.accounts.filter((a) => a.driver === row.driver);
+                  const logins = choices(book, row, t.local);
+                  const status = signIns?.[row.client];
+                  const localStatus = checking ? t.checking : status === true ? t.signedIn : status === false ? t.signedOut : t.unknown;
                   const name = clients[row.client];
                   const prefix = book.command_prefix ?? "lg";
                   const args = command(row.client);
@@ -327,7 +350,7 @@ export default function AccountsView({
                         {logo(row, 23)}
                         {name}
                       </div>
-                      {!row.available ? (
+                      {!row.available && !row.local ? (
                         <span className="text-xs text-fg-3">{t.unavailable}</span>
                       ) : (
                         <div className="flex min-w-0 items-center gap-1">
@@ -348,16 +371,16 @@ export default function AccountsView({
                                 </option>
                               )}
                               {logins.map((a) => (
-                                <option value={a.id} key={a.id} disabled={!a.available}>
-                                  {a.available ? a.name : `${a.name} · ${t.missing}`}
+                                <option value={a.id} key={a.id} disabled={!a.available || (!row.available && a.id !== LOCAL)}>
+                                  {a.id === LOCAL ? `${a.name} · ${localStatus}` : a.available ? a.name : `${a.name} · ${t.missing}`}
                                 </option>
                               ))}
                             </select>
                           )}
                           <Button
                             onClick={() => add(row)}
-                            disabled={busy}
-                            title={t.addFor(name)}
+                            disabled={busy || !row.available}
+                            title={row.available ? t.addFor(name) : t.unavailable}
                             aria-label={t.addFor(name)}
                             variant="ghost"
                             icon={logins.length > 0}

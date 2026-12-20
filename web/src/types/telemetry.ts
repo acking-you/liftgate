@@ -316,6 +316,7 @@ export interface LocalLogin {
   available: boolean;
 }
 export interface ClientChoice {
+  local?: boolean;
   client: LocalClient;
   can_launch: boolean;
   driver: ProviderDriverKind;

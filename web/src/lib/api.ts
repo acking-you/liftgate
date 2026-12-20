@@ -157,6 +157,7 @@ export interface LauncherStorage {
 /** Everything the dashboard asks of a gateway; the dev-only demo backend implements it too. */
 export interface AccountApi {
   list(): Promise<AccountBook>;
+  localStatus(): Promise<Partial<Record<LocalClient, boolean>>>;
   select(client: LocalClient, account: string, revision: number): Promise<void>;
   launch(client: LocalClient, account: string, revision: number): Promise<void>;
   forget(account: string, revision: number): Promise<void>;
@@ -338,6 +339,10 @@ export class HttpGatewayClient implements GatewayClient {
       });
       this.accounts = {
         list: () => send<AccountBook>(),
+        localStatus: () => this.request("/api/telemetry/accounts", {
+          method: "GET", headers: { "X-Liftgate-Client": "dashboard", "X-Liftgate-Login-Status": "local" },
+          mode: "same-origin", redirect: "error", cache: "no-store",
+        }),
         select: (client, account, revision) => send<void>({ action: "select", client, account, revision }),
         launch: (client, account, revision) => send<void>({ action: "launch", client, account, revision }),
         forget: (account, revision) => send<void>({ action: "forget", account, revision }),

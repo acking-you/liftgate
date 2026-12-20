@@ -146,11 +146,15 @@ lg agy mcp -- --help                    # 透传任意官方子命令（`mcp`、
 ## 本机账号
 
 想直接使用官方客户端的订阅，可以打开本机网关的**本机账号**（`#/accounts`）。
-点**添加账号**，给账号起名并完成官方登录。在对应客户端一行选择下次使用的账号，
+默认选项**本机默认**（`@local`）直接使用官方客户端原有的登录、项目和会话。
+例如，运行 `lg cxa --native` 可打开原来的 Codex App，不传目录时由应用恢复工作区。
+页面和 `lg account list` 用官方 CLI 检查本机登录。CodeBuddy 没有独立的状态查询命令，Pi 仅确认默认上游。检测不可用时显示“登录状态未知”，仍可直接启动。
+
+需要独立登录时，点**添加账号**，给账号起名并完成官方登录。在对应客户端一行选择下次使用的账号，
 点**打开**启动桌面应用，或复制命令在终端运行。也可以按 **⌘K**（Windows 和 Linux
 用 **Ctrl+K**），输入 `codex cli work`，回车切号。
 
-网关未启动时也能在终端操作。首次为某个客户端添加账号，会自动选中该账号。
+网关未启动时也能在终端操作。添加账号不会自动切换。旧版已保存的选择会保留，选择**本机默认**即可切回原有目录。
 CLI 与 App 各自保存选择，可以共用登录，也可以分别使用不同账号。
 
 每个 Liftgate 状态目录都有独立的账号和选择。如果网关使用自定义目录，
@@ -158,8 +162,11 @@ CLI 与 App 各自保存选择，可以共用登录，也可以分别使用不�
 指定相同的目录，例如 `lg --state-dir ~/work-lg account list`。
 
 ```sh
+lg cxa --native-account @local          # 仅这次打开原来的 Codex App
 lg account add codex work
 lg account add codex-app personal
+lg account use codex work
+lg account use codex-app personal
 lg cx --native                          # 工作号
 lg cxa --native                         # 个人号
 lg account use codex personal
@@ -167,6 +174,7 @@ lg cx --native                          # CLI 改用个人号
 lg cx --native-account work             # 仅这次用工作号
 lg account use codex work
 lg cx --native                          # CLI 切回工作号
+lg account use codex-app @local         # App 恢复使用原有目录
 lg account list                         # 星号标记下次使用的账号
 ```
 
@@ -194,9 +202,9 @@ CodeBuddy 可用同一选项指定登录站点。支持设备码或手动登录�
 每个账号有自己的桌面数据目录。自定义安装路径可通过 `AGY_APP_BIN` 指定桌面可执行文件。
 Grok Bot 的桌面账号仍在原应用中切换。
 
-每份登录都有独立的客户端配置和历史记录。Codex CLI 需要支持 `--no-daemon` 的版本。
+每个新增账号都有独立的客户端配置和历史记录。使用新增账号时，Codex CLI 需要支持 `--no-daemon` 的版本。
 本机切号只影响下次原生启动，已打开的窗口、网关路由、常规 `lg cx` 和 `lg cxa` 的用法保持不变。
-Liftgate 不会从现有应用导入凭据。
+Liftgate 不会从现有应用导入凭据。`@local` 仅用于启动，不能移除或绑定为 API 实例。
 
 ### 复用登录创建 API 实例
 

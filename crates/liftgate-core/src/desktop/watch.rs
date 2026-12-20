@@ -30,6 +30,8 @@ pub async fn run_desktop_watch(args: DesktopWatchArgs) -> Result<(), CliError> {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct MsixLaunchSpec {
+    #[serde(default)]
+    pub(super) codex: bool,
     pub(super) executable: PathBuf,
     #[serde(default)]
     pub(super) args: Vec<String>,
@@ -65,7 +67,11 @@ pub fn run_desktop_msix_launch(args: DesktopMsixLaunchArgs) -> Result<(), CliErr
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    apply_desktop_env(&mut cmd, &spec.env);
+    apply_desktop_env(
+        &mut cmd,
+        &spec.env,
+        spec.codex || spec.env.iter().any(|(key, _)| key == "CODEX_HOME"),
+    );
 
     #[cfg(windows)]
     {

@@ -1,6 +1,11 @@
 const zh = {
   title: "选择下次启动的账号",
-  hint: "添加或选择账号，打开应用或在终端运行对应命令。已打开的窗口和 API 路由保持不变。",
+  hint: "本机默认沿用官方客户端的登录、项目和会话。新增账号有独立的历史记录，选中后在下次启动时生效。",
+  local: "本机默认",
+  signedIn: "已登录",
+  signedOut: "未登录",
+  unknown: "登录状态未知",
+  checking: "检测中…",
   client: "本机客户端",
   next: "下次启动",
   command: "启动",
@@ -52,7 +57,12 @@ const zh = {
 
 const en: typeof zh = {
   title: "Choose the next login",
-  hint: "Add or choose an account, then open the app or run the command in a terminal. Open windows and API routes stay unchanged.",
+  hint: "The local default keeps the official client’s login, projects and sessions. Added accounts have separate histories. Choose one to use it on the next launch.",
+  local: "Local default",
+  signedIn: "Signed in",
+  signedOut: "Signed out",
+  unknown: "Status unknown",
+  checking: "Checking…",
   client: "Local client",
   next: "Next launch",
   command: "Launch",

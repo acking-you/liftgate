@@ -16,6 +16,9 @@ use std::{
 use thiserror::Error;
 use uuid::Uuid;
 
+/// Outside the grammar of both saved labels and opaque account IDs.
+pub const LOCAL: &str = "@local";
+
 const INDEX: &str = "accounts.json";
 const MAX_INDEX: u64 = 1024 * 1024;
 const MAX_ACCOUNTS: usize = 1024;
@@ -259,6 +262,10 @@ pub struct Accounts {
     revision: u64,
     accounts: Vec<Account>,
     selections: BTreeMap<Client, AccountId>,
+    // Distinguish an explicit return to the official profile from a forgotten
+    // login. Forgetting must never silently switch the next invocation.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unselected: BTreeSet<Client>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -315,6 +322,32 @@ impl Accounts {
         self.selections.get(&client)
     }
 
+    #[must_use]
+    pub fn uses_local(&self, client: Client) -> bool {
+        self.selected(client).is_none() && !self.unselected.contains(&client)
+    }
+
+    /// None means the official client's own profile. Errors resolving a
+    /// named or saved selection must never fall back to that profile.
+    pub fn launch_account(
+        &self,
+        client: Client,
+        name: Option<&str>,
+    ) -> Result<Option<&Account>, Error> {
+        if name == Some(LOCAL) || (name.is_none() && self.uses_local(client)) {
+            return Ok(None);
+        }
+        self.find(client, name).map(Some)
+    }
+
+    pub fn select_local(root: &Path, client: Client, expected: u64) -> Result<(), Error> {
+        Self::edit(root, Some(expected), |index| {
+            index.selections.remove(&client);
+            index.unselected.remove(&client);
+            Ok(())
+        })
+    }
+
     pub fn find(&self, client: Client, name: Option<&str>) -> Result<&Account, Error> {
         match name {
             Some(n) => self
@@ -360,6 +393,7 @@ impl Accounts {
                 return Err(Error::Unsupported);
             }
             target.home(root)?;
+            index.unselected.remove(&client);
             index.selections.insert(client, id.clone());
             Ok(())
         })
@@ -370,7 +404,13 @@ impl Accounts {
     pub fn forget(root: &Path, id: &AccountId, expected: Option<u64>) -> Result<(), Error> {
         Self::edit(root, expected, |index| {
             index.get(id)?;
-            index.selections.retain(|_, current| current != id);
+            index.selections.retain(|client, current| {
+                if current == id {
+                    index.unselected.insert(*client);
+                    return false;
+                }
+                true
+            });
             index.accounts.retain(|a| a.id != *id);
             Ok(())
         })
@@ -390,7 +430,6 @@ impl Accounts {
 /// Unique staging home. The CLI signs in directly in its final directory so
 /// credential managers that key on the path also work after publication.
 pub struct Pending {
-    target: Client,
     account: Account,
     root: PathBuf,
     dir: PathBuf,
@@ -414,7 +453,6 @@ impl Pending {
         let claim = Uuid::new_v4().simple().to_string();
         instances::claim_instance_dir(&dir, Some(&claim))?;
         Ok(Self {
-            target: client,
             account,
             dir,
             root: root.to_owned(),
@@ -426,8 +464,8 @@ impl Pending {
         &self.dir
     }
 
-    /// Called only after the official CLI verified its own login. Concurrent
-    /// additions recheck the name, and only the first account is auto-selected.
+    /// Called only after the official CLI verified its own login. Saving a
+    /// login never changes the profile the user will open next.
     pub fn publish(mut self, cancelled: impl FnOnce() -> bool) -> Result<Account, Error> {
         Accounts::edit(&self.root, None, |index| {
             // Cancellation may have arrived while waiting for another writer.
@@ -436,10 +474,6 @@ impl Pending {
             }
             index.available(self.account.client, &self.account.name)?;
             self.account.home(&self.root)?;
-            index
-                .selections
-                .entry(self.target)
-                .or_insert_with(|| self.account.id.clone());
             index.accounts.push(self.account.clone());
             Ok(())
         })?;
@@ -480,7 +514,7 @@ mod tests {
         assert!(matches!(other.publish(|| false), Err(Error::Duplicate)));
         assert!(!loser.exists());
         let index = Accounts::read(root).unwrap();
-        assert_eq!(index.selected(Client::CodexApp), Some(work.id()));
+        assert!(index.uses_local(Client::CodexApp));
         assert_eq!(index.selected(Client::Codex), None);
         let stale = index.revision();
         let personal = begin(Client::Codex, "personal").publish(|| false).unwrap();
@@ -493,10 +527,20 @@ mod tests {
             Err(Error::Changed)
         ));
         assert!(Accounts::select(root, Client::Grok, personal.id(), None).is_err());
+        assert!(Accounts::read(root).unwrap().uses_local(Client::Codex));
+        Accounts::select(root, Client::Codex, personal.id(), None).unwrap();
         assert_eq!(
             Accounts::read(root).unwrap().selected(Client::Codex),
             Some(personal.id())
         );
+        Accounts::forget(root, personal.id(), None).unwrap();
+        let index = Accounts::read(root).unwrap();
+        assert!(matches!(
+            index.launch_account(Client::Codex, None),
+            Err(Error::Missing)
+        ));
+        Accounts::select_local(root, Client::Codex, index.revision()).unwrap();
+        assert!(Accounts::read(root).unwrap().uses_local(Client::Codex));
         let home = work.home(root).unwrap();
         fs::remove_dir(&home).unwrap();
         #[cfg(unix)]

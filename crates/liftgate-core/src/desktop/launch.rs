@@ -23,13 +23,14 @@ async fn launch_native(
 ) -> Result<DesktopLaunchOutcome, CliError> {
     use liftgate_local_accounts::{Accounts, Client};
     let index = Accounts::read(paths.root())?;
-    let account = index.find(Client::CodexApp, args.selection.native_account.as_deref())?;
+    let account =
+        index.launch_account(Client::CodexApp, args.selection.native_account.as_deref())?;
     open_native_codex(paths, account, args, true).await
 }
 
 pub(crate) async fn open_native_codex(
     paths: &StatePaths,
-    account: &liftgate_local_accounts::Account,
+    account: Option<&liftgate_local_accounts::Account>,
     mut args: CodexAppArgs,
     open_cwd: bool,
 ) -> Result<DesktopLaunchOutcome, CliError> {
@@ -44,27 +45,38 @@ pub(crate) async fn open_native_codex(
             "native Codex App accepts an optional workspace directory",
         ));
     }
-    let home = account.home(paths.root())?;
-    let data = account.desktop_dir(paths.root())?;
     let binary = resolve_codex_app(args.codex_app_bin.as_deref())?;
-    let reuse = native_profile_running(&data);
-    let flags = codex_open_args(&mut args, &data, reuse, open_cwd)?;
-    let text = |p: &Path| {
-        p.to_str()
-            .map(str::to_owned)
-            .ok_or(CliError::CodexAppConfig(
-                "the account directory must be UTF-8",
-            ))
+    let (name, data, mut env) = if let Some(account) = account {
+        let home = account.home(paths.root())?;
+        let data = account.desktop_dir(paths.root())?;
+        let env = vec![
+            ("CODEX_HOME".into(), profile_text(&home)?),
+            ("CODEX_SQLITE_HOME".into(), profile_text(&home)?),
+            ("CODEX_ELECTRON_USER_DATA_PATH".into(), profile_text(&data)?),
+        ];
+        (account.name(), data, env)
+    } else {
+        // With no workspace argument let the App restore its own last project.
+        // The data path is only for observing the singleton, never a new flag.
+        let env = local_codex_env()?;
+        let data = env
+            .iter()
+            .find(|(key, _)| key == "CODEX_ELECTRON_USER_DATA_PATH")
+            .map(|(_, value)| PathBuf::from(value))
+            .map_or_else(|| local_electron_dir("Codex"), Ok)?;
+        (liftgate_local_accounts::LOCAL, data, env)
     };
-    let mut env = vec![
-        ("CODEX_HOME".to_owned(), text(&home)?),
-        ("CODEX_SQLITE_HOME".to_owned(), text(&home)?),
-        ("CODEX_ELECTRON_USER_DATA_PATH".to_owned(), text(&data)?),
-    ];
+    let reuse = native_profile_running(&data);
+    let flags = codex_open_args(
+        &mut args,
+        account.map(|_| data.as_path()),
+        reuse,
+        open_cwd && account.is_some(),
+    )?;
     if let Some(cli) = args.codex_bin {
         env.push((
             "CODEX_CLI_PATH".to_owned(),
-            text(&canonicalize_clean(&cli))?,
+            profile_text(&canonicalize_clean(&cli))?,
         ));
     }
     let kind = DesktopKind::CodexApp;
@@ -117,12 +129,75 @@ pub(crate) async fn open_native_codex(
     }
     Ok(DesktopLaunchOutcome {
         kind,
-        headline: format!("Opened native Codex App · {}", account.name()),
-        rows: vec![("Login", account.name().to_owned())],
+        headline: format!("Opened native Codex App · {name}"),
+        rows: vec![("Login", name.to_owned())],
         restored_sessions: None,
         waited_foreground: args.wait,
         watcher_fallback_warn: false,
     })
+}
+
+fn profile_text(path: &Path) -> Result<String, CliError> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or(CliError::CodexAppConfig(
+            "the account directory must be UTF-8",
+        ))
+}
+
+/// Restore the original home when launched inside a gateway session. Leave
+/// sqlite_home to Codex's config unless the user set an environment override.
+pub(crate) fn local_codex_env() -> Result<Vec<(String, String)>, CliError> {
+    let mut env = Vec::new();
+    if let Some(home) = liftgate_codex_home::native_home_override() {
+        // A shell inside a Liftgate desktop may inherit the bridge's home,
+        // database and Electron profile. None belongs to the official login.
+        let bridge = home.ends_with("codex-home")
+            && home
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|dir| dir.ends_with("desktop/sessions"));
+        let managed = home
+            .parent()
+            .is_some_and(|dir| dir.ends_with("accounts/codex"))
+            && home
+                .file_name()
+                .and_then(|id| id.to_str())
+                .is_some_and(|id| {
+                    liftgate_local_accounts::AccountId::try_from(id.to_owned()).is_ok()
+                });
+        if bridge || managed {
+            return Ok(env);
+        }
+        env.push(("CODEX_HOME".into(), profile_text(&home)?));
+    }
+    if let Some(sqlite) = liftgate_codex_home::sqlite_home_override() {
+        env.push(("CODEX_SQLITE_HOME".into(), profile_text(&sqlite)?));
+    }
+    if let Some(data) = local_electron_override() {
+        env.push(("CODEX_ELECTRON_USER_DATA_PATH".into(), profile_text(&data)?));
+    }
+    Ok(env)
+}
+
+fn local_electron_override() -> Option<PathBuf> {
+    std::env::var_os("CODEX_ELECTRON_USER_DATA_PATH")
+        .filter(|s| !s.is_empty() && std::env::var_os(crate::client::LAUNCH_ID_ENV).is_none())
+        .map(PathBuf::from)
+}
+
+pub(crate) fn local_electron_dir(app: &str) -> Result<PathBuf, CliError> {
+    #[cfg(target_os = "macos")]
+    let base = user_home_dir()?.join("Library/Application Support");
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or(user_home_dir()?.join("AppData/Roaming"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or(user_home_dir()?.join(".config"));
+    Ok(base.join(app))
 }
 
 /// Only this profile's owner matters, even when other accounts are open.
@@ -234,7 +309,8 @@ pub(super) async fn launch_from_home(
         .map(|p| resolve_codex_command(Some(p)))
         .transpose()?
         .map(|c| c.program);
-    let launch_args = codex_open_args(&mut args, &user_data_dir, reuse, !codex_home.exists())?;
+    let launch_args =
+        codex_open_args(&mut args, Some(&user_data_dir), reuse, !codex_home.exists())?;
     let mut current = previous;
     let mut selected = None;
     if let Some(journal) = &active {
@@ -484,7 +560,7 @@ pub(super) async fn launch_from_home(
 
 fn codex_open_args(
     args: &mut CodexAppArgs,
-    data: &Path,
+    data: Option<&Path>,
     reuse: bool,
     first: bool,
 ) -> Result<Vec<String>, CliError> {
@@ -515,7 +591,9 @@ fn codex_open_args(
             flags.insert(0, "--open-project".to_owned());
         }
     }
-    flags.insert(0, format!("--user-data-dir={}", data.display()));
+    if let Some(data) = data {
+        flags.insert(0, format!("--user-data-dir={}", data.display()));
+    }
     Ok(flags)
 }
 
