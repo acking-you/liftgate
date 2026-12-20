@@ -657,6 +657,18 @@ pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderMode
                 harness_auto_compact_token_limit: None,
             },
         ],
+        ProviderDriverKind::GeminiApp => vec![ProviderModelEntry {
+            id: crate::model::GEMINI_APP_AUTO_MODEL_ID.to_owned(),
+            display_name: "Gemini App Auto".to_owned(),
+            context_window_tokens: 1_000_000,
+            auto_compact_token_limit: 900_000,
+            max_output_tokens: 65_536,
+            supports_reasoning: true,
+            native_efforts: None,
+            supports_vision: false,
+            harness_context_window_tokens: None,
+            harness_auto_compact_token_limit: None,
+        }],
         ProviderDriverKind::PiRpc => pi_subscription_models("Pi"),
         ProviderDriverKind::OmpRpc => pi_subscription_models("OMP"),
     }

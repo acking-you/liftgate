@@ -467,7 +467,8 @@ impl HostedWebPolicy {
             | D::CodeBuddyAcp
             | D::PiRpc
             | D::OmpRpc
-            | D::GrokBot => !self.offline_only && self.fetch == empty && self.search == empty,
+            | D::GrokBot
+            | D::GeminiApp => !self.offline_only && self.fetch == empty && self.search == empty,
         };
         if supported {
             Ok(())

@@ -27,6 +27,7 @@ pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc => ApiKeySource::None,
         ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => ApiKeySource::Stored,
@@ -41,6 +42,12 @@ pub fn grok_bot_uses_desktop_sign_in(profile: &ProviderProfileConfig) -> bool {
     profile.driver == ProviderDriverKind::GrokBot
         && profile.auth == ApiKeySource::None
         && (profile.is_builtin_default() || profile.cli_default_state)
+}
+
+/// Gemini App never uses desktop sign-in; its cookie lives in the vault or an env var.
+#[must_use]
+pub const fn gemini_app_uses_desktop_sign_in(_profile: &ProviderProfileConfig) -> bool {
+    false
 }
 
 /// A fresh instance of `driver` named `id`: the driver's defaults and a sign-in of its own,
@@ -169,7 +176,8 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc => p.auth == ApiKeySource::None,
         ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
-        ProviderDriverKind::OpenAiResponses
+        ProviderDriverKind::GeminiApp
+        | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
     };
@@ -309,6 +317,7 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
         ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => &["PI_CODING_AGENT_DIR"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],
@@ -405,6 +414,7 @@ pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'st
         ProviderDriverKind::GrokAcp => &["XAI_BASE_URL"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],

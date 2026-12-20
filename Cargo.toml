@@ -211,6 +211,7 @@ liftgate-local-accounts = { path = "crates/liftgate-local-accounts" }
 liftgate-agy-instances = { path = "crates/liftgate-agy-instances", default-features = false }
 liftgate-grok-bot-auth = { path = "crates/liftgate-grok-bot-auth", default-features = false }
 liftgate-provider-grok-bot = { path = "crates/liftgate-provider-grok-bot", default-features = false }
+liftgate-provider-gemini-app = { path = "crates/liftgate-provider-gemini-app" }
 liftgate-provider-quota = { path = "crates/liftgate-provider-quota", default-features = false }
 liftgate-scheduler = { path = "crates/liftgate-scheduler", default-features = false }
 liftgate-task-runner = { path = "crates/liftgate-task-runner", default-features = false }

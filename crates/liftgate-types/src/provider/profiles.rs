@@ -223,6 +223,13 @@ impl ProviderProfileConfig {
                         caps.supports_native_web_search = false;
                     }
                 }
+                ProviderDriverKind::GeminiApp => {
+                    let builtin_loopback_mock =
+                        self.id.as_str() == ProviderId::GEMINI_APP && is_loopback_endpoint(trimmed);
+                    if !is_official_gemini_app_endpoint(trimmed) && !builtin_loopback_mock {
+                        caps.supports_native_web_search = false;
+                    }
+                }
                 ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
@@ -431,6 +438,7 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
         ProviderProfileConfig::builtin(ProviderId::grok_acp(), ProviderDriverKind::GrokAcp),
         ProviderProfileConfig::builtin(ProviderId::codebuddy(), ProviderDriverKind::CodeBuddyAcp),
         ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot),
+        ProviderProfileConfig::builtin(ProviderId::gemini_app(), ProviderDriverKind::GeminiApp),
         ProviderProfileConfig::builtin(ProviderId::pi(), ProviderDriverKind::PiRpc),
         ProviderProfileConfig::builtin(ProviderId::omp(), ProviderDriverKind::OmpRpc),
     ]

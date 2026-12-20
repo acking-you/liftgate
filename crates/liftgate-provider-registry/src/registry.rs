@@ -267,8 +267,10 @@ impl RegistryInner {
             // A CLI or Grok Bot.app keeps its own sign-in, which is only asked when used. Any
             // other Grok Bot instance needs a sign-in of its own.
             ApiKeySource::None => {
-                profile.driver != ProviderDriverKind::GrokBot
-                    || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
+                !matches!(
+                    profile.driver,
+                    ProviderDriverKind::GrokBot | ProviderDriverKind::GeminiApp
+                ) || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
             }
             ApiKeySource::Env { .. } | ApiKeySource::Stored => {
                 resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys).is_some()
@@ -1714,7 +1716,8 @@ impl ProviderRegistry {
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OmpRpc
-            | ProviderDriverKind::GrokBot => (profile.default_model.clone(), catalog()),
+            | ProviderDriverKind::GrokBot
+            | ProviderDriverKind::GeminiApp => (profile.default_model.clone(), catalog()),
         }
     }
 
@@ -1723,6 +1726,21 @@ impl ProviderRegistry {
     pub fn readiness(&self, id: &ProviderId) -> Option<ProviderReadiness> {
         let guard = self.read_guard();
         guard.config.get(id).map(|p| guard.readiness(p))
+    }
+
+    /// Builds a [`GeminiAppInstanceConfig`] from `profile`, `credential`, and `proxy`.
+    pub fn gemini_app_instance_config(
+        &self,
+        profile: &ProviderProfileConfig,
+        credential: Option<&str>,
+        proxy: Option<ProxyUrl>,
+    ) -> Result<
+        liftgate_provider_gemini_app::GeminiAppInstanceConfig,
+        liftgate_provider_gemini_app::GeminiAppRuntimeError,
+    > {
+        liftgate_provider_gemini_app::GeminiAppInstanceConfig::from_profile(
+            profile, credential, proxy,
+        )
     }
 
     /// Read launch defaults under one lock. No sign-in or readiness probes

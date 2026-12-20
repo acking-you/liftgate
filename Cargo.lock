@@ -2132,6 +2132,7 @@ name = "liftgate-provider-registry"
 version = "0.3.57"
 dependencies = [
  "dunce",
+ "liftgate-provider-gemini-app",
  "liftgate-provider-instances",
  "liftgate-proxy-registry",
  "liftgate-types",
