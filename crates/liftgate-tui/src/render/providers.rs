@@ -297,7 +297,8 @@ const fn signs_in_to_cursor(driver: ProviderDriverKind) -> bool {
         | ProviderDriverKind::OmpRpc
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
-        | ProviderDriverKind::GoogleGemini => false,
+        | ProviderDriverKind::GoogleGemini
+        | ProviderDriverKind::GeminiApp => false,
     }
 }
 
@@ -356,6 +357,7 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
             | ProviderDriverKind::CodeBuddyAcp => "stdio session",
             ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => "stdio session",
             ProviderDriverKind::GrokBot => "Cursor RPC",
+            ProviderDriverKind::GeminiApp => "Gemini App",
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini => "HTTP API",

@@ -722,7 +722,9 @@ fn codex_catalog<'a, B: AcpBackend>(
                     via: entry.via.clone(),
                     // Only supported, single-owner routes are addressable by
                     // paired Codex clients. Never enroll the legacy bot driver.
-                    provider: (entry.single && entry.profile.driver != ProviderDriverKind::GrokBot)
+                    provider: (entry.single
+                        && entry.profile.driver != ProviderDriverKind::GrokBot
+                        && entry.profile.driver != ProviderDriverKind::GeminiApp)
                         .then(|| entry.profile.id.as_str().to_owned()),
                     listed: entry.listed,
                     order: entry.order,

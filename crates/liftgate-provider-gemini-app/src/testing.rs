@@ -37,6 +37,14 @@ pub enum Reply {
         chunks: Vec<String>,
         metadata: [String; 2],
     },
+    /// Streams a tool call wrapped in `<agy_tool_call_{nonce}>...</agy_tool_call_{nonce}>`,
+    /// where `nonce` is extracted from the incoming `f.req` prompt.
+    ToolCallText {
+        prefix: String,
+        tool: String,
+        args: serde_json::Value,
+        suffix: String,
+    },
     /// Streams a part carrying error code `code` (`part[5][2][0][1][0]`).
     Error { code: i64 },
     /// HTTP status with an empty body.
@@ -230,6 +238,28 @@ async fn handle_conn(stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io
                 Some(Reply::Text { chunks, metadata }) => {
                     (200u16, build_text_stream(&chunks, &metadata, true))
                 }
+                Some(Reply::ToolCallText {
+                    prefix,
+                    tool,
+                    args,
+                    suffix,
+                }) => {
+                    let nonce = guard
+                        .requests
+                        .last()
+                        .and_then(|r| {
+                            let idx = r.body.find("agy_tool_call_")?;
+                            let after = &r.body[idx + "agy_tool_call_".len()..];
+                            after.get(..8).map(str::to_owned)
+                        })
+                        .unwrap_or_else(|| "00000000".to_owned());
+                    let call_json = serde_json::json!({ "name": tool, "arguments": args });
+                    let text = format!(
+                        "{prefix}<agy_tool_call_{nonce}>{call_json}</agy_tool_call_{nonce}>{suffix}"
+                    );
+                    let metadata = ["c_gw".to_owned(), "r_gw1".to_owned()];
+                    (200u16, build_text_stream(&[text], &metadata, true))
+                }
                 Some(Reply::Truncated { chunks, metadata }) => {
                     (200u16, build_text_stream(&chunks, &metadata, false))
                 }
@@ -299,9 +329,6 @@ fn build_text_stream(chunks: &[String], metadata: &[String; 2], complete: bool) 
             null,
             [indicator]
         ]]);
-        if is_last && complete {
-            inner[25] = json!("saved");
-        }
         let inner_str = serde_json::to_string(&inner).expect("valid inner json");
         let part = json!(["wrb.fr", null, inner_str, null, null, null, "generic"]);
         out.push_str(&encode_frame(&json!([part])));

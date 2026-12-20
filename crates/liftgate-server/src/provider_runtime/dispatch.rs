@@ -458,6 +458,17 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 )
                 .await
             }
+            ProviderDriverKind::GeminiApp => {
+                execute_gemini_app_turn(
+                    self.telemetry,
+                    self.cfg,
+                    resolved,
+                    self.protocol,
+                    req,
+                    response_id,
+                )
+                .await
+            }
         }
     }
 
@@ -489,7 +500,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::PiRpc
                 | ProviderDriverKind::OmpRpc
-                | ProviderDriverKind::GrokBot,
+                | ProviderDriverKind::GrokBot
+                | ProviderDriverKind::GeminiApp,
             ) => Ok(fallback),
         }
     }

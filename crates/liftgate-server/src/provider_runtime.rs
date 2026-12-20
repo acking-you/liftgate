@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 use axum::http::{HeaderMap, StatusCode};
 use liftgate_grok_bot_auth::GrokBotAuthCache;
 use liftgate_provider_activity::Report as ToolReport;
+use liftgate_provider_gemini_app::{
+    GeminiAppInstanceConfig, GeminiAppInstancePool, GeminiAppRuntimeError, GeminiAppStreamEvent,
+    GeminiAppTurnRequest,
+};
 use liftgate_provider_grok_bot::{
     GrokBotInstanceConfig, GrokBotInstancePool, GrokBotRuntimeError, GrokBotStreamEvent,
     GrokBotTurnRequest,
@@ -117,6 +121,7 @@ pub struct ProviderRuntimeRegistry {
     cold_catalogs: std::sync::OnceLock<HashMap<ProviderId, tokio::sync::watch::Receiver<()>>>,
     stateful_pool: StatefulSessionPool,
     grok_bot_pool: GrokBotInstancePool,
+    gemini_app_pool: GeminiAppInstancePool,
     quota_cache: liftgate_provider_quota::QuotaCache,
     grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
     /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
@@ -210,6 +215,13 @@ pub enum ProviderProbeError {
         source: GrokBotRuntimeError,
     },
 
+    #[error("provider `{provider_id}` failed the Gemini App connectivity probe")]
+    GeminiApp {
+        provider_id: String,
+        #[source]
+        source: GeminiAppRuntimeError,
+    },
+
     #[error("`pi` of provider `{provider_id}` failed")]
     Pi {
         provider_id: String,
@@ -282,6 +294,27 @@ pub enum ProviderProbeError {
     CodeBuddySignedOut { provider_id: String },
 }
 
+fn gemini_app_probe_error_kind(source: &GeminiAppRuntimeError) -> &'static str {
+    match source {
+        GeminiAppRuntimeError::MissingCredentials { .. } => "missing_credentials",
+        GeminiAppRuntimeError::InvalidEndpoint { .. } => "invalid_endpoint",
+        _ => match source.error_class() {
+            ErrorClass::AuthFailed => "authentication_failed",
+            ErrorClass::RateLimited => "rate_limited",
+            ErrorClass::QuotaExhausted => "quota_exhausted",
+            ErrorClass::Timeout | ErrorClass::SlowStart => "timeout",
+            ErrorClass::ModelUnavailable => "not_found",
+            ErrorClass::InvalidRequest => "invalid_request",
+            ErrorClass::ContextOverflow => "context_length_exceeded",
+            ErrorClass::UpstreamUnavailable | ErrorClass::Any | ErrorClass::Unknown => {
+                "upstream_error"
+            }
+            ErrorClass::Connection => "unreachable",
+            ErrorClass::Protocol => "protocol_error",
+        },
+    }
+}
+
 fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
     match source {
         GrokBotRuntimeError::Auth { source } if source.is_missing_credentials() => {
@@ -350,6 +383,7 @@ impl ProviderProbeError {
                 PlatformApiError::Protocol { .. } => "protocol_error",
             },
             Self::GrokBot { source, .. } => grok_bot_probe_error_kind(source),
+            Self::GeminiApp { source, .. } => gemini_app_probe_error_kind(source),
             Self::Pi { source, .. }
             | Self::Omp { source, .. }
             | Self::Acp { source, .. }
@@ -448,6 +482,7 @@ impl ProviderRuntimeRegistry {
             cold_catalogs: Default::default(),
             stateful_pool: StatefulSessionPool::default(),
             grok_bot_pool,
+            gemini_app_pool: GeminiAppInstancePool::new(),
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
             grounding_redirects: Arc::new(
                 liftgate_grounding_redirect::GroundingRedirectResolver::new(),
@@ -558,6 +593,46 @@ impl ProviderRuntimeRegistry {
     #[must_use]
     pub const fn stateful_pool(&self) -> &StatefulSessionPool {
         &self.stateful_pool
+    }
+
+    /// The runtime of every Gemini App instance.
+    #[must_use]
+    pub const fn gemini_app_pool(&self) -> &GeminiAppInstancePool {
+        &self.gemini_app_pool
+    }
+
+    /// A Gemini App profile's runtime configuration, from its resolved credential and proxy.
+    pub fn gemini_app_instance_config(
+        &self,
+        profile: &ProviderProfileConfig,
+        credential: Option<&str>,
+        proxy: Option<ProxyUrl>,
+    ) -> Result<GeminiAppInstanceConfig, GeminiAppRuntimeError> {
+        GeminiAppInstanceConfig::from_profile(profile, credential, proxy)
+    }
+
+    /// Keeps the Gemini App runtimes of enabled instances whose configuration is unchanged; the
+    /// rest finish their running turns and stop.
+    pub fn retain_live_gemini_app_runtimes(
+        &self,
+        profiles: &[(ProviderProfileConfig, Option<ProxyUrl>)],
+    ) {
+        let live = profiles
+            .iter()
+            .filter(|(profile, _)| {
+                profile.enabled && profile.driver == ProviderDriverKind::GeminiApp
+            })
+            .filter_map(|(profile, proxy)| {
+                let credential = self
+                    .core
+                    .probe_target(&profile.id)
+                    .ok()
+                    .and_then(|(_, key, _)| key);
+                self.gemini_app_instance_config(profile, credential.as_deref(), proxy.clone())
+                    .ok()
+            })
+            .collect::<Vec<_>>();
+        self.gemini_app_pool.retain(&live);
     }
 
     /// The runtime of every Grok Bot instance.
@@ -693,6 +768,16 @@ impl ProviderRuntimeRegistry {
                     &mut report,
                 )
                 .await?;
+            }
+            ProviderDriverKind::GeminiApp => {
+                match self.gemini_app_instance_config(&profile, api_key.as_deref(), proxy) {
+                    Ok(cfg) => self.gemini_app_pool.probe(&cfg).await,
+                    Err(err) => Err(err),
+                }
+                .map_err(|source| ProviderProbeError::GeminiApp {
+                    provider_id: profile.id.as_str().to_owned(),
+                    source,
+                })?;
             }
             ProviderDriverKind::GrokBot => {
                 let probed =
@@ -947,3 +1032,6 @@ use stateful_steps::*;
 
 mod grok_bot_turn;
 use grok_bot_turn::*;
+
+mod gemini_app_turn;
+use gemini_app_turn::*;

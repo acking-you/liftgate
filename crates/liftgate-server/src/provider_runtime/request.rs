@@ -32,7 +32,7 @@ pub(crate) fn codex_effort(
     };
     match profile.driver {
         ProviderDriverKind::AgyAcp => Effort::Variants,
-        ProviderDriverKind::GrokBot => Effort::Fixed,
+        ProviderDriverKind::GrokBot | ProviderDriverKind::GeminiApp => Effort::Fixed,
         ProviderDriverKind::AnthropicMessages => codec(
             liftgate_provider_http::codecs::anthropic_reasoning_levels(model),
         ),
@@ -157,9 +157,9 @@ fn select_driver_model(
             }
             ProviderDriverKind::AnthropicMessages => is_openai || is_gemini || is_grok,
             ProviderDriverKind::GoogleGemini => is_claude || is_openai || is_grok,
-            ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => {
-                is_claude || is_gemini || is_openai
-            }
+            ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::GrokBot
+            | ProviderDriverKind::GeminiApp => is_claude || is_gemini || is_openai,
             // CodeBuddy and Pi serve several vendors' models; an id their CLI does not list
             // falls back to the session's own model in the dialect.
             ProviderDriverKind::AgyAcp

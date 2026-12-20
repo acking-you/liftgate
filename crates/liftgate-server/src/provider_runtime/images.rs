@@ -33,6 +33,7 @@ impl Driver {
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::GrokBot
+            | ProviderDriverKind::GeminiApp
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OmpRpc
             | ProviderDriverKind::OpenAiResponses

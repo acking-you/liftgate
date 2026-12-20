@@ -730,6 +730,7 @@ async fn serve_inner(
         liftgate_server::agy_instances::ManagedAgyBackend::shutdown(&*extra_backend).await;
     }
     provider_registry.grok_bot_pool().shutdown().await;
+    provider_registry.gemini_app_pool().shutdown().await;
     if let Some(worker) = snapshots {
         worker.shutdown().await;
     }

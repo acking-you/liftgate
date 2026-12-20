@@ -736,7 +736,9 @@ pub(super) async fn handle_set_provider_enabled<B: AcpBackend>(
     .await
     {
         Ok(()) => {
-            registry.retain_live_grok_bot_runtimes(&registry.profiles_with_effective_proxy());
+            let profiles = registry.profiles_with_effective_proxy();
+            registry.retain_live_grok_bot_runtimes(&profiles);
+            registry.retain_live_gemini_app_runtimes(&profiles);
             state.telemetry.notify_change();
             Json(json!({ "ok": true, "provider_id": id.as_str(), "enabled": payload.enabled }))
                 .into_response()
@@ -831,6 +833,7 @@ pub(super) fn evict_stale_provider_runtimes<B: AcpBackend>(
     )],
 ) {
     registry.retain_live_grok_bot_runtimes(profiles);
+    registry.retain_live_gemini_app_runtimes(profiles);
     let live_revisions: HashMap<String, String> = profiles
         .iter()
         .map(|(profile, proxy)| {

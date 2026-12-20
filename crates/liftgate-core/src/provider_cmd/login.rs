@@ -807,7 +807,8 @@ impl<H: SignInHost> LoginRun<'_, H> {
             }),
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
-            | ProviderDriverKind::GoogleGemini => match want {
+            | ProviderDriverKind::GoogleGemini
+            | ProviderDriverKind::GeminiApp => match want {
                 Want::Cli => Err(CliError::ProviderCliLoginUnsupported {
                     id: profile.id.as_str().to_owned(),
                     driver: profile.driver.as_str(),
