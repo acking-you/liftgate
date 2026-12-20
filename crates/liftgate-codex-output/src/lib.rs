@@ -11,6 +11,8 @@ use serde::Deserialize;
 /// A loop emitting many items is grouped into contiguous runs.
 const MAX_SECTIONS: usize = 48;
 const MAX_HEADER_BYTES: usize = 640;
+/// Below this share, the normal head can end inside the command fields.
+const NARROW_ITEM_BYTES: usize = 512;
 
 /// Byte offsets in the existing newline-joined canonical result.
 #[derive(Clone, Debug)]
@@ -151,8 +153,7 @@ impl OutputLayout {
         // through its one physical line. Unknown results keep the ordinary
         // output policy, including arrays we could not validate.
         if let [part] = parts.as_slice()
-            && !(part.text.starts_with(COMMAND_PREFIX)
-                && serde_json::from_str::<Command<'_>>(part.text).is_ok_and(|c| c.is_command()))
+            && Command::from_text(part.text).is_none()
         {
             return None;
         }
@@ -278,9 +279,29 @@ impl Batch<'_> {
             if part.len() <= cap {
                 out.push_str(part);
             } else {
-                let end = last - usize::from(part.ends_with('\n'));
-                let excerpt = clip(part, line..=end, offset, cap);
-                if excerpt.len() > cap {
+                // A narrow slice of a serialized command may contain only
+                // metadata. Keep its status and clip the original, escaped
+                // output on the same physical line. Offsets still point to
+                // the complete envelope in the saved cell.
+                let start = out.len();
+                let body = if cap < NARROW_ITEM_BYTES
+                    && line == last
+                    && let Some(cmd) = Command::from_text(part)
+                {
+                    if let Some(code) = cmd.exit_code {
+                        let _ = write!(out, "exit_code={code} ");
+                    }
+                    if let Some(id) = cmd.session_id {
+                        let _ = write!(out, "session_id={id} ");
+                    }
+                    cmd.output.get()
+                } else {
+                    part
+                };
+                let room = cap.checked_sub(out.len() - start)?;
+                let end = last - usize::from(body.ends_with('\n'));
+                let excerpt = clip(body, line..=end, offset, room);
+                if excerpt.len() > room {
                     return None;
                 }
                 out.push_str(&excerpt);
@@ -350,21 +371,24 @@ impl<'a> Command<'a> {
             && self.output.get().starts_with('"')
     }
 
+    fn from_text(text: &'a str) -> Option<Self> {
+        if !text.starts_with(COMMAND_PREFIX) {
+            return None;
+        }
+        let command: Self = serde_json::from_str(text).ok()?;
+        command.is_command().then_some(command)
+    }
+
     fn parse(text: &'a str, remaining: usize) -> Option<(Self, Cow<'a, str>)> {
         #[derive(Deserialize)]
         struct Output<'a>(#[serde(borrow)] Cow<'a, str>);
 
         // An escaped code point costs at most six bytes per decoded byte.
         // Avoid allocating a megabyte-sized string just to reject it.
-        if !text.starts_with(COMMAND_PREFIX)
-            || text.len() > remaining.saturating_mul(6).saturating_add(256)
-        {
+        if text.len() > remaining.saturating_mul(6).saturating_add(256) {
             return None;
         }
-        let value: Self = serde_json::from_str(text).ok()?;
-        if !value.is_command() {
-            return None;
-        }
+        let value = Self::from_text(text)?;
         let Output(output) = serde_json::from_str(value.output.get()).ok()?;
         (!output
             .chars()

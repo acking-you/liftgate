@@ -374,6 +374,29 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             String::new()
         };
         items.extend((0..12).map(|i| format!("last head {i} {tail}")));
+        if store {
+            // Fill the remaining 34 slots with command objects. At this
+            // density a raw JSON header can exhaust the entire head budget.
+            let mut commands = (0..33)
+                .map(|i| {
+                    json!({
+                        "chunk_id": format!("{i:06x}"),
+                        "wall_time_seconds": 0.2,
+                        "exit_code": 19,
+                        "original_token_count": 500,
+                        "output": format!("open-{i:02}{tail}\nsrc/画面.rs:4: error[E0100]: bad frame\n{tail}close-{i:02}")
+                    })
+                })
+                .collect::<Vec<_>>();
+            commands.push(json!({
+                "chunk_id": "ffac13",
+                "wall_time_seconds": 0.2,
+                "session_id": 814,
+                "original_token_count": 25,
+                "output": "tick ".repeat(24)
+            }));
+            items.push(serde_json::to_string(&commands)?);
+        }
         let original = items.join("\n");
         let cell_output = json!({"type":"custom_tool_call_output","call_id":cell["call_id"],
             "output":items.into_iter().map(|text| json!({"type":"input_text","text":text})).collect::<Vec<_>>()});
@@ -404,6 +427,18 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             assert!(forwarded.contains(&file) && forwarded.contains("L5–L6306"));
             assert_eq!(forwarded.matches("last head ").count(), 12);
             assert!(forwarded.contains("L2105: error: missing tab"));
+            assert_eq!(forwarded.matches("exit_code=19 ").count(), 33);
+            assert_eq!(
+                forwarded
+                    .matches("src/画面.rs:4: error[E0100]: bad frame")
+                    .count(),
+                33
+            );
+            assert!(forwarded.contains("open-00") && forwarded.contains("close-32"));
+            assert!(
+                forwarded.contains("session_id=814") && forwarded.contains(&"tick ".repeat(24))
+            );
+            assert!(forwarded.contains("start_line 6320 byte_offset 1 "));
             assert_eq!(std::fs::read_to_string(spills.join(file))?, original);
         } else {
             assert!(forwarded.contains(&"x\n".repeat(4100)));

@@ -287,7 +287,7 @@ pub fn truncate_head_tail_lines_with_spill<S: TruncationSpillSink>(
 }
 
 /// Enough for a numbered diagnostic and its immediate context.
-const MIN_DIAGNOSTIC_BYTES: usize = 160;
+const DIAGNOSTIC_WITH_CONTEXT_BYTES: usize = 160;
 
 /// Fit a large Codex cell to the provider's existing byte limit. Save the
 /// original once, and only when a complete rendering does not fit. The same
@@ -324,18 +324,24 @@ pub fn fit_codex_tool_result(
         |part, lines, offset, cap| {
             let marker = if let Some(offset) = offset {
                 format!(
-                    "\n[… full item start_line {} byte_offset {offset} …]\n",
+                    "\n[… start_line {} byte_offset {offset} …]\n",
                     lines.start()
                 )
             } else {
-                format!("\n[… full item L{}–L{} …]\n", lines.start(), lines.end())
+                format!("\n[… L{}–L{} …]\n", lines.start(), lines.end())
             };
             let room = cap.saturating_sub(marker.len());
+            // The whole output may fit once command metadata moves to the spill.
+            if part.len() <= room {
+                return format!("{part}{marker}");
+            }
             let (head, middle, tail) = slice_head_tail_on_lines(part, room);
             let first = lines.start() + head.bytes().filter(|&b| b == b'\n').count();
-            // A wide batch gives each command a small share. Keep room for
-            // one diagnostic, leaving at least half for the head and tail.
-            let budget = (room / 5).max(MIN_DIAGNOSTIC_BYTES).min(room / 2);
+            // Keep at least a third for the head and tail. Wide batches
+            // may have room for just one numbered failure without context.
+            let budget = (room / 5)
+                .max(DIAGNOSTIC_WITH_CONTEXT_BYTES)
+                .min(room - room / 3);
             if let Some(diagnostic) = extract_omitted_diagnostic_excerpt(middle, first, budget) {
                 let (head, _, tail) = slice_head_tail_on_lines(part, room - diagnostic.len());
                 format!("{head}{marker}{diagnostic}{tail}")
@@ -587,7 +593,10 @@ fn extract_omitted_diagnostic_excerpt(
     first_omitted_line: usize,
     max_excerpt_bytes: usize,
 ) -> Option<String> {
-    if max_excerpt_bytes < MIN_DIAGNOSTIC_BYTES {
+    // A line number, two ellipses and a useful piece of the message.
+    const MIN_MESSAGE: usize = 48;
+    let single_line = max_excerpt_bytes < DIAGNOSTIC_WITH_CONTEXT_BYTES;
+    if max_excerpt_bytes < MIN_MESSAGE + 12 {
         return None;
     }
     // One line of lookahead keeps the line before a diagnostic without
@@ -602,6 +611,9 @@ fn extract_omitted_diagnostic_excerpt(
     let mut out = String::new();
     let mut prev_idx: Option<usize> = None;
     while let Some((idx, raw_line, diagnostic)) = lines.next() {
+        if single_line && diagnostic.is_none() {
+            continue;
+        }
         if let Some((_, after)) = diagnostic {
             keep_until = keep_until.max(idx + after + 1);
         }
@@ -636,7 +648,7 @@ fn extract_omitted_diagnostic_excerpt(
         let line = raw_line.trim_end();
         if line.len() <= room {
             out.push_str(line);
-        } else if room >= 64 {
+        } else if room >= 64 || (single_line && room >= MIN_MESSAGE) {
             // Serialized commands escape newlines. Keep the actual failure
             // and some preceding context even far into one physical line.
             let offset = diagnostic.map_or(0, |(pos, _)| pos);
@@ -654,6 +666,9 @@ fn extract_omitted_diagnostic_excerpt(
             break;
         }
         out.push('\n');
+        if single_line {
+            break;
+        }
         prev_idx = Some(idx);
     }
 

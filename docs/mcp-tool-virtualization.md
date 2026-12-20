@@ -158,6 +158,12 @@ For a long command with escaped newlines, a compiler error can occur
 thousands of bytes into one line. When an excerpt fits, the preview shows
 context around the diagnostic and labels it with the physical line of the
 saved cell. It also works for a single serialized command.
+With many commands, some items receive less than 512 bytes. For a clipped
+single-line command in this range, the preview prints its exit code or
+running session ID and samples the encoded output directly. If the full
+message fits, it remains intact. With very little space, one numbered
+diagnostic takes priority over surrounding lines. The original command
+metadata and byte offsets remain available in the shared result.
 
 #### Checking a Codex workflow
 
