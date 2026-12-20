@@ -218,11 +218,9 @@ pub enum EstimateConfidence {
     /// Too little of a window was used while the gateway sampled it: no estimate yet.
     #[default]
     None,
-    /// Pricing is incomplete: some of the usage behind the share used ran on models without a
-    /// price (`unpriced_calls`). The share fell all the same while that cost is unknown, so a
-    /// window would read too small: no estimate until those models have a price.
+    /// Unpriced usage was seen but no priced cost could be paired with a drop.
     Unpriced,
-    /// Under a tenth of a window observed.
+    /// Under a tenth of a window observed, or the estimate includes mixed pricing.
     Low,
     /// A tenth to three tenths.
     Medium,
@@ -254,8 +252,10 @@ pub struct QuotaMeterEstimate {
     /// When the latest sample was read from the provider.
     #[serde(default)]
     pub sampled_at_unix_ms: u64,
-    /// Estimated USD of a full window; absent until enough of a window was observed, and
-    /// while pricing is incomplete (`confidence` says which).
+    /// Lookback used for this meter. A sparse meter can use more history than its peers.
+    #[serde(default)]
+    pub lookback_ms: u64,
+    /// Estimated USD of a full window, once priced usage covers at least 3 % of a window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_usd: Option<f64>,
     /// `window_usd` times the share left.
@@ -278,8 +278,12 @@ pub struct QuotaMeterEstimate {
     pub windows: u32,
     #[serde(default)]
     pub confidence: EstimateConfidence,
-    /// Calls on unpriced models in those intervals, left out of `observed_usd`. Any of them
-    /// withholds the estimate.
+    /// Sampled intervals used that contain both priced and unpriced usage. If positive,
+    /// the estimate may be low and confidence cannot exceed `low`.
+    #[serde(default)]
+    pub mixed_intervals: u32,
+    /// Calls on unpriced models across eligible sample spans, including excluded spans.
+    /// Each usage bucket counts once per meter.
     #[serde(default)]
     pub unpriced_calls: u64,
     /// When the current window began (`resets_at` minus its length), when both are known.
@@ -291,6 +295,9 @@ pub struct QuotaMeterEstimate {
     /// What it priced over the last hour, for a burn rate.
     #[serde(default)]
     pub last_hour_usd: f64,
+    /// Calls missing from `last_hour_usd`, independent of the historical sample selection.
+    #[serde(default)]
+    pub last_hour_unpriced_calls: u64,
 }
 
 /// The quota estimates of one instance, in the order its provider lists its meters.
@@ -306,7 +313,7 @@ pub struct InstanceQuotaEstimate {
 pub struct QuotaEstimateReport {
     #[serde(default)]
     pub generated_at_unix_ms: u64,
-    /// How far back the samples behind the estimates reach.
+    /// Longest lookback used by any meter, or the requested range for an empty report.
     #[serde(default)]
     pub lookback_ms: u64,
     #[serde(default)]

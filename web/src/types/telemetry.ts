@@ -1662,7 +1662,7 @@ export interface QuotaReport {
 
 /**
  * How much of a window an estimate saw: none (< 3 %), low (< 10 %), medium (< 30 %), high.
- * `unpriced`: pricing is incomplete (calls on models without a price), so there is no estimate.
+ * Mixed pricing caps confidence at low. `unpriced` means no priced cost matched a drop.
  */
 export type EstimateConfidence = "none" | "unpriced" | "low" | "medium" | "high" | "unknown" | (string & {});
 
@@ -1680,7 +1680,9 @@ export interface QuotaMeterEstimate {
   remaining?: number | null;
   resets_at_unix_ms?: number | null;
   sampled_at_unix_ms: number;
-  /** A full window in USD; absent until enough of one was observed, and while pricing is incomplete. */
+  /** Lookback selected for this meter. Older gateways report only the overall range. */
+  lookback_ms?: number;
+  /** A full window in USD once priced usage covers at least 3% of a window. */
   window_usd?: number | null;
   remaining_usd?: number | null;
   used_usd?: number | null;
@@ -1690,11 +1692,16 @@ export interface QuotaMeterEstimate {
   intervals: number;
   windows: number;
   confidence: EstimateConfidence;
+  /** Used spans containing both priced and unpriced calls. Absent on older gateways. */
+  mixed_intervals?: number;
+  /** Includes calls in spans excluded from the estimate. */
   unpriced_calls: number;
   window_start_unix_ms?: number | null;
   /** What the gateway priced for the instance since the current window began. */
   window_spend_usd?: number | null;
   last_hour_usd: number;
+  /** Unpriced calls in the last hour, independent of which spans the estimate uses. */
+  last_hour_unpriced_calls?: number;
 }
 
 export interface InstanceQuotaEstimate {
@@ -1704,6 +1711,7 @@ export interface InstanceQuotaEstimate {
 
 export interface QuotaEstimateReport {
   generated_at_unix_ms: number;
+  /** Longest lookback used in this report. */
   lookback_ms: number;
   instances: InstanceQuotaEstimate[];
 }

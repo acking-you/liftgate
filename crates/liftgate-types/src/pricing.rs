@@ -628,6 +628,10 @@ pub struct ProviderUsage {
     pub models: Vec<ModelUsage>,
 }
 
+/// Usage is stored in quarter hours so local midnight always starts a bucket.
+/// Every sample overlapping a bucket sees all of its unpriced calls.
+pub const HISTORY_BUCKET_MS: u64 = 15 * 60 * 1000;
+
 /// What an instance's usage cost over a span of time, at the price book's prices.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spend {

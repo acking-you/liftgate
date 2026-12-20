@@ -647,9 +647,9 @@ pub(super) async fn handle_get_quota_estimates<B: AcpBackend>(
         Err(response) => return response,
     };
     let lookback_hours = match query_param(req.uri(), "lookback_hours") {
-        None => liftgate_quota_ledger::DEFAULT_LOOKBACK_MS / 3_600_000,
+        None => None,
         Some(raw) => match raw.parse::<u64>() {
-            Ok(hours) if (1..=MAX_ESTIMATE_LOOKBACK_HOURS).contains(&hours) => hours,
+            Ok(hours) if (1..=MAX_ESTIMATE_LOOKBACK_HOURS).contains(&hours) => Some(hours),
             _ => {
                 return telemetry_error(
                     StatusCode::BAD_REQUEST,
@@ -672,7 +672,7 @@ pub(super) async fn handle_get_quota_estimates<B: AcpBackend>(
     Json(state.telemetry.quota_estimates(
         &instances,
         unix_timestamp_ms(),
-        lookback_hours.saturating_mul(3_600_000),
+        lookback_hours.map(|hours| hours * 3_600_000),
     ))
     .into_response()
 }

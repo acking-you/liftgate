@@ -9,7 +9,7 @@ import { formatDateTime, formatPct, formatUsd } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { isStatefulProvider } from "@/lib/provider";
 import { nextQuotaRead, takeDueQuotaReads, type PendingQuotaTurns } from "@/lib/quota-turns";
-import { findEstimate, groupPace, pricingIncomplete, resetSinceSample, runsOutBeforeReset } from "@/lib/quotaUsd";
+import { findEstimate, groupPace, hasUnpricedCalls, resetSinceSample, runsOutBeforeReset } from "@/lib/quotaUsd";
 import { cn } from "@/lib/utils";
 import type {
   ProviderQuota,
@@ -507,8 +507,8 @@ function meterTone(meter: QuotaMeter): MeterTone {
 
 /**
  * The USD reading under a meter: what is left of what a window is worth, with a warning when
- * the last hour's pace would use the window up before it resets. No figure while pricing is
- * incomplete: it would be too small.
+ * the last hour's pace would use the window up before it resets. Unpriced calls qualify
+ * the reading without hiding it.
  */
 function MeterUsd({
   estimate,
@@ -524,34 +524,43 @@ function MeterUsd({
   const u = t.usd;
   // The window reset since the sample: its figures describe the window before.
   if (resetSinceSample(estimate, now)) return null;
-  if (pricingIncomplete(estimate)) {
-    return (
-      <span className="col-[1/-1] text-[11.5px] text-warn @min-[520px]:col-[2/-1]" title={u.unpricedNote}>
-        {u.unpriced(estimate.unpriced_calls)}
-      </span>
-    );
-  }
+  const { window_usd: total, remaining_usd: remaining, observed_fraction: fraction, unpriced_calls: calls } = estimate;
+  const incomplete = hasUnpricedCalls(estimate);
+  const mixed = (estimate.mixed_intervals ?? 0) > 0;
   const parts: string[] = [];
   let runsOut: string | null = null;
-  if (estimate.window_usd != null) {
-    const window = formatUsd(estimate.window_usd);
-    parts.push(exhausted ? u.window(window) : u.left(formatUsd(estimate.remaining_usd ?? 0), window));
+  const share = total == null ? formatShare(fraction) : formatPct(fraction, 1);
+  if (total != null) {
+    const window = formatUsd(total);
+    parts.push(exhausted || remaining == null ? u.window(window) : u.left(formatUsd(remaining), window));
+    if (estimate.lookback_ms && estimate.lookback_ms > 7 * DAY) {
+      parts.push(u.historyDays(Math.round(estimate.lookback_ms / DAY)));
+    }
     const hours = exhausted ? null : runsOutBeforeReset(estimate, now);
     if (hours !== null) runsOut = u.runsOut(formatSpan(hours * 3_600_000, t));
-    if (estimate.confidence === "low") parts.push(u.lowConfidence);
-  } else if (estimate.observed_fraction > 0) {
-    parts.push(u.collecting(formatPct(estimate.observed_fraction)));
+    if (!mixed && estimate.confidence === "low") parts.push(u.lowConfidence);
+  } else if (fraction > 0 && estimate.confidence !== "unpriced") {
+    parts.push(u.collecting(share));
   } else if (estimate.window_spend_usd) {
     parts.push(u.spent(formatUsd(estimate.window_spend_usd)));
-  } else {
-    return null;
   }
+
+  let warning: string | null = null;
+  if (incomplete) {
+    if (total == null) warning = u.unpriced(calls);
+    else if (mixed) warning = u.mixed(calls);
+    else parts.push(u.excluded(calls));
+  }
+  if (!parts.length && !warning) return null;
+  const basis = estimate.intervals > 0 ? u.basis(share, estimate.windows, estimate.intervals) : null;
+  const note = incomplete ? u.unpricedNote : null;
   return (
     <span
       className="col-[1/-1] text-[11.5px] text-fg-3 @min-[520px]:col-[2/-1]"
-      title={u.basis(formatPct(estimate.observed_fraction), estimate.windows, estimate.intervals)}
+      title={[basis, note].filter(Boolean).join("\n")}
     >
       {parts.join(" · ")}
+      {warning && <span className="text-warn">{parts.length > 0 && " · "}{warning}</span>}
       {runsOut && <span className="text-warn"> · {runsOut}</span>}
     </span>
   );
@@ -666,8 +675,10 @@ function ProviderRow({
   const groups = snap?.groups.filter((g) => g.meters.length > 0) ?? [];
   // What the last hour cost at API prices: per group when the account has several, else one fact.
   const pace = (groupId: string): string | null => {
-    const usd = groupPace(estimates, id, groupId);
-    return usd > 0 ? t.usd.pace(formatUsd(usd)) : null;
+    const hourly = groupPace(estimates, id, groupId);
+    if (!hourly || hourly.last_hour_usd <= 0) return null;
+    const amount = formatUsd(hourly.last_hour_usd);
+    return hourly.last_hour_unpriced_calls ? t.usd.partialPace(amount) : t.usd.pace(amount);
   };
   const [onlyGroup] = groups.length === 1 ? groups : [];
   const facts = [
@@ -893,6 +904,26 @@ export function QuotaStatus({ quota }: { quota: QuotaState }): React.JSX.Element
   );
 }
 
+/** Keep the footer in step with the estimates actually shown under the active meters. */
+function quotaNotes(quota: QuotaState, solo: boolean, now: number) {
+  let priced = false;
+  let incomplete = false;
+  if (solo || !quota.estimates) return { priced, incomplete };
+  for (const { id, row } of quota.shown) {
+    for (const group of row?.quota?.snapshot?.groups ?? []) {
+      for (const meter of group.meters) {
+        if (meter.status === "paused") continue;
+        const estimate = findEstimate(quota.estimates, id, group.id, meter.id);
+        if (!estimate || resetSinceSample(estimate, now)) continue;
+        priced ||= estimate.window_usd != null;
+        incomplete ||= hasUnpricedCalls(estimate);
+        if (priced && incomplete) return { priced, incomplete };
+      }
+    }
+  }
+  return { priced, incomplete };
+}
+
 /**
  * The quota page: a row per provider, its meters in columns aligned across providers. `solo`:
  * one instance's quota inside its own panel.
@@ -902,9 +933,7 @@ export function QuotaPanel({ quota, solo = false }: { quota: QuotaState; solo?: 
   const t = m.usage.quota;
   const now = useMinuteClock();
   // The Usage view explains the USD figures once; an instance's panel only shows them.
-  const estimated = solo ? [] : (quota.estimates?.instances.flatMap((i) => i.meters) ?? []);
-  const incomplete = estimated.some(pricingIncomplete);
-  const priced = estimated.some((meter) => meter.window_usd != null && !pricingIncomplete(meter));
+  const { priced, incomplete } = quotaNotes(quota, solo, now);
   return (
     <Card bodyClassName="@container">
       <div className={cn("divide-y divide-line transition-opacity", quota.forcing && "opacity-60")}>

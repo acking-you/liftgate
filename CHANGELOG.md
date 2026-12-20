@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.54] - 2026-12-20
+
+### Fixed
+
+- A few calls without a model price no longer hide the USD estimate under a quota meter. Liftgate uses fully priced periods first and skips quota drops with no matching cost.
+- Meters with too few fully priced samples in the last 7 days can use up to 14 days of history. Explicit `lookback_hours` limits still apply.
+- When only a mix of priced and unpriced calls provides enough data, the dashboard displays a low-confidence estimate and explains why it may be low. The quota API reports how many mixed periods it used in `mixed_intervals`.
+- Small quota rebounds cancel earlier drops across gaps in pricing. A partially priced last hour no longer produces a time-to-exhaustion warning.
+
 ## [0.3.53] - 2026-12-20
 
 ### Added

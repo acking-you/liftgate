@@ -5,8 +5,8 @@
 //! adds one sample per meter: when it was read, the share left, when the window resets and
 //! whether the meter applies. Between two samples of the same window, the share used is the
 //! drop in the share left, and the usage ledger knows what the instance's usage cost over the
-//! same span at API prices. Summed over every such span, USD divided by share used is what a
-//! full window is worth ([`QuotaLedger::estimate`]).
+//! same span at API prices. Prefer spans with full pricing. If only mixed spans provide
+//! enough evidence, the priced share still gives a low-confidence estimate.
 //!
 //! The estimate holds only while all of the account's usage passes through the gateway: usage
 //! from elsewhere lowers the share left without adding cost, so the window reads smaller.
@@ -32,7 +32,7 @@ pub const MAX_SAMPLES_PER_METER: usize = 4096;
 pub const MIN_SAMPLE_SPACING_MS: u64 = 4 * 60 * 1000;
 /// Samples older than this are dropped.
 pub const RETENTION_MS: u64 = 14 * 24 * 60 * 60 * 1000;
-/// How far back an estimate looks by default.
+/// How far back an estimate looks before trying older retained samples.
 pub const DEFAULT_LOOKBACK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Most groups kept per instance, and meters per group.
 const MAX_GROUPS: usize = 16;
@@ -442,9 +442,9 @@ impl QuotaLedger {
     }
 
     /// The estimates of `instance`'s meters, in the order its provider last listed them;
-    /// `None` when it was never sampled. `spend(from, to, models)` is what the instance's usage
-    /// of the models `models` takes cost within `[from, to)`. A group that does not say which
-    /// models draw from it, beside other groups, gets none ([`GroupModels`]).
+    /// `None` when it was never sampled. `spend(from, to, models)` reads the selected
+    /// models' usage within `[from, to)`. See [`Self::estimate_with_history`] for callers
+    /// that can index a group's usage once for all of its meters.
     #[must_use]
     pub fn estimate(
         &self,
@@ -453,24 +453,48 @@ impl QuotaLedger {
         lookback_ms: u64,
         spend: impl Fn(u64, u64, &GroupModels) -> Spend,
     ) -> Option<InstanceQuotaEstimate> {
+        self.estimate_with_history(instance, now_ms, Some(lookback_ms), |_, models| {
+            let spend = &spend;
+            move |from, to| spend(from, to, &models)
+        })
+    }
+
+    /// Like [`Self::estimate`], but `history(from, models)` builds one cost lookup per
+    /// quota group, starting at the earliest instant needed by any of its meters.
+    /// With no explicit lookback, a meter short on fully priced samples may use
+    /// older retained readings without changing the basis for the other meters.
+    #[must_use]
+    pub fn estimate_with_history<F: Fn(u64, u64) -> Spend>(
+        &self,
+        instance: &str,
+        now_ms: u64,
+        lookback_ms: Option<u64>,
+        history: impl Fn(u64, GroupModels) -> F,
+    ) -> Option<InstanceQuotaEstimate> {
         let layout = self.layouts.get(instance)?;
         let mut meters = Vec::new();
         for group in layout {
             let Some(models) = GroupModels::new(layout, &group.id) else {
                 continue;
             };
-            for meter in &group.meters {
+            let tracks = group.meters.iter().filter_map(|meter| {
                 let key = MeterKey {
                     instance: instance.to_owned(),
                     group: group.id.clone(),
                     meter: meter.clone(),
                 };
-                let Some(track) = self.tracks.get(&key) else {
-                    continue;
-                };
-                let Some(mut found) = estimate::meter(track, now_ms, lookback_ms, |from, to| {
-                    spend(from, to, &models)
-                }) else {
+                self.tracks.get(&key).map(|track| (meter, track))
+            });
+            let horizon = tracks
+                .clone()
+                .filter_map(|(_, track)| track.window_ms())
+                .fold(
+                    lookback_ms.unwrap_or(RETENTION_MS).max(estimate::HOUR_MS),
+                    u64::max,
+                );
+            let spend = history(now_ms.saturating_sub(horizon), models);
+            for (meter, track) in tracks {
+                let Some(mut found) = estimate::meter(track, now_ms, lookback_ms, &spend) else {
                     continue;
                 };
                 found.group_id.clone_from(&group.id);

@@ -676,13 +676,15 @@ impl TelemetryHub {
 
     /// USD estimates of each quota window of `instances` (in that order), from the samples
     /// within `lookback_ms` before `now_ms` and what the usage ledger priced meanwhile.
+    /// Passing `None` lets each meter use more history when recent samples fall short.
     #[must_use]
     pub fn quota_estimates(
         &self,
         instances: &[String],
         now_ms: u64,
-        lookback_ms: u64,
+        lookback_ms: impl Into<Option<u64>>,
     ) -> liftgate_types::quota::QuotaEstimateReport {
+        let lookback_ms = lookback_ms.into();
         let guard = self.lock_inner();
         let TelemetryInner {
             usage,
@@ -690,14 +692,22 @@ impl TelemetryHub {
             quota_samples,
             ..
         } = &*guard;
-        let instances = instances
+        let instances: Vec<_> = instances
             .iter()
             .filter_map(|id| {
-                quota_samples.estimate(id, now_ms, lookback_ms, |from, to, models| {
-                    usage.spend_between(pricing, id, (from, to), now_ms, |m| models.takes(m))
+                quota_samples.estimate_with_history(id, now_ms, lookback_ms, |from, models| {
+                    usage.spend_history(pricing, id, from, now_ms, move |m| models.takes(m))
                 })
             })
             .collect();
+        let lookback_ms = instances
+            .iter()
+            .flat_map(|instance| &instance.meters)
+            .map(|meter| meter.lookback_ms)
+            .fold(
+                lookback_ms.unwrap_or(liftgate_quota_ledger::DEFAULT_LOOKBACK_MS),
+                u64::max,
+            );
         liftgate_types::quota::QuotaEstimateReport {
             generated_at_unix_ms: now_ms,
             lookback_ms,
