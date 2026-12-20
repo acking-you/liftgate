@@ -302,7 +302,7 @@ pub fn fit_codex_tool_result(
     if input.len() <= limit {
         return None;
     }
-    let batch = layout.batch(input)?.expand_command_array();
+    let batch = layout.batch(input)?;
     if let Some(compact) = batch.compact(limit) {
         return Some((compact, false));
     }

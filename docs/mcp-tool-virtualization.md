@@ -145,12 +145,14 @@ ordinary path.
    `start_line` and `max_lines`. HTTP stores the result only for the current
    request. If boundaries cannot be verified, ordinary clipping applies.
 
-For a single `text(await Promise.all(commands))` containing 2–48 native command
-results, the array elements share the same budget. A clipped element points
-to its original line and zero-based `byte_offset` on that line. This also works
-when earlier commands printed multibyte text. Mixed arrays and unknown
-envelopes keep the normal text behavior. The gateway cannot recover bytes
-that the client had already removed.
+For `text(await Promise.all(commands))` containing two or more native command
+results, the array elements share the same budget as surrounding text items.
+The gateway expands an array only if all its elements and the remaining
+items fit the 48-section limit. A clipped element points to its original
+line and zero-based `byte_offset` on that line. This also works when earlier
+commands printed multibyte text. Mixed arrays and unknown envelopes keep
+the normal text behavior. The gateway cannot recover bytes that the client
+had already removed.
 
 ### 4.2 Deterministic Namespace Clustering & Hub Schemas (`liftgate-server::mcp_bridge`)
 

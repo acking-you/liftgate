@@ -105,12 +105,12 @@ impl OutputLayout {
         cleaned: &str,
         clean: impl Fn(&str) -> String,
     ) -> Option<Self> {
-        let batch = self.batch(raw)?;
-        let mut rest = cleaned.strip_prefix(batch.header)?;
+        let header = self.header(raw)?;
+        let mut rest = cleaned.strip_prefix(header)?;
         let mut ends = Vec::with_capacity(self.ends.len());
-        ends.push(batch.header.len());
-        for part in batch.parts {
-            rest = rest.strip_prefix('\n')?.strip_prefix(&clean(part))?;
+        ends.push(header.len());
+        for part in self.items(raw) {
+            rest = rest.strip_prefix('\n')?.strip_prefix(&clean(part?))?;
             ends.push(cleaned.len() - rest.len());
         }
         rest.is_empty().then(|| Self {
@@ -118,50 +118,57 @@ impl OutputLayout {
         })
     }
 
-    /// Refuse stale metadata instead of guessing new boundaries.
-    #[must_use]
-    pub fn batch<'a>(&self, input: &'a str) -> Option<Batch<'a>> {
+    fn header<'a>(&self, input: &'a str) -> Option<&'a str> {
         if self.ends.last().copied()? != input.len() {
             return None;
         }
-        let (first, rest) = self.ends.split_first()?;
-        let header = input.get(..*first)?;
-        let mut parts = Vec::with_capacity(rest.len());
-        let mut start = *first;
-        for &end in rest {
-            parts.push(input.get(start..end)?.strip_prefix('\n')?);
-            start = end;
+        input.get(..*self.ends.first()?)
+    }
+
+    fn items<'a>(&self, input: &'a str) -> impl ExactSizeIterator<Item = Option<&'a str>> {
+        self.ends
+            .array_windows()
+            .map(move |&[start, end]| input.get(start..end)?.strip_prefix('\n'))
+    }
+
+    /// Only expand command arrays after validating the cleaned text boundaries.
+    /// Leave a slot for every subsequent text item, including a final summary.
+    #[must_use]
+    pub fn batch<'a>(&self, input: &'a str) -> Option<Batch<'a>> {
+        let header = self.header(input)?;
+        let mut items = self.items(input);
+        let mut parts = Vec::with_capacity(items.len());
+        while let Some(item) = items.next() {
+            let text = item?;
+            let available = MAX_SECTIONS.checked_sub(parts.len() + items.len())?;
+            if let Some(commands) = command_array_parts(text, available) {
+                parts.extend(commands);
+            } else {
+                parts.push(Part { text, member: None });
+            }
         }
-        Some(Batch {
-            header,
-            parts,
-            command_array: false,
-        })
+        Some(Batch { header, parts })
     }
 }
 
 /// A single exec or wait reply, in emission order.
 pub struct Batch<'a> {
     header: &'a str,
-    parts: Vec<&'a str>,
-    command_array: bool,
+    parts: Vec<Part<'a>>,
+}
+
+struct Part<'a> {
+    text: &'a str,
+    member: Option<ArrayMember>,
+}
+
+#[derive(Clone, Copy)]
+struct ArrayMember {
+    offset: usize,
+    last: bool,
 }
 
 impl Batch<'_> {
-    /// A single text(await Promise.all(...)) is one physical line. Keep
-    /// offsets into that exact line and leave mixed or custom arrays alone.
-    /// Only expand after cleanup has verified the original text boundaries.
-    #[must_use]
-    pub fn expand_command_array(mut self) -> Self {
-        if let [item] = self.parts.as_slice()
-            && let Some(parts) = command_array_parts(item)
-        {
-            self.parts = parts;
-            self.command_array = true;
-        }
-        self
-    }
-
     #[must_use]
     pub fn has_multiple_items(&self) -> bool {
         self.parts.len() >= 2
@@ -172,13 +179,18 @@ impl Batch<'_> {
     /// Retain status, running handles, timing and original token counts.
     #[must_use]
     pub fn compact(&self, limit: usize) -> Option<String> {
-        if !self.parts.iter().any(|s| s.starts_with(COMMAND_PREFIX)) {
+        if !self
+            .parts
+            .iter()
+            .any(|s| s.text.starts_with(COMMAND_PREFIX))
+        {
             return None;
         }
         let mut out = String::with_capacity(limit.min(self.header.len() + 512));
         out.push_str(self.header);
         let mut changed = false;
-        for &part in &self.parts {
+        for item in &self.parts {
+            let part = item.text;
             out.push('\n');
             if let Some((command, output)) = Command::parse(part, limit.checked_sub(out.len())?) {
                 let _ = write!(
@@ -201,7 +213,7 @@ impl Batch<'_> {
                 }
                 out.push_str(&output);
                 changed = true;
-            } else if self.command_array {
+            } else if item.member.is_some() {
                 return None;
             } else {
                 if out.len() + part.len() > limit {
@@ -226,10 +238,14 @@ impl Batch<'_> {
         if !self.has_multiple_items() {
             return None;
         }
-        let mut left = limit.checked_sub(
-            self.header.len() + self.parts.len() + usize::from(self.command_array) * 2,
-        )?;
-        let mut lengths: Vec<_> = self.parts.iter().map(|s| s.len()).collect();
+        // One separator per part and a pair of brackets per array.
+        let arrays = self
+            .parts
+            .iter()
+            .filter(|p| p.member.is_some_and(|m| m.last))
+            .count();
+        let mut left = limit.checked_sub(self.header.len() + self.parts.len() + arrays * 2)?;
+        let mut lengths: Vec<_> = self.parts.iter().map(|s| s.text.len()).collect();
         lengths.sort_unstable();
         let mut cap = 0;
         for (i, &len) in lengths.iter().enumerate() {
@@ -245,39 +261,36 @@ impl Batch<'_> {
         let mut out = String::with_capacity(limit);
         out.push_str(self.header);
         let mut line = self.header.bytes().filter(|&c| c == b'\n').count() + 2;
-        let mut offset = 1; // opening bracket
-        if self.command_array {
-            out.push_str("\n[");
-        }
-        for &part in &self.parts {
-            if !self.command_array {
-                out.push('\n');
-            } else if offset > 1 {
-                out.push(',');
-            }
-            let next = if self.command_array {
-                line + 1
+        for item in &self.parts {
+            let part = item.text;
+            let offset = item.member.map(|m| m.offset);
+            out.push_str(match offset {
+                None => "\n",
+                Some(1) => "\n[",
+                Some(_) => ",",
+            });
+            let last = if offset.is_some() {
+                line
             } else {
-                line + part.bytes().filter(|&c| c == b'\n').count() + 1
+                line + part.bytes().filter(|&c| c == b'\n').count()
             };
             if part.len() <= cap {
                 out.push_str(part);
             } else {
-                let last = next - 1 - usize::from(part.ends_with('\n'));
-                let excerpt = clip(part, line..=last, self.command_array.then_some(offset), cap);
+                let end = last - usize::from(part.ends_with('\n'));
+                let excerpt = clip(part, line..=end, offset, cap);
                 if excerpt.len() > cap {
                     return None;
                 }
                 out.push_str(&excerpt);
             }
-            if self.command_array {
-                offset += part.len() + 1;
-            } else {
-                line = next;
+            if let Some(member) = item.member {
+                if !member.last {
+                    continue;
+                }
+                out.push(']');
             }
-        }
-        if self.command_array {
-            out.push(']');
+            line = last + 1;
         }
         Some(out)
     }
@@ -286,14 +299,14 @@ impl Batch<'_> {
 const COMMAND_PREFIX: &str = "{\"chunk_id\":";
 const COMMAND_ARRAY_PREFIX: &str = "[{\"chunk_id\":";
 
-fn command_array_parts(text: &str) -> Option<Vec<&str>> {
-    if !text.starts_with(COMMAND_ARRAY_PREFIX) || text.contains(['\r', '\n']) {
+fn command_array_parts(text: &str, available: usize) -> Option<Vec<Part<'_>>> {
+    if available < 2 || !text.starts_with(COMMAND_ARRAY_PREFIX) || text.contains(['\r', '\n']) {
         return None;
     }
     let mut input = text.strip_prefix('[')?.strip_suffix(']')?;
     let mut parts = Vec::new();
     loop {
-        if parts.len() == MAX_SECTIONS || !input.starts_with(COMMAND_PREFIX) {
+        if parts.len() == available || !input.starts_with(COMMAND_PREFIX) {
             return None;
         }
         // Borrow the encoded output even for a very large escaped log.
@@ -302,7 +315,13 @@ fn command_array_parts(text: &str) -> Option<Vec<&str>> {
             return None;
         }
         let (item, rest) = input.split_at_checked(stream.byte_offset())?;
-        parts.push(item);
+        parts.push(Part {
+            text: item,
+            member: Some(ArrayMember {
+                offset: text.len() - input.len() - 1, // exclude the closing bracket
+                last: rest.is_empty(),
+            }),
+        });
         if rest.is_empty() {
             return (parts.len() > 1).then_some(parts);
         }

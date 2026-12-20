@@ -21,7 +21,8 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         "tool output",
         &items.join("\n"),
     );
-    // A single text(await Promise.all(...)) puts every result on one line.
+    // A text(await Promise.all(...)) between a label and a summary still
+    // puts all command results on one line of the original spill.
     let array = json!([
         {"chunk_id":"0123ab","wall_time_seconds":0.1,"exit_code":0,"output":"行\n".repeat(2500)},
         {"chunk_id":"0123cd","wall_time_seconds":0.2,"exit_code":19,"output":"missing subtitle"},
@@ -64,7 +65,9 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             .unwrap();
         assert!(commands.len() <= liftgate_types::provider::NATIVE_API_TOOL_RESULT_SPILL_BYTES);
         assert!(commands.contains("missing subtitle") && commands.contains("\"exit_code\":19"));
-        assert!(commands.contains(&format!("start_line 5 byte_offset {last} ")));
+        assert!(commands.contains("Build\nchecks\n[") && commands.contains("]\nDone"));
+        assert!(commands.contains("start_line 7 byte_offset 1 "));
+        assert!(commands.contains(&format!("start_line 7 byte_offset {last} ")));
         let excerpt = req1["input"]
             .as_array()
             .unwrap()
@@ -277,7 +280,9 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
                             {"type":"custom_tool_call","call_id":"call_cell","name":"exec","input":"await yield_control()"},
                             {"type":"custom_tool_call_output","call_id":"call_cell","output":[
                                 {"type":"input_text","text":"Script running with cell ID 1\nWall time 0.1 seconds\nOutput:\n"},
-                                {"type":"input_text","text":array}
+                                {"type":"input_text","text":"Build\nchecks"},
+                                {"type":"input_text","text":array},
+                                {"type":"input_text","text":"Done"}
                             ]},
                             {"type":"function_call","call_id":"call_wait","name":"wait","arguments":"{\"cell_id\":\"1\"}"},
                             {"type":"function_call_output","call_id":"call_wait","output":items.map(|text| json!({"type":"input_text","text":text}))}
