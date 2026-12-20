@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use liftgate_types::{
     canonical::CanonicalToolSpec,
     session_key::{
-        McpOrchestratorContract, is_code_mode_custom_exec, is_code_mode_orchestrator_tool,
-        is_codex_exec_orchestrator_tool,
+        CodexExecTools, CodexToolAccess, McpOrchestratorContract, is_code_mode_custom_exec,
+        is_code_mode_orchestrator_tool, is_codex_exec_orchestrator_tool,
+        split_code_mode_ts_declaration,
     },
 };
 
@@ -223,16 +224,10 @@ impl HarnessToolProfile for CodexToolProfile {
     ) -> Option<McpOrchestratorContract<'a>> {
         is_codex_exec_orchestrator_tool(spec).then(|| McpOrchestratorContract::CodexExec {
             mcp_name,
-            has_apply_patch: client_tools
-                .iter()
-                .any(|t| t.name.eq_ignore_ascii_case("apply_patch")),
-            has_update_plan: client_tools
-                .iter()
-                .any(|t| t.name.eq_ignore_ascii_case("update_plan"))
-                || spec
-                    .description
-                    .as_deref()
-                    .is_some_and(description_declares_builtin_update_plan),
+            tools: exec_tools(
+                spec.description.as_deref().unwrap_or_default(),
+                client_tools,
+            ),
             has_thread_tools: spec.description.as_deref().is_some_and(|description| {
                 description.contains("ALL_TOOLS")
                     && description.contains("mcp__codex_app__list_threads")
@@ -278,11 +273,79 @@ impl HarnessToolProfile for CodexToolProfile {
     }
 }
 
-fn description_declares_builtin_update_plan(desc: &str) -> bool {
+impl CodexToolProfile {
+    /// A change to an exec declaration can add or remove a binding even
+    /// though the list of top-level tool names stays exactly the same.
+    pub fn append_binding_changes(
+        self,
+        out: &mut String,
+        previous: &[CanonicalToolSpec],
+        current: &[CanonicalToolSpec],
+    ) {
+        use std::fmt::Write as _;
+
+        let bindings = |tools: &[CanonicalToolSpec]| {
+            let exec = tools.iter().find(|t| is_codex_exec_orchestrator_tool(t))?;
+            Some(exec_tools(
+                exec.description.as_deref().unwrap_or_default(),
+                tools,
+            ))
+        };
+        let (Some(old), Some(new)) = (bindings(previous), bindings(current)) else {
+            return;
+        };
+        for (name, before, after) in [
+            ("exec_command", old.command, new.command),
+            ("write_stdin", old.stdin, new.stdin),
+            ("apply_patch", old.patch, new.patch),
+            ("update_plan", old.plan, new.plan),
+        ] {
+            if before.nested() != after.nested() {
+                let state = if after.nested() {
+                    "now available"
+                } else {
+                    "no longer available"
+                };
+                let _ = writeln!(out, "Inside Codex exec, `tools.{name}` is {state}.");
+            }
+        }
+    }
+}
+
+fn exec_tools(exec: &str, client_tools: &[CanonicalToolSpec]) -> CodexExecTools {
+    let access = |name: &str| {
+        let direct = client_tools.iter().find(|t| t.name == name);
+        let footer = direct
+            .and_then(|t| t.description.as_deref())
+            .and_then(|desc| split_code_mode_ts_declaration(desc).1);
+        let nested =
+            footer.is_some_and(|ts| declares_binding(ts, name)) || declares_binding(exec, name);
+        match (direct.is_some(), nested) {
+            (true, true) => CodexToolAccess::Both,
+            (true, false) => CodexToolAccess::Direct,
+            (false, true) => CodexToolAccess::Nested,
+            (false, false) => CodexToolAccess::Unavailable,
+        }
+    };
+    CodexExecTools {
+        command: access("exec_command"),
+        stdin: access("write_stdin"),
+        patch: access("apply_patch"),
+        plan: access("update_plan"),
+        wait: client_tools.iter().any(|t| t.name == "wait"),
+        storage: exec.contains("`store(") && exec.contains("`load("),
+    }
+}
+
+// The generic exec prologue shows an example even when a tool isn't enabled.
+// Read declarations, never a substring in an example or a similarly named MCP tool.
+fn declares_binding(desc: &str, name: &str) -> bool {
     desc.lines().any(|line| {
         let line = line.trim();
-        line == "### `update_plan`"
-            || line.starts_with("declare const tools: { update_plan(")
-            || line.starts_with("tools.update_plan(")
+        line.strip_prefix("### `").and_then(|s| s.strip_suffix('`')) == Some(name)
+            || line
+                .strip_prefix("declare const tools: { ")
+                .and_then(|s| s.strip_prefix(name))
+                .is_some_and(|s| s.starts_with('('))
     })
 }

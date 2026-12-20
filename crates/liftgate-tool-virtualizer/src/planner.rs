@@ -6,7 +6,8 @@ use std::sync::Arc;
 use liftgate_types::{
     canonical::{CanonicalToolKind, CanonicalToolSpec},
     session_key::{
-        ClaudeFileTools, McpOrchestratorContract, TruncationSpillSink, compact_mcp_tool_description,
+        ClaudeFileTools, CodexExecTools, McpOrchestratorContract, TruncationSpillSink,
+        compact_mcp_tool_description,
     },
     telemetry::SessionMcpSummary,
 };
@@ -56,8 +57,7 @@ pub struct VirtualizerPlanConfig {
 enum OwnedOrchestratorContract {
     CodexExec {
         mcp_name: String,
-        has_apply_patch: bool,
-        has_update_plan: bool,
+        tools: CodexExecTools,
         has_thread_tools: bool,
         nested_image_tool: Option<&'static str>,
     },
@@ -91,14 +91,12 @@ impl OwnedOrchestratorContract {
         match contract {
             McpOrchestratorContract::CodexExec {
                 mcp_name,
-                has_apply_patch,
-                has_update_plan,
+                tools,
                 has_thread_tools,
                 nested_image_tool,
             } => Self::CodexExec {
                 mcp_name: mcp_name.to_owned(),
-                has_apply_patch,
-                has_update_plan,
+                tools,
                 has_thread_tools,
                 nested_image_tool,
             },
@@ -144,14 +142,12 @@ impl OwnedOrchestratorContract {
         match self {
             Self::CodexExec {
                 mcp_name,
-                has_apply_patch,
-                has_update_plan,
+                tools,
                 has_thread_tools,
                 nested_image_tool,
             } => McpOrchestratorContract::CodexExec {
                 mcp_name,
-                has_apply_patch: *has_apply_patch,
-                has_update_plan: *has_update_plan,
+                tools: *tools,
                 has_thread_tools: *has_thread_tools,
                 nested_image_tool: *nested_image_tool,
             },

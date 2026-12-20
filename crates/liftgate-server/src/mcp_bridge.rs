@@ -238,6 +238,20 @@ impl McpSessionHandle {
         self.catalog.has_virtualized_dispatch
     }
 
+    pub(crate) fn append_codex_binding_changes(
+        &self,
+        out: &mut String,
+        previous: &[CanonicalToolSpec],
+        current: &[CanonicalToolSpec],
+    ) {
+        if matches!(
+            self.catalog.orchestrator_contract(),
+            Some(liftgate_types::session_key::McpOrchestratorContract::CodexExec { .. })
+        ) {
+            CodexToolProfile.append_binding_changes(out, previous, current);
+        }
+    }
+
     /// Builds a live MCP routing & virtualization telemetry summary for `SessionSummary.mcp`.
     #[must_use]
     pub fn telemetry_summary(

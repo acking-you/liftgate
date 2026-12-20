@@ -261,7 +261,7 @@ pub struct CodexArgs {
     #[arg(long, conflicts_with_all = ["code_mode_only", "no_code_mode"])]
     pub code_mode: bool,
 
-    /// Enable strict Codex Code Mode Only (`exec` + `wait` JavaScript tool orchestration exclusively) for this session.
+    /// Run workspace tools through Codex `exec` + `wait`. Codex may keep host controls separate.
     #[arg(long, conflicts_with_all = ["code_mode", "no_code_mode"])]
     pub code_mode_only: bool,
 
@@ -409,7 +409,7 @@ pub struct CodexAppArgs {
     #[arg(long, conflicts_with_all = ["code_mode_only", "no_code_mode"])]
     pub code_mode: bool,
 
-    /// Enable strict Codex Code Mode Only (`exec` + `wait` JavaScript tool orchestration exclusively) for this session.
+    /// Run workspace tools through Codex `exec` + `wait`. Codex may keep host controls separate.
     #[arg(long, conflicts_with_all = ["code_mode", "no_code_mode"])]
     pub code_mode_only: bool,
 
