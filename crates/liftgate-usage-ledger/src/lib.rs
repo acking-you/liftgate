@@ -987,20 +987,35 @@ impl UsageLedger {
         now: u64,
         takes: impl Fn(&str) -> bool,
     ) -> impl Fn(u64, u64) -> Spend {
-        let mut history = BTreeMap::<u64, Spend>::new();
-        for (start, bucket) in self.priced_buckets(prices, provider_id, (from, now), takes) {
-            let spend = history.entry(start).or_default();
-            spend.cost_usd += bucket.cost_usd;
-            spend.unpriced_calls = spend.unpriced_calls.saturating_add(bucket.unpriced_calls);
+        // A fortnight needs at most 1,345 slots. Index by quarter hour so a short
+        // sample reads just its one or two slots. Bound the allocation even when a
+        // provider announces an exceptionally long billing period.
+        let last = now / HISTORY_BUCKET_MS;
+        let first = (from.min(now) / HISTORY_BUCKET_MS)
+            .max(last.saturating_sub(MAX_HISTORY_BUCKETS as u64 - 1));
+        let origin = first * HISTORY_BUCKET_MS;
+        let slot = move |at: u64| (at / HISTORY_BUCKET_MS - first) as usize;
+        let mut history = vec![Spend::default(); slot(now) + 1];
+        for (start, bucket) in self.priced_buckets(prices, provider_id, (origin, now), &takes) {
+            if let Some(spend) = history.get_mut(slot(start)) {
+                spend.cost_usd += bucket.cost_usd;
+                spend.unpriced_calls = spend.unpriced_calls.saturating_add(bucket.unpriced_calls);
+            }
         }
         move |from, to| {
             if from >= to {
                 return Spend::default();
             }
-            let first = from - from % HISTORY_BUCKET_MS;
+            if from < origin || to > now {
+                return self.spend_between(prices, provider_id, (from, to), now, &takes);
+            }
+            let start = from - from % HISTORY_BUCKET_MS;
             let buckets = history
-                .range(first..to)
-                .map(|(&start, &spend)| (start, spend));
+                .get(slot(from)..=slot(to - 1))
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .map(|(i, &spend)| (start + i as u64 * HISTORY_BUCKET_MS, spend));
             prorated_spend(buckets, from, to, now)
         }
     }
