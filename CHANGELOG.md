@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Codex CLI and App can combine quick checks and plan updates in one Code Mode cell when the client declares the nested tools. Hybrid mode keeps direct commands and patches available.
-- Oversized `exec` and `wait` results share the preview across text items or a single array of command results. Short checks stay visible between long logs. Line numbers and byte offsets point into one saved copy of the output.
+- Oversized `exec` and `wait` results share the preview across text items and arrays of command results. Short checks stay visible between long logs. Line numbers and byte offsets point into one saved copy of the output.
 
 ### Fixed
 

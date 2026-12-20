@@ -154,6 +154,35 @@ commands printed multibyte text. Mixed arrays and unknown envelopes keep
 the normal text behavior. The gateway cannot recover bytes that the client
 had already removed.
 
+#### Checking a Codex workflow
+
+To compare the two modes, open fresh sessions on the same model and project
+with `lg cx --code-mode` and `lg cx --no-code-mode`. For the App use `lg cxa`
+with the same switches. Keep the provider and reasoning effort fixed.
+Give both sessions the same task without naming tools. A useful check is
+to follow a configuration file to its active profile, compare that profile
+with a policy file and report the violations. If the task needs a plan,
+check the plan in the client as well.
+
+In the dashboard, compare the answer and client state first. Then compare
+elapsed time, Responses requests, reported token counts, spilled outputs
+and subsequent `read_context_spill` calls. A cell can perform several
+operations, so its call count alone cannot show how much work it saved.
+A single command may use the direct route in both sessions.
+
+For a repeatable output check, run the same cell in a Codex session with
+Code Mode enhancements and an active spill reader. This produces two long
+logs with a short result in between, without executing any shell commands.
+
+```js
+text("first start\n" + "0123456789\n".repeat(900) + "first end")
+text("check failed on line 27")
+text("last start\n" + "9876543210\n".repeat(900) + "last end")
+```
+
+If all three items reach Liftgate, the preview should contain both ends of
+each log, the short failure and a single reference to the full output.
+
 ### 4.2 Deterministic Namespace Clustering & Hub Schemas (`liftgate-server::mcp_bridge`)
 
 Non-core `Function` tools are grouped deterministically:
