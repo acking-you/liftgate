@@ -441,6 +441,18 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             "The digits are 42."
         );
         telemetry.context_captures_written().await;
+        if store {
+            let cell_step = telemetry
+                .context_capture_detail(response["id"].as_str().unwrap())?
+                .unwrap()
+                .payload;
+            let update = cell_step.request.tools_delta_xml.unwrap();
+            assert!(update.contains("update_plan"));
+            assert!(
+                forwarded.len() + 1 + update.len()
+                    <= liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES
+            );
+        }
         let after_check = telemetry
             .context_capture_detail(checked["id"].as_str().unwrap())?
             .unwrap()

@@ -128,7 +128,10 @@ Responses can carry a header followed by separate text items for `exec` and
 For a single report, standalone `=== title ===` lines can supply boundaries.
 When Code Mode enhancements and a spill reader are active, the budget is
 9,600 bytes for agy MCP or 16 KiB for stateless HTTP with `spill_truncation`
-explicitly enabled. Smaller results follow the ordinary path.
+explicitly enabled. App Server can add a tool catalog update to the last
+reply. A recognized cell reserves space for that update, leaving at least
+1 KiB for its own status and spill reference. Smaller results follow the
+ordinary path.
 
 1. If rendering a recognized command envelope as status fields and unescaped
    output fits the whole result, forward it inline. Keep exit codes, running
@@ -141,6 +144,13 @@ explicitly enabled. Smaller results follow the ordinary path.
    in the shared result. Use `read_context_spill` with the indicated `path`,
    `start_line` and `max_lines`. HTTP stores the result only for the current
    request. If boundaries cannot be verified, ordinary clipping applies.
+
+For a single `text(await Promise.all(commands))` containing 2–48 native command
+results, the array elements share the same budget. A clipped element points
+to its original line and zero-based `byte_offset` on that line. This also works
+when earlier commands printed multibyte text. Mixed arrays and unknown
+envelopes keep the normal text behavior. The gateway cannot recover bytes
+that the client had already removed.
 
 ### 4.2 Deterministic Namespace Clustering & Hub Schemas (`liftgate-server::mcp_bridge`)
 

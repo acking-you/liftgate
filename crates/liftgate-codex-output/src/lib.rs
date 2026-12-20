@@ -74,7 +74,10 @@ impl OutputLayout {
                 ends.clear();
             }
         }
-        if ends.is_empty() && body.is_empty() && trailing.starts_with(COMMAND_PREFIX) {
+        if ends.is_empty()
+            && body.is_empty()
+            && (trailing.starts_with(COMMAND_PREFIX) || trailing.starts_with(COMMAND_ARRAY_PREFIX))
+        {
             ends.extend([header_end, joined.len()]);
         }
         if ends.is_empty() && !body.is_empty() {
@@ -129,7 +132,11 @@ impl OutputLayout {
             parts.push(input.get(start..end)?.strip_prefix('\n')?);
             start = end;
         }
-        Some(Batch { header, parts })
+        Some(Batch {
+            header,
+            parts,
+            command_array: false,
+        })
     }
 }
 
@@ -137,9 +144,24 @@ impl OutputLayout {
 pub struct Batch<'a> {
     header: &'a str,
     parts: Vec<&'a str>,
+    command_array: bool,
 }
 
 impl Batch<'_> {
+    /// A single text(await Promise.all(...)) is one physical line. Keep
+    /// offsets into that exact line and leave mixed or custom arrays alone.
+    /// Only expand after cleanup has verified the original text boundaries.
+    #[must_use]
+    pub fn expand_command_array(mut self) -> Self {
+        if let [item] = self.parts.as_slice()
+            && let Some(parts) = command_array_parts(item)
+        {
+            self.parts = parts;
+            self.command_array = true;
+        }
+        self
+    }
+
     #[must_use]
     pub fn has_multiple_items(&self) -> bool {
         self.parts.len() >= 2
@@ -158,7 +180,7 @@ impl Batch<'_> {
         let mut changed = false;
         for &part in &self.parts {
             out.push('\n');
-            if let Some(command) = Command::parse(part, limit.checked_sub(out.len())?) {
+            if let Some((command, output)) = Command::parse(part, limit.checked_sub(out.len())?) {
                 let _ = write!(
                     out,
                     "[chunk_id={} wall_time_seconds={}",
@@ -174,11 +196,13 @@ impl Batch<'_> {
                     let _ = write!(out, " original_token_count={tokens}");
                 }
                 out.push_str("]\n");
-                if out.len() + command.output.len() > limit {
+                if out.len() + output.len() > limit {
                     return None;
                 }
-                out.push_str(&command.output);
+                out.push_str(&output);
                 changed = true;
+            } else if self.command_array {
+                return None;
             } else {
                 if out.len() + part.len() > limit {
                     return None;
@@ -192,16 +216,19 @@ impl Batch<'_> {
     /// Water filling assigns unused space from short items to larger items.
     /// The clipping callback gets one-based lines in the original spill,
     /// including the status header, any empty items and inter-item newlines.
+    /// Array members share one line and use a zero-based byte offset on it.
     #[must_use]
     pub fn preview(
         &self,
         limit: usize,
-        mut clip: impl FnMut(&str, RangeInclusive<usize>, usize) -> String,
+        mut clip: impl FnMut(&str, RangeInclusive<usize>, Option<usize>, usize) -> String,
     ) -> Option<String> {
         if !self.has_multiple_items() {
             return None;
         }
-        let mut left = limit.checked_sub(self.header.len() + self.parts.len())?;
+        let mut left = limit.checked_sub(
+            self.header.len() + self.parts.len() + usize::from(self.command_array) * 2,
+        )?;
         let mut lengths: Vec<_> = self.parts.iter().map(|s| s.len()).collect();
         lengths.sort_unstable();
         let mut cap = 0;
@@ -218,26 +245,70 @@ impl Batch<'_> {
         let mut out = String::with_capacity(limit);
         out.push_str(self.header);
         let mut line = self.header.bytes().filter(|&c| c == b'\n').count() + 2;
+        let mut offset = 1; // opening bracket
+        if self.command_array {
+            out.push_str("\n[");
+        }
         for &part in &self.parts {
-            out.push('\n');
-            let next = line + part.bytes().filter(|&c| c == b'\n').count() + 1;
+            if !self.command_array {
+                out.push('\n');
+            } else if offset > 1 {
+                out.push(',');
+            }
+            let next = if self.command_array {
+                line + 1
+            } else {
+                line + part.bytes().filter(|&c| c == b'\n').count() + 1
+            };
             if part.len() <= cap {
                 out.push_str(part);
             } else {
                 let last = next - 1 - usize::from(part.ends_with('\n'));
-                let excerpt = clip(part, line..=last, cap);
+                let excerpt = clip(part, line..=last, self.command_array.then_some(offset), cap);
                 if excerpt.len() > cap {
                     return None;
                 }
                 out.push_str(&excerpt);
             }
-            line = next;
+            if self.command_array {
+                offset += part.len() + 1;
+            } else {
+                line = next;
+            }
+        }
+        if self.command_array {
+            out.push(']');
         }
         Some(out)
     }
 }
 
 const COMMAND_PREFIX: &str = "{\"chunk_id\":";
+const COMMAND_ARRAY_PREFIX: &str = "[{\"chunk_id\":";
+
+fn command_array_parts(text: &str) -> Option<Vec<&str>> {
+    if !text.starts_with(COMMAND_ARRAY_PREFIX) || text.contains(['\r', '\n']) {
+        return None;
+    }
+    let mut input = text.strip_prefix('[')?.strip_suffix(']')?;
+    let mut parts = Vec::new();
+    loop {
+        if parts.len() == MAX_SECTIONS || !input.starts_with(COMMAND_PREFIX) {
+            return None;
+        }
+        // Borrow the encoded output even for a very large escaped log.
+        let mut stream = serde_json::Deserializer::from_str(input).into_iter::<Command<'_>>();
+        if !stream.next()?.ok()?.is_command() {
+            return None;
+        }
+        let (item, rest) = input.split_at_checked(stream.byte_offset())?;
+        parts.push(item);
+        if rest.is_empty() {
+            return (parts.len() > 1).then_some(parts);
+        }
+        input = rest.strip_prefix(',')?;
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -248,11 +319,21 @@ struct Command<'a> {
     session_id: Option<u64>,
     original_token_count: Option<u64>,
     #[serde(borrow)]
-    output: Cow<'a, str>,
+    output: &'a serde_json::value::RawValue,
 }
 
 impl<'a> Command<'a> {
-    fn parse(text: &'a str, remaining: usize) -> Option<Self> {
+    fn is_command(&self) -> bool {
+        self.chunk_id.len() == 6
+            && self.chunk_id.bytes().all(|b| b.is_ascii_hexdigit())
+            && (self.exit_code.is_some() || self.session_id.is_some())
+            && self.output.get().starts_with('"')
+    }
+
+    fn parse(text: &'a str, remaining: usize) -> Option<(Self, Cow<'a, str>)> {
+        #[derive(Deserialize)]
+        struct Output<'a>(#[serde(borrow)] Cow<'a, str>);
+
         // An escaped code point costs at most six bytes per decoded byte.
         // Avoid allocating a megabyte-sized string just to reject it.
         if !text.starts_with(COMMAND_PREFIX)
@@ -261,13 +342,13 @@ impl<'a> Command<'a> {
             return None;
         }
         let value: Self = serde_json::from_str(text).ok()?;
-        (value.chunk_id.len() == 6
-            && value.chunk_id.bytes().all(|b| b.is_ascii_hexdigit())
-            && (value.exit_code.is_some() || value.session_id.is_some())
-            && !value
-                .output
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')))
-        .then_some(value)
+        if !value.is_command() {
+            return None;
+        }
+        let Output(output) = serde_json::from_str(value.output.get()).ok()?;
+        (!output
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t')))
+        .then_some((value, output))
     }
 }

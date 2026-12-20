@@ -21,6 +21,14 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         "tool output",
         &items.join("\n"),
     );
+    // A single text(await Promise.all(...)) puts every result on one line.
+    let array = json!([
+        {"chunk_id":"0123ab","wall_time_seconds":0.1,"exit_code":0,"output":"行\n".repeat(2500)},
+        {"chunk_id":"0123cd","wall_time_seconds":0.2,"exit_code":19,"output":"missing subtitle"},
+        {"chunk_id":"0123ef","wall_time_seconds":0.3,"session_id":7,"output":"z".repeat(12000)}
+    ])
+    .to_string();
+    let last = array.rfind("{\"chunk_id\"").unwrap();
     let peer = tokio::spawn(async move {
         // Round 1: Model sees virtualized tools (no `mcp_lg_` prefix!) and calls `search_client_tools`.
         let (mut s1, _) = listener.accept().await.unwrap();
@@ -46,6 +54,17 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         );
         assert!(!tool_names.iter().any(|n| n.starts_with("mcp_lg_")));
         assert!(tool_names.iter().any(|n| n == "read_context_spill"));
+        let commands = req1["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["call_id"] == "call_cell" && item["output"].is_string())
+            .unwrap()["output"]
+            .as_str()
+            .unwrap();
+        assert!(commands.len() <= liftgate_types::provider::NATIVE_API_TOOL_RESULT_SPILL_BYTES);
+        assert!(commands.contains("missing subtitle") && commands.contains("\"exit_code\":19"));
+        assert!(commands.contains(&format!("start_line 5 byte_offset {last} ")));
         let excerpt = req1["input"]
             .as_array()
             .unwrap()
@@ -256,7 +275,10 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
                         "input": [
                             {"role":"user","content":"Check the logs, then notify #eng on Slack"},
                             {"type":"custom_tool_call","call_id":"call_cell","name":"exec","input":"await yield_control()"},
-                            {"type":"custom_tool_call_output","call_id":"call_cell","output":"Script running with cell ID 1"},
+                            {"type":"custom_tool_call_output","call_id":"call_cell","output":[
+                                {"type":"input_text","text":"Script running with cell ID 1\nWall time 0.1 seconds\nOutput:\n"},
+                                {"type":"input_text","text":array}
+                            ]},
                             {"type":"function_call","call_id":"call_wait","name":"wait","arguments":"{\"cell_id\":\"1\"}"},
                             {"type":"function_call_output","call_id":"call_wait","output":items.map(|text| json!({"type":"input_text","text":text}))}
                         ],

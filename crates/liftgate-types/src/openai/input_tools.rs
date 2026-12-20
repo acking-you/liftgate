@@ -354,7 +354,9 @@ pub(super) fn convert_tool_output_parts(
     layouts: &mut std::collections::HashMap<String, crate::canonical::CodexOutputLayout>,
 ) -> Result<Vec<CanonicalPart>, ProtocolError> {
     let (summary_text, image_parts) = extract_tool_output_payload(output, |items, joined| {
-        if joined.len() > crate::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES
+        // The App can attach a tool update to this same reply. Its size
+        // becomes known only when the gateway resumes the pending call.
+        if joined.len() > crate::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES
             && let Some(layout) = crate::canonical::CodexOutputLayout::capture(items, joined)
         {
             layouts.insert(call_id.to_owned(), layout);

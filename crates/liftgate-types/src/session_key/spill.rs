@@ -302,7 +302,7 @@ pub fn fit_codex_tool_result(
     if input.len() <= limit {
         return None;
     }
-    let batch = layout.batch(input)?;
+    let batch = layout.batch(input)?.expand_command_array();
     if let Some(compact) = batch.compact(limit) {
         return Some((compact, false));
     }
@@ -319,18 +319,28 @@ pub fn fit_codex_tool_result(
             )
         },
     );
-    let preview = batch.preview(limit.saturating_sub(notice.len()), |part, lines, cap| {
-        let marker = format!("\n[… full item L{}–L{} …]\n", lines.start(), lines.end());
-        let room = cap.saturating_sub(marker.len());
-        let (head, middle, tail) = slice_head_tail_on_lines(part, room);
-        let first = lines.start() + head.bytes().filter(|&b| b == b'\n').count();
-        if let Some(diagnostic) = extract_omitted_diagnostic_excerpt(middle, first, room / 5) {
-            let (head, _, tail) = slice_head_tail_on_lines(part, room - diagnostic.len());
-            format!("{head}{marker}{diagnostic}{tail}")
-        } else {
-            format!("{head}{marker}{tail}")
-        }
-    });
+    let preview = batch.preview(
+        limit.saturating_sub(notice.len()),
+        |part, lines, offset, cap| {
+            let marker = if let Some(offset) = offset {
+                format!(
+                    "\n[… full item start_line {} byte_offset {offset} …]\n",
+                    lines.start()
+                )
+            } else {
+                format!("\n[… full item L{}–L{} …]\n", lines.start(), lines.end())
+            };
+            let room = cap.saturating_sub(marker.len());
+            let (head, middle, tail) = slice_head_tail_on_lines(part, room);
+            let first = lines.start() + head.bytes().filter(|&b| b == b'\n').count();
+            if let Some(diagnostic) = extract_omitted_diagnostic_excerpt(middle, first, room / 5) {
+                let (head, _, tail) = slice_head_tail_on_lines(part, room - diagnostic.len());
+                format!("{head}{marker}{diagnostic}{tail}")
+            } else {
+                format!("{head}{marker}{tail}")
+            }
+        },
+    );
     let text = match preview {
         Some(mut text) => {
             text.push_str(&notice);

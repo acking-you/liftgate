@@ -62,13 +62,14 @@ fn is_developer_instructions_block(text: &str) -> bool {
         && trimmed.ends_with("</developer_instructions>")
 }
 
-pub(super) fn sanitize_mcp_tool_result_text_with_policy(
+fn sanitize_mcp_tool_result_text_with_policy(
     raw_output: &str,
     client_tool_name: &str,
     spill_store: &mut Option<SpillStore>,
     optimization: &OptimizationPolicy,
     patch_arguments: Option<&str>,
     codex_output: Option<&liftgate_types::canonical::CodexOutputLayout>,
+    update_bytes: usize,
 ) -> (String, bool) {
     use liftgate_types::session_key::{TruncationSpillSink, fit_codex_tool_result};
 
@@ -104,15 +105,18 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
             return (term_clean.into_owned(), false);
         }
     }
+    let layout = codex_output.filter(|_| optimization.code_mode_enhancements);
+    let limit = if layout.is_some() {
+        MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
+            .saturating_sub(update_bytes)
+            .max(liftgate_types::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES)
+    } else {
+        MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
+    };
     let mut spilled = false;
-    let mut sanitized = if allow_spill
-        && spill_store.is_some()
-        && term_clean.len() > MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
-    {
+    let mut sanitized = if allow_spill && spill_store.is_some() && term_clean.len() > limit {
         let label = format!("tool_result:{client_tool_name}");
-        let limit = MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES;
         let adjusted;
-        let layout = codex_output.filter(|_| optimization.code_mode_enhancements);
         let layout = if term_clean.len() != raw_output.len() {
             adjusted = layout.and_then(|l| l.after_cleanup(raw_output, &term_clean, clean));
             adjusted.as_ref()
@@ -213,7 +217,7 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     }
     // Optional recovery advice must not push a complete preview (including
     // its reader reference) past the host's inline limit.
-    if codex_output.is_some() && sanitized.len() > MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES {
+    if layout.is_some() && sanitized.len() > limit {
         sanitized.truncate(result_bytes);
     }
     (sanitized, spilled)
@@ -328,6 +332,7 @@ pub(super) fn remind_codex_progress(next: &mut McpResumedStepInput, last_progres
     };
     if text.contains("Process running with session ID")
         || text.contains("Script running with cell ID")
+        || text.len() + 1 + REMINDER.len() > MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
     {
         return;
     }
@@ -443,6 +448,9 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             || crate::tool_calls::reports_command_launch_or_rejection(&raw_out).is_some()
             || (is_codemode_orchestrator_name(pending.client_name.as_str())
                 && crate::tool_calls::reports_script_failure(&raw_out));
+        // Only the last MCP reply carries the tool update. Account for
+        // the newline between content blocks without clipping the update.
+        let update = tools_delta_xml.filter(|s| idx + 1 == total_pending && !s.trim().is_empty());
         let (sanitized, did_spill) = sanitize_mcp_tool_result_text_with_policy(
             &raw_out,
             &pending.client_name,
@@ -450,6 +458,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             optimization,
             patch_args.as_deref(),
             req.codex_output(result_id, &pending.client_name),
+            update.map_or(0, |text| 1 + text.len()),
         );
         if sanitized != raw_out {
             task_guard.record_tool_result_rewrite(
@@ -494,6 +503,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                     optimization,
                     None,
                     None,
+                    0,
                 );
                 total_results = total_results.saturating_add(1);
                 if xml_spilled {
@@ -505,9 +515,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                     ),
                 });
             }
-            if let Some(td_xml) = tools_delta_xml
-                && !td_xml.trim().is_empty()
-            {
+            if let Some(td_xml) = update {
                 content.push(McpContentItem::Text {
                     text: td_xml.to_owned(),
                 });
