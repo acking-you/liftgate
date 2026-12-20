@@ -156,6 +156,44 @@ impl Conversation {
     pub fn is_started(&self) -> bool {
         !self.cid().is_empty()
     }
+
+    /// Merges a server-supplied metadata update (`part_json[1]` or saved-context
+    /// `[null, ..., ctx]`) and candidate `rcid` into the 10-slot metadata array
+    /// without clobbering previously captured `cid`, `rid`, `rcid`, or `saved_context`.
+    pub fn merge(&mut self, update: &Value, rcid: &str) {
+        if !self.metadata.is_array() {
+            self.metadata = default_metadata();
+        }
+        if let Some(slots) = self.metadata.as_array_mut() {
+            if slots.len() < 10 {
+                let mut defaults = default_metadata();
+                if let Some(def_slots) = defaults.as_array_mut() {
+                    for (i, v) in slots.iter().enumerate() {
+                        if i < def_slots.len() && !v.is_null() {
+                            def_slots[i] = v.clone();
+                        }
+                    }
+                    *slots = std::mem::take(def_slots);
+                }
+            }
+            if let Some(incoming) = update.as_array() {
+                for (i, val) in incoming.iter().enumerate() {
+                    if val.is_null() || val.as_str().is_some_and(str::is_empty) {
+                        continue;
+                    }
+                    if i < slots.len() {
+                        slots[i] = val.clone();
+                    } else {
+                        slots.resize(i, Value::Null);
+                        slots.push(val.clone());
+                    }
+                }
+            }
+            if !rcid.is_empty() && slots.len() > 2 {
+                slots[2] = Value::String(rcid.to_owned());
+            }
+        }
+    }
 }
 
 impl Default for Conversation {

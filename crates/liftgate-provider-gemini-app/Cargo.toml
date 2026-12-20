@@ -27,3 +27,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
+
+# Needed only by tests: copy a normal batch like the service does, and let a
+# `Reply::Raw` feed a caller-written reply body.

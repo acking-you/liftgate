@@ -217,6 +217,21 @@ mod tests {
             rcid: String::new(),
         }));
 
+        let mut conv = Conversation::new();
+        conv.merge(&json!(["c_1", "r_1"]), "rc_1");
+        conv.merge(
+            &json!([
+                null, null, null, null, null, null, null, null, null, "saved"
+            ]),
+            "",
+        );
+        assert_eq!(
+            conv.metadata,
+            json!([
+                "c_1", "r_1", "rc_1", null, null, null, null, null, null, "saved"
+            ])
+        );
+
         let completed_count = events
             .iter()
             .filter(|e| matches!(e, StreamEvent::Completed))
@@ -254,6 +269,16 @@ mod tests {
         let available = vec![json!(["wrb.fr", "otAQ7b", r#"{"14": 1000}"#])];
         assert_eq!(
             parse_user_status(&available),
+            Some(AccountStatus::Available)
+        );
+
+        let available_null = vec![json!([
+            "wrb.fr",
+            "otAQ7b",
+            r#"[1,[false,null,false],false,null,null,null,false,null,null,null,null,null,false,false,null,[]]"#
+        ])];
+        assert_eq!(
+            parse_user_status(&available_null),
             Some(AccountStatus::Available)
         );
 

@@ -204,8 +204,8 @@ async fn execute_inner(
                     }
                 }
                 StreamEvent::TextDelta { .. } | StreamEvent::ThoughtDelta { .. } => {}
-                StreamEvent::Conversation { metadata, rcid: _ } => {
-                    prep.conversation = Conversation::from_server(metadata);
+                StreamEvent::Conversation { metadata, rcid } => {
+                    prep.conversation.merge(&metadata, &rcid);
                 }
                 StreamEvent::Error(code) => {
                     return Err(GeminiAppRuntimeError::Refused { code });
@@ -215,34 +215,29 @@ async fn execute_inner(
                 }
             }
         }
-        if saw_completed {
-            break;
-        }
     }
 
-    if !saw_completed {
-        for ev in stream_parser.finish() {
-            match ev {
-                StreamEvent::TextDelta { delta, .. } if !delta.is_empty() => {
-                    saw_text_or_tool = true;
-                    if tools_active {
-                        let mut items = Vec::new();
-                        xml_parser.feed(&delta, &mut items);
-                        process_xml_items(items, &prep.catalog, &mut batch, tx)?;
-                    } else {
-                        emit(tx, GeminiAppStreamEvent::TextDelta(delta))?;
-                    }
+    for ev in stream_parser.finish() {
+        match ev {
+            StreamEvent::TextDelta { delta, .. } if !delta.is_empty() => {
+                saw_text_or_tool = true;
+                if tools_active {
+                    let mut items = Vec::new();
+                    xml_parser.feed(&delta, &mut items);
+                    process_xml_items(items, &prep.catalog, &mut batch, tx)?;
+                } else {
+                    emit(tx, GeminiAppStreamEvent::TextDelta(delta))?;
                 }
-                StreamEvent::TextDelta { .. } | StreamEvent::ThoughtDelta { .. } => {}
-                StreamEvent::Conversation { metadata, rcid: _ } => {
-                    prep.conversation = Conversation::from_server(metadata);
-                }
-                StreamEvent::Error(code) => {
-                    return Err(GeminiAppRuntimeError::Refused { code });
-                }
-                StreamEvent::Completed => {
-                    saw_completed = true;
-                }
+            }
+            StreamEvent::TextDelta { .. } | StreamEvent::ThoughtDelta { .. } => {}
+            StreamEvent::Conversation { metadata, rcid } => {
+                prep.conversation.merge(&metadata, &rcid);
+            }
+            StreamEvent::Error(code) => {
+                return Err(GeminiAppRuntimeError::Refused { code });
+            }
+            StreamEvent::Completed => {
+                saw_completed = true;
             }
         }
     }

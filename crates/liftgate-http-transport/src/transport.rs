@@ -30,7 +30,9 @@ use crate::{
     sse::{SseDecoder, SseFrame},
 };
 
-const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
+/// Response chains from web frontends can carry long CSP/reporting headers (Gemini's page
+/// response has a ~20 KiB `content-security-policy` line), so leave a wide but bounded cap.
+const MAX_HEADER_LINE_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_HEADER_LINES: usize = 256;
 const MAX_CHUNK_LINE_BYTES: usize = 256;
 const MAX_HTTP_CHUNK_BYTES: usize = 16 * 1024 * 1024;

@@ -307,7 +307,8 @@ fn compute_delta(map: &mut HashMap<String, String>, rcid: &str, current: &str) -
 
 /// Reads the `GetUserStatus` result from a batchexecute reply's parts (after
 /// `FrameReader`). `part[1] == "otAQ7b"`; `part[5][0] == 7` means the cookie was rejected
-/// (`Unauthenticated`); otherwise `part[2]` is a JSON string whose `[14]` is the status code.
+/// (`Unauthenticated`); otherwise `part[2]` is a JSON string whose `[14]` is the status code
+/// (or `null` when the account is available with no restriction code).
 /// Returns `None` when no matching part is present.
 #[must_use]
 pub fn parse_user_status(parts: &[Value]) -> Option<AccountStatus> {
@@ -320,10 +321,11 @@ pub fn parse_user_status(parts: &[Value]) -> Option<AccountStatus> {
         }
         let body_str = part.get(2).and_then(Value::as_str)?;
         let body: Value = serde_json::from_str(body_str).ok()?;
-        let code = body
-            .get(14)
-            .or_else(|| body.get("14"))
-            .and_then(Value::as_i64)?;
+        let slot14 = body.get(14).or_else(|| body.get("14"))?;
+        if slot14.is_null() {
+            return Some(AccountStatus::Available);
+        }
+        let code = slot14.as_i64()?;
         return Some(AccountStatus::from_code(code));
     }
     None
