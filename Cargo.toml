@@ -33,6 +33,7 @@ members = [
     "crates/liftgate-v4a",
     "crates/liftgate-ts-sdk-compact",
     "crates/liftgate-http-transport",
+    "crates/liftgate-gemini-app-proto",
     "crates/liftgate-grok-bot-proto",
     "crates/liftgate-grounding-redirect",
     "crates/liftgate-codemode-js",

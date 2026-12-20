@@ -1724,6 +1724,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-gemini-app-proto"
+version = "0.3.55"
+dependencies = [
+ "percent-encoding",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "liftgate-grok-bot-auth"
 version = "0.3.57"
 dependencies = [
