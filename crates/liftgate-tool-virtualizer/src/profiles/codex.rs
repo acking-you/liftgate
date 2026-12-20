@@ -249,6 +249,19 @@ impl HarnessToolProfile for CodexToolProfile {
         })
     }
 
+    fn compact_runtime_help(self, spec: &CanonicalToolSpec, description: &mut String) {
+        // Match the published V8 preamble exactly, after blank lines have
+        // been collapsed. Keep custom instructions and future helpers intact.
+        const HEADER: &str = include_str!("codex_exec_v8.txt");
+        let header = HEADER.trim_end();
+        if is_codex_exec_orchestrator_tool(spec)
+            && let Some(tail) = description.strip_prefix(header)
+            && (tail.is_empty() || tail.starts_with('\n'))
+        {
+            description.replace_range(..header.len(), EXEC_HELP);
+        }
+    }
+
     fn search_aliases(self, _spec: &CanonicalToolSpec, namespace: Option<&str>) -> &'static str {
         match namespace {
             Some("github") => "pr pull request issue commit branch workflow actions review",
@@ -273,6 +286,11 @@ impl HarnessToolProfile for CodexToolProfile {
     }
 }
 
+const EXEC_HELP: &str = "Fresh async V8 module. Pass raw JS in code, without fences. No Node, filesystem, network or console. Await tools.name(objectOrString) before exit. Unawaited work is discarded.
+Optional first line `// @exec: {\"yield_time_ms\":30000,\"max_output_tokens\":10000}` (defaults).
+text(value) appends text or JSON. image(item) and audio(item) accept matching MCP content blocks or base64 data URLs. generatedImage(result) accepts image_url and optional output_hint, no HTTP URLs.
+store(key,value) persists JSON across cells in this session. load(key) returns undefined if absent. notify(value) sends immediate output. exit() ends the cell. Await timers set with setTimeout, cancel via clearTimeout. ALL_TOOLS lists names and descriptions. await yield_control() flushes output and continues.";
+
 impl CodexToolProfile {
     /// A change to an exec declaration can add or remove a binding even
     /// though the list of top-level tool names stays exactly the same.
@@ -295,18 +313,29 @@ impl CodexToolProfile {
             return;
         };
         for (name, before, after) in [
-            ("exec_command", old.command, new.command),
-            ("write_stdin", old.stdin, new.stdin),
-            ("apply_patch", old.patch, new.patch),
-            ("update_plan", old.plan, new.plan),
+            (
+                "tools.exec_command",
+                old.command.nested(),
+                new.command.nested(),
+            ),
+            ("tools.write_stdin", old.stdin.nested(), new.stdin.nested()),
+            ("tools.apply_patch", old.patch.nested(), new.patch.nested()),
+            ("tools.update_plan", old.plan.nested(), new.plan.nested()),
+            (
+                "tools.view_image",
+                old.view_image.nested(),
+                new.view_image.nested(),
+            ),
+            ("image()", old.image, new.image),
+            ("store()/load()", old.storage, new.storage),
         ] {
-            if before.nested() != after.nested() {
-                let state = if after.nested() {
+            if before != after {
+                let state = if after {
                     "now available"
                 } else {
                     "no longer available"
                 };
-                let _ = writeln!(out, "Inside Codex exec, `tools.{name}` is {state}.");
+                let _ = writeln!(out, "Inside Codex exec, `{name}` is {state}.");
             }
         }
     }
@@ -332,6 +361,8 @@ fn exec_tools(exec: &str, client_tools: &[CanonicalToolSpec]) -> CodexExecTools 
         stdin: access("write_stdin"),
         patch: access("apply_patch"),
         plan: access("update_plan"),
+        view_image: access("view_image"),
+        image: exec.contains("`image("),
         wait: client_tools.iter().any(|t| t.name == "wait"),
         storage: exec.contains("`store(") && exec.contains("`load("),
     }

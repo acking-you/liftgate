@@ -1256,7 +1256,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         return Ok(None);
     };
 
-    let tools_delta = if let Some(handle) = guard.mcp_handle()
+    let mut tools_delta = if let Some(handle) = guard.mcp_handle()
         && !is_compaction_resume
     {
         // session/resume just received the full active catalog. Describing
@@ -1271,6 +1271,12 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             spill_store,
         )
     };
+    if let Some(handle) = guard.mcp_handle()
+        && !record.config.passthrough
+        && !is_compaction_resume
+    {
+        handle.append_codex_workspace(&mut tools_delta, req.tool_constraints.as_deref());
+    }
 
     let (prompt_blocks, directive_xml, distill_harness) = if is_compaction_resume {
         let directive = build_compaction_directive_xml_with_spill(

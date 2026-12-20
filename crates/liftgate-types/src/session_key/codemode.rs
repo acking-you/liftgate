@@ -37,6 +37,8 @@ pub struct CodexExecTools {
     pub stdin: CodexToolAccess,
     pub patch: CodexToolAccess,
     pub plan: CodexToolAccess,
+    pub view_image: CodexToolAccess,
+    pub image: bool,
     pub wait: bool,
     pub storage: bool,
 }

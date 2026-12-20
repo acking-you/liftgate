@@ -118,8 +118,14 @@ impl<'a> ColdSessionPlan<'a> {
             registration
                 .handle
                 .record_bridge_rules(&registration.system_append);
+            let mut spill = registration.tools_spill;
+            if !resumable_config.passthrough {
+                registration
+                    .handle
+                    .append_codex_workspace(&mut spill, req.tool_constraints.as_deref());
+            }
             mcp_session_handle = Some(registration.handle);
-            (registration.system_append, registration.tools_spill)
+            (registration.system_append, spill)
         } else {
             build_session_system_append_with_spill_sink(
                 req.system_instructions.as_deref(),

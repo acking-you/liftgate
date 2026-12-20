@@ -238,6 +238,60 @@ impl McpSessionHandle {
         self.catalog.has_virtualized_dispatch
     }
 
+    /// A lazy MCP host can omit its server heading. Bind this registration's
+    /// public name in the first request, outside the reusable system prompt.
+    pub(crate) fn append_codex_workspace(
+        &self,
+        directive: &mut Option<String>,
+        constraints: Option<&liftgate_types::canonical::ToolCallConstraints>,
+    ) {
+        use liftgate_types::session_key::McpOrchestratorContract;
+        use std::fmt::Write as _;
+
+        // A named choice already supplies its own exact server and tool.
+        if !self.catalog.prompt_spec().is_codex
+            || self.catalog.is_empty()
+            || constraints.and_then(|c| c.named()).is_some()
+        {
+            return;
+        }
+        let server = &self.server_config().name;
+        let text = directive.get_or_insert_with(String::new);
+        let _ = write!(
+            text,
+            "\n<caller_workspace>For lazy tools use call_mcp_tool with ServerName=`{server}`, bare ToolName and an Arguments object. These names belong to this MCP server."
+        );
+        if let Some(McpOrchestratorContract::CodexExec {
+            mcp_name, tools, ..
+        }) = self.catalog.orchestrator_contract()
+            && tools.command.nested()
+        {
+            let _ = write!(
+                text,
+                " For related steps use ToolName=`{mcp_name}`, Arguments {{\"code\":\"...\"}}. Combine discovery and inspection, then changes and checks where possible. Avoid one cell per command."
+            );
+            if tools.image && tools.view_image.nested() {
+                text.push_str(" For visual work check a compact preview in the render cell with `if (r.exit_code === 0) image(await tools.view_image({path}))` using the render result and absolute path.");
+            }
+            if tools.plan.nested() {
+                text.push_str(" Close any tracked plan via tools.update_plan after verification.");
+            }
+        }
+        if let Some(command) = self.direct_name("exec_command") {
+            let _ = write!(
+                text,
+                " For a standalone shell command use ToolName=`{command}`, Arguments {{\"cmd\":\"...\"}}."
+            );
+            if let Some(view) = self.direct_name("view_image") {
+                let _ = write!(
+                    text,
+                    " To inspect a local preview use ToolName=`{view}` with its absolute path."
+                );
+            }
+        }
+        text.push_str("</caller_workspace>\n");
+    }
+
     pub(crate) fn append_codex_binding_changes(
         &self,
         out: &mut String,

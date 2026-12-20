@@ -143,25 +143,22 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- Codex `{prefix}{mcp_name}` takes raw JavaScript in `code` (fresh V8, no Node, shell source or fences). Await declared `tools.<name>` calls. Emit with text(...) or image(...)."
+                    "- Codex `{prefix}{mcp_name}` takes raw JS in `code` (fresh V8, no require, imports or filesystem). Await tools. Emit concise evidence or errors with text(), one item per call."
                 );
                 if tools.command.nested() {
-                    let _ = write!(
-                        out,
-                        "\n- Use one short `{prefix}{mcp_name}` cell for related reads, lookups and computation. Start at supplied paths. `const run = cmd => tools.exec_command({{cmd}})` (optional workdir, max_output_tokens) returns {{output:string, exit_code?:number, session_id?:number}}. Independent reads: `await Promise.all(cmds.map(run))`. Follow safe references in the same cell. Filter large data at source. Only parse complete successful output (a low cap can truncate JSON). Compute from r.output once. Emit just the answer, supporting facts or errors via text(), one excerpt per call."
-                    );
+                    out.push_str("\n- Start at the supplied paths. Batch related reads and follow safe references in one cell. `const run = cmd => tools.exec_command({cmd})` uses the caller's cwd and returns {output:string,exit_code?:number,session_id?:number}. Use `await Promise.all(cmds.map(run))` for independent reads. Compute on complete successful output before printing.");
                     if tools.storage {
-                        out.push_str(" If the shape is unclear, store(key, data), show one sample and reuse load(key) next cell.");
+                        out.push_str(" For exploration, store(key,data), sample it and reuse load(key) while current.");
                     }
                     if tools.command.direct() {
                         let _ = write!(
                             out,
-                            " Prefer direct `{prefix}exec_command` for a standalone command, long build or interactive session."
+                            " Use direct `{prefix}exec_command` for standalone, long or interactive commands."
                         );
                     }
                 }
                 if tools.plan.nested() {
-                    out.push_str("\n- When planning is useful and allowed outside Plan Mode, include `await tools.update_plan({plan})` in work cells. For a short check, start with the first read and finish after verification in the same cell if possible. Use brief {step,status} items with at most one in_progress, others pending or completed. Skip redundant updates and acknowledgements.");
+                    out.push_str("\n- When tracking progress outside Plan Mode, include `await tools.update_plan({plan})` in the first read and final verification cells. Use {step,status} with at most one in_progress, others pending or completed. Close only verified steps.");
                 } else if tools.plan.direct() {
                     let _ = write!(
                         out,
@@ -169,25 +166,28 @@ impl McpOrchestratorContract<'_> {
                     );
                 }
                 if tools.wait {
-                    let _ = write!(
-                        out,
-                        " Resume a yielded cell via `{prefix}wait` with cell_id."
-                    );
+                    let _ = write!(out, " Resume cells via `{prefix}wait` with cell_id.");
                 }
                 if tools.stdin.direct() {
                     let _ = write!(
                         out,
-                        " Poll a running command via `{prefix}write_stdin` with session_id."
+                        " Poll commands via `{prefix}write_stdin` with session_id."
                     );
                 } else if tools.stdin.nested() {
                     out.push_str(" Poll a running command inside a cell with await tools.write_stdin({session_id, chars:''}).");
                 }
                 if tools.patch.direct() {
-                    let _ = write!(out, " Edit with the direct `{prefix}apply_patch` schema.");
+                    let _ = write!(
+                        out,
+                        " For edits prefer direct `{prefix}apply_patch` over nested shell escaping. Verify the resulting change."
+                    );
                 } else if tools.patch.nested() {
                     out.push_str(
                         " For edits await tools.apply_patch(patch) with a raw patch string.",
                     );
+                }
+                if tools.image && tools.view_image.nested() {
+                    out.push_str("\n- To verify visual work, inspect the render in the same cell using `image(await tools.view_image({path}))` with an absolute path. Never print base64.");
                 }
                 if let Some(tool) = nested_image_tool {
                     let _ = write!(
@@ -199,7 +199,7 @@ impl McpOrchestratorContract<'_> {
                     out.push_str(" For Codex App chats, inspect `text(ALL_TOOLS.filter(t => t.name.startsWith('mcp__codex_app__') && t.name.includes('thread')))` in this cell, then use only the declared `tools` methods. ");
                     out.push_str(CODEX_THREAD_RULES);
                 }
-                out.push_str("\n- Before the first call and at milestones, send one brief sentence in the user's language immediately before the call. Use assistant text outside code and tool arguments. Skip unchanged polls and respect explicit output constraints.");
+                out.push_str("\n- Respect exact output requests. Otherwise give brief updates in the user's language before the first call and at milestones, outside tool arguments.\n");
             }
             Self::ClaudeBashFirst {
                 bash_mcp_name,

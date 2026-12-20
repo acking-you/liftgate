@@ -311,16 +311,24 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 {"role":"user","content":"Read the digits from the tab. A quote for comparison follows."},
                 {"role":"user","content":format!("<developer_instructions>{WAIT}</developer_instructions>")}
             ],
-            "tools":[{"type":"custom","name":"exec","format":{"type":"text"}},
+            "tools":[{"type":"custom","name":"exec","format":{"type":"text"},
+                "description":"- `image(imageUrlOrItem: string | ImageContent)`: emit an image. For example, use tools.view_image(...) when available."},
                 {"type":"function","name":"exec_command","description":"Check readiness\nexec tool declaration:\n```ts\ndeclare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };\n```",
                 "parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}},
                 {"type":"function","name":"update_plan","description":"Update plan\nexec tool declaration:\n```ts\ndeclare const tools: { update_plan(args: { plan: unknown[] }): Promise<unknown>; };\n```",
                  "parameters":{"type":"object","properties":{"plan":{"type":"array"}}}},
+                {"type":"function","name":"view_image","description":"Inspect a local image",
+                 "parameters":{"type":"object","properties":{"path":{"type":"string"}}}},
                 {"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
                  "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
             ]}]
         });
+        if store {
+            body["tools"][3]["description"] = json!(
+                "Inspect a local image\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: { path: string }): Promise<{ image_url: string }>; };\n```"
+            );
+        }
         let command = send(&body).await?;
         let check = &command["output"][0];
         assert_eq!(check["name"], "exec_command");
@@ -457,6 +465,7 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         let rules = payload.request.acp_system_append.as_deref().unwrap();
         assert!(rules.contains("tools.exec_command(") && rules.contains("tools.update_plan("));
         assert!(!rules.contains("tools.write_stdin("));
+        assert_eq!(rules.contains("image(await tools.view_image("), store);
         let wire = payload.upstream_wire.unwrap();
         let changes = &payload.rewrites;
         assert_eq!(changes.len(), 2);
@@ -467,11 +476,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         assert_eq!(
             wire.forwarded_system_bytes,
             changes.iter().map(|r| r.rewritten_bytes).sum::<usize>()
-                + payload
-                    .request
-                    .acp_system_append
-                    .as_deref()
-                    .map_or(0, str::len)
+                + rules.len()
+                + payload.request.tools_delta_xml.as_deref().unwrap().len()
                 + payload
                     .injected_system
                     .iter()
@@ -508,6 +514,24 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             panic!("expected a follow-up prompt containing the screenshot");
         };
         assert!(first.images.is_empty());
+        let registrations = backend.session_mcp_servers.lock().unwrap();
+        let server = &registrations
+            .iter()
+            .find(|(id, _)| *id == first.session_id)
+            .unwrap()
+            .1[0]
+            .name;
+        assert!(
+            first
+                .text_joined
+                .contains(&format!("ServerName=`{server}`"))
+        );
+        assert!(first.text_joined.contains("ToolName=`exec`"));
+        assert!(first.text_joined.contains("ToolName=`exec_command`"));
+        assert!(first.text_joined.contains("ToolName=`view_image`"));
+        assert!(!first.text_joined.contains("/mcp/"));
+        assert!(!rules.contains(server));
+        assert!(!followup.text_joined.contains("<caller_workspace>"));
         assert!(
             first
                 .text_joined

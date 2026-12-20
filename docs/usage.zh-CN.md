@@ -526,7 +526,7 @@ wire_api = "responses"
 
 **CLI 和 App 的 Code Mode。** `lg cx` 和新建的 `lg cxa` 配置默认使用混合模式。可用 `--code-mode` 显式选择混合模式，用 `--code-mode-only` 让工作区工具通过 JavaScript 执行，或用 `--no-code-mode` 直连工具。严格模式下，Codex 仍可能单独提供协作等宿主工具。手动配置时，可将 `-c features.code_mode=true` 与 `/v1/codex-models?tool_mode=code_mode` 搭配使用。
 
-开启 Code Mode 增强时，Liftgate 会核对 Codex 在 `exec` 中实际声明的方法。遇到多项快速读取、先搜索再按结果定位，或检查时需要同步计划的任务，模型会收到在同一段简短脚本中完成相关操作的建议。相互独立的读取可以并行。单条命令、长时间构建、交互式终端和补丁操作在有直连工具时优先直连。计划更新仍受当前模式和工具权限限制。
+开启 Code Mode 增强时，Liftgate 会核对 Codex 在 `exec` 中实际声明的方法。遇到多项快速读取、先搜索再按结果定位，或检查时需要同步计划的任务，模型会收到在同一段简短脚本中完成相关操作的建议。相互独立的读取可以并行。单条命令、长时间构建、交互式终端和补丁操作在有直连工具时优先直连。计划更新仍受当前模式和工具权限限制。同时提供 `image` 和 `tools.view_image` 时，渲染成功后可在同一段脚本里通过绝对路径查看画面，核对实际效果。
 
 读取大文件时，先筛选所需内容，再用独立的 `text()` 输出每个片段。启用溢出存储后，网关会尽量完整保留短结果，将剩余空间分配给长结果。需要查看全文时，同一个单元只需一份 `read_context_spill` 引用。网关只能找回 Codex 实际发送的内容。详见[输出预算](mcp-tool-virtualization.md#codex-cell-output)。
 

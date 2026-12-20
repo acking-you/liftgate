@@ -114,5 +114,34 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
         VirtualizedCallDecision::ForwardToClient { is_custom: true, arguments, .. }
             if arguments == source
     ));
+    // A strict-mode client declares its only workspace bindings on exec.
+    let header = include_str!("profiles/codex_exec_v8.txt").trim_end();
+    let nested = "\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: {path: string}): Promise<unknown>; };\n```";
+    for (suffix, disabled) in [("", false), ("", true), (" Keep this instruction.", false)] {
+        let original = format!("{header}{suffix}{nested}");
+        let [mut exec] = tools.clone();
+        exec.description = Some(original.clone());
+        let catalog = plan_virtualization_with_config(
+            CodexToolProfile,
+            &[exec],
+            VirtualizerPlanConfig {
+                disable_code_mode_enhancements: disabled,
+                ..Default::default()
+            },
+            &mut NoopSpillSink,
+        );
+        let sent = catalog
+            .wire_tools
+            .iter()
+            .find(|tool| tool.name == "exec")
+            .and_then(|tool| tool.description.as_deref())
+            .ok_or("missing nested declarations")?;
+        assert!(sent.ends_with(nested));
+        if disabled || !suffix.is_empty() {
+            assert_eq!(sent, original);
+        } else {
+            assert!(sent.len() < original.len());
+        }
+    }
     Ok(())
 }

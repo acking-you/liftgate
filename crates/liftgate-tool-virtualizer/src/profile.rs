@@ -187,6 +187,11 @@ pub trait HarnessToolProfile: Copy + Default + Send + Sync + 'static {
         None
     }
 
+    /// Shorten standard runtime help on the wire only. The search index and
+    /// binding checks always use the client's original tool description.
+    #[inline]
+    fn compact_runtime_help(self, _spec: &CanonicalToolSpec, _description: &mut String) {}
+
     /// Dehydrates embedded Code Mode TypeScript declarations out of non-orchestrator tool
     /// descriptions so wire `tools/list` schemas stay compact while 0-RTT search retains
     /// full TypeScript signatures.

@@ -733,7 +733,10 @@ declares inside `exec`. It suggests one short cell for several quick reads,
 a search followed by a lookup, or a check with a permitted plan update.
 Independent reads can run together. A standalone command, long build, terminal
 session or patch can use its direct tool when available. Use `wait` with a
-cell ID and `write_stdin` with a command session ID.
+cell ID and `write_stdin` with a command session ID. If Codex declares
+both `image` and `tools.view_image`, a cell can inspect a successful
+render by its absolute path. A successful render alone does not establish
+that the image is correct.
 
 For large results, filter at the source and use a separate `text()` for
 each excerpt. When spilling is enabled, the gateway can keep short items in

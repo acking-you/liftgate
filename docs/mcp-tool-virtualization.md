@@ -105,8 +105,21 @@ Codex can declare a nested workspace method in the corresponding direct
 tool's TypeScript footer (hybrid) or in `exec` itself (strict). The bridge
 checks both before advertising it. A top-level name alone gives no evidence
 of a JavaScript binding. For a warm MCP session, a change in the availability
-of a nested command, terminal, patch or plan method travels with the tool
-delta, even if no top-level name changed.
+of a nested command, terminal, patch, plan or image method travels with the
+tool delta, even if no top-level name changed. The same applies to
+`image()` and `store()`/`load()`.
+
+With virtualization and Code Mode enhancements enabled, the wire description
+can use a shorter version of the known Codex V8 helper list. This requires
+an exact match after whitespace cleanup. The nested declarations, search
+index and the client's runtime remain unchanged. Turning off Code Mode
+enhancements retains declarations embedded in `exec`.
+
+On a fresh or resumed Codex ACP registration, the first prompt identifies
+the current public server name for lazy calls. It stays out of the reusable
+system instructions. Named tool choices, passthrough and compaction skip
+this hint. Calling `exec` with a second JSON argument wrapper returns an
+error before dispatch so the caller can resubmit the JavaScript source.
 
 #### Codex cell output
 
