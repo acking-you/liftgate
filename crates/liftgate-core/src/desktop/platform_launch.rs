@@ -6,8 +6,12 @@ use super::*;
 
 /// An App launched from a Codex terminal must get its own login and desktop tool
 /// connection. In particular, never attach it to the launching thread's MCP pipe.
-pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String, String)]) {
-    if env.iter().any(|(key, _)| key == "CODEX_HOME") {
+pub(super) fn apply_desktop_env(
+    cmd: &mut std::process::Command,
+    env: &[(String, String)],
+    codex: bool,
+) {
+    if codex {
         for key in codex_parent_env() {
             cmd.env_remove(key);
         }
@@ -30,7 +34,7 @@ pub(super) fn spawn_direct(
 ) -> Result<tokio::process::Child, CliError> {
     let mut cmd = std::process::Command::new(executable);
     cmd.args(launch_args);
-    apply_desktop_env(&mut cmd, extra_env);
+    apply_desktop_env(&mut cmd, extra_env, kind == DesktopKind::CodexApp);
     spawn_desktop_command(kind.display_name(), cmd, kill_on_drop)
 }
 
@@ -90,7 +94,7 @@ pub(super) async fn spawn_desktop_process(
         } => {
             spawn_windows_msix_package(
                 state_paths,
-                kind.display_name(),
+                kind,
                 package_family_name,
                 app_id,
                 executable_rel,
@@ -151,7 +155,7 @@ pub(super) async fn spawn_desktop_application(
 )]
 async fn spawn_windows_msix_package(
     state_paths: &StatePaths,
-    app_display_name: &'static str,
+    kind: DesktopKind,
     package_family_name: &str,
     app_id: &str,
     executable_rel: &str,
@@ -162,6 +166,7 @@ async fn spawn_windows_msix_package(
     use tokio::process::Command;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+    let app_display_name = kind.display_name();
     let current_exe =
         std::env::current_exe().map_err(|source| CliError::DesktopAppLaunchFailed {
             app: app_display_name,
@@ -182,6 +187,7 @@ async fn spawn_windows_msix_package(
         PathBuf::from(executable_rel)
     };
     let spec = MsixLaunchSpec {
+        codex: kind == DesktopKind::CodexApp,
         executable: target_exe,
         args: launch_args.to_vec(),
         env: extra_env.to_vec(),

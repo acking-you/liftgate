@@ -301,7 +301,7 @@ pub(super) fn control_socket(journal: &Path, id: &str) -> PathBuf {
     journal.with_file_name(format!("{}.sock", key.get(..16).unwrap_or(&key)))
 }
 
-pub(super) fn bundled_codex_cli(app: &DesktopAppBinary) -> Option<PathBuf> {
+pub(crate) fn bundled_codex_cli(app: &DesktopAppBinary) -> Option<PathBuf> {
     let executable = match app {
         DesktopAppBinary::Direct { executable, .. } => executable,
         #[cfg(windows)]

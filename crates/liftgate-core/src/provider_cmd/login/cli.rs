@@ -88,7 +88,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 agy_flags(
                     &agy_bin,
                     proxy.as_ref(),
-                    home,
+                    Some(home),
                     &["help", "login"],
                     ["--status", "--no-browser"],
                 )

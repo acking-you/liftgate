@@ -44,7 +44,7 @@ pub fn configure_agy_env(cmd: &mut Command, proxy: Option<&ProxyUrl>, home: Opti
 pub(crate) async fn agy_flags<const N: usize>(
     bin: &Path,
     proxy: Option<&ProxyUrl>,
-    home: &AgyHome,
+    home: Option<&AgyHome>,
     help: &[&str],
     flags: [&str; N],
 ) -> [bool; N] {
@@ -55,7 +55,7 @@ pub(crate) async fn agy_flags<const N: usize>(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    configure_agy_env(&mut cmd, proxy, Some(home));
+    configure_agy_env(&mut cmd, proxy, home);
     suppress_windows_console(&mut cmd);
     let Ok((true, stdout, stderr)) =
         probe::run_command_bounded(&mut cmd, Duration::from_secs(5)).await

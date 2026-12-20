@@ -1,29 +1,65 @@
 //! The loopback dashboard can save launch choices and open the selected
 //! desktop app. Only a separate, explicit link creates a provider.
 use super::*;
-use liftgate_local_accounts::{Account, AccountId, Accounts, Client, Error};
+use liftgate_local_accounts::{Account, AccountId, Accounts, Client, Error, LOCAL};
 use liftgate_types::provider::ProviderId;
 
-type Launch =
-    dyn Fn(Client, Account) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
+type Launch = dyn Fn(Client, Option<Account>) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>>
+    + Send
+    + Sync;
+
+type Status = std::collections::BTreeMap<Client, bool>;
+type LastCheck = tokio::sync::Mutex<Option<(std::time::Instant, Status)>>;
+type Detect = dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Status> + Send>> + Send + Sync;
 
 #[derive(Clone)]
 pub(super) struct LocalApps {
     open: Arc<Launch>,
+    detect: Arc<Detect>,
+    last_check: Arc<LastCheck>,
     command_prefix: Arc<str>,
 }
 
 /// The host owns executable discovery. An embedded server without a launcher
 /// can still manage accounts and copy commands.
-pub fn with_account_launcher<F, Fut>(router: Router, command_prefix: String, launch: F) -> Router
+pub fn with_account_launcher<F, Fut, D, Read>(
+    router: Router,
+    command_prefix: String,
+    launch: F,
+    detect: D,
+) -> Router
 where
-    F: Fn(Client, Account) -> Fut + Send + Sync + 'static,
+    D: Fn() -> Read + Send + Sync + 'static,
+    Read: Future<Output = Status> + Send + 'static,
+    F: Fn(Client, Option<Account>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = bool> + Send + 'static,
 {
     router.layer(axum::Extension(LocalApps {
         open: Arc::new(move |client, account| Box::pin(launch(client, account))),
+        detect: Arc::new(move || Box::pin(detect())),
+        last_check: Arc::default(),
         command_prefix: command_prefix.into(),
     }))
+}
+
+// Only launch and select accept the default. Linking and forgetting still
+// require an opaque, managed ID.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+enum Choice {
+    Local,
+    Saved(AccountId),
+}
+
+impl TryFrom<String> for Choice {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value == LOCAL {
+            Ok(Self::Local)
+        } else {
+            AccountId::try_from(value).map(Self::Saved)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -31,12 +67,12 @@ where
 enum Change {
     Select {
         client: Client,
-        account: AccountId,
+        account: Choice,
         revision: u64,
     },
     Launch {
         client: Client,
-        account: AccountId,
+        account: Choice,
         revision: u64,
     },
     Forget {
@@ -87,6 +123,28 @@ pub(super) async fn list<B: AcpBackend>(
     let Some(root) = registry.state_root() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // Probing is opt-in for the local accounts page. Listing saved logins
+    // for a provider binding never starts a process.
+    if headers
+        .get("x-liftgate-login-status")
+        .is_some_and(|v| v == "local")
+    {
+        let Some(apps) = apps else {
+            return StatusCode::NOT_IMPLEMENTED.into_response();
+        };
+        // Tabs refreshing together share one set of CLI processes. A new
+        // request after that check finishes always gets a fresh verdict.
+        let requested = std::time::Instant::now();
+        let mut last = apps.last_check.lock().await;
+        let status = match last.as_ref() {
+            Some((finished, status)) if *finished >= requested => status,
+            _ => {
+                let status = (apps.detect)().await;
+                &last.insert((std::time::Instant::now(), status)).1
+            }
+        };
+        return ([(header::CACHE_CONTROL, "no-store")], Json(status)).into_response();
+    }
     let has_launcher = apps.is_some();
     let snapshot = tokio::task::spawn_blocking(move || {
         let index = Accounts::read(&root)?;
@@ -109,7 +167,8 @@ pub(super) async fn list<B: AcpBackend>(
             .map(|c| {
                 json!({
                     "client": c, "driver": c.driver(), "available": c.check().is_ok(),
-                    "selected": index.selected(c), "can_launch": c.is_desktop() && has_launcher,
+                    "selected": if index.uses_local(c) { Some(LOCAL) } else { index.selected(c).map(AccountId::as_str) },
+                    "local": true, "can_launch": c.is_desktop() && has_launcher,
                 })
             })
             .collect();
@@ -146,7 +205,7 @@ pub(super) async fn change<B: AcpBackend>(
     };
     enum Applied {
         Saved,
-        Open(Client, Account),
+        Open(Client, Option<Account>),
         Link(
             ProviderId,
             Result<bool, liftgate_provider_registry::ProviderRegistryError>,
@@ -159,7 +218,10 @@ pub(super) async fn change<B: AcpBackend>(
                 client,
                 account,
                 revision,
-            } => Accounts::select(&root, client, &account, Some(revision))?,
+            } => match account {
+                Choice::Local => Accounts::select_local(&root, client, revision)?,
+                Choice::Saved(id) => Accounts::select(&root, client, &id, Some(revision))?,
+            },
             Change::Forget { account, revision } => {
                 Accounts::forget(&root, &account, Some(revision))?
             }
@@ -172,12 +234,19 @@ pub(super) async fn change<B: AcpBackend>(
                     return Err(Error::Unsupported);
                 }
                 let index = Accounts::read(&root)?;
-                if index.revision() != revision || index.selected(client) != Some(&account) {
+                if index.revision() != revision {
                     return Err(Error::Changed);
                 }
                 // Use the exact login seen on this page even if another tab
                 // switches while the OS starts the process.
-                return Ok(Applied::Open(client, index.get(&account)?.clone()));
+                let selected = match account {
+                    Choice::Local if index.uses_local(client) => None,
+                    Choice::Saved(id) if index.selected(client) == Some(&id) => {
+                        Some(index.get(&id)?.clone())
+                    }
+                    _ => return Err(Error::Changed),
+                };
+                return Ok(Applied::Open(client, selected));
             }
             Change::Link {
                 account,
