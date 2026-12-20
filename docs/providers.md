@@ -495,6 +495,8 @@ full window is worth (`GET /api/telemetry/quota/estimates`). The gateway
 first uses periods when every call had a price. Once matching costs and quota drops
 cover 3% of a window, the estimate appears. For example, $8 spent over a 20% drop
 implies a $40 window, even if other periods include unpriced calls.
+The gateway starts with the last 7 days of samples. It uses up to 14 days for a
+meter if that yields an estimate or lets it use only fully priced periods.
 
 If those samples fall short, the gateway includes periods with partial pricing and
 flags the result as potentially low. A drop with no matching cost adds no evidence.

@@ -1680,6 +1680,8 @@ export interface QuotaMeterEstimate {
   remaining?: number | null;
   resets_at_unix_ms?: number | null;
   sampled_at_unix_ms: number;
+  /** Lookback selected for this meter. Older gateways report only the overall range. */
+  lookback_ms?: number;
   /** A full window in USD once priced usage covers at least 3% of a window. */
   window_usd?: number | null;
   remaining_usd?: number | null;
@@ -1709,6 +1711,7 @@ export interface InstanceQuotaEstimate {
 
 export interface QuotaEstimateReport {
   generated_at_unix_ms: number;
+  /** Longest lookback used in this report. */
   lookback_ms: number;
   instances: InstanceQuotaEstimate[];
 }

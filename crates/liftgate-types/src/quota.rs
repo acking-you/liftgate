@@ -252,6 +252,9 @@ pub struct QuotaMeterEstimate {
     /// When the latest sample was read from the provider.
     #[serde(default)]
     pub sampled_at_unix_ms: u64,
+    /// Lookback used for this meter. A sparse meter can use more history than its peers.
+    #[serde(default)]
+    pub lookback_ms: u64,
     /// Estimated USD of a full window, once priced usage covers at least 3 % of a window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_usd: Option<f64>,
@@ -310,7 +313,7 @@ pub struct InstanceQuotaEstimate {
 pub struct QuotaEstimateReport {
     #[serde(default)]
     pub generated_at_unix_ms: u64,
-    /// How far back the samples behind the estimates reach.
+    /// Longest lookback used by any meter, or the requested range for an empty report.
     #[serde(default)]
     pub lookback_ms: u64,
     #[serde(default)]

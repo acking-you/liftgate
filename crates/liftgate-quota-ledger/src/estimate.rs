@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use liftgate_types::pricing::{HISTORY_BUCKET_MS, Spend};
 use liftgate_types::quota::{EstimateConfidence, QuotaMeterEstimate, RemainingFraction};
 
-use crate::{GroupLayout, Sample, Track};
+use crate::{DEFAULT_LOOKBACK_MS, GroupLayout, RETENTION_MS, Sample, Track};
 
 /// A rise in the share left smaller than this (0.5 %) is rounding, not a refill.
 pub(crate) const REFILL_TOLERANCE_PPM: u32 = 5_000;
@@ -100,6 +100,10 @@ struct Observed {
 impl Observed {
     fn fraction(&self) -> f64 {
         self.drop_ppm as f64 / 1_000_000.0
+    }
+
+    fn sufficient(&self) -> bool {
+        self.fraction() >= MIN_OBSERVED_FRACTION
     }
 }
 
@@ -213,7 +217,7 @@ fn observations(track: &Track, from: u64, spend: &impl Fn(u64, u64) -> Spend) ->
     }
     complete.finish_run();
     combined.finish_run();
-    let observed = if complete.observed.fraction() >= MIN_OBSERVED_FRACTION {
+    let observed = if complete.observed.sufficient() {
         complete.observed
     } else {
         combined.observed
@@ -221,15 +225,30 @@ fn observations(track: &Track, from: u64, spend: &impl Fn(u64, u64) -> Spend) ->
     (observed, unpriced_calls)
 }
 
-/// The estimate of one meter from its samples within `lookback_ms` before `now_ms`.
+/// Respect explicit lookbacks. By default prefer a recent, fully priced estimate.
 pub(crate) fn meter(
     track: &Track,
     now_ms: u64,
-    lookback_ms: u64,
+    requested_ms: Option<u64>,
     spend: &impl Fn(u64, u64) -> Spend,
 ) -> Option<QuotaMeterEstimate> {
     let latest = *track.samples.back()?;
-    let (observed, unpriced_calls) = observations(track, now_ms.saturating_sub(lookback_ms), spend);
+    let mut lookback_ms = requested_ms.unwrap_or(DEFAULT_LOOKBACK_MS);
+    let from = now_ms.saturating_sub(lookback_ms);
+    let (mut observed, mut unpriced_calls) = observations(track, from, spend);
+    if requested_ms.is_none()
+        && (!observed.sufficient() || observed.mixed_intervals > 0)
+        && track.samples.front().is_some_and(|s| s.at < from)
+    {
+        // Only widen the range if doing so restores an estimate or removes its
+        // reliance on partial prices. Never trade recent mixed data for older mixed data.
+        let (older, calls) = observations(track, now_ms.saturating_sub(RETENTION_MS), spend);
+        if older.sufficient() && (!observed.sufficient() || older.mixed_intervals == 0) {
+            observed = older;
+            unpriced_calls = calls;
+            lookback_ms = RETENTION_MS;
+        }
+    }
     let fraction = observed.fraction();
     // Excluded calls remain visible but cannot lower confidence in fully priced spans.
     let fully_priced = observed.mixed_intervals == 0 && observed.cost_usd > 0.0;
@@ -263,6 +282,7 @@ pub(crate) fn meter(
         remaining: RemainingFraction::saturating(remaining),
         resets_at_unix_ms: resets_at,
         sampled_at_unix_ms: latest.at,
+        lookback_ms,
         window_usd,
         remaining_usd: window_usd.map(|w| w * remaining),
         used_usd: window_usd.map(|w| w * (1.0 - remaining)),

@@ -32,7 +32,7 @@ pub const MAX_SAMPLES_PER_METER: usize = 4096;
 pub const MIN_SAMPLE_SPACING_MS: u64 = 4 * 60 * 1000;
 /// Samples older than this are dropped.
 pub const RETENTION_MS: u64 = 14 * 24 * 60 * 60 * 1000;
-/// How far back an estimate looks by default.
+/// How far back an estimate looks before trying older retained samples.
 pub const DEFAULT_LOOKBACK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Most groups kept per instance, and meters per group.
 const MAX_GROUPS: usize = 16;
@@ -453,7 +453,7 @@ impl QuotaLedger {
         lookback_ms: u64,
         spend: impl Fn(u64, u64, &GroupModels) -> Spend,
     ) -> Option<InstanceQuotaEstimate> {
-        self.estimate_with_history(instance, now_ms, lookback_ms, |_, models| {
+        self.estimate_with_history(instance, now_ms, Some(lookback_ms), |_, models| {
             let spend = &spend;
             move |from, to| spend(from, to, &models)
         })
@@ -461,12 +461,14 @@ impl QuotaLedger {
 
     /// Like [`Self::estimate`], but `history(from, models)` builds one cost lookup per
     /// quota group, starting at the earliest instant needed by any of its meters.
+    /// With no explicit lookback, a meter short on fully priced samples may use
+    /// older retained readings without changing the basis for the other meters.
     #[must_use]
     pub fn estimate_with_history<F: Fn(u64, u64) -> Spend>(
         &self,
         instance: &str,
         now_ms: u64,
-        lookback_ms: u64,
+        lookback_ms: Option<u64>,
         history: impl Fn(u64, GroupModels) -> F,
     ) -> Option<InstanceQuotaEstimate> {
         let layout = self.layouts.get(instance)?;
@@ -486,7 +488,10 @@ impl QuotaLedger {
             let horizon = tracks
                 .clone()
                 .filter_map(|(_, track)| track.window_ms())
-                .fold(lookback_ms.max(estimate::HOUR_MS), u64::max);
+                .fold(
+                    lookback_ms.unwrap_or(RETENTION_MS).max(estimate::HOUR_MS),
+                    u64::max,
+                );
             let spend = history(now_ms.saturating_sub(horizon), models);
             for (meter, track) in tracks {
                 let Some(mut found) = estimate::meter(track, now_ms, lookback_ms, &spend) else {

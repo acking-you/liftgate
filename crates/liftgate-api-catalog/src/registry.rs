@@ -1177,7 +1177,7 @@ static OPERATIONS: &[Operation] = &[
             query(
                 "lookback_hours",
                 ParamType::Integer,
-                "How far back samples count (1–336, default 168).",
+                "Limit samples to 1–336 hours. If omitted, start with 168 hours and try 336 per meter when fully priced samples fall short.",
             ),
         ],
     ),

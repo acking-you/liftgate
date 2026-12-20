@@ -533,6 +533,9 @@ function MeterUsd({
   if (total != null) {
     const window = formatUsd(total);
     parts.push(exhausted || remaining == null ? u.window(window) : u.left(formatUsd(remaining), window));
+    if (estimate.lookback_ms && estimate.lookback_ms > 7 * DAY) {
+      parts.push(u.historyDays(Math.round(estimate.lookback_ms / DAY)));
+    }
     const hours = exhausted ? null : runsOutBeforeReset(estimate, now);
     if (hours !== null) runsOut = u.runsOut(formatSpan(hours * 3_600_000, t));
     if (!mixed && estimate.confidence === "low") parts.push(u.lowConfidence);

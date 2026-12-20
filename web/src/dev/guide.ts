@@ -120,6 +120,7 @@ export function demoQuotaEstimates(quota: QuotaReport, now: number): QuotaEstima
               remaining,
               resets_at_unix_ms: m.resets_at_unix_ms ?? null,
               sampled_at_unix_ms: p.fetched_at_unix_ms,
+              lookback_ms: 7 * 24 * 3_600_000,
               window_usd: window,
               remaining_usd: window * remaining,
               used_usd: used,
