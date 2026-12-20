@@ -211,7 +211,7 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
 #[tokio::test]
 async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
-    const CELL: &str = "const rs = await Promise.all(['a','b','c'].map(cmd => tools.exec_command({cmd}))); for (const r of rs) text(r.session_id ? r : r.output)";
+    const CELL: &str = "const cmds = ['a','b',...Array(12).fill('c')]; const rs = await Promise.all(cmds.map(cmd => tools.exec_command({cmd}))); for (const r of rs) text(r.session_id ? r : r.output)";
     const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
         let mut backend = MockAcpBackend::new(vec![
@@ -350,14 +350,15 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         let cell = &checked["output"][0];
         assert_eq!(cell["type"], "custom_tool_call");
         assert_eq!(cell["input"], CELL);
-        // Native text() items are independent. Two large items must not
-        // hide the short check or the diagnostic buried in the first.
-        let items = [
+        // The wide batch and the long context line before the error must
+        // not hide the first diagnostic or the short, independent check.
+        let mut items = vec![
             "Script completed\nWall time 0.1 seconds\nOutput:\n".to_owned(),
             if store {
                 format!(
-                    "{}error: missing tab\n{}first tail",
-                    "水\n".repeat(2100),
+                    "{}{}\nerror: missing tab\n{}first tail",
+                    "水\n".repeat(2099),
+                    "x".repeat(350),
                     "a\n".repeat(4200)
                 )
             } else {
@@ -366,18 +367,16 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 json!({"chunk_id":"abcd12","wall_time_seconds":0.1,"session_id":37,"output":"x\n".repeat(4100)}).to_string()
             },
             "中间检查通过".to_owned(),
-            format!(
-                "last head{}",
-                if store {
-                    "y".repeat(16000)
-                } else {
-                    String::new()
-                }
-            ),
         ];
+        let tail = if store {
+            "y".repeat(1200)
+        } else {
+            String::new()
+        };
+        items.extend((0..12).map(|i| format!("last head {i} {tail}")));
         let original = items.join("\n");
         let cell_output = json!({"type":"custom_tool_call_output","call_id":cell["call_id"],
-            "output":items.map(|text| json!({"type":"input_text","text":text}))});
+            "output":items.into_iter().map(|text| json!({"type":"input_text","text":text})).collect::<Vec<_>>()});
         if store {
             // Plan updates remain a direct tool. Only the V8 declaration
             // disappears, without a change to the top-level names.
@@ -403,6 +402,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 &original,
             );
             assert!(forwarded.contains(&file) && forwarded.contains("L5–L6306"));
+            assert_eq!(forwarded.matches("last head ").count(), 12);
+            assert!(forwarded.contains("L2105: error: missing tab"));
             assert_eq!(std::fs::read_to_string(spills.join(file))?, original);
         } else {
             assert!(forwarded.contains(&"x\n".repeat(4100)));

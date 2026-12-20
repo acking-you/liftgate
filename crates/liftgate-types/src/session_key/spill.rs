@@ -286,6 +286,9 @@ pub fn truncate_head_tail_lines_with_spill<S: TruncationSpillSink>(
     truncate_head_tail_lines_from_source(input, input, None, max_bytes, kind_label, spill)
 }
 
+/// Enough for a numbered diagnostic and its immediate context.
+const MIN_DIAGNOSTIC_BYTES: usize = 160;
+
 /// Fit a large Codex cell to the provider's existing byte limit. Save the
 /// original once, and only when a complete rendering does not fit. The same
 /// offsets work with ACP's disk reader and HTTP's request-local reader.
@@ -330,7 +333,10 @@ pub fn fit_codex_tool_result(
             let room = cap.saturating_sub(marker.len());
             let (head, middle, tail) = slice_head_tail_on_lines(part, room);
             let first = lines.start() + head.bytes().filter(|&b| b == b'\n').count();
-            if let Some(diagnostic) = extract_omitted_diagnostic_excerpt(middle, first, room / 5) {
+            // A wide batch gives each command a small share. Keep room for
+            // one diagnostic, leaving at least half for the head and tail.
+            let budget = (room / 5).max(MIN_DIAGNOSTIC_BYTES).min(room / 2);
+            if let Some(diagnostic) = extract_omitted_diagnostic_excerpt(middle, first, budget) {
                 let (head, _, tail) = slice_head_tail_on_lines(part, room - diagnostic.len());
                 format!("{head}{marker}{diagnostic}{tail}")
             } else {
@@ -581,11 +587,12 @@ fn extract_omitted_diagnostic_excerpt(
     first_omitted_line: usize,
     max_excerpt_bytes: usize,
 ) -> Option<String> {
-    if max_excerpt_bytes < 160 {
+    if max_excerpt_bytes < MIN_DIAGNOSTIC_BYTES {
         return None;
     }
     // One line of lookahead keeps the line before a diagnostic without
     // indexing an entire log for each clipped item.
+    const LINE_LIMIT: usize = 260;
     let mut lines = omitted_slice
         .lines()
         .enumerate()
@@ -603,6 +610,14 @@ fn extract_omitted_diagnostic_excerpt(
         {
             continue;
         }
+        // A long context line before the first failure must not consume
+        // the space needed to show the failure itself.
+        if prev_idx.is_none()
+            && diagnostic.is_none()
+            && raw_line.len().min(LINE_LIMIT) > max_excerpt_bytes / 3
+        {
+            continue;
+        }
         if let Some(prev) = prev_idx
             && idx > prev + 1
         {
@@ -615,7 +630,9 @@ fn extract_omitted_diagnostic_excerpt(
         use std::fmt::Write as _;
         let checkpoint = out.len();
         let _ = write!(out, "  L{}: ", first_omitted_line + idx);
-        let room = max_excerpt_bytes.saturating_sub(out.len() + 1).min(260);
+        let room = max_excerpt_bytes
+            .saturating_sub(out.len() + 1)
+            .min(LINE_LIMIT);
         let line = raw_line.trim_end();
         if line.len() <= room {
             out.push_str(line);
