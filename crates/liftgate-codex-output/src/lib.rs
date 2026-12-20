@@ -1,0 +1,273 @@
+//! Preserve the native text() boundaries of Codex exec and wait replies.
+//! No inserted delimiters, extra JavaScript or changes to the cached history.
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::ops::RangeInclusive;
+
+use serde::Deserialize;
+
+/// Keep space for a useful excerpt per section even at the ACP inline limit.
+/// A loop emitting many items is grouped into contiguous runs.
+const MAX_SECTIONS: usize = 48;
+const MAX_HEADER_BYTES: usize = 640;
+
+/// Byte offsets in the existing newline-joined canonical result.
+#[derive(Clone, Debug)]
+pub struct OutputLayout {
+    ends: Box<[usize]>,
+}
+
+impl OutputLayout {
+    /// Use actual item boundaries first. Some scripts instead assemble one
+    /// report with several `=== title ===` headings.
+    #[must_use]
+    pub fn capture(items: &[&str], joined: &str) -> Option<Self> {
+        let (first, body) = items.split_first()?;
+        if !first.starts_with("Script ") {
+            return None;
+        }
+        let prefix = first.get(..first.floor_char_boundary(MAX_HEADER_BYTES))?;
+        let status = prefix.split_once('\n')?.0;
+        if !matches!(status, "Script completed" | "Script failed")
+            && !status.starts_with("Script running with cell ID ")
+        {
+            return None;
+        }
+        let (header, trailing) = prefix.split_once("\nOutput:\n")?;
+        let header_end = header.len() + "\nOutput:".len();
+        if !header.contains("\nWall time ") || (!body.is_empty() && first.len() != header_end + 1) {
+            return None;
+        }
+
+        let mut ends = Vec::new();
+        if body.len() <= 1 && joined.contains("=== ") {
+            let mut start = 0usize;
+            for line in joined.split_inclusive('\n') {
+                let title = line.trim_end();
+                if (9..=160).contains(&title.len())
+                    && title.starts_with("=== ")
+                    && title.ends_with(" ===")
+                {
+                    ends.push(start.checked_sub(1)?);
+                    if ends.len() == MAX_SECTIONS {
+                        break;
+                    }
+                }
+                start += line.len();
+            }
+            if ends.len() > 1 {
+                // A large preamble needs its own share of the budget too.
+                if ends.first().is_some_and(|&end| end > MAX_HEADER_BYTES) {
+                    ends.insert(
+                        0,
+                        if body.is_empty() {
+                            header_end
+                        } else {
+                            first.len()
+                        },
+                    );
+                    ends.truncate(MAX_SECTIONS);
+                }
+                ends.push(joined.len());
+            } else {
+                ends.clear();
+            }
+        }
+        if ends.is_empty() && body.is_empty() && trailing.starts_with(COMMAND_PREFIX) {
+            ends.extend([header_end, joined.len()]);
+        }
+        if ends.is_empty() && !body.is_empty() {
+            ends.push(first.len());
+            let mut offset = first.len();
+            for group in body.chunks(body.len().div_ceil(MAX_SECTIONS)) {
+                for item in group {
+                    offset = offset.checked_add(1)?.checked_add(item.len())?;
+                }
+                ends.push(offset);
+            }
+        }
+        (ends.len() >= 2 && ends.last() == Some(&joined.len())).then(|| Self {
+            ends: ends.into_boxed_slice(),
+        })
+    }
+
+    /// If a scrubber removed bytes, verify that the cleaned items still
+    /// exactly compose the cleaned reply. A control sequence spanning two
+    /// items, for example, must fall back to ordinary whole-result clipping.
+    #[must_use]
+    pub fn after_cleanup(
+        &self,
+        raw: &str,
+        cleaned: &str,
+        clean: impl Fn(&str) -> String,
+    ) -> Option<Self> {
+        let batch = self.batch(raw)?;
+        let mut rest = cleaned.strip_prefix(batch.header)?;
+        let mut ends = Vec::with_capacity(self.ends.len());
+        ends.push(batch.header.len());
+        for part in batch.parts {
+            rest = rest.strip_prefix('\n')?.strip_prefix(&clean(part))?;
+            ends.push(cleaned.len() - rest.len());
+        }
+        rest.is_empty().then(|| Self {
+            ends: ends.into_boxed_slice(),
+        })
+    }
+
+    /// Refuse stale metadata instead of guessing new boundaries.
+    #[must_use]
+    pub fn batch<'a>(&self, input: &'a str) -> Option<Batch<'a>> {
+        if self.ends.last().copied()? != input.len() {
+            return None;
+        }
+        let (first, rest) = self.ends.split_first()?;
+        let header = input.get(..*first)?;
+        let mut parts = Vec::with_capacity(rest.len());
+        let mut start = *first;
+        for &end in rest {
+            parts.push(input.get(start..end)?.strip_prefix('\n')?);
+            start = end;
+        }
+        Some(Batch { header, parts })
+    }
+}
+
+/// A single exec or wait reply, in emission order.
+pub struct Batch<'a> {
+    header: &'a str,
+    parts: Vec<&'a str>,
+}
+
+impl Batch<'_> {
+    #[must_use]
+    pub fn has_multiple_items(&self) -> bool {
+        self.parts.len() >= 2
+    }
+
+    /// text(await tools.exec_command(...)) escapes every newline and quote.
+    /// Only reformat known envelopes if this keeps the complete output inline.
+    /// Retain status, running handles, timing and original token counts.
+    #[must_use]
+    pub fn compact(&self, limit: usize) -> Option<String> {
+        if !self.parts.iter().any(|s| s.starts_with(COMMAND_PREFIX)) {
+            return None;
+        }
+        let mut out = String::with_capacity(limit.min(self.header.len() + 512));
+        out.push_str(self.header);
+        let mut changed = false;
+        for &part in &self.parts {
+            out.push('\n');
+            if let Some(command) = Command::parse(part, limit.checked_sub(out.len())?) {
+                let _ = write!(
+                    out,
+                    "[chunk_id={} wall_time_seconds={}",
+                    command.chunk_id, command.wall_time_seconds
+                );
+                if let Some(code) = command.exit_code {
+                    let _ = write!(out, " exit_code={code}");
+                }
+                if let Some(id) = command.session_id {
+                    let _ = write!(out, " session_id={id}");
+                }
+                if let Some(tokens) = command.original_token_count {
+                    let _ = write!(out, " original_token_count={tokens}");
+                }
+                out.push_str("]\n");
+                if out.len() + command.output.len() > limit {
+                    return None;
+                }
+                out.push_str(&command.output);
+                changed = true;
+            } else {
+                if out.len() + part.len() > limit {
+                    return None;
+                }
+                out.push_str(part);
+            }
+        }
+        changed.then_some(out)
+    }
+
+    /// Water filling assigns unused space from short items to larger items.
+    /// The clipping callback gets one-based lines in the original spill,
+    /// including the status header, any empty items and inter-item newlines.
+    #[must_use]
+    pub fn preview(
+        &self,
+        limit: usize,
+        mut clip: impl FnMut(&str, RangeInclusive<usize>, usize) -> String,
+    ) -> Option<String> {
+        if !self.has_multiple_items() {
+            return None;
+        }
+        let mut left = limit.checked_sub(self.header.len() + self.parts.len())?;
+        let mut lengths: Vec<_> = self.parts.iter().map(|s| s.len()).collect();
+        lengths.sort_unstable();
+        let mut cap = 0;
+        for (i, &len) in lengths.iter().enumerate() {
+            cap = left / (lengths.len() - i);
+            if len >= cap {
+                break;
+            }
+            left -= len;
+        }
+        if cap < 96 {
+            return None;
+        }
+        let mut out = String::with_capacity(limit);
+        out.push_str(self.header);
+        let mut line = self.header.bytes().filter(|&c| c == b'\n').count() + 2;
+        for &part in &self.parts {
+            out.push('\n');
+            let next = line + part.bytes().filter(|&c| c == b'\n').count() + 1;
+            if part.len() <= cap {
+                out.push_str(part);
+            } else {
+                let last = next - 1 - usize::from(part.ends_with('\n'));
+                let excerpt = clip(part, line..=last, cap);
+                if excerpt.len() > cap {
+                    return None;
+                }
+                out.push_str(&excerpt);
+            }
+            line = next;
+        }
+        Some(out)
+    }
+}
+
+const COMMAND_PREFIX: &str = "{\"chunk_id\":";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command<'a> {
+    chunk_id: &'a str,
+    wall_time_seconds: f64,
+    exit_code: Option<i32>,
+    session_id: Option<u64>,
+    original_token_count: Option<u64>,
+    #[serde(borrow)]
+    output: Cow<'a, str>,
+}
+
+impl<'a> Command<'a> {
+    fn parse(text: &'a str, remaining: usize) -> Option<Self> {
+        // An escaped code point costs at most six bytes per decoded byte.
+        // Avoid allocating a megabyte-sized string just to reject it.
+        if !text.starts_with(COMMAND_PREFIX)
+            || text.len() > remaining.saturating_mul(6).saturating_add(256)
+        {
+            return None;
+        }
+        let value: Self = serde_json::from_str(text).ok()?;
+        (value.chunk_id.len() == 6
+            && value.chunk_id.bytes().all(|b| b.is_ascii_hexdigit())
+            && (value.exit_code.is_some() || value.session_id.is_some())
+            && !value
+                .output
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')))
+        .then_some(value)
+    }
+}

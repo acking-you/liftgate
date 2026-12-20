@@ -68,7 +68,10 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     spill_store: &mut Option<SpillStore>,
     optimization: &OptimizationPolicy,
     patch_arguments: Option<&str>,
+    codex_output: Option<&liftgate_types::canonical::CodexOutputLayout>,
 ) -> (String, bool) {
+    use liftgate_types::session_key::{TruncationSpillSink, fit_codex_tool_result};
+
     let agy_caps = liftgate_types::provider::ProviderCapabilities::for_driver(
         liftgate_types::provider::ProviderDriverKind::AgyAcp,
     );
@@ -76,9 +79,15 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     if !optimization.strip_billing_noise && !allow_spill && !optimization.code_mode_enhancements {
         return (raw_output.to_owned(), false);
     }
-    let term_clean: std::borrow::Cow<'_, str> = if optimization.strip_billing_noise {
-        let billing_clean = strip_billing_noise(raw_output);
-        std::borrow::Cow::Owned(scrub_terminal_control_noise(&billing_clean).into_owned())
+    let clean = |raw: &str| {
+        let billing_clean = strip_billing_noise(raw);
+        match scrub_terminal_control_noise(&billing_clean) {
+            std::borrow::Cow::Borrowed(_) => billing_clean,
+            std::borrow::Cow::Owned(text) => text,
+        }
+    };
+    let term_clean = if optimization.strip_billing_noise {
+        std::borrow::Cow::Owned(clean(raw_output))
     } else {
         std::borrow::Cow::Borrowed(raw_output)
     };
@@ -100,14 +109,31 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         && spill_store.is_some()
         && term_clean.len() > MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
     {
-        spilled = true;
         let label = format!("tool_result:{client_tool_name}");
-        truncate_head_tail_lines_with_spill(
-            &term_clean,
-            MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES,
-            &label,
-            spill_store,
-        )
+        let limit = MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES;
+        let adjusted;
+        let layout = codex_output.filter(|_| optimization.code_mode_enhancements);
+        let layout = if term_clean.len() != raw_output.len() {
+            adjusted = layout.and_then(|l| l.after_cleanup(raw_output, &term_clean, clean));
+            adjusted.as_ref()
+        } else {
+            layout
+        };
+        if let Some(layout) = layout
+            && let Some((text, saved)) = fit_codex_tool_result(
+                &term_clean,
+                layout,
+                limit,
+                spill_store.spill_reader(),
+                || spill_store.spill_for_budget(&label, &term_clean, limit),
+            )
+        {
+            spilled = saved;
+            text
+        } else {
+            spilled = true;
+            truncate_head_tail_lines_with_spill(&term_clean, limit, &label, spill_store)
+        }
     } else if allow_spill && term_clean.len() > MAX_SINGLE_MCP_TOOL_RESULT_BYTES {
         spilled = true;
         let label = format!("tool_result:{client_tool_name}");
@@ -123,6 +149,7 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     if !optimization.code_mode_enhancements {
         return (sanitized, spilled);
     }
+    let result_bytes = sanitized.len();
     if is_patch_tool && crate::tool_calls::reports_apply_patch_failure(&sanitized) {
         sanitized.push_str(PATCH_RECOVERY);
     } else if is_edit_replacement_tool(client_tool_name) && sanitized.contains("unseen_lines") {
@@ -183,6 +210,11 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         sanitized.push_str(
             "\n[Hint: Double-quoted shell arguments (including `JSON.stringify(...)`) expand Markdown backticks (`` `...` ``) and `$var` as subcommands in `sh`/`zsh`/`bash` and keep literal `\\n`; pass multi-line or backtick-bearing commit/PR/Markdown text via single-quoted heredocs (`git commit -F - <<'EOF'`, `gh pr create --body-file - <<'EOF'`).]",
         );
+    }
+    // Optional recovery advice must not push a complete preview (including
+    // its reader reference) past the host's inline limit.
+    if codex_output.is_some() && sanitized.len() > MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES {
+        sanitized.truncate(result_bytes);
     }
     (sanitized, spilled)
 }
@@ -309,6 +341,7 @@ pub(super) fn remind_codex_progress(next: &mut McpResumedStepInput, last_progres
 pub(super) fn build_mcp_tool_replies_with_policy(
     pending_calls: &[PendingMcpCallInfo],
     delta_messages: &[CanonicalMessage],
+    req: &NormalizedTurnRequest,
     tools_delta_xml: Option<&str>,
     spill_store: &mut Option<SpillStore>,
     optimization: &OptimizationPolicy,
@@ -326,8 +359,9 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         .map(|p| p.nonce_suffix.as_str())
         .collect();
 
-    let mut matched_results: HashMap<String, (String, bool)> =
-        HashMap::with_capacity(pending_calls.len());
+    // Most replies consist of one output. Borrow it along with the client's
+    // original ID (the pending ID may use a different call_ prefix).
+    let mut matched_results = HashMap::with_capacity(pending_calls.len());
     let mut extra_xml_results: Vec<(String, String, bool)> = Vec::new();
     let mut followup_texts: Vec<String> = Vec::new();
     let mut followup_images: Vec<(String, String)> = Vec::new();
@@ -342,14 +376,18 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                 } => {
                     let norm = strip_call_prefix(call_id);
                     if pending_set.contains(norm) {
-                        let slot = matched_results
-                            .entry(norm.to_owned())
-                            .or_insert_with(|| (String::new(), false));
-                        if !slot.0.is_empty() && !output.is_empty() {
-                            slot.0.push('\n');
+                        let (_, text, error) = matched_results.entry(norm).or_insert((
+                            call_id.as_str(),
+                            std::borrow::Cow::Borrowed(""),
+                            false,
+                        ));
+                        if text.is_empty() {
+                            *text = std::borrow::Cow::Borrowed(output.as_str());
+                        } else if !output.is_empty() {
+                            text.to_mut().push('\n');
+                            text.to_mut().push_str(output);
                         }
-                        slot.0.push_str(output);
-                        slot.1 |= *is_error;
+                        *error |= *is_error;
                     } else {
                         extra_xml_results.push((call_id.clone(), output.clone(), *is_error));
                     }
@@ -388,9 +426,9 @@ pub(super) fn build_mcp_tool_replies_with_policy(
     let mut spilled_results = 0usize;
 
     for (idx, pending) in pending_calls.iter().enumerate() {
-        let (raw_out, is_error) = matched_results
-            .remove(&pending.nonce_suffix)
-            .unwrap_or_else(|| (String::new(), false));
+        let (result_id, raw_out, is_error) = matched_results
+            .remove(pending.nonce_suffix.as_str())
+            .unwrap_or_default();
         let is_patch_tool = pending.client_name.eq_ignore_ascii_case("apply_patch")
             || pending.client_name.eq_ignore_ascii_case("patch");
         let patch_args = if is_patch_tool {
@@ -411,6 +449,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             spill_store,
             optimization,
             patch_args.as_deref(),
+            req.codex_output(result_id, &pending.client_name),
         );
         if sanitized != raw_out {
             task_guard.record_tool_result_rewrite(
@@ -453,6 +492,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                     "xml_tool",
                     spill_store,
                     optimization,
+                    None,
                     None,
                 );
                 total_results = total_results.saturating_add(1);

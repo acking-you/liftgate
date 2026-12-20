@@ -1,3 +1,4 @@
+pub use liftgate_codex_output::OutputLayout as CodexOutputLayout;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ValidationError;
@@ -490,6 +491,9 @@ pub struct NormalizedTurnRequest {
     pub hosted_image_tool: bool,
     /// Codex's own thread, excluding aliases shared by a parent and its children.
     pub codex_thread: Option<std::sync::Arc<str>>,
+    /// Boundaries of large Responses text outputs, keyed by their original
+    /// call IDs. Kept off canonical messages and persisted session hashes.
+    pub codex_outputs: std::collections::HashMap<String, CodexOutputLayout>,
     /// Consecutive typed agent_message items at the end of the Responses input.
     pub trailing_agent_messages: usize,
     pub requested_model: Option<String>,
@@ -539,6 +543,22 @@ pub struct NormalizedTurnRequest {
 }
 
 impl NormalizedTurnRequest {
+    /// Only a declared Codex cell or its continuation has item semantics.
+    #[must_use]
+    pub fn codex_output(&self, call_id: &str, name: &str) -> Option<&CodexOutputLayout> {
+        let layout = self.codex_outputs.get(call_id)?;
+        if name == "wait" && !self.client_tools.iter().any(|tool| tool.name == "wait") {
+            return None;
+        }
+        self.client_tools
+            .iter()
+            .any(|tool| {
+                (name == "wait" || name == tool.name)
+                    && crate::session_key::is_codex_exec_orchestrator_tool(tool)
+            })
+            .then_some(layout)
+    }
+
     /// Effective effort tier for selecting among effort-suffixed catalog variants
     /// (e.g. `*-low` / `*-medium` / `*-high` / `*-xhigh`).
     ///

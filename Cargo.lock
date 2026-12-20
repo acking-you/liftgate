@@ -1449,6 +1449,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-codex-output"
+version = "0.3.54"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-codex-sessions"
 version = "0.3.54"
 dependencies = [
@@ -2319,6 +2327,7 @@ dependencies = [
  "base64",
  "liftgate-codemode-js",
  "liftgate-codex-models",
+ "liftgate-codex-output",
  "liftgate-config-defaults",
  "liftgate-prompt-compact",
  "liftgate-tool-parser",

@@ -24,6 +24,7 @@ pub fn normalize_responses_request_with_options(
     let mut developer_slots: Vec<ProtocolDeveloperSlot> = Vec::new();
     let mut has_conversational_input = false;
     let mut trailing_agent_messages = 0;
+    let mut codex_outputs = std::collections::HashMap::new();
     let mut has_base_instructions_slot = false;
     let mut deferred_compaction_instructions: Option<String> = None;
     let mut latest_config_effort: Option<ReasoningEffort> = None;
@@ -222,7 +223,11 @@ pub fn normalize_responses_request_with_options(
                             item.call_id.as_deref().filter(|s| !s.trim().is_empty())
                         {
                             has_conversational_input = true;
-                            for part in convert_tool_output_parts(call_id, item.output.as_ref())? {
+                            for part in convert_tool_output_parts(
+                                call_id,
+                                item.output.as_ref(),
+                                &mut codex_outputs,
+                            )? {
                                 push_part(&mut messages, CanonicalRole::User, part);
                             }
                         } else {
@@ -631,6 +636,7 @@ pub fn normalize_responses_request_with_options(
     Ok(NormalizedTurnRequest {
         hosted_image_tool,
         codex_thread: None,
+        codex_outputs,
         trailing_agent_messages,
         requested_model: req.model.clone(),
         system_instructions: None,

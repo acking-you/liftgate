@@ -9,7 +9,8 @@ use crate::mcp_bridge::AGY_MCP_INSTRUCTIONS;
 /// `agy acp` (retaining `9,894 B` and dumping the middle into an unreadable host-private brain file).
 /// Capping inline output at `9,600 B` leaves `640 B` of JSON/UTF-8 margin while persisting 100% of
 /// the lossless output in `~/.liftgate/spills` for 0-RTT retrieval via `mcp_lg_read_context_spill`.
-pub(super) const MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES: usize = 9_600;
+pub(super) const MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES: usize =
+    liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES;
 
 pub(super) const MAX_SINGLE_MCP_TOOL_RESULT_BYTES: usize = 96 * 1024;
 
@@ -446,6 +447,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         let built_replies = build_mcp_tool_replies_with_policy(
             &promoted.pending_calls,
             &delta_for_reply,
+            &req,
             tools_delta.as_deref(),
             &mut spill_store,
             &optimization,

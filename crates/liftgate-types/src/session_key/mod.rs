@@ -29,8 +29,9 @@ pub use prompt_plan::{
 #[cfg(any(test, feature = "test-support"))]
 pub use spill::MemorySpillSink;
 pub use spill::{
-    NoopSpillSink, SpillReaderName, TruncationSpillSink, format_content_addressed_spill_filename,
-    scrub_terminal_control_noise, truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
+    NoopSpillSink, SpillReaderName, TruncationSpillSink, fit_codex_tool_result,
+    format_content_addressed_spill_filename, scrub_terminal_control_noise,
+    truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
 };
 pub use system_append::{
     AGY_FORBIDDEN_HOST_TOOLS, INTERNAL_CODEX_LOCAL_SHELL_TOOL, INTERNAL_CODEX_TOOL_SEARCH_TOOL,

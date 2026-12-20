@@ -286,6 +286,61 @@ pub fn truncate_head_tail_lines_with_spill<S: TruncationSpillSink>(
     truncate_head_tail_lines_from_source(input, input, None, max_bytes, kind_label, spill)
 }
 
+/// Fit a large Codex cell to the provider's existing byte limit. Save the
+/// original once, and only when a complete rendering does not fit. The same
+/// offsets work with ACP's disk reader and HTTP's request-local reader.
+/// Returns the forwarded text and whether a spill was saved. A single plain
+/// result or stale item boundaries use the ordinary tool-output policy.
+#[must_use]
+pub fn fit_codex_tool_result(
+    input: &str,
+    layout: &crate::canonical::CodexOutputLayout,
+    limit: usize,
+    reader: SpillReaderName,
+    save: impl FnOnce() -> Option<String>,
+) -> Option<(String, bool)> {
+    if input.len() <= limit {
+        return None;
+    }
+    let batch = layout.batch(input)?;
+    if let Some(compact) = batch.compact(limit) {
+        return Some((compact, false));
+    }
+    if !batch.has_multiple_items() {
+        return None;
+    }
+    let path = save();
+    let notice = path.as_ref().map_or_else(
+        || "\n[Full output could not be saved. Narrow the next query.]".to_owned(),
+        |path| {
+            format!(
+                "\n[Full cell output: `{}` with path `{path}`, start_line and max_lines.]",
+                reader.as_str()
+            )
+        },
+    );
+    let preview = batch.preview(limit.saturating_sub(notice.len()), |part, lines, cap| {
+        let marker = format!("\n[… full item L{}–L{} …]\n", lines.start(), lines.end());
+        let room = cap.saturating_sub(marker.len());
+        let (head, middle, tail) = slice_head_tail_on_lines(part, room);
+        let first = lines.start() + head.bytes().filter(|&b| b == b'\n').count();
+        if let Some(diagnostic) = extract_omitted_diagnostic_excerpt(middle, first, room / 5) {
+            let (head, _, tail) = slice_head_tail_on_lines(part, room - diagnostic.len());
+            format!("{head}{marker}{diagnostic}{tail}")
+        } else {
+            format!("{head}{marker}{tail}")
+        }
+    });
+    let text = match preview {
+        Some(mut text) => {
+            text.push_str(&notice);
+            text
+        }
+        None => truncate_middle_utf8_bytes_pre_spilled(input, limit, 11, 20, path.as_deref()),
+    };
+    Some((text, path.is_some()))
+}
+
 /// Strips terminal ANSI escape sequences (`CSI`, `OSC`, `DCS`, 2-byte `ESC`), backspace
 /// overstrikes, and line-local carriage-return (`\r`) progress-bar overwrites while preserving
 /// `\r\n` / `\r\r\n` line endings and UTF-8 integrity. Returns `Cow::Borrowed` with zero
@@ -514,31 +569,23 @@ fn extract_omitted_diagnostic_excerpt(
     if max_excerpt_bytes < 160 {
         return None;
     }
-    let lines: Vec<&str> = omitted_slice.lines().collect();
-    if lines.is_empty() {
-        return None;
-    }
-
-    let mut keep = vec![false; lines.len()];
-    let mut matched_any = false;
-    for (idx, &line) in lines.iter().enumerate() {
-        if let Some(after) = classify_diagnostic_context_lines(line) {
-            matched_any = true;
-            let from = idx.saturating_sub(1);
-            let to = (idx + after).min(lines.len().saturating_sub(1));
-            for slot in keep.get_mut(from..=to).into_iter().flatten() {
-                *slot = true;
-            }
-        }
-    }
-    if !matched_any {
-        return None;
-    }
-
-    let mut out = String::with_capacity(max_excerpt_bytes.min(1_024));
+    // One line of lookahead keeps the line before a diagnostic without
+    // indexing an entire log for each clipped item.
+    let mut lines = omitted_slice
+        .lines()
+        .enumerate()
+        .map(|(i, line)| (i, line, classify_diagnostic_context_lines(line)))
+        .peekable();
+    let mut keep_until = 0;
+    let mut out = String::new();
     let mut prev_idx: Option<usize> = None;
-    for (idx, (&is_kept, &raw_line)) in keep.iter().zip(lines.iter()).enumerate() {
-        if !is_kept || is_diagnostic_noise_line(raw_line) {
+    while let Some((idx, raw_line, after)) = lines.next() {
+        if let Some(after) = after {
+            keep_until = keep_until.max(idx + after + 1);
+        }
+        if (idx >= keep_until && !matches!(lines.peek(), Some((_, _, Some(_)))))
+            || is_diagnostic_noise_line(raw_line)
+        {
             continue;
         }
         if let Some(prev) = prev_idx

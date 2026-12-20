@@ -12,6 +12,7 @@ test-support = []
 
 [dependencies]
 liftgate-codex-models.workspace = true
+liftgate-codex-output.workspace = true
 base64.workspace = true
 liftgate-config-defaults.workspace = true
 liftgate-codemode-js = { workspace = true }
