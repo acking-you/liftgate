@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use liftgate_types::{
     canonical::{CanonicalToolKind, CanonicalToolSpec},
     parser::{
-        ApplyPatchPreflightError, CodeModeJsOptions, normalize_code_mode_exec_js_with_options,
+        ApplyPatchPreflightError, normalize_code_mode_exec_js_with_options,
         normalize_dsh_run_code_ts,
     },
     session_key::{is_code_mode_custom_exec, is_code_mode_orchestrator_tool},
@@ -20,7 +20,7 @@ use crate::{
     planner::McpSessionCatalog,
     profile::{HarnessToolProfile, ToolPlacement, V4aPatchContract},
     schema::{
-        McpBridgedTool, code_mode_exec_input_schema, code_mode_js_options_for_tools,
+        McpBridgedTool, code_mode_exec_input_schema, code_mode_js_options_for_script,
         coerce_stringified_container_fields, estimate_wire_tool_bytes, extract_custom_tool_input,
         extract_schema_metadata, normalize_apply_patch_text, normalize_mcp_object_schema,
         truncate_utf8_prefix, validate_apply_patch_preflight,
@@ -503,14 +503,6 @@ impl McpRoutingTable {
     /// Controls whether Code Mode JS auto-healing and `btoa`/`atob` polyfill injection run on tool calls.
     pub fn set_code_mode_enhancements(&mut self, enabled: bool) {
         self.code_mode_enhancements = enabled;
-    }
-
-    fn code_mode_js_options(
-        &self,
-        active_tools: &[CanonicalToolSpec],
-    ) -> Option<CodeModeJsOptions> {
-        self.code_mode_enhancements
-            .then(|| code_mode_js_options_for_tools(active_tools))
     }
 
     /// Active [`HarnessToolProfile::ID`] (`"codex"`, `"claude-code"`, `"generic"`, etc.).

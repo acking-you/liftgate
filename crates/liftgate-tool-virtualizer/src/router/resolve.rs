@@ -77,7 +77,7 @@ impl McpRoutingTable {
             else {
                 return disabled_tool_decision(&bridged.client_name);
             };
-            let code_mode_js = self.code_mode_js_options(active_tools);
+            let js_tools = self.code_mode_enhancements.then_some(active_tools);
             let live_bridged = refresh_bridged_tool_if_changed(bridged, active_spec);
             if live_bridged.is_custom {
                 return resolve_custom_tool_call(
@@ -85,7 +85,7 @@ impl McpRoutingTable {
                     arguments,
                     live_bridged.unwrap_custom_key,
                     live_bridged.v4a_patch,
-                    code_mode_js,
+                    js_tools,
                 );
             }
             let (serialized, patch_repaired) = match format_direct_tool_arguments(
@@ -93,7 +93,7 @@ impl McpRoutingTable {
                 &live_bridged,
                 active_spec,
                 self.budget.max_single_schema_in_search_bytes,
-                code_mode_js,
+                js_tools,
             ) {
                 Ok(formatted) => formatted,
                 Err(preflight_msg) => return preflight_error_decision(preflight_msg),
@@ -126,7 +126,7 @@ impl McpRoutingTable {
                 None,
                 true,
                 self.budget.max_single_schema_in_search_bytes,
-                self.code_mode_js_options(active_tools),
+                self.code_mode_enhancements.then_some(active_tools),
             );
         }
 
@@ -202,7 +202,7 @@ impl McpRoutingTable {
             outer_summary,
             true,
             self.budget.max_single_schema_in_search_bytes,
-            self.code_mode_js_options(active_tools),
+            self.code_mode_enhancements.then_some(active_tools),
         )
     }
 
@@ -278,7 +278,7 @@ impl McpRoutingTable {
             outer_summary,
             true,
             self.budget.max_single_schema_in_search_bytes,
-            self.code_mode_js_options(active_tools),
+            self.code_mode_enhancements.then_some(active_tools),
         )
     }
 

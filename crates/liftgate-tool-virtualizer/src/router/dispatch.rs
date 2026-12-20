@@ -65,7 +65,7 @@ pub(super) fn resolve_custom_tool_call(
     raw_args: &Value,
     unwrap_custom_key: Option<&'static str>,
     v4a_patch: Option<V4aPatchContract>,
-    code_mode_js: Option<CodeModeJsOptions>,
+    js_tools: Option<&[CanonicalToolSpec]>,
 ) -> VirtualizedCallDecision {
     let extracted = extract_custom_tool_input(raw_args, unwrap_custom_key);
     if matches!(v4a_patch, Some(V4aPatchContract::CustomFreeform)) {
@@ -80,15 +80,33 @@ pub(super) fn resolve_custom_tool_call(
             is_custom: true,
         };
     }
-    if let Some(js_opts) = code_mode_js
+    if let Some(tools) = js_tools
         && unwrap_custom_key == Some("code")
     {
+        // A quoted JSON key followed by a colon cannot begin a statement
+        // in a JS module. Ask for a new call instead of guessing at a broken
+        // string or executing a second layer of encoded tool arguments.
+        if (client_name == "exec" || client_name.ends_with(".exec"))
+            && extracted
+                .trim_start()
+                .strip_prefix('{')
+                .and_then(|s| s.trim_start().strip_prefix(r#""code""#))
+                .is_some_and(|s| s.trim_start().starts_with(':'))
+        {
+            return preflight_error_decision(
+                "Cell did not run. Pass an Arguments object with one code field containing raw JavaScript. Remove the extra JSON wrapper.".to_owned(),
+            );
+        }
+        let js_opts = code_mode_js_options_for_script(tools, &extracted);
         let normalized = normalize_code_mode_exec_js_with_options(&extracted, js_opts);
         let repaired = normalized.as_ref() != extracted && extracted.contains("*** Begin Patch");
         return VirtualizedCallDecision::ForwardToClient {
             client_name: client_name.to_owned(),
             patch_repaired: repaired,
-            arguments: normalized.into_owned(),
+            arguments: match normalized {
+                Cow::Borrowed(code) if code.len() == extracted.len() => extracted,
+                other => other.into_owned(),
+            },
             is_custom: true,
         };
     }
@@ -276,7 +294,7 @@ pub(super) fn format_direct_tool_arguments(
     bridged: &McpBridgedTool,
     active_spec: &CanonicalToolSpec,
     max_schema_bytes: usize,
-    code_mode_js: Option<CodeModeJsOptions>,
+    js_tools: Option<&[CanonicalToolSpec]>,
 ) -> Result<(String, bool), String> {
     if bridged.is_custom {
         return Ok((
@@ -303,16 +321,19 @@ pub(super) fn format_direct_tool_arguments(
         if let Some(ref params_json) = bridged.parameters_json {
             let _ = coerce_stringified_container_fields(map, params_json);
         }
-        if let Some(js_opts) = code_mode_js
+        if let Some(tools) = js_tools
             && (liftgate_types::session_key::is_codex_exec_orchestrator_tool(active_spec)
                 || liftgate_types::session_key::is_opencode_execute_orchestrator_tool(active_spec)
                 || liftgate_types::session_key::is_pi_codemode_orchestrator_tool(active_spec))
             && let Some(Value::String(raw_code)) = map.get_mut("code")
         {
             patch_repaired |= apply_healed_orchestrator_code(raw_code, |s| {
-                normalize_code_mode_exec_js_with_options(s, js_opts)
+                normalize_code_mode_exec_js_with_options(
+                    s,
+                    code_mode_js_options_for_script(tools, s),
+                )
             });
-        } else if code_mode_js.is_some()
+        } else if js_tools.is_some()
             && liftgate_types::session_key::is_dsh_run_code_orchestrator_tool(active_spec)
             && let Some(Value::String(raw_code)) = map.get_mut("code")
         {
@@ -399,7 +420,7 @@ pub(super) fn finalize_indexed_tool_call(
     outer_summary_fallback: Option<&str>,
     enforce_required_preflight: bool,
     max_schema_bytes: usize,
-    code_mode_js: Option<CodeModeJsOptions>,
+    js_tools: Option<&[CanonicalToolSpec]>,
 ) -> VirtualizedCallDecision {
     if indexed.is_custom {
         return resolve_custom_tool_call(
@@ -407,7 +428,7 @@ pub(super) fn finalize_indexed_tool_call(
             inner_args,
             indexed.unwrap_custom_key,
             indexed.v4a_patch,
-            code_mode_js,
+            js_tools,
         );
     }
 
@@ -433,7 +454,7 @@ pub(super) fn finalize_indexed_tool_call(
         let _ = coerce_stringified_container_fields(&mut map, params_json);
     }
     let mut code_patch_repaired = false;
-    if code_mode_js.is_some()
+    if js_tools.is_some()
         && indexed.client_name == "run_code"
         && indexed.required_fields.iter().any(|r| r == "code")
         && let Some(Value::String(raw_code)) = map.get_mut("code")

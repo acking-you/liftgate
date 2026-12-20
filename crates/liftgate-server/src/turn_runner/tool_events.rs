@@ -285,8 +285,10 @@ fn normalize_emitted_tool_arguments(
             liftgate_types::session_key::is_codex_exec_orchestrator_tool(s)
                 || liftgate_types::session_key::is_opencode_execute_orchestrator_tool(s)
         }) {
-            let options =
-                liftgate_tool_virtualizer::schema::code_mode_js_options_for_tools(active_tools);
+            let options = liftgate_tool_virtualizer::schema::code_mode_js_options_for_script(
+                active_tools,
+                &unwrapped,
+            );
             return liftgate_types::parser::normalize_code_mode_exec_js_with_options(
                 &unwrapped, options,
             )

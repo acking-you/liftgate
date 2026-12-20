@@ -19,8 +19,8 @@ fn sanitizes_names_bijectively_and_preserves_standard_identifiers() {
 }
 
 #[test]
-fn patch_schema_and_forwarding_match_the_active_harness() -> Result<(), Box<dyn std::error::Error>>
-{
+fn custom_tool_schema_and_forwarding_match_the_active_harness()
+-> Result<(), Box<dyn std::error::Error>> {
     use liftgate_types::{
         canonical::{CanonicalToolKind, CanonicalToolSpec},
         harness_prompt::DetectedHarness,
@@ -88,5 +88,31 @@ fn patch_schema_and_forwarding_match_the_active_harness() -> Result<(), Box<dyn 
             VirtualizedCallDecision::LocalReply { is_error: true, .. }
         ));
     }
+    let tools = [CanonicalToolSpec {
+        name: "exec".to_owned(),
+        description: None,
+        kind: CanonicalToolKind::Custom { format_json: None },
+    }];
+    let catalog = partition_tools_for_harness(DetectedHarness::Codex, &tools, &mut NoopSpillSink);
+    let call = |args: Value| catalog.routing_table.resolve_call("exec", &args, &tools);
+    for malformed in [
+        json!(r#"{"code":"text(1)`}"#),
+        json!({"code": " { \"code\" : \"text(1)\" }"}),
+    ] {
+        assert!(matches!(
+            call(malformed),
+            VirtualizedCallDecision::LocalReply {
+                is_error: true,
+                kind: LocalReplyKind::PreflightError,
+                ..
+            }
+        ));
+    }
+    let source = r#"text({"code":"sample"})"#;
+    assert!(matches!(
+        call(json!({"code": source})),
+        VirtualizedCallDecision::ForwardToClient { is_custom: true, arguments, .. }
+            if arguments == source
+    ));
     Ok(())
 }

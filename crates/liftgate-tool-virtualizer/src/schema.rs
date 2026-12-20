@@ -14,8 +14,23 @@ use serde_json::{Value, json};
 
 use crate::profile::V4aPatchContract;
 
-/// Policy shared by direct and virtualized Code Mode calls. Preserve all summaries when
-/// the current catalog uses the field, including schemas with nested alternatives.
+/// Most scripts have no toolSummary field. Skip the catalog scan and shim
+/// pass entirely when the source cannot refer to it.
+#[must_use]
+pub fn code_mode_js_options_for_script(
+    active_tools: &[CanonicalToolSpec],
+    code: &str,
+) -> CodeModeJsOptions {
+    if !code.contains("toolSummary") {
+        return CodeModeJsOptions {
+            strip_undeclared_tool_summary: false,
+        };
+    }
+    code_mode_js_options_for_tools(active_tools)
+}
+
+/// Preserve summaries when the active catalog uses the field, including
+/// schemas with nested alternatives.
 #[must_use]
 pub fn code_mode_js_options_for_tools(active_tools: &[CanonicalToolSpec]) -> CodeModeJsOptions {
     let declared = active_tools.iter().any(|tool| {
