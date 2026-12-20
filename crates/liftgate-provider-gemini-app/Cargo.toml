@@ -1,0 +1,29 @@
+[package]
+name = "liftgate-provider-gemini-app"
+description = "Gemini App runtime: turns over gemini.google.com's user-facing chat (StreamGenerate), one Google conversation per session, with client tools emulated through the conversation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+test-support = ["tokio/net", "tokio/io-util"]
+
+[dependencies]
+bytes.workspace = true
+liftgate-gemini-app-proto.workspace = true
+liftgate-http-transport.workspace = true
+liftgate-route-graph.workspace = true
+liftgate-types.workspace = true
+liftgate-xml-tools.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }

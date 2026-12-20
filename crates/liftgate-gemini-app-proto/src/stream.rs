@@ -142,13 +142,9 @@ pub enum StreamEvent {
     TextDelta { rcid: String, delta: String },
     /// New reasoning/thought text for the candidate (slot `candidate[37][0][0]`).
     ThoughtDelta { rcid: String, delta: String },
-    /// The conversation metadata the server assigned (`part_json[1]`), e.g. after the
-    /// first reply: `cid`, `rid`; `rcid` from the candidate that carried it ("" if none).
-    Conversation {
-        cid: String,
-        rid: String,
-        rcid: String,
-    },
+    /// The conversation metadata the server assigned (`part_json[1]`) or saved context
+    /// (`part_json[25]`), and `rcid` from the candidate that carried it ("" if none).
+    Conversation { metadata: Value, rcid: String },
     /// The reply is complete: a candidate reported indicator `candidate[8][0] == 2`, or a
     /// part carried the saved-context string `part_json[25]`. Emitted at most once.
     Completed,
@@ -207,11 +203,7 @@ impl StreamParser {
                 continue;
             };
 
-            let meta = part_json.get(1).and_then(Value::as_array).and_then(|arr| {
-                let cid = arr.first().and_then(Value::as_str)?;
-                let rid = arr.get(1).and_then(Value::as_str)?;
-                Some((cid.to_owned(), rid.to_owned()))
-            });
+            let meta = part_json.get(1).filter(|v| v.is_array()).cloned();
 
             let mut last_rcid = String::new();
             let mut saw_indicator_two = false;
@@ -265,15 +257,24 @@ impl StreamParser {
                 }
             }
 
-            if let Some((cid, rid)) = meta {
+            if let Some(metadata) = meta {
                 events.push(StreamEvent::Conversation {
-                    cid,
-                    rid,
+                    metadata,
+                    rcid: last_rcid.clone(),
+                });
+            }
+
+            let saved_context = part_json.get(25).and_then(Value::as_str);
+            if let Some(ctx) = saved_context {
+                events.push(StreamEvent::Conversation {
+                    metadata: serde_json::json!([
+                        null, null, null, null, null, null, null, null, null, ctx
+                    ]),
                     rcid: last_rcid,
                 });
             }
 
-            let has_saved_context = part_json.get(25).and_then(Value::as_str).is_some();
+            let has_saved_context = saved_context.is_some();
             if !self.completed && (saw_indicator_two || has_saved_context) {
                 self.completed = true;
                 events.push(StreamEvent::Completed);

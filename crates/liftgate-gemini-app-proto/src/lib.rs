@@ -194,11 +194,27 @@ mod tests {
         assert_eq!(
             convs,
             vec![&StreamEvent::Conversation {
-                cid: "c_1".to_owned(),
-                rid: "r_1".to_owned(),
+                metadata: json!(["c_1", "r_1"]),
                 rcid: "rc_1".to_owned(),
             }]
         );
+
+        let mut saved_part = vec![serde_json::Value::Null; 26];
+        saved_part[25] = json!("saved");
+        let saved_frame = make_frame(&json!([[
+            "wrb.fr",
+            null,
+            serde_json::to_string(&saved_part).unwrap()
+        ]]));
+        let mut saved_parser = StreamParser::new();
+        let mut saved_events = saved_parser.feed(&format!("{}{saved_frame}", ")]}'\n"));
+        saved_events.extend(saved_parser.finish());
+        assert!(saved_events.contains(&StreamEvent::Conversation {
+            metadata: json!([
+                null, null, null, null, null, null, null, null, null, "saved"
+            ]),
+            rcid: String::new(),
+        }));
 
         let completed_count = events
             .iter()

@@ -113,7 +113,7 @@ fn read_escaped_string(input: &str) -> Option<String> {
 /// `[cid, rid, rcid, null, null, null, null, null, null, ""]`.
 #[must_use]
 pub fn default_metadata() -> Value {
-    json!([null, null, null, null, null, null, null, null, null, ""])
+    json!(["", "", "", null, null, null, null, null, null, ""])
 }
 
 /// Cheap accessors over a conversation metadata `Value`.

@@ -79,6 +79,7 @@ members = [
     "crates/liftgate-local-accounts",
     "crates/liftgate-agy-instances",
     "crates/liftgate-grok-bot-auth",
+    "crates/liftgate-provider-gemini-app",
     "crates/liftgate-provider-grok-bot",
     "crates/liftgate-provider-quota",
     "crates/liftgate-scheduler",
@@ -163,6 +164,7 @@ liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }
 liftgate-ts-sdk-compact = { path = "crates/liftgate-ts-sdk-compact" }
 liftgate-http-transport = { path = "crates/liftgate-http-transport" }
+liftgate-gemini-app-proto = { path = "crates/liftgate-gemini-app-proto" }
 liftgate-grok-bot-proto = { path = "crates/liftgate-grok-bot-proto", default-features = false }
 liftgate-grounding-redirect = { path = "crates/liftgate-grounding-redirect" }
 liftgate-desktop-catalog = { path = "crates/liftgate-desktop-catalog" }

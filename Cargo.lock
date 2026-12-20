@@ -2044,6 +2044,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-provider-gemini-app"
+version = "0.3.55"
+dependencies = [
+ "bytes",
+ "liftgate-gemini-app-proto",
+ "liftgate-http-transport",
+ "liftgate-route-graph",
+ "liftgate-types",
+ "liftgate-xml-tools",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-provider-grok-bot"
 version = "0.3.57"
 dependencies = [
