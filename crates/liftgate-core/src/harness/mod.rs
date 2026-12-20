@@ -6,7 +6,7 @@ mod claude;
 mod codex;
 mod dsh;
 mod native;
-pub(crate) use native::open_local_app;
+pub(crate) use native::{check_original_home, open_local_app};
 pub use native::{local_sign_ins, run_native};
 mod omp;
 mod opencode;

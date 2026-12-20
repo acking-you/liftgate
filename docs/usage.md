@@ -193,7 +193,9 @@ finds a client and login together. Type `codex cli work` and press Enter.
 Terminal commands work with the gateway stopped. Adding a login leaves the
 current choice in place. Previous selections are preserved on upgrade. Choose
 **Local default** to return to the original profile. The CLI and App each keep their own choice.
-They can share a login or use different ones.
+They can share a login or use different ones. If a saved client replaced
+`HOME` for its shell, launch `@local` from your regular terminal so it can
+access the original profile.
 
 Each Liftgate state directory has its own list and selections. If the gateway
 uses a custom directory, copy the command from that dashboard to include

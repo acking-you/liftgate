@@ -172,6 +172,28 @@ impl Name {
 
 pub use liftgate_types::provider::LocalAccountId as AccountId;
 
+/// A nested launch may inherit a login from another state root, even
+/// after that login has been forgotten. Match the complete storage layout
+/// without opening any files or treating arbitrary custom homes as managed.
+#[must_use]
+pub fn is_account_home(path: &Path) -> bool {
+    let Some(namespace) = path.parent() else {
+        return false;
+    };
+    namespace
+        .parent()
+        .is_some_and(|dir| dir.ends_with("accounts"))
+        && namespace.file_name().is_some_and(|name| {
+            Client::ALL
+                .into_iter()
+                .any(|c| !c.is_desktop() && name == c.slug())
+        })
+        && path
+            .file_name()
+            .and_then(|id| id.to_str())
+            .is_some_and(|id| AccountId::try_from(id.to_owned()).is_ok())
+}
+
 type Extra = BTreeMap<String, serde_json::Value>;
 
 /// Local-only alternative to publishing a provider at the end of a login.

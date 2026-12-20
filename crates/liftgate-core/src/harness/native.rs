@@ -9,7 +9,7 @@ use crate::cli::{CodexAppArgs, NativeArgs};
 use crate::error::CliError;
 use crate::state::{StatePaths, resolve_effective_agy_bin};
 use liftgate_harness::codex::{conflicts_with_native_codex, toml_inline_string};
-use liftgate_local_accounts::{Account, Accounts, Client, LOCAL};
+use liftgate_local_accounts::{Account, Accounts, Client, LOCAL, is_account_home};
 use liftgate_provider_instances::{AgyHome, isolated_login_remove_vars, state_dir_vars};
 use liftgate_provider_quota::{ProbeLogin, QuotaDriver, QuotaLimits, QuotaProbe};
 use std::path::{Path, PathBuf};
@@ -134,6 +134,7 @@ async fn launch_antigravity_app(
             .env("LOCALAPPDATA", home.join("AppData/Local"));
         data
     } else {
+        check_original_home()?;
         for key in local_remove_vars(Client::AgyApp) {
             command.env_remove(key);
         }
@@ -215,6 +216,7 @@ pub(super) async fn launch_cli(
         account.map_or(LOCAL, Account::name)
     );
     let Some(account) = account else {
+        check_original_home()?;
         for key in local_remove_vars(client) {
             command.env_remove(key);
         }
@@ -261,24 +263,50 @@ pub(super) async fn launch_cli(
     spawn_and_wait_interactive(paths, client.slug(), &resolved.program, command).await
 }
 
+/// Some saved clients replace the entire OS home. Removing HOME cannot
+/// restore the original home, keychain or session bus in a nested shell.
+pub(crate) fn check_original_home() -> Result<(), CliError> {
+    if is_account_home(&crate::state::user_home_dir()?) {
+        return Err(CliError::NativeLaunch(
+            "this shell uses an isolated account home. Open @local from your regular terminal",
+        ));
+    }
+    Ok(())
+}
+
 /// Keep user-defined storage locations, but never attach to a parent tool
 /// session or use shell credentials in place of the client's own login.
 fn local_remove_vars(client: Client) -> impl Iterator<Item = &'static str> {
-    isolated_login_remove_vars(client.driver()).filter(|key| {
-        !matches!(
-            *key,
-            "XDG_CONFIG_HOME"
-                | "XDG_DATA_HOME"
-                | "CFFIXED_USER_HOME"
-                | "HOMEDRIVE"
-                | "HOMEPATH"
-                | "WORKBUDDY_CONFIG_DIR"
-                | "PI_CODING_AGENT_SESSION_DIR"
-                | "PI_CONFIG_DIR"
-                | "OMP_PROFILE"
-                | "PI_CONFIG_FILES"
+    isolated_login_remove_vars(client.driver())
+        .filter(|key| {
+            !matches!(
+                *key,
+                "XDG_CONFIG_HOME"
+                    | "XDG_DATA_HOME"
+                    | "CFFIXED_USER_HOME"
+                    | "HOMEDRIVE"
+                    | "HOMEPATH"
+                    | "WORKBUDDY_CONFIG_DIR"
+                    | "PI_CODING_AGENT_SESSION_DIR"
+                    | "PI_CONFIG_DIR"
+                    | "OMP_PROFILE"
+                    | "PI_CONFIG_FILES"
+            )
+        })
+        .chain(
+            // These variables can also cross client boundaries (Pi and OMP
+            // share the same override). Keep genuine custom directories.
+            [
+                "PI_CODING_AGENT_DIR",
+                "GROK_HOME",
+                "XDG_CONFIG_HOME",
+                "CODEBUDDY_CONFIG_DIR",
+            ]
+            .into_iter()
+            .filter(|key| {
+                std::env::var_os(key).is_some_and(|path| is_account_home(Path::new(&path)))
+            }),
         )
-    })
 }
 
 fn native_command(
@@ -320,6 +348,9 @@ fn native_command(
 /// A missing verdict is unknown. Never launch an interactive login or open
 /// a project to determine whether the official client is already signed in.
 pub async fn local_sign_ins(paths: &StatePaths) -> BTreeMap<Client, bool> {
+    if check_original_home().is_err() {
+        return BTreeMap::new();
+    }
     let (codex, agy, grok, pi, omp) = tokio::join!(
         local_status(paths, Client::Codex),
         local_status(paths, Client::Agy),

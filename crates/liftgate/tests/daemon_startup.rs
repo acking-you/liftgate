@@ -181,6 +181,58 @@ cat "$CODEX_HOME/ok" >> "$HOME/launches"
         }
         output
     };
+    // Both the official status command and a direct launch must escape a
+    // surrounding saved session, without discarding the user's own directory.
+    let omp = dir.join("omp");
+    fs::write(
+        &omp,
+        r#"#!/bin/sh
+set -eu
+test "${PI_CODING_AGENT_DIR-}" = "$LABEL"
+if [ "${1-}" = models ]; then echo '{"models":[{"provider":"fixture"}]}'; fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&omp, fs::Permissions::from_mode(0o700)).unwrap();
+    for (inherited, expected) in [
+        (
+            "other-root/accounts/omp/0123456789abcdef0123456789abcdef",
+            "",
+        ),
+        (
+            "other-root/accounts/pi/0123456789abcdef0123456789abcdef",
+            "",
+        ),
+        ("accounts/omp/custom", "accounts/omp/custom"),
+    ] {
+        let expected = if expected.is_empty() {
+            String::new()
+        } else {
+            dir.join(expected).display().to_string()
+        };
+        let check = |args: &[&str]| {
+            success(
+                command(args, &expected)
+                    .env("PI_CODING_AGENT_DIR", dir.join(inherited))
+                    .output()
+                    .unwrap(),
+            )
+        };
+        check(&["native", "omp", "--account", "@local"]);
+        let list = check(&["account", "list"]);
+        assert!(
+            String::from_utf8_lossy(&list.stdout)
+                .lines()
+                .any(|line| line.starts_with("omp ") && line.contains("*@local (signed in)"))
+        );
+    }
+    let isolated = dir.join("other-root/accounts/agy/0123456789abcdef0123456789abcdef");
+    let blocked = command(&["native", "omp", "--account", "@local"], "")
+        .env("HOME", isolated)
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("regular terminal"));
     let mut original = command(&["cxa", "--native", "--wait"], "default");
     original
         .env_remove("CODEX_HOME")

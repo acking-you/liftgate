@@ -58,6 +58,7 @@ pub(crate) async fn open_native_codex(
     } else {
         // With no workspace argument let the App restore its own last project.
         // The data path is only for observing the singleton, never a new flag.
+        crate::harness::check_original_home()?;
         let env = local_codex_env()?;
         let data = env
             .iter()
@@ -157,16 +158,7 @@ pub(crate) fn local_codex_env() -> Result<Vec<(String, String)>, CliError> {
                 .parent()
                 .and_then(Path::parent)
                 .is_some_and(|dir| dir.ends_with("desktop/sessions"));
-        let managed = home
-            .parent()
-            .is_some_and(|dir| dir.ends_with("accounts/codex"))
-            && home
-                .file_name()
-                .and_then(|id| id.to_str())
-                .is_some_and(|id| {
-                    liftgate_local_accounts::AccountId::try_from(id.to_owned()).is_ok()
-                });
-        if bridge || managed {
+        if bridge || liftgate_local_accounts::is_account_home(&home) {
             return Ok(env);
         }
         env.push(("CODEX_HOME".into(), profile_text(&home)?));
