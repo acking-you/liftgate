@@ -7,6 +7,20 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     let call_num = Arc::new(AtomicUsize::new(0));
     let call_num_srv = Arc::clone(&call_num);
 
+    let items = [
+        "Script completed\nWall time 0.1 seconds\nOutput:\n".to_owned(),
+        format!(
+            "{}buried detail\n{}",
+            "a\n".repeat(3000),
+            "b\n".repeat(3000)
+        ),
+        "middle check complete".to_owned(),
+        "z".repeat(12000),
+    ];
+    let path = liftgate_types::session_key::format_content_addressed_spill_filename(
+        "tool output",
+        &items.join("\n"),
+    );
     let peer = tokio::spawn(async move {
         // Round 1: Model sees virtualized tools (no `mcp_lg_` prefix!) and calls `search_client_tools`.
         let (mut s1, _) = listener.accept().await.unwrap();
@@ -31,6 +45,18 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
                 .any(|n| n == "mcp__codex_app__update_up_next")
         );
         assert!(!tool_names.iter().any(|n| n.starts_with("mcp_lg_")));
+        assert!(tool_names.iter().any(|n| n == "read_context_spill"));
+        let excerpt = req1["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["type"] == "function_call_output" && item["call_id"] == "call_wait")
+            .unwrap()["output"]
+            .as_str()
+            .unwrap();
+        assert!(excerpt.len() <= liftgate_types::provider::NATIVE_API_TOOL_RESULT_SPILL_BYTES);
+        assert!(excerpt.contains("middle check complete") && excerpt.contains(&path));
+        assert!(!excerpt.contains("buried detail"));
 
         let sse1 = concat!(
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Searching Slack tools. \"}\n\n",
@@ -38,8 +64,15 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":400}}}}\n\n",
             "data: [DONE]\n\n"
         );
+        let read = json!({"type":"response.output_item.done","item":{
+            "type":"function_call", "call_id":"c_read", "name":"read_context_spill",
+            "arguments":json!({"path":path,"start_line":3005,"max_lines":1}).to_string()
+        }});
         s1.write_all(
-            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse1}").as_bytes(),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {read}\n\n{sse1}"
+            )
+            .as_bytes(),
         )
         .await
         .unwrap();
@@ -54,6 +87,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         assert_eq!(req2["max_output_tokens"], 25);
         assert_eq!(req2["reasoning"]["effort"], "max");
         let serialized_in = req2["input"].to_string();
+        assert!(serialized_in.contains("buried detail"));
         assert!(serialized_in.contains("mcp__slack__action_7"));
         assert!(!serialized_in.contains("mcp_lg_"));
 
@@ -129,6 +163,10 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         ProviderProfileConfig::builtin(ProviderId::openai(), ProviderDriverKind::OpenAiResponses);
     oai.endpoint = Some(format!("http://{addr}/v1"));
     oai.auth = ApiKeySource::None;
+    oai.optimization = Some(liftgate_types::provider::OptimizationPolicy {
+        spill_truncation: Some(true),
+        ..liftgate_types::provider::OptimizationPolicy::optimized()
+    });
     // This compatible endpoint offers only two levels for a model whose
     // literal id ends in "-high". Selecting Low must not rename the model.
     let mut custom = oai.effective_models().remove(0);
@@ -215,8 +253,17 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
                         "model": "gpt-6.2-astra",
                         "reasoning": {"effort": "max"},
                         "stream": false,
-                        "input": "Notify #eng on Slack",
-                        "tools": tools,
+                        "input": [
+                            {"role":"user","content":"Check the logs, then notify #eng on Slack"},
+                            {"type":"custom_tool_call","call_id":"call_cell","name":"exec","input":"await yield_control()"},
+                            {"type":"custom_tool_call_output","call_id":"call_cell","output":"Script running with cell ID 1"},
+                            {"type":"function_call","call_id":"call_wait","name":"wait","arguments":"{\"cell_id\":\"1\"}"},
+                            {"type":"function_call_output","call_id":"call_wait","output":items.map(|text| json!({"type":"input_text","text":text}))}
+                        ],
+                        "tools": tools.iter().cloned().chain([
+                            json!({"type":"custom","name":"exec","format":{"type":"text"}}),
+                            json!({"type":"function","name":"wait","parameters":{"type":"object","properties":{"cell_id":{"type":"string"}}}})
+                        ]).collect::<Vec<_>>(),
                         "max_output_tokens": 45,
                     })
                     .to_string(),
@@ -903,6 +950,10 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
     profile.endpoint = Some(format!("http://{}/v1", listener.local_addr().unwrap()));
     profile.auth = ApiKeySource::None;
     profile.force_direct_proxy = true;
+    profile.optimization = Some(liftgate_types::provider::OptimizationPolicy {
+        spill_truncation: Some(true),
+        ..liftgate_types::provider::OptimizationPolicy::optimized()
+    });
     let mut config = ProviderRegistryConfig::default();
     let mut other = ProviderProfileConfig::builtin(
         ProviderId::anthropic(),
@@ -1126,7 +1177,23 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
         r#"data: {"type":"response.completed","response":{}}"#,
         "\n\n"
     );
-    let (status, named, sent) = exchange(post("/v1/chat/completions", &chat), reply(lookup)).await;
+    // A named, strict request cannot advertise the gateway's reader.
+    let mut forced = chat.clone();
+    let prior = "x".repeat(20_000);
+    forced["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"assistant","tool_calls":[{"id":"prev","type":"function","function":{"name":"lookup","arguments":"{\"x\":0}"}}]}),
+        json!({"role":"tool","tool_call_id":"prev","content":prior}),
+    ]);
+    let (status, named, sent) =
+        exchange(post("/v1/chat/completions", &forced), reply(lookup)).await;
+    assert_eq!(sent["tools"].as_array().unwrap().len(), 1);
+    assert!(
+        sent["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["output"] == prior)
+    );
     assert_eq!(
         sent["tool_choice"],
         json!({"type":"function","name":"lookup"})

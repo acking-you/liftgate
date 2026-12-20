@@ -777,7 +777,17 @@ impl ToolCallStore {
         result_task_id: &str,
         forwarded: &str,
     ) -> ForwardedOutputChange {
-        self.attach_forwarded(call_id, result_task_id, Some(forwarded), true, false)
+        self.record_observed_output(call_id, result_task_id, forwarded, true)
+    }
+
+    pub(crate) fn record_observed_output(
+        &mut self,
+        call_id: &str,
+        result_task_id: &str,
+        forwarded: &str,
+        spilled: bool,
+    ) -> ForwardedOutputChange {
+        self.attach_forwarded(call_id, result_task_id, Some(forwarded), spilled, false)
     }
 
     fn attach_forwarded(

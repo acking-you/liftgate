@@ -236,13 +236,20 @@ pub(crate) fn find_tool_name_for_call_id<'a>(
 
 /// Keep oversized tool output available to the local reader for this request only. The
 /// content-addressed reference and excerpt are identical when a harness replays its history.
-pub(super) fn compact_native_tool_results(
+pub(super) fn compact_native_tool_results<'a>(
     messages: &mut [CanonicalMessage],
     limit: std::num::NonZeroUsize,
-    mut observe: impl FnMut(&str, &str, &str),
+    lookup: impl Fn(
+        &str,
+    ) -> (
+        &'a str,
+        Option<&'a liftgate_types::canonical::CodexOutputLayout>,
+    ),
+    mut observe: impl FnMut(&str, &str, &str, &str, bool),
 ) -> HashMap<String, String> {
     use liftgate_types::session_key::{
-        format_content_addressed_spill_filename, truncate_head_tail_lines,
+        SpillReaderName, fit_codex_tool_result, format_content_addressed_spill_filename,
+        truncate_head_tail_lines,
     };
 
     let mut outputs = HashMap::new();
@@ -254,16 +261,33 @@ pub(super) fn compact_native_tool_results(
                 && output.len() > limit.get()
             {
                 let path = format_content_addressed_spill_filename("tool output", output);
-                let notice =
-                    format!("\nUse read_context_spill with path `{path}` for the complete output.");
-                let mut excerpt = truncate_head_tail_lines(
-                    output,
-                    limit.get().saturating_sub(notice.len()),
-                    "tool output",
-                );
-                excerpt.push_str(&notice);
-                observe(call_id, output, &excerpt);
-                outputs.insert(path, std::mem::replace(output, excerpt));
+                let (name, layout) = lookup(call_id);
+                let fitted = layout.and_then(|layout| {
+                    fit_codex_tool_result(
+                        output,
+                        layout,
+                        limit.get(),
+                        SpillReaderName::Local,
+                        || Some(path.clone()),
+                    )
+                });
+                let (text, spilled) = fitted.unwrap_or_else(|| {
+                    let notice = format!(
+                        "\nUse read_context_spill with path `{path}` for the complete output."
+                    );
+                    let mut excerpt = truncate_head_tail_lines(
+                        output,
+                        limit.get().saturating_sub(notice.len()),
+                        "tool output",
+                    );
+                    excerpt.push_str(&notice);
+                    (excerpt, true)
+                });
+                observe(call_id, name, output, &text, spilled);
+                let original = std::mem::replace(output, text);
+                if spilled {
+                    outputs.insert(path, original);
+                }
             }
         }
     }
