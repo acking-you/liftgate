@@ -265,8 +265,8 @@ async fn handle_conn(stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io
 
 fn encode_frame(parts: &Value) -> String {
     let json_str = serde_json::to_string(parts).expect("valid json");
-    let utf16_len = json_str.encode_utf16().count();
-    format!("{utf16_len}\n{json_str}\n")
+    let utf16_len = json_str.encode_utf16().count() + 2;
+    format!("{utf16_len}\n\n{json_str}\n")
 }
 
 fn build_text_stream(chunks: &[String], metadata: &[String; 2], complete: bool) -> String {

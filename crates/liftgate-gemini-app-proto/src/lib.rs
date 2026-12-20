@@ -134,8 +134,9 @@ mod tests {
         let utf16_len: usize = json
             .chars()
             .map(|c| if (c as u32) > 0xFFFF { 2 } else { 1 })
-            .sum();
-        format!("{utf16_len}\n{json}")
+            .sum::<usize>()
+            + 2;
+        format!("{utf16_len}\n\n{json}\n")
     }
 
     #[test]

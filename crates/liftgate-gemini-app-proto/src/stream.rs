@@ -84,7 +84,9 @@ impl FrameReader {
                     continue;
                 };
                 self.expected_units = Some(units);
-                self.payload_start = newline_idx + 1;
+                // The length prefix counts UTF-16 units of `\n<json>\n`
+                // (including the newline right after the digits and the trailing newline).
+                self.payload_start = newline_idx;
                 self.scanned_chars = 0;
                 self.scanned_units = 0;
             }
