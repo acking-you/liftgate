@@ -289,7 +289,7 @@ pub fn truncate_head_tail_lines_with_spill<S: TruncationSpillSink>(
 /// Fit a large Codex cell to the provider's existing byte limit. Save the
 /// original once, and only when a complete rendering does not fit. The same
 /// offsets work with ACP's disk reader and HTTP's request-local reader.
-/// Returns the forwarded text and whether a spill was saved. A single plain
+/// Returns the forwarded text and any saved reference. A single plain
 /// result or stale item boundaries use the ordinary tool-output policy.
 #[must_use]
 pub fn fit_codex_tool_result(
@@ -298,16 +298,13 @@ pub fn fit_codex_tool_result(
     limit: usize,
     reader: SpillReaderName,
     save: impl FnOnce() -> Option<String>,
-) -> Option<(String, bool)> {
+) -> Option<(String, Option<String>)> {
     if input.len() <= limit {
         return None;
     }
     let batch = layout.batch(input)?;
     if let Some(compact) = batch.compact(limit) {
-        return Some((compact, false));
-    }
-    if !batch.has_multiple_items() {
-        return None;
+        return Some((compact, None));
     }
     let path = save();
     let notice = path.as_ref().map_or_else(
@@ -341,14 +338,19 @@ pub fn fit_codex_tool_result(
             }
         },
     );
-    let text = match preview {
-        Some(mut text) => {
-            text.push_str(&notice);
-            text
+    let mut text = match preview {
+        Some(text) => text,
+        None if limit >= notice.len() + 80 => {
+            truncate_middle_utf8_bytes_pre_spilled(input, limit - notice.len(), 11, 20, None)
         }
-        None => truncate_middle_utf8_bytes_pre_spilled(input, limit, 11, 20, path.as_deref()),
+        None => {
+            let text =
+                truncate_middle_utf8_bytes_pre_spilled(input, limit, 11, 20, path.as_deref());
+            return Some((text, path));
+        }
     };
-    Some((text, path.is_some()))
+    text.push_str(&notice);
+    Some((text, path))
 }
 
 /// Strips terminal ANSI escape sequences (`CSI`, `OSC`, `DCS`, 2-byte `ESC`), backspace
@@ -472,17 +474,18 @@ fn has_terminal_control_noise(input: &str) -> bool {
 }
 
 fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    find_ascii_case_insensitive(haystack, needle_lower).is_some()
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> Option<usize> {
     let n_bytes = needle_lower.as_bytes();
     if n_bytes.is_empty() {
-        return true;
+        return Some(0);
     }
-    let h_bytes = haystack.as_bytes();
-    if h_bytes.len() < n_bytes.len() {
-        return false;
-    }
-    h_bytes
+    haystack
+        .as_bytes()
         .windows(n_bytes.len())
-        .any(|win| win.eq_ignore_ascii_case(n_bytes))
+        .position(|win| win.eq_ignore_ascii_case(n_bytes))
 }
 
 fn is_diagnostic_noise_line(line: &str) -> bool {
@@ -490,10 +493,11 @@ fn is_diagnostic_noise_line(line: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    if contains_ascii_case_insensitive(trimmed, "[error] to see the full stack trace")
-        || contains_ascii_case_insensitive(trimmed, "[error] re-run maven")
-        || contains_ascii_case_insensitive(trimmed, "[error] for more information")
-        || contains_ascii_case_insensitive(trimmed, "-> [help 1]")
+    if trimmed.as_bytes().contains(&b'[')
+        && (contains_ascii_case_insensitive(trimmed, "[error] to see the full stack trace")
+            || contains_ascii_case_insensitive(trimmed, "[error] re-run maven")
+            || contains_ascii_case_insensitive(trimmed, "[error] for more information")
+            || contains_ascii_case_insensitive(trimmed, "-> [help 1]"))
     {
         return true;
     }
@@ -512,8 +516,9 @@ fn is_diagnostic_noise_line(line: &str) -> bool {
     false
 }
 
-fn classify_diagnostic_context_lines(line: &str) -> Option<usize> {
-    if is_diagnostic_noise_line(line) {
+/// Byte offset of the diagnostic and number of following context lines.
+fn diagnostic_match(line: &str) -> Option<(usize, usize)> {
+    if line.len() < 6 || is_diagnostic_noise_line(line) {
         return None;
     }
     let trimmed = line.trim();
@@ -526,11 +531,11 @@ fn classify_diagnostic_context_lines(line: &str) -> Option<usize> {
         "failures:",
         "failed tests",
     ];
-    if ROOT_CAUSE_MARKERS
+    if let Some(offset) = ROOT_CAUSE_MARKERS
         .iter()
-        .any(|m| contains_ascii_case_insensitive(trimmed, m))
+        .find_map(|m| find_ascii_case_insensitive(line, m))
     {
-        return Some(5);
+        return Some((offset, 5));
     }
 
     const ERROR_MARKERS: &[&str] = &[
@@ -550,23 +555,23 @@ fn classify_diagnostic_context_lines(line: &str) -> Option<usize> {
         "typeerror:",
         "referenceerror:",
     ];
-    if ERROR_MARKERS
+    if let Some(offset) = ERROR_MARKERS
         .iter()
-        .any(|m| contains_ascii_case_insensitive(trimmed, m))
+        .find_map(|m| find_ascii_case_insensitive(line, m))
     {
-        return Some(3);
+        return Some((offset, 3));
     }
-    if (contains_ascii_case_insensitive(trimmed, "test ")
-        && trimmed
-            .get(trimmed.len().saturating_sub(10)..)
-            .is_some_and(|tail| contains_ascii_case_insensitive(tail, "... failed")))
-        || trimmed
-            .get(..7)
-            .is_some_and(|head| head.eq_ignore_ascii_case("failed "))
+    if trimmed
+        .get(trimmed.len().saturating_sub(10)..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case("... failed"))
+        && contains_ascii_case_insensitive(trimmed, "test ")
     {
-        return Some(3);
+        return Some((line.trim_end().len().saturating_sub(10), 3));
     }
-    None
+    trimmed
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case("failed "))
+        .then(|| (line.len() - line.trim_start().len(), 3))
 }
 
 /// Scans an omitted middle slice of a tool output for compiler/test/runtime failure root causes,
@@ -584,13 +589,13 @@ fn extract_omitted_diagnostic_excerpt(
     let mut lines = omitted_slice
         .lines()
         .enumerate()
-        .map(|(i, line)| (i, line, classify_diagnostic_context_lines(line)))
+        .map(|(i, line)| (i, line, diagnostic_match(line)))
         .peekable();
     let mut keep_until = 0;
     let mut out = String::new();
     let mut prev_idx: Option<usize> = None;
-    while let Some((idx, raw_line, after)) = lines.next() {
-        if let Some(after) = after {
+    while let Some((idx, raw_line, diagnostic)) = lines.next() {
+        if let Some((_, after)) = diagnostic {
             keep_until = keep_until.max(idx + after + 1);
         }
         if (idx >= keep_until && !matches!(lines.peek(), Some((_, _, Some(_)))))
@@ -607,19 +612,31 @@ fn extract_omitted_diagnostic_excerpt(
             }
             out.push_str(gap);
         }
-        let line_no = first_omitted_line + idx;
-        let trimmed = raw_line.trim_end();
-        let clamped = if trimmed.len() > 260 {
-            let cut = floor_utf8_boundary(trimmed, 257);
-            format!("{}...", trimmed.get(..cut).unwrap_or(""))
+        use std::fmt::Write as _;
+        let checkpoint = out.len();
+        let _ = write!(out, "  L{}: ", first_omitted_line + idx);
+        let room = max_excerpt_bytes.saturating_sub(out.len() + 1).min(260);
+        let line = raw_line.trim_end();
+        if line.len() <= room {
+            out.push_str(line);
+        } else if room >= 64 {
+            // Serialized commands escape newlines. Keep the actual failure
+            // and some preceding context even far into one physical line.
+            let offset = diagnostic.map_or(0, |(pos, _)| pos);
+            let start = line.floor_char_boundary(offset.saturating_sub(room / 3));
+            if start > 0 {
+                out.push_str("...");
+            }
+            let end = line.floor_char_boundary(start + room - if start > 0 { 6 } else { 3 });
+            out.push_str(line.get(start..end).unwrap_or(""));
+            if end < line.len() {
+                out.push_str("...");
+            }
         } else {
-            trimmed.to_owned()
-        };
-        let formatted = format!("  L{line_no}: {clamped}\n");
-        if out.len() + formatted.len() > max_excerpt_bytes {
+            out.truncate(checkpoint);
             break;
         }
-        out.push_str(&formatted);
+        out.push('\n');
         prev_idx = Some(idx);
     }
 

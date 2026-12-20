@@ -147,6 +147,15 @@ impl OutputLayout {
                 parts.push(Part { text, member: None });
             }
         }
+        // A lone serialized command can also hide a diagnostic half way
+        // through its one physical line. Unknown results keep the ordinary
+        // output policy, including arrays we could not validate.
+        if let [part] = parts.as_slice()
+            && !(part.text.starts_with(COMMAND_PREFIX)
+                && serde_json::from_str::<Command<'_>>(part.text).is_ok_and(|c| c.is_command()))
+        {
+            return None;
+        }
         Some(Batch { header, parts })
     }
 }
@@ -169,11 +178,6 @@ struct ArrayMember {
 }
 
 impl Batch<'_> {
-    #[must_use]
-    pub fn has_multiple_items(&self) -> bool {
-        self.parts.len() >= 2
-    }
-
     /// text(await tools.exec_command(...)) escapes every newline and quote.
     /// Only reformat known envelopes if this keeps the complete output inline.
     /// Retain status, running handles, timing and original token counts.
@@ -235,9 +239,6 @@ impl Batch<'_> {
         limit: usize,
         mut clip: impl FnMut(&str, RangeInclusive<usize>, Option<usize>, usize) -> String,
     ) -> Option<String> {
-        if !self.has_multiple_items() {
-            return None;
-        }
         // One separator per part and a pair of brackets per array.
         let arrays = self
             .parts

@@ -24,7 +24,8 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     // A text(await Promise.all(...)) between a label and a summary still
     // puts all command results on one line of the original spill.
     let array = json!([
-        {"chunk_id":"0123ab","wall_time_seconds":0.1,"exit_code":0,"output":"行\n".repeat(2500)},
+        {"chunk_id":"0123ab","wall_time_seconds":0.1,"exit_code":1,
+         "output":format!("{}src/时轴.rs:42: error[E0312]: lost anchor\n{}", "行\n".repeat(1750), "行\n".repeat(1750))},
         {"chunk_id":"0123cd","wall_time_seconds":0.2,"exit_code":19,"output":"missing subtitle"},
         {"chunk_id":"0123ef","wall_time_seconds":0.3,"session_id":7,"output":"z".repeat(12000)}
     ])
@@ -68,6 +69,11 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         assert!(commands.contains("Build\nchecks\n[") && commands.contains("]\nDone"));
         assert!(commands.contains("start_line 7 byte_offset 1 "));
         assert!(commands.contains(&format!("start_line 7 byte_offset {last} ")));
+        // Escaped newlines still belong to line 7 of the original cell.
+        assert!(
+            commands.contains("L7: ")
+                && commands.contains("src/时轴.rs:42: error[E0312]: lost anchor")
+        );
         let excerpt = req1["input"]
             .as_array()
             .unwrap()

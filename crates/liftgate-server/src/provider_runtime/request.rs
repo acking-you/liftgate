@@ -260,7 +260,7 @@ pub(super) fn compact_native_tool_results<'a>(
             } = part
                 && output.len() > limit.get()
             {
-                let path = format_content_addressed_spill_filename("tool output", output);
+                let reference = || format_content_addressed_spill_filename("tool output", output);
                 let (name, layout) = lookup(call_id);
                 let fitted = layout.and_then(|layout| {
                     fit_codex_tool_result(
@@ -268,10 +268,11 @@ pub(super) fn compact_native_tool_results<'a>(
                         layout,
                         limit.get(),
                         SpillReaderName::Local,
-                        || Some(path.clone()),
+                        || Some(reference()),
                     )
                 });
-                let (text, spilled) = fitted.unwrap_or_else(|| {
+                let (text, reference) = fitted.unwrap_or_else(|| {
+                    let path = reference();
                     let notice = format!(
                         "\nUse read_context_spill with path `{path}` for the complete output."
                     );
@@ -281,11 +282,11 @@ pub(super) fn compact_native_tool_results<'a>(
                         "tool output",
                     );
                     excerpt.push_str(&notice);
-                    (excerpt, true)
+                    (excerpt, Some(path))
                 });
-                observe(call_id, name, output, &text, spilled);
+                observe(call_id, name, output, &text, reference.is_some());
                 let original = std::mem::replace(output, text);
-                if spilled {
+                if let Some(path) = reference {
                     outputs.insert(path, original);
                 }
             }

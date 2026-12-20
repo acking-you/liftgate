@@ -154,6 +154,11 @@ commands printed multibyte text. Mixed arrays and unknown envelopes keep
 the normal text behavior. The gateway cannot recover bytes that the client
 had already removed.
 
+For a long command with escaped newlines, a compiler error can occur
+thousands of bytes into one line. When an excerpt fits, the preview shows
+context around the diagnostic and labels it with the physical line of the
+saved cell. It also works for a single serialized command.
+
 #### Checking a Codex workflow
 
 To compare the two modes, open fresh sessions on the same model and project

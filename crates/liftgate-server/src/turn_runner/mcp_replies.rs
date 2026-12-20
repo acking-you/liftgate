@@ -132,7 +132,7 @@ fn sanitize_mcp_tool_result_text_with_policy(
                 || spill_store.spill_for_budget(&label, &term_clean, limit),
             )
         {
-            spilled = saved;
+            spilled = saved.is_some();
             text
         } else {
             spilled = true;
