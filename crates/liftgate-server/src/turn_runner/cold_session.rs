@@ -92,6 +92,8 @@ impl<'a> ColdSessionPlan<'a> {
     ) -> Result<Self, ProtocolError> {
         let nonce = gateway_process_tool_nonce();
         let resumable_config = ResumableSessionConfig {
+            // Filled when the session is opened on its selected backend.
+            client_workspace: false,
             mcp_enabled: bridge.is_some(),
             relative_mcp_prompt: bridge.is_some(),
             passthrough: matches!(
@@ -210,7 +212,10 @@ impl<'a> ColdSessionPlan<'a> {
             .with_agy_backends(agy_backends)
             .with_resumable_context(
                 Arc::from(self.system_append.as_str()),
-                self.resumable_config,
+                ResumableSessionConfig {
+                    client_workspace: backend.uses_client_workspace(),
+                    ..self.resumable_config
+                },
             )
             .with_mcp_handle(self.handle);
             configure_new_session(

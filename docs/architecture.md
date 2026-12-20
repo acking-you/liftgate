@@ -126,6 +126,16 @@ client, so Codex or Claude Code keeps running file edits and shell commands
 under its own permissions. Liftgate itself serves `web_search` and an
 SSRF-safe `web_fetch` that refuses private, loopback and link-local addresses.
 
+The optional `--agy-client-workspace` profile starts the built-in instance
+with `--agent=liftgate-client`. The service owns a temporary workspace
+containing the main agent definition for the lifetime of the worker pool.
+This agent excludes default components and keeps the hosted web tools.
+For ACP permission requests, the gateway can select `allow_once` only for
+an active prompt's registered MCP server and tool, or for a web operation
+enabled on that prompt. Other requests are cancelled. The client still
+decides whether a forwarded tool can run. Both normal session restore and
+compaction require the recorded main agent profile to match the live backend.
+
 ### Session reuse
 
 HTTP clients resend the whole conversation every turn. Liftgate hashes the

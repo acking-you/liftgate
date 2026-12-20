@@ -640,6 +640,22 @@ evicts large coding tools (`exec`, `exec_command`, `Bash`):
   MCP and XML for `agy`. CodeBuddy requires MCP. Grok Bot uses its own
   desktop MCP plugin and falls back to XML when it cannot attach the plugin.
 
+### Keep workspace operations in the client
+
+When a client such as Codex already provides its own shell, patches and image
+viewer, `lg start --agy-client-workspace` or `lg serve --agy-client-workspace`
+can omit the built-in Antigravity agent's file and shell tools. This requires
+an official CLI with [custom main agents](https://antigravity.google/docs/subagents/).
+It affects all clients using the built-in `agy` instance. Other provider
+instances keep their launch settings. Code Mode can be on or off.
+
+The temporary agent lives in a new child directory under the ACP working
+directory. It leaves project and global agent files untouched. The caller
+still enforces its own permissions. Use `lg restart --agy-client-workspace true`
+to enable this on a running daemon. An ordinary restart retains the choice.
+Use `lg restart --agy-client-workspace false` to restore the default. Switching
+profiles starts fresh ACP sessions.
+
 ## Configure local or global client files (`liftgate config`)
 
 If you prefer running bare `claude`, `codex`, `opencode`, `omp`, `pi`, or `dsh`
@@ -1055,6 +1071,7 @@ UI port with `--ui-listen <addr>` or override assets on disk with `--ui-dir <dir
 | `--default-model` (used for unknown or generic model names) | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode` (`auto`, `accept-edits`, `default`, `plan`) | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | an isolated empty directory under the system temp dir |
+| `--agy-client-workspace` | — | off, opt in to the caller's workspace tools for built-in `agy` |
 | `--api-key` (required as `Authorization: Bearer` or `x-api-key`) | `AGY_GATEWAY_API_KEY` | optional on loopback, required on other listeners |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | disabled by default. Use an HTTPS origin with a [TLS proxy](remote.md) |
 | `--ui-dir` | `AGY_UI_DIR` | embedded `web/dist` bundle |

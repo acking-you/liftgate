@@ -465,6 +465,12 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 - **客户端工具通道**。`agy` 默认通过 MCP 挂载函数工具和 `apply_patch` 等自定义工具。中途新增的连接器会更新到当前会话的路由表。关闭 MCP 桥接或本地监听不可用时，带客户端工具的请求才会回退到 XML。在等待工具结果时按 `Esc`、发送新消息、切换模型或触发 `/compact`，网关会通过 `session/cancel` 退出挂起状态。
 - **切换桥接方式**。启动时可通过 `--no-mcp-tool-bridge` 或 `AGY_MCP_TOOL_BRIDGE=false` 关闭 `agy` 的 MCP 桥接。运行中可在 `lg top` 按 `b`、在 Web 监控面板的「会话池设置」中切换，或调用 `POST /api/telemetry/mcp-tool-bridge`。CodeBuddy 始终使用 MCP。Grok Bot 使用独立的桌面 MCP 插件，当前会话未挂载插件时会回退到 XML。
 
+### 由客户端处理工作区操作
+
+Codex 等客户端已经提供终端、补丁和图片查看工具时，可运行 `lg start --agy-client-workspace` 或 `lg serve --agy-client-workspace`，让默认的 `agy` 实例省去自己的文件和终端工具。此选项需要支持[自定义主智能体](https://antigravity.google/docs/subagents/)的官方 CLI，默认关闭。它对使用该实例的所有客户端生效，其他实例保留各自的启动设置。Code Mode 开关可独立选择。
+
+网关只在 ACP 工作目录的新临时子目录里写入配置，保留项目和全局配置，工作区权限仍由客户端执行。已有后台服务可用 `lg restart --agy-client-workspace true` 开启，普通重启会保留选择。用 `lg restart --agy-client-workspace false` 恢复默认设置。切换配置后会新建 ACP 会话。
+
 ## 快捷生成本地或全局配置文件（`liftgate config`）
 
 如果你希望直接输入裸命令 `claude`、`codex`、`opencode`、`omp`、`pi` 或 `dsh` 使用网关，可用 `liftgate config`（别名 `liftgate setup`）一键生成或无损合并本地/全局配置文件：
@@ -721,6 +727,7 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 | `--default-model`（请求未知或通用模型名时使用） | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode`（`auto`、`accept-edits`、`default`、`plan`） | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | 系统临时目录下的独立空目录 |
+| `--agy-client-workspace` | — | 默认关闭，开启后由客户端提供默认 `agy` 实例的工作区工具 |
 | `--api-key`（以 `Authorization: Bearer` 或 `x-api-key` 校验） | `AGY_GATEWAY_API_KEY` | 默认回环免密，非回环监听须配置密钥 |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | 默认关闭。配置 HTTPS 地址时需要[反向代理](remote.zh-CN.md) |
 | `--ui-dir` | `AGY_UI_DIR` | 编译期内嵌的 `web/dist` |

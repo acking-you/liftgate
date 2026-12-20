@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `lg start --agy-client-workspace` and `lg serve --agy-client-workspace` let the built-in Antigravity instance use the caller's workspace tools through a temporary main agent. This is opt-in and requires an `agy` CLI with custom main agent support.
+
 ### Changed
 
 - Codex CLI and App can combine quick checks and plan updates in one Code Mode cell when the client declares the nested tools. Hybrid mode keeps direct commands and patches available.

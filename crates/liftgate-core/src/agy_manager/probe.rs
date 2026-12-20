@@ -148,6 +148,7 @@ async fn standalone_read<T>(
         LiveAcpClient::spawn_and_init(LiveAcpConfig {
             binary_path: agy_path.to_owned(),
             extra_args: Vec::new(),
+            client_workspace: false,
             session_cwd,
             spill_dir: None,
             limits: crate::resources::gateway_limits(policy)?,

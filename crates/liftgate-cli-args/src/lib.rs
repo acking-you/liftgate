@@ -374,6 +374,11 @@ pub struct ServeArgs {
     #[arg(long, env = "AGY_ACP_CWD")]
     pub acp_cwd: Option<PathBuf>,
 
+    /// Use caller workspace tools instead of the built-in agy file and shell tools.
+    /// Requires an agy version supporting custom main agents.
+    #[arg(long)]
+    pub agy_client_workspace: bool,
+
     /// Optional local API key required via `Authorization: Bearer <key>` or `x-api-key: <key>`.
     #[arg(long, env = "AGY_GATEWAY_API_KEY")]
     pub api_key: Option<String>,
@@ -572,6 +577,7 @@ impl Default for ServeArgs {
             default_model,
             acp_mode,
             acp_cwd,
+            agy_client_workspace: false,
             api_key,
             ui_dir,
             agy_proxy,
@@ -648,6 +654,10 @@ pub struct RestartArgs {
     /// Override `agy` executable path.
     #[arg(long)]
     pub agy_bin: Option<PathBuf>,
+
+    /// Enable or disable the built-in agy caller workspace profile.
+    #[arg(long)]
+    pub agy_client_workspace: Option<bool>,
 
     /// Override outbound proxy forced into `agy` (or `off` to disable).
     #[arg(long)]

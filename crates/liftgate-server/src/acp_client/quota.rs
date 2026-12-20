@@ -110,7 +110,7 @@ impl Probe<'_> {
         let turn = async {
             let result = self
                 .inner
-                .prompt(self.session, &blocks, tx)
+                .prompt(self.session, &blocks, tx, PromptTools::default())
                 .await
                 .map_err(|err| acp_failure(&err))?;
             if result.error.is_some()

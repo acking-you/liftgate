@@ -1096,8 +1096,10 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         liftgate_types::provider::OptimizationMode::Passthrough
     );
     let msg_count = req.messages.len();
+    let client_workspace = backend.uses_client_workspace();
     let compat_turn = |rec: &ResumableSessionRecord| {
         rec.config.is_compatible_with(
+            client_workspace,
             want_mcp,
             passthrough,
             optimization.tool_virtualization,
@@ -1107,8 +1109,9 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     // Compaction sends no tools, but a resumed MCP append must still be valid
     // for its new endpoint. Passthrough sessions never received bridge rules.
     let compat_compaction = |rec: &ResumableSessionRecord| {
-        !rec.config.mcp_enabled
-            || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt))
+        rec.config.client_workspace == client_workspace
+            && (!rec.config.mcp_enabled
+                || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt)))
     };
 
     let matched: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = routing

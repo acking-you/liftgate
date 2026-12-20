@@ -17,6 +17,35 @@ def send(**message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
 
+client_workspace = "--agent=liftgate-client" in sys.argv
+if client_workspace:
+    assert "--dangerously-skip-permissions" not in sys.argv
+    assert (Path.cwd() / ".agents/agents/liftgate-client.md").is_file()
+servers = {}
+
+
+def check_permissions(sid):
+    server = servers[sid]
+    for i, (target, tool, name, allowed) in enumerate([
+        (server, "lookup", "call_mcp_tool", True),
+        (server + "2", "lookup", "call_mcp_tool", False),
+        (server, "unknown", "call_mcp_tool", False),
+        (server, "lookup", "run_command", False),
+        (server, "lookup", "search_web", False),
+    ]):
+        request_id = f"perm-{i}"
+        args = {"ServerName": target, "ToolName": tool, "Arguments": {}}
+        send(method="session/request_permission", id=request_id, params={
+            "sessionId": sid, "toolCall": {"name": name, "rawInput": args, "args": args},
+            "options": [{"kind": kind, "optionId": kind}
+                        for kind in ("allow_always", "allow_once", "reject_once")],
+        })
+        reply = json.loads(sys.stdin.readline())
+        assert reply["id"] == request_id
+        expected = {"outcome": "selected", "optionId": "allow_once"} if allowed else {"outcome": "cancelled"}
+        assert reply["result"]["outcome"] == expected
+
+
 for line in sys.stdin:
     request = json.loads(line)
     if "id" not in request:
@@ -30,10 +59,16 @@ for line in sys.stdin:
     elif method == "session/new":
         model = {"modelId": "gemini-4-carbon-high", "name": "Account model"}
         result = {"sessionId": str(uuid.uuid4()), "models": {"availableModels": [model]}}
+        if client_workspace and request["params"].get("mcpServers"):
+            servers[result["sessionId"]] = request["params"]["mcpServers"][0]["name"]
     elif method == "session/prompt":
+        reply = "gateway-pong"
+        if client_workspace:
+            check_permissions(request["params"]["sessionId"])
+            reply = "client-pong"
         update = {
             "sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": "gateway-pong"},
+            "content": {"type": "text", "text": reply},
         }
         send(method="session/update", params={
             "sessionId": request["params"]["sessionId"], "update": update

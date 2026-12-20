@@ -44,7 +44,11 @@ impl LiveAcpGeneration {
         if policy.process_per_session {
             cmd.arg("--process-per-session");
         }
-        cmd.arg("--dangerously-skip-permissions");
+        if cfg.client_workspace {
+            cmd.arg(liftgate_provider_instances::AgyClientWorkspace::AGENT_ARG);
+        } else {
+            cmd.arg("--dangerously-skip-permissions");
+        }
         let overrides_customizations = cfg
             .extra_args
             .iter()
@@ -122,7 +126,10 @@ impl LiveAcpGeneration {
             let reader_pending = Arc::clone(&pending);
             let reader_streams = Arc::clone(&session_streams);
             let reader_stats = Arc::clone(&rpc_stats);
-            let reply_stdin_tx = stdin_tx.clone();
+            let permissions = PermissionResponder {
+                stdin: stdin_tx.clone(),
+                auto_approve: !cfg.client_workspace,
+            };
             let max_line = cfg.limits.max_line_bytes().get();
             tasks.spawn(run_stdout_reader(
                 stdout,
@@ -130,7 +137,7 @@ impl LiveAcpGeneration {
                 reader_pending,
                 reader_streams,
                 reader_stats,
-                reply_stdin_tx,
+                permissions,
                 reader_cancel,
             ));
         }

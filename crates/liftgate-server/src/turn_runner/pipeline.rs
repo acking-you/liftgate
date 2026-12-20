@@ -141,7 +141,15 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
         let mut prompt_fut: BoxedPromptFuture = Box::pin(async move {
             timeout_at(
                 deadline,
-                prompt_backend.start_prompt(&prompt_session_id, &step_blocks, acp_tx),
+                prompt_backend.start_prompt_with_tools(
+                    &prompt_session_id,
+                    &step_blocks,
+                    acp_tx,
+                    crate::acp_client::PromptTools {
+                        mcp: None,
+                        web: web_cfg,
+                    },
+                ),
             )
             .await
         });

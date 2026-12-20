@@ -545,6 +545,38 @@ pub fn agy_sign_in(
     }
 }
 
+/// A workspace-local main agent for the official CLI. The directory belongs to
+/// the supervised client so the profile survives worker recycling. Never write
+/// customizations into a caller's project or global Antigravity home.
+pub struct AgyClientWorkspace(tempfile::TempDir);
+
+impl AgyClientWorkspace {
+    pub const AGENT_ARG: &str = "--agent=liftgate-client";
+
+    pub fn create_in(parent: &Path) -> std::io::Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("liftgate-client-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let root = builder.tempdir_in(parent)?;
+        let agents = root.path().join(".agents/agents");
+        std::fs::create_dir_all(&agents)?;
+        std::fs::write(
+            agents.join("liftgate-client.md"),
+            include_str!("liftgate-client.md"),
+        )?;
+        Ok(Self(root))
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
 /// Builds `agy acp` extra CLI arguments. An instance with a home of its own ([`agy_home`]) keeps
 /// its files in that home's `.gemini`, where every `agy` command finds them, `agy usage` too;
 /// otherwise `--gemini-dir <dir>` is prepended when `data_dir` is set and the arguments name no

@@ -1914,6 +1914,7 @@ version = "0.3.55"
 dependencies = [
  "liftgate-agy-home",
  "liftgate-types",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
