@@ -148,10 +148,10 @@ impl McpOrchestratorContract<'_> {
                 if tools.command.nested() {
                     let _ = write!(
                         out,
-                        "\n- Use one short `{prefix}{mcp_name}` cell for 2+ quick reads or search then inspect. Start with supplied paths and filter at source. `const run = cmd => tools.exec_command({{cmd, max_output_tokens:400}})` (optional workdir, adjust cap as needed). Use `await Promise.all(cmds.map(run))` for independent reads. Each result is {{output:string, exit_code?:number, session_id?:number}}. Follow safe lookups from r.output in the same cell. Emit one excerpt per text(), e.g. `text(r.exit_code === 0 ? r.output : r)`."
+                        "\n- Use one short `{prefix}{mcp_name}` cell for related reads, lookups and computation. Start at supplied paths. `const run = cmd => tools.exec_command({{cmd}})` (optional workdir, max_output_tokens) returns {{output:string, exit_code?:number, session_id?:number}}. Independent reads: `await Promise.all(cmds.map(run))`. Follow safe references in the same cell. Filter large data at source. Only parse complete successful output (a low cap can truncate JSON). Compute from r.output once. Emit just the answer, supporting facts or errors via text(), one excerpt per call."
                     );
                     if tools.storage {
-                        out.push_str(" For bulky data, store(key, data) and load(key) across cells. Print only needed fields.");
+                        out.push_str(" If the shape is unclear, store(key, data), show one sample and reuse load(key) next cell.");
                     }
                     if tools.command.direct() {
                         let _ = write!(
@@ -161,7 +161,7 @@ impl McpOrchestratorContract<'_> {
                     }
                 }
                 if tools.plan.nested() {
-                    out.push_str("\n- When planning is useful and allowed outside Plan Mode, use `await tools.update_plan({plan})` in work cells. Start with the first checks. Reuse short {step,status} items. Combine changes at meaningful milestones and close only verified steps. At most one in_progress, others pending or completed. Avoid separate plan calls, redundant updates and acknowledgements.");
+                    out.push_str("\n- When planning is useful and allowed outside Plan Mode, include `await tools.update_plan({plan})` in work cells. For a short check, start with the first read and finish after verification in the same cell if possible. Use brief {step,status} items with at most one in_progress, others pending or completed. Skip redundant updates and acknowledgements.");
                 } else if tools.plan.direct() {
                     let _ = write!(
                         out,
