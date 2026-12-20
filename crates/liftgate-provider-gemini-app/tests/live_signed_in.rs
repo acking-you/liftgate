@@ -19,7 +19,13 @@ async fn run_turn(
     pool: &GeminiAppInstancePool,
     cfg: &GeminiAppInstanceConfig,
     req: GeminiAppTurnRequest,
-) -> (String, Vec<(String, String, String)>, Option<String>, u64, bool) {
+) -> (
+    String,
+    Vec<(String, String, String)>,
+    Option<String>,
+    u64,
+    bool,
+) {
     let mut stream = pool.execute_turn(cfg, req).await.expect("turn start");
     let reused = stream.reused_conversation;
     let turn_index = stream.turn_index;
@@ -35,7 +41,9 @@ async fn run_turn(
                 arguments_json,
                 ..
             } => calls.push((id, name, arguments_json)),
-            GeminiAppStreamEvent::Completed { stop_reason } => stop = Some(stop_reason.as_str().to_owned()),
+            GeminiAppStreamEvent::Completed { stop_reason } => {
+                stop = Some(stop_reason.as_str().to_owned())
+            }
             _ => {}
         }
     }
@@ -45,8 +53,8 @@ async fn run_turn(
 #[tokio::test]
 #[ignore = "needs a live Google session cookie: run with --ignored"]
 async fn live_gemini_app_turn_and_tool_round_trip() {
-    let cookie_path =
-        std::env::var("GEMINI_COOKIE_FILE").expect("GEMINI_COOKIE_FILE must point to a cookie file");
+    let cookie_path = std::env::var("GEMINI_COOKIE_FILE")
+        .expect("GEMINI_COOKIE_FILE must point to a cookie file");
     let cookie = std::fs::read_to_string(cookie_path).expect("cookie file");
     let cfg = GeminiAppInstanceConfig {
         instance_id: ProviderId::try_new("gemini-app").unwrap(),
@@ -59,7 +67,10 @@ async fn live_gemini_app_turn_and_tool_round_trip() {
     };
     let pool = GeminiAppInstancePool::new();
     let report = pool.probe(&cfg).await.expect("probe");
-    println!("PROBE status={:?} build={:?}", report.account_status, report.build_label);
+    println!(
+        "PROBE status={:?} build={:?}",
+        report.account_status, report.build_label
+    );
 
     let (text, calls, stop, turn, reused) = run_turn(
         &pool,
@@ -75,7 +86,10 @@ async fn live_gemini_app_turn_and_tool_round_trip() {
         },
     )
     .await;
-    println!("TURN1 turn={turn} reused={reused} stop={stop:?} calls={} text={text:?}", calls.len());
+    println!(
+        "TURN1 turn={turn} reused={reused} stop={stop:?} calls={} text={text:?}",
+        calls.len()
+    );
     assert!(!text.trim().is_empty(), "turn 1 returned no text");
 
     let read_tool = CanonicalToolSpec {
@@ -137,7 +151,10 @@ async fn live_gemini_app_turn_and_tool_round_trip() {
             },
         )
         .await;
-        println!("TURN3 turn={turn3} reused={reused3} stop={stop3:?} calls={} text={text3:?}", calls3.len());
+        println!(
+            "TURN3 turn={turn3} reused={reused3} stop={stop3:?} calls={} text={text3:?}",
+            calls3.len()
+        );
         assert!(reused3, "turn 3 should continue the same conversation");
         assert!(!text3.trim().is_empty(), "turn 3 returned no text");
     } else {
