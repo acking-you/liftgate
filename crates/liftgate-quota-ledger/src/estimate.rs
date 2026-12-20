@@ -103,45 +103,29 @@ impl Observed {
     }
 }
 
-/// Keep a run together while it is priced and the meter is counting in the same window.
-/// Measuring the net drop cancels rounding wobble between consecutive samples.
-struct Run {
-    start_ppm: u32,
-    end_ppm: u32,
-    cost_usd: f64,
-    intervals: u32,
-    mixed_intervals: u32,
-}
-
+/// Spans that contain spend but no net drop (for example while the provider rounds
+/// its readings) only contribute if part of the same priced run as a drop.
 #[derive(Default)]
 struct Evidence {
     observed: Observed,
-    run: Option<Run>,
+    pending: Observed,
     counted_window: bool,
 }
 
 impl Evidence {
-    fn add(&mut self, start: Sample, end: Sample, spend: Spend) {
-        let run = self.run.get_or_insert(Run {
-            start_ppm: start.remaining_ppm,
-            end_ppm: end.remaining_ppm,
-            cost_usd: 0.0,
-            intervals: 0,
-            mixed_intervals: 0,
-        });
-        run.end_ppm = end.remaining_ppm;
-        run.cost_usd += spend.cost_usd;
-        run.intervals += 1;
-        run.mixed_intervals += u32::from(spend.unpriced_calls > 0);
+    fn add(&mut self, drop_ppm: u32, spend: Spend) {
+        self.pending.drop_ppm += u64::from(drop_ppm);
+        self.pending.cost_usd += spend.cost_usd;
+        self.pending.intervals += 1;
+        self.pending.mixed_intervals += u32::from(spend.unpriced_calls > 0);
     }
 
     fn finish_run(&mut self) {
-        let Some(run) = self.run.take() else { return };
-        let drop = run.start_ppm.saturating_sub(run.end_ppm);
-        if drop == 0 {
+        let run = std::mem::take(&mut self.pending);
+        if run.drop_ppm == 0 {
             return;
         }
-        self.observed.drop_ppm += u64::from(drop);
+        self.observed.drop_ppm += run.drop_ppm;
         self.observed.cost_usd += run.cost_usd;
         self.observed.intervals += run.intervals;
         self.observed.mixed_intervals += run.mixed_intervals;
@@ -150,59 +134,86 @@ impl Evidence {
     }
 }
 
+/// Normalize small rebounds before filtering spans by price. Walking backwards, only
+/// count a drop that survives all later readings in the same uninterrupted window.
+/// Cap the running maximum at the first reading so an initial rise adds nothing.
+/// The drops then sum to exactly the net change even across gaps in pricing.
+fn spans(track: &Track, from: u64) -> impl Iterator<Item = (Sample, Sample, Option<u32>)> {
+    let first = track.samples.partition_point(|s| s.at < from);
+    let samples = track.samples.range(first..).copied();
+    let mut pairs = samples.clone().zip(samples.skip(1)).rev();
+    let window_ms = track.window_ms();
+    let counts = move |(start, end): &(Sample, Sample)| {
+        start.continues_into(*end, window_ms) && start.state.counts_into(end.state)
+    };
+    let mut initial = None;
+    let mut remaining = 0;
+    std::iter::from_fn(move || {
+        let (start, end) = pairs.next()?;
+        if !counts(&(start, end)) {
+            initial = None;
+            return Some((start, end, None));
+        }
+        // One look-ahead per uninterrupted run, linear overall. No sample buffer.
+        let ceiling = *initial.get_or_insert_with(|| {
+            remaining = end.remaining_ppm;
+            pairs
+                .clone()
+                .take_while(counts)
+                .last()
+                .map_or(start, |(s, _)| s)
+                .remaining_ppm
+        });
+        let drop = start.remaining_ppm.min(ceiling).saturating_sub(remaining);
+        remaining += drop;
+        Some((start, end, Some(drop)))
+    })
+}
+
 /// Match each sampled change with the cost of the same time span. A gap in coverage
 /// must not reduce the estimate or count towards its confidence.
 fn observations(track: &Track, from: u64, spend: &impl Fn(u64, u64) -> Spend) -> (Observed, u64) {
-    let first = track.samples.partition_point(|s| s.at < from);
-    let samples = track.samples.range(first..).copied();
     let mut unpriced_calls = 0_u64;
-    let mut counted_until = 0;
+    let mut counted_from = u64::MAX;
     let mut complete = Evidence::default();
     let mut combined = Evidence::default();
-    let window_ms = track.window_ms();
 
-    for (start, end) in samples.clone().zip(samples.skip(1)) {
-        let same_window = start.continues_into(end, window_ms);
-        let span = if same_window && start.state.counts_into(end.state) {
-            spend(start.at, end.at)
-        } else {
-            Spend::default()
-        };
-        // Calls are bucket counts, unlike the prorated dollar cost. A single bucket
-        // can overlap several samples, even across a pause or reset.
-        if span.unpriced_calls > 0 && end.at > counted_until {
-            let calls = if start.at >= counted_until {
-                span.unpriced_calls
-            } else {
-                spend(counted_until, end.at).unpriced_calls
-            };
-            unpriced_calls = unpriced_calls.saturating_add(calls);
-            counted_until = end
-                .at
-                .checked_next_multiple_of(HISTORY_BUCKET_MS)
-                .unwrap_or(u64::MAX);
-        }
-        if span.cost_usd > 0.0 {
-            combined.add(start, end, span);
-            if span.unpriced_calls == 0 {
-                complete.add(start, end, span);
-            } else {
-                complete.finish_run();
-            }
-        } else {
+    for (start, end, drop) in spans(track, from) {
+        let Some(drop) = drop else {
             complete.finish_run();
             combined.finish_run();
-            if !same_window {
+            if !start.continues_into(end, track.window_ms()) {
                 complete.counted_window = false;
                 combined.counted_window = false;
             }
+            continue;
+        };
+        let span = spend(start.at, end.at);
+        // Calls are whole bucket counts. Only add buckets earlier than those already
+        // seen in the reverse pass, including when a bucket straddles a pause or reset.
+        if span.unpriced_calls > 0 && start.at < counted_from {
+            let calls = if end.at <= counted_from {
+                span.unpriced_calls
+            } else {
+                spend(start.at, counted_from).unpriced_calls
+            };
+            unpriced_calls = unpriced_calls.saturating_add(calls);
+            counted_from = start.at - start.at % HISTORY_BUCKET_MS;
+        }
+        if span.cost_usd > 0.0 && span.unpriced_calls == 0 {
+            complete.add(drop, span);
+        } else {
+            complete.finish_run();
+        }
+        if span.cost_usd > 0.0 {
+            combined.add(drop, span);
+        } else {
+            combined.finish_run();
         }
     }
     complete.finish_run();
     combined.finish_run();
-    let observed = if complete.observed.fraction() >= MIN_OBSERVED_FRACTION
-        || complete.observed.drop_ppm >= combined.observed.drop_ppm
-    {
+    let observed = if complete.observed.fraction() >= MIN_OBSERVED_FRACTION {
         complete.observed
     } else {
         combined.observed
@@ -245,6 +256,7 @@ pub(crate) fn meter(
         .zip(track.window_ms())
         .and_then(|(reset, window)| reset.checked_sub(window))
         .filter(|start| *start < now_ms);
+    let last_hour = spend(now_ms.saturating_sub(HOUR_MS), now_ms);
     Some(QuotaMeterEstimate {
         label: track.label.clone(),
         window_mins: track.window_mins,
@@ -263,7 +275,8 @@ pub(crate) fn meter(
         unpriced_calls,
         window_start_unix_ms: window_start,
         window_spend_usd: window_start.map(|start| spend(start, now_ms).cost_usd),
-        last_hour_usd: spend(now_ms.saturating_sub(HOUR_MS), now_ms).cost_usd,
+        last_hour_usd: last_hour.cost_usd,
+        last_hour_unpriced_calls: last_hour.unpriced_calls,
         ..QuotaMeterEstimate::default()
     })
 }

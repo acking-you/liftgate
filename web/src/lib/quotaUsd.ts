@@ -12,10 +12,13 @@ export function findEstimate(
     ?.meters.find((m) => m.group_id === groupId && m.meter_id === meterId);
 }
 
-/** What a quota group's usage cost over the last hour at API prices; 0 when unknown. */
-export function groupPace(report: QuotaEstimateReport | null | undefined, providerId: string, groupId: string): number {
-  const meters = report?.instances.find((i) => i.provider_id === providerId)?.meters ?? [];
-  return meters.find((m) => m.group_id === groupId)?.last_hour_usd ?? 0;
+/** Every meter in a group shares the same last hour of usage. */
+export function groupPace(
+  report: QuotaEstimateReport | null | undefined,
+  providerId: string,
+  groupId: string,
+): Pick<QuotaMeterEstimate, "last_hour_usd" | "last_hour_unpriced_calls"> | undefined {
+  return report?.instances.find((i) => i.provider_id === providerId)?.meters.find((m) => m.group_id === groupId);
 }
 
 /** Some calls lack prices. A meter can still have an estimate from other spans. */
@@ -34,8 +37,8 @@ export function resetSinceSample(estimate: QuotaMeterEstimate, now: number): boo
  * known reset, or enough left to last).
  */
 export function runsOutBeforeReset(estimate: QuotaMeterEstimate, now: number): number | null {
-  // A mixed sample can understate the window and predict a spurious early exhaustion.
-  if (estimate.mixed_intervals) return null;
+  // The estimated window and the current pace can have gaps independently.
+  if (estimate.mixed_intervals || estimate.last_hour_unpriced_calls) return null;
   const reset = estimate.resets_at_unix_ms;
   if (estimate.remaining_usd == null || estimate.last_hour_usd <= 0 || reset == null || reset <= now) return null;
   const hours = estimate.remaining_usd / estimate.last_hour_usd;

@@ -72,10 +72,10 @@ Groups that cannot be mapped to models alongside other groups have no estimate.
 `window_usd` is `observed_usd / observed_fraction`. The latest remaining share splits it into
 `remaining_usd` and `used_usd`. Usage outside Liftgate can affect accuracy.
 
-- `observed_fraction`, `observed_usd`, `windows` and `intervals` describe the selected sample spans. Fully priced spans take priority. A drop with no matching priced cost contributes nothing.
+- `observed_fraction`, `observed_usd`, `windows` and `intervals` describe the selected sample spans. Fully priced spans take priority. A drop with no matching priced cost contributes nothing. Small rebounds within a window cancel earlier drops before spans are selected.
 - `confidence` is `none` below 3% of a window, `low` from 3%, `medium` from 10% and `high` from 30%. If fully priced spans fall short, the gateway also uses spans with partial pricing. A positive `mixed_intervals` counts those spans. Only known costs are included, so the estimate may be low and confidence is capped at `low`.
 - `unpriced_calls` includes calls in skipped spans. A quarter-hour usage bucket counts once per meter even if several samples overlap it. `unpriced` means the gateway saw unpriced calls but could not match priced cost to a drop. Neither `none` nor `unpriced` supplies a window estimate.
-- `window_spend_usd` and `last_hour_usd` include all known costs since the current window began and over the past hour respectively, independent of sample selection.
+- `window_spend_usd` and `last_hour_usd` include all known costs since the current window began and over the past hour respectively, independent of sample selection. `last_hour_unpriced_calls` counts missing prices in that hour. The dashboard predicts exhaustion only when the estimate uses fully priced samples and the last hour has no unpriced calls.
 
 ## Reported tool activity
 

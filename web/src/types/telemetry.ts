@@ -1698,6 +1698,8 @@ export interface QuotaMeterEstimate {
   /** What the gateway priced for the instance since the current window began. */
   window_spend_usd?: number | null;
   last_hour_usd: number;
+  /** Unpriced calls in the last hour, independent of which spans the estimate uses. */
+  last_hour_unpriced_calls?: number;
 }
 
 export interface InstanceQuotaEstimate {

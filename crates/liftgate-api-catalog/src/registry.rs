@@ -1170,7 +1170,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Instances,
             Read,
             "What each plan-quota window is worth in USD",
-            "The USD size of each quota window from matching API costs and quota drops. Estimates require 3% of a window. Fully priced periods take priority. If `mixed_intervals` is positive, partial pricing may understate the estimate and confidence is capped at low. `unpriced_calls` also counts skipped periods. Usage outside Liftgate may affect accuracy. Never starts a CLI.",
+            "The USD size of each quota window from matching API costs and quota drops. Estimates require 3% of a window. Fully priced periods take priority. If `mixed_intervals` is positive, partial pricing may understate the estimate and confidence is capped at low. `unpriced_calls` also counts skipped periods. A positive `last_hour_unpriced_calls` means the recent pace is incomplete. Usage outside Liftgate may affect accuracy. Never starts a CLI.",
         ),
         &[
             query("provider", ParamType::String, "Only this instance."),

@@ -134,6 +134,7 @@ export function demoQuotaEstimates(quota: QuotaReport, now: number): QuotaEstima
               window_spend_usd: start != null && start < now ? used * 0.94 : null,
               // One pace per instance, whatever the window, and never more than the window spent.
               last_hour_usd: Math.min(used, demoWindowUsd(p.provider_id, 300) / 40),
+              last_hour_unpriced_calls: 0,
             };
           }),
       );

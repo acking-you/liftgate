@@ -292,6 +292,9 @@ pub struct QuotaMeterEstimate {
     /// What it priced over the last hour, for a burn rate.
     #[serde(default)]
     pub last_hour_usd: f64,
+    /// Calls missing from `last_hour_usd`, independent of the historical sample selection.
+    #[serde(default)]
+    pub last_hour_unpriced_calls: u64,
 }
 
 /// The quota estimates of one instance, in the order its provider lists its meters.

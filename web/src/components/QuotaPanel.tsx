@@ -672,8 +672,10 @@ function ProviderRow({
   const groups = snap?.groups.filter((g) => g.meters.length > 0) ?? [];
   // What the last hour cost at API prices: per group when the account has several, else one fact.
   const pace = (groupId: string): string | null => {
-    const usd = groupPace(estimates, id, groupId);
-    return usd > 0 ? t.usd.pace(formatUsd(usd)) : null;
+    const hourly = groupPace(estimates, id, groupId);
+    if (!hourly || hourly.last_hour_usd <= 0) return null;
+    const amount = formatUsd(hourly.last_hour_usd);
+    return hourly.last_hour_unpriced_calls ? t.usd.partialPace(amount) : t.usd.pace(amount);
   };
   const [onlyGroup] = groups.length === 1 ? groups : [];
   const facts = [
