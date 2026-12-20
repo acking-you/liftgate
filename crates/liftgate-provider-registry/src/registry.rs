@@ -1728,7 +1728,7 @@ impl ProviderRegistry {
         guard.config.get(id).map(|p| guard.readiness(p))
     }
 
-    /// Builds a [`GeminiAppInstanceConfig`] from `profile`, `credential`, and `proxy`.
+    /// Builds a [`liftgate_provider_gemini_app::GeminiAppInstanceConfig`] from `profile`, `credential`, and `proxy`.
     pub fn gemini_app_instance_config(
         &self,
         profile: &ProviderProfileConfig,
