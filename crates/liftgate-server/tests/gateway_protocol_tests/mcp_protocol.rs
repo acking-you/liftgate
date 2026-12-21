@@ -230,6 +230,26 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                         },
                     },
                     McpMockStep::CallTool {
+                        usage_used: 940,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "exec".to_owned(),
+                        arguments: if store {
+                            json!({"commands":["rg -n 'ready|open' src", "nl -ba src/tab.rs"]})
+                        } else {
+                            json!({"code":"text('search')"})
+                        },
+                        expect_reply_substrings: if store {
+                            vec![
+                                "[matches in src/tab.rs | 40 rows]",
+                                "[numbered rows 40 | width 6]",
+                                "40:\tready",
+                            ]
+                        } else {
+                            vec!["src/tab.rs:40:\tready", "    40\t  open"]
+                        },
+                    },
+                    McpMockStep::CallTool {
                         usage_used: 970,
                         thoughts: vec![],
                         pre_text_templates: vec![],
@@ -347,7 +367,38 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 .extend([check.clone(), status]);
         }
         let checked = send(&body).await?;
-        let cell = &checked["output"][0];
+        // The model supplied a short MCP object in both cases. The
+        // generated shell adapter must not inflate its estimated output.
+        assert_eq!(checked["usage"]["total_tokens"], 940);
+        assert!(matches!(
+            checked["usage"]["output_tokens"].as_u64(),
+            Some(1..=32)
+        ));
+        // Identical client results. Only the structured search can group paths.
+        let search = &checked["output"][0];
+        let meta = "{\"exit_code\":0,\"original_token_count\":185}\n";
+        let matches = (1..=40)
+            .map(|i| format!("src/tab.rs:{i}:\tready\n"))
+            .collect::<String>();
+        let numbered = (1..=40)
+            .map(|i| format!("{i:6}\t  open\n"))
+            .collect::<String>();
+        let listings = json!({"type":"custom_tool_call_output","call_id":search["call_id"],"output":[
+            {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
+            {"type":"input_text","text":format!("{meta}{matches}")},
+            {"type":"input_text","text":format!("{meta}{numbered}")}
+        ]});
+        if store {
+            body["previous_response_id"] = checked["id"].clone();
+            body["input"] = json!([listings]);
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([search.clone(), listings]);
+        }
+        let inspected = send(&body).await?;
+        let cell = &inspected["output"][0];
         assert_eq!(cell["type"], "custom_tool_call");
         assert_eq!(cell["input"], CELL);
         // The wide batch and the long context line before the error must
@@ -373,7 +424,15 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         } else {
             String::new()
         };
-        items.extend((0..12).map(|i| format!("last head {i} {tail}")));
+        items.extend((0..12).map(|i| {
+            let marker = match (store, i) {
+                (true, 0) => "STOP stage=verify",
+                (true, 1) => "receipt: AB-247",
+                (true, 2) => "  violation: missing record",
+                _ => return format!("last head {i} {tail}"),
+            };
+            format!("last head {i} {tail}\n{marker}\n{tail}")
+        }));
         if store {
             // Fill the remaining 34 slots with command objects. At this
             // density a raw JSON header can exhaust the entire head budget.
@@ -404,7 +463,7 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             // Plan updates remain a direct tool. Only the V8 declaration
             // disappears, without a change to the top-level names.
             body["tools"][2]["description"] = json!("Update plan");
-            body["previous_response_id"] = checked["id"].clone();
+            body["previous_response_id"] = inspected["id"].clone();
             body["input"] = json!([cell_output]);
         } else {
             body["input"]
@@ -424,7 +483,11 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 "tool_result:exec",
                 &original,
             );
-            assert!(forwarded.contains(&file) && forwarded.contains("L5–L6306"));
+            assert!(forwarded.contains(&file));
+            // L5 is the first line of the section. A read at the marker
+            // must skip exactly the lines already visible at the start.
+            let first_missing = 5 + forwarded.matches("水\n").count();
+            assert!(first_missing > 5 && forwarded.contains(&format!("[gap L{first_missing}–L")));
             assert_eq!(forwarded.matches("last head ").count(), 12);
             assert!(forwarded.contains("L2105: error: missing tab"));
             assert_eq!(forwarded.matches("exit_code=19 ").count(), 33);
@@ -438,7 +501,10 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             assert!(
                 forwarded.contains("session_id=814") && forwarded.contains(&"tick ".repeat(24))
             );
-            assert!(forwarded.contains("start_line 6320 byte_offset 1 "));
+            assert!(forwarded.contains("STOP stage=verify"));
+            assert!(forwarded.contains("receipt: AB-247"));
+            assert!(forwarded.contains("violation: missing record"));
+            assert!(forwarded.contains("start_line 6326 byte_offset 1 "));
             assert_eq!(std::fs::read_to_string(spills.join(file))?, original);
         } else {
             assert!(forwarded.contains(&"x\n".repeat(4100)));

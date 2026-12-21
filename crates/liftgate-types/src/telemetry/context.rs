@@ -492,6 +492,10 @@ impl SpillEvent {
                 | "archival tool call arguments"
         ) {
             (SpillKind::History, SpillReason::ArchiveBudget)
+        } else if label == "archival tool output" {
+            // Keep the tool-result reader and storage path. Only the historical
+            // prompt budget triggered this spill, not a live MCP reply.
+            (SpillKind::ToolResult, SpillReason::ArchiveBudget)
         } else if label == "client tools catalog" {
             (SpillKind::ToolCatalog, SpillReason::CatalogCompaction)
         } else if label.ends_with("instructions") && !label.starts_with("tool_result:") {

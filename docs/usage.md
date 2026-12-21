@@ -729,14 +729,31 @@ strict mode. For manual setup, pair `-c features.code_mode=true` with
 `/v1/codex-models?tool_mode=code_mode`.
 
 With Code Mode enhancements on, Liftgate checks which methods Codex actually
-declares inside `exec`. It suggests one short cell for several quick reads,
-a search followed by a lookup, or a check with a permitted plan update.
-Independent reads can run together. A standalone command, long build, terminal
+declares inside `exec`. A cell can combine independent reads, search and
+follow-up lookups, or a check with a permitted plan update.
+A standalone command, long build, terminal
 session or patch can use its direct tool when available. Use `wait` with a
 cell ID and `write_stdin` with a command session ID. If Codex declares
 both `image` and `tools.view_image`, a cell can inspect a successful
 render by its absolute path. A successful render alone does not establish
 that the image is correct.
+
+On the loopback MCP bridge, a model can use `exec` to read a definition
+and its callers together. It can submit a patch alone or include local
+checks in the same call. Checks start only after Codex confirms the edit. A
+running check returns a session ID. Use `write_stdin` with empty input
+to get its exit status. Commands in a batch run concurrently,
+so keep dependent steps in the same command
+and avoid running a formatter alongside a build that reads those files.
+The client still handles approvals and sandboxing. See
+[command batches](mcp-tool-virtualization.md#codex-command-batches).
+
+With Code Mode enhancements enabled, invalid fields in a declared MCP
+function can be reported by path before dispatch. A long output preview
+can include the numbered failure or receipt. Its reader range includes
+any line split at a preview boundary. For batches of successful searches
+and numbered reads, the preview may show a filename once above a group of
+matches. The saved result retains the original paths and line numbering.
 
 For large results, filter at the source and use a separate `text()` for
 each excerpt. When spilling is enabled, the gateway can keep short items in
@@ -745,11 +762,10 @@ still needs a spill, one `read_context_spill` reference serves the whole
 cell. It can recover only the data Codex sent. See the
 [output limits](mcp-tool-virtualization.md#codex-cell-output).
 
-**Progress in Codex App and CLI.** Liftgate asks external models for a short
-chat update before the first tool call and at meaningful milestones. For
-multi-step work, Codex can show a checklist when it offers `update_plan` and
-the current mode permits it. An explicit request for silence or a strict
-output format takes priority.
+**Progress in Codex App and CLI.** The default workspace prompt leaves the
+opening message and choice of workflow to the model. Caller instructions
+and the requested output format still apply. Codex can show a checklist
+when it offers `update_plan` and the current mode permits it.
 
 When checking an external job, the model can use `clock.sleep` between checks
 and show the next check in the App's Up Next area with `update_up_next`.

@@ -497,13 +497,22 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         } else {
             profile.v4a_patch_contract(spec)
         };
+        let mut command_batch = None;
         let (schema_val, is_custom, unwrap_custom_key, parameters_json) = match &spec.kind {
             CanonicalToolKind::Custom { .. } => {
                 let (unwrap_key, schema_val) = match &placement {
                     ToolPlacement::Orchestrator {
                         custom_unwrap_key: Some(key),
                     } if !config.disable_code_mode_enhancements => {
-                        (*key, code_mode_exec_input_schema())
+                        if P::ID == CodexToolProfile::ID && target_mode.is_loopback() {
+                            command_batch =
+                                crate::profiles::CommandBatch::detect(spec, client_tools);
+                        }
+                        let schema = command_batch.map_or_else(
+                            code_mode_exec_input_schema,
+                            crate::profiles::CommandBatch::schema,
+                        );
+                        (*key, schema)
                     }
                     ToolPlacement::Orchestrator { .. }
                     | ToolPlacement::CoreDirect { .. }
@@ -569,6 +578,11 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
             let mut wire = compact_mcp_tool_description(effective_spec, max_desc, spill);
             if is_orchestrator && let Some(desc) = &mut wire {
                 profile.compact_runtime_help(spec, desc);
+                if let Some(batch) = command_batch
+                    && desc.len() + batch.summary().len() <= max_desc
+                {
+                    desc.insert_str(0, batch.summary());
+                }
             }
             wire
         };

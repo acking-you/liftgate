@@ -38,6 +38,8 @@ pub struct CodexExecTools {
     pub patch: CodexToolAccess,
     pub plan: CodexToolAccess,
     pub view_image: CodexToolAccess,
+    /// Persistent browser and native-app REPL declared inside exec.
+    pub nested_cua: bool,
     pub image: bool,
     pub wait: bool,
     pub storage: bool,

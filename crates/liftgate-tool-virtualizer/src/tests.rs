@@ -114,9 +114,273 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
         VirtualizedCallDecision::ForwardToClient { is_custom: true, arguments, .. }
             if arguments == source
     ));
+    // Only a declared nested method enables the MCP shorthand. Direct and
+    // discovered calls must enforce the current turn's bindings alike.
+    let [mut exec] = tools.clone();
+    let command =
+        "declare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };";
+    let apply = "declare const tools: { apply_patch(input: string): Promise<unknown>; };";
+    exec.description = Some(format!("{command}\n{apply}"));
+    let active = [exec];
+    let catalog = partition_tools_for_harness(DetectedHarness::Codex, &active, &mut NoopSpillSink);
+    let (rules, _) = build_session_system_append_for_mcp_with_spill_sink(
+        None,
+        catalog.prompt_spec(),
+        Default::default(),
+        "test",
+        &mut NoopSpillSink,
+    );
+    assert!(rules.contains("exec({patch?:string,commands:string[]}|{patch:string}|{code:string})"));
+    assert!(catalog.wire_tools.iter().any(|t| {
+        t.name == "exec"
+            && t.description.as_deref().is_some_and(|d| {
+                d.starts_with("Parallel shell commands") && d.contains("V4A patch")
+            })
+    }));
+    let route = |name: &str, args: &Value, active: &[CanonicalToolSpec]| {
+        catalog.routing_table.resolve_call(name, args, active)
+    };
+    let cmd = "printf '\x60\x24{value}\x60 \"quoted\"'\necho 第二行";
+    let args = json!({"commands":[cmd, "exit 19"], "patch":patch});
+    let VirtualizedCallDecision::ForwardToClient {
+        arguments,
+        is_custom: true,
+        ..
+    } = route("exec", &args, &active)
+    else {
+        return Err("missing command cell".into());
+    };
+    assert!(arguments.contains(&serde_json::to_string(cmd)?));
+    assert!(arguments.contains(&serde_json::to_string(patch)?));
+    assert_eq!(arguments.matches("tools.exec_command(").count(), 2);
+    assert!(!arguments.contains("yield_time_ms"));
+    let prior = liftgate_codex_cell::archive_summary(&arguments, 4096)
+        .ok_or("missing archived command arguments")?;
+    assert_eq!(serde_json::from_str::<Value>(&prior)?, args);
+    for other in [
+        format!("{arguments} text(1)"),
+        arguments.replace("cmd: ", "cmd: fn() + "),
+    ] {
+        assert!(liftgate_codex_cell::archive_summary(&other, 4096).is_none());
+    }
+    assert!(matches!(
+        route("exec", &json!({"patch":patch}), &active),
+        VirtualizedCallDecision::ForwardToClient { arguments, is_custom: true, .. }
+            if arguments.matches("tools.apply_patch(").count() == 1
+                && !arguments.contains("tools.exec_command(")
+    ));
+    let mut timed = active.clone();
+    timed[0].description = Some(format!(
+        "declare const tools: {{ exec_command(args: {{\n// Required\ncmd: string;\n// Optional\nyield_time_ms?: number;\n}}): Promise<unknown>; }};\n{apply}"
+    ));
+    assert!(matches!(
+        route("exec", &args, &timed),
+        VirtualizedCallDecision::ForwardToClient { arguments, .. }
+            if arguments.matches("yield_time_ms: 25000").count() == 2
+    ));
+    assert!(matches!(
+        route("exec", &json!({"commands":["pwd"]}), &timed),
+        VirtualizedCallDecision::ForwardToClient { arguments, .. }
+            if !arguments.contains("yield_time_ms")
+    ));
+    assert!(matches!(
+        route(CALL_CLIENT_TOOL_MCP_NAME, &json!({"name":"exec","arguments":args}), &active),
+        VirtualizedCallDecision::ForwardToClient {arguments: other, ..} if other == arguments
+    ));
+    let mut no_patch = active.clone();
+    no_patch[0].description = Some(command.to_owned());
+    let mut incompatible = active.clone();
+    incompatible[0].description = Some(command.replace("cmd: string", "script: string"));
+    let mut required = active.clone();
+    required[0].description = Some(command.replace("cmd: string", "cmd: string, cwd: string"));
+    let mut delta = String::new();
+    CodexToolProfile.append_binding_changes(&mut delta, &no_patch, &required);
+    assert!(delta.contains("Only JavaScript"));
+    delta.clear();
+    CodexToolProfile.append_binding_changes(&mut delta, &required, &active);
+    assert!(delta.contains("V4A patch"));
+    let broken = "await tools.apply_patch(`*** Begin Patch\n*** Update File: lib.rs\n@@ -1,2 +1,2 @@\n // `\n-old\n+new\n*** End Patch`);";
+    let healed = broken.replace("// `", "// \\`");
+    for (script, expected) in [
+        (broken.to_owned(), healed.replace("@@ -1,2 +1,2 @@", "@@")),
+        // Valid JavaScript stays under the caller's control.
+        (healed.clone(), healed.clone()),
+        (format!("{broken} text(1)"), format!("{healed} text(1)")),
+        (
+            broken.replace("+new", "+${x}"),
+            healed.replace("+new", "+${x}"),
+        ),
+    ] {
+        assert!(matches!(
+            route("exec", &json!({"code":script}), &active),
+            VirtualizedCallDecision::ForwardToClient { arguments, .. } if arguments == expected
+        ));
+    }
+    let mut nested = active.clone();
+    nested[0].description = Some(command.replace(
+        "cmd: string",
+        "cmd: string, options?: { background?: boolean }, cwd: string",
+    ));
+    let mut positional = active.clone();
+    positional[0].description = Some(command.replace("})", "}, cwd: string)"));
+    let mut conflict = active.clone();
+    conflict[0].description = Some(format!(
+        "{command}\n{}",
+        command.replace("cmd: string", "cmd: string, mode: '?:'")
+    ));
+    let mut compact = active.clone();
+    compact[0].description = Some(format!(
+        "{}\n{apply}",
+        command.replace("cmd: string", "cmd:string")
+    ));
+    let mut conflicting_patch = active.clone();
+    conflicting_patch[0].description = Some(format!(
+        "{command}\n{apply}\n{}",
+        apply.replace("input:", "context, input:")
+    ));
+    for (live, has_command, has_patch) in [
+        (&active, true, true),
+        (&no_patch, true, false),
+        (&incompatible, false, false),
+        (&required, false, false),
+        (&nested, false, false),
+        (&positional, false, false),
+        (&conflict, false, false),
+        (&compact, true, true),
+        (&conflicting_patch, true, false),
+    ] {
+        let VirtualizedCallDecision::LocalReply { text, .. } = route(
+            SEARCH_CLIENT_TOOLS_MCP_NAME,
+            &json!({"names":["exec"]}),
+            live,
+        ) else {
+            return Err("expected a tool search result".into());
+        };
+        assert_eq!(text.contains("\"commands\""), has_command);
+        assert_eq!(text.contains("\"patch\""), has_patch);
+    }
+    for (request, live) in [
+        (args.clone(), &no_patch),
+        (args, &tools),
+        (json!({"commands":["echo one"]}), &incompatible),
+        (json!({"commands":["echo one"]}), &required),
+        (json!({"commands":["echo one"]}), &nested),
+        (json!({"commands":["echo one"]}), &positional),
+        (json!({"commands":["echo one"]}), &conflict),
+        (json!({"patch":patch}), &conflicting_patch),
+        (json!({"commands":["echo one"], "code":"text(1)"}), &active),
+        (json!({"patch":patch}), &no_patch),
+        (json!({"patch":patch, "code":"text(1)"}), &active),
+        (json!({"patch":patch, "commands":[]}), &active),
+        (json!({"patch":patch, "commands":null}), &active),
+        (json!({"patch":"invalid"}), &active),
+        (json!({"commands":["echo one"], "patch": null}), &active),
+        (
+            json!({"commands":["echo one"], "workdir":"elsewhere"}),
+            &active,
+        ),
+        (json!({"commands":["echo one", "  "]}), &active),
+        (json!({"commands":["echo one"], "patch":"invalid"}), &active),
+    ] {
+        assert!(matches!(
+            route("exec", &request, live),
+            VirtualizedCallDecision::LocalReply {
+                kind: LocalReplyKind::PreflightError,
+                ..
+            }
+        ));
+    }
+    for (target_mode, disabled, expected) in [
+        (VirtualizationTargetMode::AgyAcp, false, true),
+        (VirtualizationTargetMode::AcpLoopbackMcp, true, false),
+        (VirtualizationTargetMode::NativeApiTools, false, false),
+    ] {
+        let catalog = plan_virtualization_with_config(
+            CodexToolProfile,
+            &active,
+            VirtualizerPlanConfig {
+                target_mode,
+                disable_code_mode_enhancements: disabled,
+                ..Default::default()
+            },
+            &mut NoopSpillSink,
+        );
+        let exec = catalog
+            .wire_tools
+            .iter()
+            .find(|t| t.name == "exec")
+            .ok_or("missing exec")?;
+        let props = &exec.input_schema["properties"];
+        assert!(props.get("code").is_some());
+        assert_eq!(props.get("commands").is_some(), expected);
+        assert_eq!(props.get("patch").is_some(), expected);
+    }
+    // A lazy Codex tool can have important constraints below its required
+    // top-level key. Neither the direct route nor search may outlive a turn.
+    let plan = CanonicalToolSpec {
+        name: "update_plan".into(),
+        description: None,
+        kind: CanonicalToolKind::Function {
+            parameters_json: json!({
+                "type":"object", "required":["plan"],
+                "properties":{
+                    "explanation":{"type":"string", "maxLength":2},
+                    "plan":{"type":"array","items":{
+                        "type":"object","required":["step","status"],"additionalProperties":false,
+                        "properties":{"step":{"type":"string"},"status":{"type":"string","enum":["pending","completed"]}}
+                    }}
+                }
+            }).to_string(),
+        },
+    };
+    let live = [active[0].clone(), plan];
+    for disable_virtualization in [false, true] {
+        let catalog = plan_virtualization_with_config(
+            CodexToolProfile,
+            &live,
+            VirtualizerPlanConfig {
+                target_mode: VirtualizationTargetMode::AgyAcp,
+                disable_virtualization,
+                ..Default::default()
+            },
+            &mut NoopSpillSink,
+        );
+        let (rules, _) = build_session_system_append_for_mcp_with_spill_sink(
+            None,
+            catalog.prompt_spec(),
+            Default::default(),
+            "test",
+            &mut NoopSpillSink,
+        );
+        assert_eq!(
+            rules.contains("update_plan.explanation"),
+            disable_virtualization
+        );
+        let route = |name, args: &Value| catalog.routing_table.resolve_call(name, args, &live);
+        let bad = json!({"plan":[{"step":"x","status":"done"}]});
+        let rejected = |decision| {
+            matches!(decision, VirtualizedCallDecision::LocalReply {
+            is_error:true,kind:LocalReplyKind::PreflightError,text
+        } if text.contains("plan[0].status") && text.contains("completed"))
+        };
+        assert!(rejected(route("update_plan", &bad)));
+        if !disable_virtualization {
+            assert!(rejected(route(
+                "call_client_tool",
+                &json!({"name":"update_plan","arguments":bad})
+            )));
+        }
+        assert!(matches!(
+            route(
+                "update_plan",
+                &json!({"plan":[{"step":"x","status":"pending"}],"explanation":"检查"})
+            ),
+            VirtualizedCallDecision::ForwardToClient { .. }
+        ));
+    }
     // A strict-mode client declares its only workspace bindings on exec.
     let header = include_str!("profiles/codex_exec_v8.txt").trim_end();
-    let nested = "\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: {path: string}): Promise<unknown>; };\n```";
+    let nested = "\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: {path: string}): Promise<unknown>; };\ndeclare const tools: { mcp__cua_repl__js(args: { code: string }): Promise<CallToolResult>; };\n```";
     for (suffix, disabled) in [("", false), ("", true), (" Keep this instruction.", false)] {
         let original = format!("{header}{suffix}{nested}");
         let [mut exec] = tools.clone();
@@ -137,6 +401,15 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
             .and_then(|tool| tool.description.as_deref())
             .ok_or("missing nested declarations")?;
         assert!(sent.ends_with(nested));
+        let (rules, _) = build_session_system_append_for_mcp_with_spill_sink(
+            None,
+            catalog.prompt_spec(),
+            Default::default(),
+            "test",
+            &mut NoopSpillSink,
+        );
+        assert_eq!(rules.contains("tools.mcp__cua_repl__js"), !disabled);
+        assert_eq!(rules.contains("image(block)"), !disabled);
         if disabled || !suffix.is_empty() {
             assert_eq!(sent, original);
         } else {

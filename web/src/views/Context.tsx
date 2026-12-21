@@ -20,8 +20,7 @@ import { MessageTimeline } from "@/components/MessageTimeline";
 import { AcpRequestView } from "@/components/PayloadViews";
 import { RequestStructureView, injectedRows } from "@/components/RequestStructure";
 import { SystemPromptTrace } from "@/components/SystemPromptTrace";
-import { InspectorTitle } from "@/components/ToolCallInspector";
-import { ToolInputView } from "@/components/ToolExchange";
+import { InspectorTitle, ToolCallInput } from "@/components/ToolCallInspector";
 import { ToolResultComparison } from "@/components/ToolResultComparison";
 import { Sheet } from "@/components/ui/dialog";
 import {
@@ -156,14 +155,7 @@ function CapturedToolCallCard({
       </summary>
       <div className="flex flex-col gap-3 px-3 pb-3">
         <ToolResultComparison call={call} />
-        <ToolInputView
-          toolName={call.client_tool_name ?? call.wire_tool_name}
-          raw={call.client_arguments ?? call.wire_arguments}
-          isOrchestrator={call.is_orchestrator}
-          language={call.code_language}
-          label={t.toolCallArgs}
-          maxHeight={320}
-        />
+        <ToolCallInput key={call.call_id} call={call} label={t.toolCallArgs} maxHeight={320} />
       </div>
     </details>
   );

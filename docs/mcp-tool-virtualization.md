@@ -107,7 +107,10 @@ checks both before advertising it. A top-level name alone gives no evidence
 of a JavaScript binding. For a warm MCP session, a change in the availability
 of a nested command, terminal, patch, plan or image method travels with the
 tool delta, even if no top-level name changed. The same applies to
-`image()` and `store()`/`load()`.
+`image()`, `store()`/`load()` and the persistent UI REPL. When Codex
+declares only a nested `tools.mcp__cua_repl__js`, the browser and native app
+handles live in that REPL. The surrounding cell can forward screenshot
+blocks with `image(block)` when available. See [desktop tools](harness-tools.md).
 
 With virtualization and Code Mode enhancements enabled, the wire description
 can use a shorter version of the known Codex V8 helper list. This requires
@@ -116,10 +119,102 @@ index and the client's runtime remain unchanged. Turning off Code Mode
 enhancements retains declarations embedded in `exec`.
 
 On a fresh or resumed Codex ACP registration, the first prompt identifies
-the current public server name for lazy calls. It stays out of the reusable
-system instructions. Named tool choices, passthrough and compaction skip
-this hint. Calling `exec` with a second JSON argument wrapper returns an
+the current public server name for lazy calls and the available argument
+shapes. It stays out of the reusable system instructions. Named tool
+choices, passthrough and compaction skip this hint.
+Calling `exec` with a second JSON argument wrapper returns an
 error before dispatch so the caller can resubmit the JavaScript source.
+If a malformed standalone `await tools.apply_patch(...)` template needs
+backtick repair, the bridge can also remove unified diff line numbers
+from otherwise bare V4A hunk headers. It checks that the file operations,
+context and changed lines are identical. This extra repair excludes
+interpolation, other statements and unmodified JavaScript.
+
+With Code Mode enhancements and a live Codex `exec` binding, the loopback
+bridge also checks function arguments against the current tool schema.
+It can report the offending path, such as `arguments.plan[1].status`,
+before forwarding a call. Checks cover explicit types, required object
+keys, closed objects, array elements, item counts, string lengths and
+small string enums. The client handles references, schema alternatives
+and schemas larger than the configured preview budget. Checks apply to
+MCP arguments. JavaScript running inside Codex retains its own validation.
+When `search_client_tools` is unavailable because virtualization is off,
+optional names use the remaining space in the 1,200-byte signature index.
+
+#### Codex command batches
+
+When Code Mode enhancements are on, the loopback MCP bridge accepts an
+alternate argument shape for the Codex freeform `exec` tool. The nested
+`exec_command` method must take a single flat object with `cmd: string` as
+its only required field. When both the orchestrator and a standalone tool
+declare the method, only their common arguments are available through
+this shortcut. The tool index lists the input forms supported
+by this client. A model can submit one to six shell commands
+in the caller's working directory.
+
+```json
+{"commands":["rg -n -C 12 'fn parse' src","rg -n 'parse\\(' tests"]}
+```
+
+A nested `apply_patch` method taking a string also enables `patch`. An
+edit with only `patch` runs without a shell. Including `commands` runs the
+checks after the edit succeeds.
+
+```json
+{"patch":"*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-pub const LIMIT: usize = 8;\n+pub const LIMIT: usize = 16;\n*** End Patch","commands":["cargo test --lib","git diff --check"]}
+```
+
+The bridge rechecks the live declarations, validates the patch and sends
+a single JavaScript cell to Codex. Shell commands and patch contents are
+encoded as data. The tool record keeps the generated cell for inspection.
+On a cold replay, read-only history shows the normalized patch and commands
+when they fit the budget and the complete cell matches the bridge template.
+Custom scripts, active calls and the backup of the conversation keep their
+original source.
+
+In the tool inspector, **Model input** shows the submitted patch and ordered
+commands. **Client script** shows what the gateway forwarded to Codex.
+If the gateway repaired a patch, the inspector opens on the script. The
+same controls are available on tool calls saved with a failed turn. For
+complete records the inspector distinguishes the size of the MCP request
+arguments from the size of the script sent to Codex.
+
+The intermediate output token estimate uses the model's MCP arguments.
+The gateway reconciles usage with the provider's totals when available.
+The client applies its normal permissions to each nested
+tool. A denied, failed or unrecognized edit result skips all commands.
+A successful edit stays in place even when verification fails.
+For a structured edit that fails V4A verification, the bridge uses the
+submitted patch and the client's error to identify the unmatched hunk
+when possible. It reports that the checks did not run. A custom script
+can have other side effects, so its original error stays visible.
+
+The commands share one inline preview. They run concurrently and return
+results in input order. For checks after a patch, the bridge requests a
+25-second wait if the client declares
+the optional `yield_time_ms` argument. Other commands keep the client
+default. A session ID means the command is still running. Poll it with
+`write_stdin` and empty `chars` until you get an exit code. Use a single
+command for dependent steps or separate calls when the next step needs a
+result. Include a focused behavior check when a build alone cannot verify
+the change.
+
+For a completed, successful command the generated cell omits the per-command
+chunk ID and wall time from the model response. It retains the exit code,
+original token count when available and output. Failed and running commands
+keep their metadata. This formatting applies only to the structured form.
+
+Plain text keeps its line breaks, including CRLF, so the reader can return a
+single diagnostic. If a command emits terminal control characters, each
+line is quoted separately as a JSON string. The generated cell requests
+24,000 output tokens. Within a 90,000-byte soft limit it keeps short
+results intact and divides the remaining space among large ones. Each
+shortened item has a notice, its beginning and its end. A gateway spill
+preserves what the client returned. Use a narrower command to recover
+text omitted by the client or the cell. The inline gateway limit is unchanged.
+
+Use `{"code":"..."}` alone for custom V8 logic. Native HTTP tools and
+other harnesses keep their existing contracts.
 
 #### Codex cell output
 
@@ -140,9 +235,11 @@ ordinary path.
    normal cleanup. Reserve space for the header and reader reference, keep
    short items intact, then share the remainder evenly across long items.
    A loop emitting more than 48 items is grouped into contiguous runs.
-3. Each clipped section shows its start and end, with one-based line numbers
-   in the shared result. Use `read_context_spill` with the indicated `path`,
-   `start_line` and `max_lines`. HTTP stores the result only for the current
+3. Each clipped section shows its start and end. For a multiline section,
+   `[gap L25–L40]` marks the physical lines between the cuts in the shared
+   result, including any partially displayed lines. Use `read_context_spill`
+   with the indicated `path`, `start_line=25` and `max_lines=16` for that
+   range. HTTP stores the result only for the current
    request. If boundaries cannot be verified, ordinary clipping applies.
 
 For `text(await Promise.all(commands))` containing two or more native command
@@ -154,6 +251,12 @@ commands printed multibyte text. Mixed arrays and unknown envelopes keep
 the normal text behavior. The gateway cannot recover bytes that the client
 had already removed.
 
+With a `query`, the reader pages through matching lines in order. Repeat
+the query at the suggested `start_line` with `byte_offset=0` to see the
+first omitted hit. To continue reading a long matching line instead, omit
+the query and use that line's byte offset. Long queries are searched in
+full even when the header shows only their byte count.
+
 For a long command with escaped newlines, a compiler error can occur
 thousands of bytes into one line. When an excerpt fits, the preview shows
 context around the diagnostic and labels it with the physical line of the
@@ -164,6 +267,21 @@ running session ID and samples the encoded output directly. If the full
 message fits, it remains intact. With very little space, one numbered
 diagnostic takes priority over surrounding lines. The original command
 metadata and byte offsets remain available in the shared result.
+
+When no compiler or test failure needs that space, a preview can also
+show a structured `STOP stage=…`, `receipt:` or indented `violation:` line.
+The reader range includes a partially omitted line at either end. In the
+route trace, an archived tool result has reason `archive_budget`, while
+a live MCP result has reason `tool_result_budget`. Reusing a stored result
+does not create another file.
+
+For a structured batch of successful numbered reads or searches, the
+last display pass can group repeated filenames above their matches and
+remove fixed-width padding from line numbers. Each heading gives the
+row count. Line numbers and source indentation stay visible. Groups
+restart after each gap so the tail retains its own filename. The gateway
+keeps the original reply for the spill reader. This pass skips arbitrary
+JavaScript, patches, mixed commands, running sessions and error results.
 
 #### Checking a Codex workflow
 

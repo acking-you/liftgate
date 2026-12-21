@@ -7,6 +7,8 @@ use std::ops::RangeInclusive;
 
 use serde::Deserialize;
 
+mod listings;
+
 /// Keep space for a useful excerpt per section even at the ACP inline limit.
 /// A loop emitting many items is grouped into contiguous runs.
 const MAX_SECTIONS: usize = 48;

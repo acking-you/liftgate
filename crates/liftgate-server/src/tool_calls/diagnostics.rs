@@ -1,5 +1,18 @@
 use super::*;
 
+/// Borrow only the submitted operations. Code and generic dispatchers
+/// retain their existing script diagnostics and preview.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CodexCellInput<'a> {
+    #[serde(borrow)]
+    pub patch: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    pub commands: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "toolSummary")]
+    _summary: Option<serde::de::IgnoredAny>,
+}
+
 /// Removes billing noise and terminal control sequences, reporting whether anything changed.
 #[must_use]
 pub fn readable_output(raw: &str) -> (String, bool) {

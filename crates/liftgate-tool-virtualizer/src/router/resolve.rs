@@ -77,7 +77,7 @@ impl McpRoutingTable {
             else {
                 return disabled_tool_decision(&bridged.client_name);
             };
-            let js_tools = self.code_mode_enhancements.then_some(active_tools);
+            let js_tools = self.code_mode_tools(active_tools);
             let live_bridged = refresh_bridged_tool_if_changed(bridged, active_spec);
             if live_bridged.is_custom {
                 return resolve_custom_tool_call(
@@ -126,7 +126,7 @@ impl McpRoutingTable {
                 None,
                 true,
                 self.budget.max_single_schema_in_search_bytes,
-                self.code_mode_enhancements.then_some(active_tools),
+                self.code_mode_tools(active_tools),
             );
         }
 
@@ -202,7 +202,7 @@ impl McpRoutingTable {
             outer_summary,
             true,
             self.budget.max_single_schema_in_search_bytes,
-            self.code_mode_enhancements.then_some(active_tools),
+            self.code_mode_tools(active_tools),
         )
     }
 
@@ -278,7 +278,7 @@ impl McpRoutingTable {
             outer_summary,
             true,
             self.budget.max_single_schema_in_search_bytes,
-            self.code_mode_enhancements.then_some(active_tools),
+            self.code_mode_tools(active_tools),
         )
     }
 
@@ -418,9 +418,13 @@ impl McpRoutingTable {
             };
 
             let desc_short = truncate_utf8_prefix(&item.prose_description, 520);
-            let schema_short = item
-                .parameters_json
+            let batch_schema = self
+                .code_mode_tools(active_tools)
+                .and_then(|ctx| ctx.batch(&item.client_name))
+                .map(|batch| batch.schema().to_string());
+            let schema_short = batch_schema
                 .as_deref()
+                .or(item.parameters_json.as_deref())
                 .map(|s| truncate_utf8_prefix(s, self.budget.max_single_schema_in_search_bytes))
                 .unwrap_or(Cow::Borrowed("{}"));
 

@@ -1408,6 +1408,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-codex-cell"
+version = "0.3.55"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-codex-delegation"
 version = "0.3.55"
 dependencies = [
@@ -2266,6 +2273,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-tool-input"
+version = "0.3.55"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-tool-parser"
 version = "0.3.55"
 dependencies = [
@@ -2279,6 +2293,8 @@ dependencies = [
 name = "liftgate-tool-virtualizer"
 version = "0.3.55"
 dependencies = [
+ "liftgate-codex-cell",
+ "liftgate-tool-input",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -2327,6 +2343,7 @@ version = "0.3.55"
 dependencies = [
  "base64",
  "liftgate-codemode-js",
+ "liftgate-codex-cell",
  "liftgate-codex-models",
  "liftgate-codex-output",
  "liftgate-config-defaults",

@@ -15,7 +15,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             "b\n".repeat(3000)
         ),
         "middle check complete".to_owned(),
-        "z".repeat(12000),
+        format!("check {}\nlast check", "z".repeat(12000)),
     ];
     let path = liftgate_types::session_key::format_content_addressed_spill_filename(
         "tool output",
@@ -96,9 +96,13 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             "type":"function_call", "call_id":"c_read", "name":"read_context_spill",
             "arguments":json!({"path":path,"start_line":3005,"max_lines":1}).to_string()
         }});
+        let query = json!({"type":"response.output_item.done","item":{
+            "type":"function_call", "call_id":"c_query", "name":"read_context_spill",
+            "arguments":json!({"path":path,"query":"check"}).to_string()
+        }});
         s1.write_all(
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {read}\n\n{sse1}"
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {read}\n\ndata: {query}\n\n{sse1}"
             )
             .as_bytes(),
         )
@@ -116,6 +120,9 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         assert_eq!(req2["reasoning"]["effort"], "max");
         let serialized_in = req2["input"].to_string();
         assert!(serialized_in.contains("buried detail"));
+        // Resume at the long middle match even though the last one would fit.
+        assert!(serialized_in.contains("showing 1 of 3 matches for `check`"));
+        assert!(serialized_in.contains("start_line=6008, byte_offset=0"));
         assert!(serialized_in.contains("mcp__slack__action_7"));
         assert!(!serialized_in.contains("mcp_lg_"));
 

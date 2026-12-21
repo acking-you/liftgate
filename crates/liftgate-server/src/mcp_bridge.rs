@@ -259,35 +259,75 @@ impl McpSessionHandle {
         let text = directive.get_or_insert_with(String::new);
         let _ = write!(
             text,
-            "\n<caller_workspace>Lazy caller tools require `call_mcp_tool` with ServerName=`{server}`, ToolName and Arguments. Never call a lazy ToolName as a native function."
+            "\n<caller_workspace>Lazy MCP tools use `call_mcp_tool` with ServerName=`{server}`, ToolName and Arguments."
         );
+        let exec = self.catalog.orchestrator_contract();
         if let Some(McpOrchestratorContract::CodexExec {
             mcp_name, tools, ..
-        }) = self.catalog.orchestrator_contract()
+        }) = exec
             && tools.command.nested()
+        {
+            let _ = write!(text, " ToolName=`{mcp_name}`");
+            if let Some(batch) = self
+                .catalog
+                .wire_tools
+                .iter()
+                .find(|tool| tool.name == mcp_name)
+                && let Some(max) = batch
+                    .input_schema
+                    .pointer("/properties/commands/maxItems")
+                    .and_then(serde_json::Value::as_u64)
+            {
+                let _ = write!(
+                    text,
+                    " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent shell commands in parallel, one ordered reply)."
+                );
+                if batch.input_schema.pointer("/properties/patch").is_some() {
+                    text.push_str(" {\"patch\":\"...\",\"commands\":[\"...\"]} (V4A, optional checks only on success).");
+                }
+            }
+            text.push_str(" {\"code\":\"...\"} (JavaScript).");
+        }
+        // A lazy host can hide the direct bindings even when exec exists.
+        if let Some(command) = self.direct_name("exec_command") {
+            let _ = write!(text, " ToolName=`{command}` {{\"cmd\":\"...\"}}.");
+        }
+        if let Some(view) = self.direct_name("view_image") {
+            let _ = write!(text, " ToolName=`{view}` {{\"path\":\"...\"}}.");
+        }
+        // A provider can expose a similarly named REPL on a different server.
+        // Only the caller's current registration owns its UI session.
+        if let Some(ui) = self
+            .direct_name("mcp__cua_repl.js")
+            .or_else(|| self.direct_name("mcp__cua_repl__js"))
         {
             let _ = write!(
                 text,
-                " Use ToolName=`{mcp_name}`, Arguments {{\"code\":\"...\"}} to combine related checks and follow references in one cell."
+                " Browser and native UI belong to ServerName=`{server}`, ToolName=`{ui}` (persistent JS). Respect access denials."
             );
-            if tools.image && tools.view_image.nested() {
-                text.push_str(" For visual checks combine render and inspection. With cmd and an absolute path use `const r=await tools.exec_command({cmd}); if(r.exit_code===0) image(await tools.view_image({path})); else text(r)`.");
-            }
-            if tools.plan.nested() {
-                text.push_str(" Close any tracked plan via tools.update_plan after verification.");
-            }
-        }
-        if let Some(command) = self.direct_name("exec_command") {
+        } else if let Some(McpOrchestratorContract::CodexExec {
+            mcp_name, tools, ..
+        }) = exec
+            && tools.nested_cua
+        {
             let _ = write!(
                 text,
-                " For a standalone shell command use ToolName=`{command}`, Arguments {{\"cmd\":\"...\"}}."
+                " Browser and native UI belong to `tools.mcp__cua_repl__js` inside `{mcp_name}`."
             );
-            if let Some(view) = self.direct_name("view_image") {
-                let _ = write!(
-                    text,
-                    " For an existing image use call_mcp_tool with the same ServerName, ToolName=`{view}`, Arguments {{\"path\":\"...\"}}."
-                );
-            }
+        }
+        if self.catalog.has_context_spill_reader {
+            let scope = if let Some(McpOrchestratorContract::CodexExec { tools, .. }) = exec
+                && tools.command.nested()
+            {
+                " per call, shared across commands"
+            } else {
+                ""
+            };
+            let _ = write!(
+                text,
+                " Inline limit {} bytes{scope}. Overflow is on this server at ToolName=`read_context_spill`, Arguments {{\"path\":\"...\"}}.",
+                liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES
+            );
         }
         text.push_str("</caller_workspace>\n");
     }

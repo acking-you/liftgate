@@ -113,6 +113,21 @@ fn sanitize_mcp_tool_result_text_with_policy(
     } else {
         MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
     };
+    // Only a structured edit starts with exactly one patch and cannot
+    // run shell checks before it succeeds. Arbitrary JS has no such
+    // guarantee and may already have made other changes.
+    if !is_patch_tool
+        && optimization.code_mode_enhancements
+        && let Some(args) = patch_arguments
+        && term_clean.len() <= limit
+        && let Some((header, error)) = term_clean.split_once("\nScript error:\n")
+        && let Some(diag) = crate::tool_calls::diagnose_apply_patch_failure(error, Some(args))
+    {
+        let report = format!("{header}\nScript error:\n{diag}\nNo shell checks ran.");
+        if report.len() <= limit {
+            return (report, false);
+        }
+    }
     let mut spilled = false;
     let mut sanitized = if allow_spill && spill_store.is_some() && term_clean.len() > limit {
         let label = format!("tool_result:{client_tool_name}");
@@ -440,6 +455,25 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             telemetry
                 .tool_call_detail(&pending.call_id)
                 .and_then(|d| d.client_arguments)
+        } else if optimization.code_mode_enhancements
+            && (pending.client_name == "exec" || pending.client_name.ends_with(".exec"))
+            && raw_out.starts_with("Script failed\n")
+            && raw_out.contains("\nScript error:\napply_patch verification failed:")
+        {
+            telemetry.tool_call_detail(&pending.call_id).and_then(|d| {
+                if d.input_truncated
+                    || !d.record.is_orchestrator
+                    || d.record.orchestrator_mode.as_deref() != Some("codex_exec")
+                    || d.client_arguments.is_none()
+                {
+                    return None;
+                }
+                let input = serde_json::from_str::<crate::tool_calls::CodexCellInput<'_>>(
+                    &d.wire_arguments,
+                )
+                .ok()?;
+                serde_json::from_str::<String>(input.patch?.get()).ok()
+            })
         } else {
             None
         };
@@ -451,15 +485,25 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         // Only the last MCP reply carries the tool update. Account for
         // the newline between content blocks without clipping the update.
         let update = tools_delta_xml.filter(|s| idx + 1 == total_pending && !s.trim().is_empty());
-        let (sanitized, did_spill) = sanitize_mcp_tool_result_text_with_policy(
+        let layout = req.codex_output(result_id, &pending.client_name);
+        let (mut sanitized, did_spill) = sanitize_mcp_tool_result_text_with_policy(
             &raw_out,
             &pending.client_name,
             spill_store,
             optimization,
             patch_args.as_deref(),
-            req.codex_output(result_id, &pending.client_name),
+            layout,
             update.map_or(0, |text| 1 + text.len()),
         );
+        if pending.listing_count != 0
+            && optimization.code_mode_enhancements
+            && sanitized.len() <= MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
+            && !effective_is_error
+            && let Some(shorter) =
+                layout.and_then(|l| l.compact_listings(&raw_out, &sanitized, pending.listing_count))
+        {
+            sanitized = shorter;
+        }
         if sanitized != raw_out {
             task_guard.record_tool_result_rewrite(
                 &pending.call_id,
@@ -725,6 +769,7 @@ pub(super) const MAX_CONSECUTIVE_PREFLIGHT_MCP_REJECTIONS: u8 = 4;
 
 pub(super) struct ForwardedMcpCall {
     pub(super) client_name: String,
+    pub(super) listing_count: usize,
     pub(super) arguments: String,
     pub(super) is_custom: bool,
     pub(super) reply_tx: oneshot::Sender<McpToolCallReply>,
@@ -752,6 +797,7 @@ pub(super) fn record_forwarded_mcp_call(
 ) {
     let ForwardedMcpCall {
         client_name,
+        listing_count,
         arguments,
         is_custom,
         reply_tx,
@@ -763,7 +809,16 @@ pub(super) fn record_forwarded_mcp_call(
     let spec = req.client_tools.iter().find(|t| t.name == client_name);
     let arguments =
         apply_claude_edit_default(req.detected_harness, spec.filter(|_| !is_custom), arguments);
-    let arg_chars = arguments.chars().count();
+    let client_chars = arguments.chars().count();
+    // Codex receives a generated cell for commands or a patch. Estimate
+    // the model's contribution from the MCP arguments it actually sent.
+    let model_chars = if is_custom
+        && spec.is_some_and(liftgate_types::session_key::is_codex_exec_orchestrator_tool)
+    {
+        wire_arguments.chars().count()
+    } else {
+        client_chars
+    };
     let nonce_suffix = generate_short_nonce();
     let call_id = format!("call_{nonce_suffix}");
 
@@ -785,7 +840,7 @@ pub(super) fn record_forwarded_mcp_call(
     });
 
     task_guard.record_mcp_forwarded_tool(&client_name, &arguments, is_first_in_prompt_turn);
-    task_guard.record_tool_delta(arg_chars);
+    task_guard.record_tool_delta(client_chars);
     state.emitted_client_tool = true;
     state.assistant_parts.push(CanonicalPart::ToolCall {
         call_id: call_id.clone(),
@@ -798,6 +853,11 @@ pub(super) fn record_forwarded_mcp_call(
         nonce_suffix,
         call_id: call_id.clone(),
         client_name: client_name.clone(),
+        listing_count: if is_custom && is_orchestrator {
+            listing_count
+        } else {
+            0
+        },
     };
     let ev = TurnEvent::ClientToolCall {
         call_id,
@@ -805,7 +865,7 @@ pub(super) fn record_forwarded_mcp_call(
         arguments,
         is_custom,
     };
-    (info, reply_tx, ev, arg_chars)
+    (info, reply_tx, ev, model_chars)
 }
 
 const PATCH_RECOVERY: &str = "\n[Check which edits were applied. Read the current target lines and retry only the missing changes with the declared patch schema.]";

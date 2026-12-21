@@ -60,13 +60,95 @@ pub(super) fn preflight_error_decision(message: String) -> VirtualizedCallDecisi
     }
 }
 
+/// Per-turn bindings for Code Mode. Only a Codex loopback session can use
+/// the shortcut. Native transports and other harnesses keep their own schema.
+#[derive(Clone, Copy)]
+pub(super) struct CodeModeTools<'a> {
+    tools: &'a [CanonicalToolSpec],
+    codex: bool,
+}
+
+impl McpRoutingTable {
+    pub(super) fn code_mode_tools<'a>(
+        &self,
+        tools: &'a [CanonicalToolSpec],
+    ) -> Option<CodeModeTools<'a>> {
+        self.code_mode_enhancements.then_some(CodeModeTools {
+            tools,
+            codex: self.target_mode.is_loopback()
+                && self.profile_id == crate::profiles::CodexToolProfile::ID,
+        })
+    }
+}
+
+impl CodeModeTools<'_> {
+    fn is_codex_exec(self, name: &str) -> bool {
+        self.codex && (name == "exec" || name.ends_with(".exec"))
+    }
+    pub(super) fn batch(self, name: &str) -> Option<crate::profiles::CommandBatch> {
+        if !self.is_codex_exec(name) {
+            return None;
+        }
+        let spec = self.tools.iter().find(|t| t.name == name)?;
+        crate::profiles::CommandBatch::detect(spec, self.tools)
+    }
+
+    // Check a single live schema, never a cached copy from a previous turn.
+    // Larger or more complex contracts remain the client's responsibility.
+    fn argument_error(
+        self,
+        name: &str,
+        fields: &serde_json::Map<String, Value>,
+        max_bytes: usize,
+    ) -> Option<String> {
+        if !self.codex
+            || !self
+                .tools
+                .iter()
+                .any(liftgate_types::session_key::is_codex_exec_orchestrator_tool)
+        {
+            return None;
+        }
+        let spec = self.tools.iter().find(|spec| spec.name == name)?;
+        let CanonicalToolKind::Function { parameters_json } = &spec.kind else {
+            return None;
+        };
+        if parameters_json.len() > max_bytes {
+            return None;
+        }
+        let schema = serde_json::from_str(parameters_json).ok()?;
+        let field = liftgate_tool_input::check_fields(fields, &schema).err()?;
+        Some(format!("Tool did not run. {field}."))
+    }
+}
+
 pub(super) fn resolve_custom_tool_call(
     client_name: &str,
     raw_args: &Value,
     unwrap_custom_key: Option<&'static str>,
     v4a_patch: Option<V4aPatchContract>,
-    js_tools: Option<&[CanonicalToolSpec]>,
+    js_tools: Option<CodeModeTools<'_>>,
 ) -> VirtualizedCallDecision {
+    if unwrap_custom_key == Some("code")
+        && (raw_args.get("commands").is_some() || raw_args.get("patch").is_some())
+        && let Some(context) = js_tools
+        && context.is_codex_exec(client_name)
+    {
+        let Some(batch) = context.batch(client_name) else {
+            return preflight_error_decision(
+                "Cell did not run. No nested exec_command declaration on this turn.".to_owned(),
+            );
+        };
+        return match batch.compile(raw_args) {
+            Ok((arguments, patch_repaired)) => VirtualizedCallDecision::ForwardToClient {
+                client_name: client_name.to_owned(),
+                arguments,
+                is_custom: true,
+                patch_repaired,
+            },
+            Err(error) => preflight_error_decision(error.to_string()),
+        };
+    }
     let extracted = extract_custom_tool_input(raw_args, unwrap_custom_key);
     if matches!(v4a_patch, Some(V4aPatchContract::CustomFreeform)) {
         let normalized = normalize_apply_patch_text(&extracted);
@@ -80,7 +162,7 @@ pub(super) fn resolve_custom_tool_call(
             is_custom: true,
         };
     }
-    if let Some(tools) = js_tools
+    if let Some(context) = js_tools
         && unwrap_custom_key == Some("code")
     {
         // A quoted JSON key followed by a colon cannot begin a statement
@@ -97,9 +179,16 @@ pub(super) fn resolve_custom_tool_call(
                 "Cell did not run. Pass an Arguments object with one code field containing raw JavaScript. Remove the extra JSON wrapper.".to_owned(),
             );
         }
-        let js_opts = code_mode_js_options_for_script(tools, &extracted);
-        let normalized = normalize_code_mode_exec_js_with_options(&extracted, js_opts);
+        let js_opts = code_mode_js_options_for_script(context.tools, &extracted);
+        let mut normalized = normalize_code_mode_exec_js_with_options(&extracted, js_opts);
         let repaired = normalized.as_ref() != extracted && extracted.contains("*** Begin Patch");
+        if repaired
+            && normalized.contains("\n@@ -")
+            && let Some(batch) = context.batch(client_name)
+            && let Some(script) = batch.repair_hunks(&normalized)
+        {
+            normalized = Cow::Owned(script);
+        }
         return VirtualizedCallDecision::ForwardToClient {
             client_name: client_name.to_owned(),
             patch_repaired: repaired,
@@ -294,7 +383,7 @@ pub(super) fn format_direct_tool_arguments(
     bridged: &McpBridgedTool,
     active_spec: &CanonicalToolSpec,
     max_schema_bytes: usize,
-    js_tools: Option<&[CanonicalToolSpec]>,
+    js_tools: Option<CodeModeTools<'_>>,
 ) -> Result<(String, bool), String> {
     if bridged.is_custom {
         return Ok((
@@ -321,7 +410,7 @@ pub(super) fn format_direct_tool_arguments(
         if let Some(ref params_json) = bridged.parameters_json {
             let _ = coerce_stringified_container_fields(map, params_json);
         }
-        if let Some(tools) = js_tools
+        if let Some(context) = js_tools
             && (liftgate_types::session_key::is_codex_exec_orchestrator_tool(active_spec)
                 || liftgate_types::session_key::is_opencode_execute_orchestrator_tool(active_spec)
                 || liftgate_types::session_key::is_pi_codemode_orchestrator_tool(active_spec))
@@ -330,7 +419,7 @@ pub(super) fn format_direct_tool_arguments(
             patch_repaired |= apply_healed_orchestrator_code(raw_code, |s| {
                 normalize_code_mode_exec_js_with_options(
                     s,
-                    code_mode_js_options_for_script(tools, s),
+                    code_mode_js_options_for_script(context.tools, s),
                 )
             });
         } else if js_tools.is_some()
@@ -350,6 +439,11 @@ pub(super) fn format_direct_tool_arguments(
                 bridged.parameters_json.as_deref(),
                 max_schema_bytes,
             )?;
+        }
+        if let Some(msg) =
+            js_tools.and_then(|ctx| ctx.argument_error(&bridged.client_name, map, max_schema_bytes))
+        {
+            return Err(msg);
         }
     }
     Ok((
@@ -420,7 +514,7 @@ pub(super) fn finalize_indexed_tool_call(
     outer_summary_fallback: Option<&str>,
     enforce_required_preflight: bool,
     max_schema_bytes: usize,
-    js_tools: Option<&[CanonicalToolSpec]>,
+    js_tools: Option<CodeModeTools<'_>>,
 ) -> VirtualizedCallDecision {
     if indexed.is_custom {
         return resolve_custom_tool_call(
@@ -480,6 +574,11 @@ pub(super) fn finalize_indexed_tool_call(
         return preflight_error_decision(msg);
     }
 
+    if let Some(msg) =
+        js_tools.and_then(|ctx| ctx.argument_error(&indexed.client_name, &map, max_schema_bytes))
+    {
+        return preflight_error_decision(msg);
+    }
     let arguments = serde_json::to_string(&Value::Object(map)).unwrap_or_else(|_| "{}".to_owned());
     VirtualizedCallDecision::ForwardToClient {
         client_name: indexed.client_name.clone(),

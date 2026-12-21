@@ -1,5 +1,8 @@
 //! Zero-cost [`HarnessToolProfile`] tuned for OpenAI Codex CLI & Codex App (`app-server`).
 
+mod commands;
+pub(crate) use commands::CommandBatch;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -29,7 +32,8 @@ use crate::{
 /// 2. **Core PTY & Workspace Pair**: `exec_command`, `write_stdin`, `local_shell` / `shell`
 ///    variants, `view_image`, `update_plan`, and `tool_search` stay 1:1 Direct Eager.
 /// 3. **Codex Apps & Built-in Families**: Strips `mcp__codex_apps__` cleanly (`ns__github`,
-///    `ns__linear`, `ns__slack`), groups `mcp__codex_tui` / `mcp__node_repl` / `mcp__cua_repl`,
+///    `ns__linear`, `ns__slack`), groups `mcp__codex_tui` / `mcp__node_repl`, keeps
+///    the desktop UI REPL direct when available,
 ///    and unifies both dotted (`multi_agent_v1.*`, `clock.*`) and top-level un-namespaced Codex
 ///    families (`spawn_agent`..`close_agent`, `request_user_input*`, `get_goal*`, `js_repl*`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -286,7 +290,7 @@ impl HarnessToolProfile for CodexToolProfile {
     }
 }
 
-const EXEC_HELP: &str = "Fresh async V8 module. Pass raw JS in code, without fences. No Node, filesystem, network or console. Await tools.name(objectOrString) before exit. Unawaited work is discarded.
+const EXEC_HELP: &str = "The code field runs raw JavaScript in a fresh async V8 module. No top-level return, require, Node, filesystem, network or console. Calls use await tools.name(objectOrString). Pending work is discarded on exit.
 Optional first line `// @exec: {\"yield_time_ms\":30000,\"max_output_tokens\":10000}` (defaults).
 text(value) appends text or JSON. image(item) and audio(item) accept matching MCP content blocks or base64 data URLs. generatedImage(result) accepts image_url and optional output_hint, no HTTP URLs.
 store(key,value) persists JSON across cells in this session. load(key) returns undefined if absent. notify(value) sends immediate output. exit() ends the cell. Await timers set with setTimeout, cancel via clearTimeout. ALL_TOOLS lists names and descriptions. await yield_control() flushes output and continues.";
@@ -304,14 +308,21 @@ impl CodexToolProfile {
 
         let bindings = |tools: &[CanonicalToolSpec]| {
             let exec = tools.iter().find(|t| is_codex_exec_orchestrator_tool(t))?;
-            Some(exec_tools(
-                exec.description.as_deref().unwrap_or_default(),
-                tools,
+            Some((
+                exec_tools(exec.description.as_deref().unwrap_or_default(), tools),
+                CommandBatch::detect(exec, tools).map(CommandBatch::summary),
             ))
         };
-        let (Some(old), Some(new)) = (bindings(previous), bindings(current)) else {
+        let (Some((old, before)), Some((new, after))) = (bindings(previous), bindings(current))
+        else {
             return;
         };
+        // A change in required fields can remove the shorthand even if
+        // the same tools remain callable from JavaScript.
+        if before != after {
+            out.push_str("Codex exec inputs changed. ");
+            out.push_str(after.unwrap_or("Only JavaScript in `code` is available.\n"));
+        }
         for (name, before, after) in [
             (
                 "tools.exec_command",
@@ -326,6 +337,7 @@ impl CodexToolProfile {
                 old.view_image.nested(),
                 new.view_image.nested(),
             ),
+            ("tools.mcp__cua_repl__js", old.nested_cua, new.nested_cua),
             ("image()", old.image, new.image),
             ("store()/load()", old.storage, new.storage),
         ] {
@@ -344,9 +356,7 @@ impl CodexToolProfile {
 fn exec_tools(exec: &str, client_tools: &[CanonicalToolSpec]) -> CodexExecTools {
     let access = |name: &str| {
         let direct = client_tools.iter().find(|t| t.name == name);
-        let footer = direct
-            .and_then(|t| t.description.as_deref())
-            .and_then(|desc| split_code_mode_ts_declaration(desc).1);
+        let footer = tool_declaration(direct);
         let nested =
             footer.is_some_and(|ts| declares_binding(ts, name)) || declares_binding(exec, name);
         match (direct.is_some(), nested) {
@@ -362,10 +372,25 @@ fn exec_tools(exec: &str, client_tools: &[CanonicalToolSpec]) -> CodexExecTools 
         patch: access("apply_patch"),
         plan: access("update_plan"),
         view_image: access("view_image"),
+        nested_cua: exec
+            .lines()
+            .any(|line| method_args(line, "mcp__cua_repl__js").is_some()),
         image: exec.contains("`image("),
         wait: client_tools.iter().any(|t| t.name == "wait"),
         storage: exec.contains("`store(") && exec.contains("`load("),
     }
+}
+
+fn tool_declaration(spec: Option<&CanonicalToolSpec>) -> Option<&str> {
+    spec.and_then(|t| t.description.as_deref())
+        .and_then(|desc| split_code_mode_ts_declaration(desc).1)
+}
+
+fn method_args<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.trim_start()
+        .strip_prefix("declare const tools: { ")?
+        .strip_prefix(name)?
+        .strip_prefix('(')
 }
 
 // The generic exec prologue shows an example even when a tool isn't enabled.
@@ -374,9 +399,6 @@ fn declares_binding(desc: &str, name: &str) -> bool {
     desc.lines().any(|line| {
         let line = line.trim();
         line.strip_prefix("### `").and_then(|s| s.strip_suffix('`')) == Some(name)
-            || line
-                .strip_prefix("declare const tools: { ")
-                .and_then(|s| s.strip_prefix(name))
-                .is_some_and(|s| s.starts_with('('))
+            || method_args(line, name).is_some()
     })
 }
