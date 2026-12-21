@@ -1,5 +1,5 @@
 use clap::{Args, Parser, Subcommand};
-use liftgate_bench_core::{Client, Invalid, PlanRequest};
+use liftgate_bench_core::{Client, Invalid, Language, PlanRequest};
 use std::{num::NonZeroU16, path::PathBuf};
 use uuid::Uuid;
 
@@ -28,6 +28,9 @@ pub struct Cli {
     /// Disable trace capture and retrieval for this invocation.
     #[arg(long, global = true)]
     pub no_traces: bool,
+    /// Catalog and evaluation prompt language (zh or en).
+    #[arg(long, global = true, default_value = "zh")]
+    pub lang: Language,
     /// Indent JSON output.
     #[arg(long, global = true)]
     pub pretty: bool,
@@ -71,7 +74,7 @@ pub enum Action {
     },
     /// Machine-readable OpenAPI description for the local server.
     Api,
-    /// Select all tasks, a category, suite, quick or comma-separated IDs.
+    /// Select all tasks, a difficulty tier, category, suite, quick or comma-separated IDs.
     #[command(visible_alias = "list")]
     Tasks {
         #[arg(long, default_value = "all")]
@@ -81,6 +84,8 @@ pub enum Action {
     Task { id: String },
     /// Map functional categories to task IDs, usable directly with --tasks.
     Categories,
+    /// Show the difficulty scale and bilingual labels. Use a tier ID with --tasks.
+    Difficulty,
     /// Liftgate client adapters and observable mode names.
     Harnesses,
     /// Explain the direct baseline and available CodeMode variants.
@@ -191,6 +196,9 @@ pub struct Compare {
     client: Option<String>,
     #[arg(long)]
     category: Option<String>,
+    /// Include only tasks in this difficulty tier.
+    #[arg(long)]
+    tier: Option<String>,
 }
 impl Compare {
     pub fn filter(&self) -> liftgate_bench_compare::Filter {
@@ -204,6 +212,7 @@ impl Compare {
             models: self.models.clone(),
             client: self.client.clone(),
             category: self.category.clone(),
+            tier: self.tier.clone(),
         }
     }
 }
@@ -231,8 +240,9 @@ pub struct Search {
     offset: usize,
 }
 impl Search {
-    pub fn query(&self) -> Result<liftgate_bench_search::Query, Invalid> {
+    pub fn query(&self, lang: Language) -> Result<liftgate_bench_search::Query, Invalid> {
         liftgate_bench_search::Request {
+            lang,
             scope: self.scope,
             run_id: self.run_id,
             q: self.q.clone(),
@@ -248,7 +258,7 @@ impl Search {
 
 #[derive(Args)]
 pub struct Matrix {
-    /// quick, all, a suite name, category or comma-separated task IDs.
+    /// quick, all, a suite name, category, difficulty tier or comma-separated task IDs.
     #[arg(long, default_value = "quick")]
     tasks: String,
     /// One or more comma-separated model IDs.
@@ -273,8 +283,9 @@ pub struct Matrix {
     seed: u64,
 }
 impl Matrix {
-    pub fn request(&self) -> Result<PlanRequest, Invalid> {
+    pub fn request(&self, lang: Language) -> Result<PlanRequest, Invalid> {
         Ok(PlanRequest {
+            lang,
             tasks: self.tasks.clone(),
             models: self.models.clone(),
             harnesses: self.harnesses.clone(),

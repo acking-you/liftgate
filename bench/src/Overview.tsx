@@ -1,3 +1,4 @@
+import { labels, quantity, tr } from "./i18n";
 import { useState } from "react";
 import {
   ArrowUpRight,
@@ -57,11 +58,11 @@ function useFilter(data: Cohort[]) {
   const fields = (
     <>
       <Select
-        label="模型"
+        label={tr("模型")}
         value={model}
         change={setModel}
         options={[
-          ["", "全部模型"],
+          ["", tr("全部模型", "All models")],
           ...uniq(all.map((p) => p.model)).map((m): [string, string] => [m, modelName(m)]),
         ]}
       />
@@ -70,24 +71,24 @@ function useFilter(data: Cohort[]) {
         value={harness}
         change={setHarness}
         options={[
-          ["", "全部 Harness"],
+          ["", tr("全部 Harness", "All harnesses")],
           ...uniq(all.map((p) => p.harness)).map((h): [string, string] => [h, harnessName(h)]),
         ]}
       />
       <Select
-        label="客户端"
+        label={tr("客户端", "Client")}
         value={client}
         change={setClient}
         options={[
-          ["", "全部入口"],
+          ["", tr("全部入口")],
           ...uniq(all.map((p) => p.client)).map((h): [string, string] => [h, clientName(h)]),
         ]}
       />
       <Select
-        label="CodeMode 形态"
+        label={tr("CodeMode 形态", "CodeMode variant")}
         value={mode}
         change={setMode}
-        options={[["", "全部模式"], ...Object.entries(modeName)]}
+        options={[["", tr("全部模式", "All modes")], ...Object.entries(modeName)]}
       />
       <ModeHelp active={Object.hasOwn(modeName, mode) ? (mode as Cohort["mode"]) : undefined} />
       {filter && (
@@ -101,7 +102,7 @@ function useFilter(data: Cohort[]) {
             setQ("");
           }}
         >
-          重置
+          {tr("重置")}
         </button>
       )}
     </>
@@ -110,7 +111,7 @@ function useFilter(data: Cohort[]) {
 }
 
 function Bars({ values, metric, scale }: { values: Values | null; metric: Metric; scale: number }) {
-  if (!values) return <span className="muted">无可比用量</span>;
+  if (!values) return <span className="muted">{tr("无可比用量", "No comparable usage")}</span>;
   return (
     <div className="bars" title={fmt(values[0], 2) + " → " + fmt(values[1], 2)}>
       {values.map((value, i) => (
@@ -123,7 +124,7 @@ function Bars({ values, metric, scale }: { values: Values | null; metric: Metric
   );
 }
 
-const tabs = {
+const tabs = labels({
   capability: "能力分",
   score: "开关综合分",
   cost: "费用",
@@ -131,7 +132,7 @@ const tabs = {
   tokens: "Token",
   net: "扣除缓存",
   rate: "通过率",
-};
+});
 export function Overview({ data }: { data: Cohort[] }) {
   const { groups, fields } = useFilter(data);
   const [metric, setMetric] = useState<Metric>("score");
@@ -151,8 +152,13 @@ export function Overview({ data }: { data: Cohort[] }) {
     <>
       <div className="page-title">
         <div>
-          <h1>CodeMode 对照评测</h1>
-          <p>固定模型、Harness 和题目，对比直连工具与开启 CodeMode 后的表现。</p>
+          <h1>{tr("CodeMode 对照评测", "CodeMode benchmark")}</h1>
+          <p>
+            {tr(
+              "固定模型、Harness 和题目，对比直连工具与开启 CodeMode 后的表现。",
+              "Compare direct tools and CodeMode using the same model, harness and task.",
+            )}
+          </p>
         </div>
         <Export groups={samples} />
       </div>
@@ -162,14 +168,13 @@ export function Overview({ data }: { data: Cohort[] }) {
           label={
             <>
               <Boxes />
-              模型
+              {tr("模型", "Models")}
             </>
           }
           foot={
-            uniq(all.map((p) => p.harness)).length +
-            " 个 Harness · " +
-            uniq(all.map((p) => p.client)).length +
-            " 个入口"
+            quantity(uniq(all.map((p) => p.harness)).length, "个 Harness") +
+            " · " +
+            quantity(uniq(all.map((p) => p.client)).length, "个入口")
           }
         >
           {countModels}
@@ -178,12 +183,12 @@ export function Overview({ data }: { data: Cohort[] }) {
           label={
             <>
               <ListChecks />
-              已测题目
+              {tr("已测题目", "Tasks tried")}
             </>
           }
           foot={
             <>
-              题库共 <b>{tasks.length}</b> 道 · Rust / Web
+              {tr("题库共", "Out of")} <b>{tasks.length}</b> {tr("道 · Rust / Web", "Rust and web tasks")}
             </>
           }
         >
@@ -193,12 +198,12 @@ export function Overview({ data }: { data: Cohort[] }) {
           label={
             <>
               <GitCompareArrows />
-              同题配对
+              {tr("同题配对")}
             </>
           }
           foot={
             <>
-              <b>{stats.metered}</b> 对用量完整
+              <b>{stats.metered}</b> {tr("对用量完整", "with full usage")}
             </>
           }
         >
@@ -208,12 +213,13 @@ export function Overview({ data }: { data: Cohort[] }) {
           label={
             <>
               <Layers3 />
-              运行次数
+              {tr("运行次数")}
             </>
           }
           foot={
             <>
-              <b>{groups.length}</b> 个批次 · {stats.attempts - stats.paired * 2} 次未配对
+              {quantity(groups.length, "个批次")} ·{" "}
+              {quantity(stats.attempts - stats.paired * 2, "次未配对")}
             </>
           }
         >
@@ -223,30 +229,35 @@ export function Overview({ data }: { data: Cohort[] }) {
       <section className="card">
         <div className="card-head">
           <div className="row">
-            <h2>模型与 Harness</h2>
-            <a className="help" href="#/methods" aria-label="查看评分规则">
+            <h2>{tr("模型与 Harness", "Models & harnesses")}</h2>
+            <a className="help" href="#/methods" aria-label={tr("查看评分规则", "View scoring rules")}>
               <CircleHelp size={15} />
             </a>
           </div>
-          <Segments<Metric> label="对照指标" value={metric} labels={tabs} change={setMetric} />
+          <Segments<Metric>
+            label={tr("对照指标", "Metric")}
+            value={metric}
+            labels={tabs}
+            change={setMetric}
+          />
         </div>
         <div className="between legend">
           <div className="row">
-            <span className="key">直连</span>
+            <span className="key">{tr("直连")}</span>
             <span className="key enabled">CodeMode</span>
             <span className="muted hint">
               {metric === "score" || metric === "rate" || metric === "capability"
-                ? "越高越好"
-                : "越低越好"}
+                ? tr("越高越好", "Higher is better")
+                : tr("越低越好", "Lower is better")}
             </span>
           </div>
           <Select
-            label="显示批次"
+            label={tr("显示批次", "Show batches")}
             value={scope}
             change={setScope}
             options={[
-              ["main", "每组最多有效配对"],
-              ["all", "全部批次"],
+              ["main", tr("每组最多有效配对", "Most scored pairs")],
+              ["all", tr("全部批次")],
             ]}
           />
         </div>
@@ -255,16 +266,20 @@ export function Overview({ data }: { data: Cohort[] }) {
             <table className="compare-table">
               <thead>
                 <tr>
-                  <th>模型 / 档位</th>
-                  <th>Harness / 批次</th>
-                  <th>计分 / 配对</th>
+                  <th>{tr("模型 / 档位", "Model / effort")}</th>
+                  <th>{tr("Harness / 批次", "Harness / batch")}</th>
+                  <th>{tr("计分 / 配对")}</th>
                   <th className="chart-col">{metrics[metric]}</th>
                   <th>
-                    {metric === "capability" ? "能力分差" : metric === "cost" ? "费用变化" : "综合分差"}
+                    {metric === "capability"
+                      ? tr("能力分差")
+                      : metric === "cost"
+                        ? tr("费用变化")
+                        : tr("综合分差")}
                   </th>
-                  <th>用时变化</th>
-                  <th>Token 变化</th>
-                  <th aria-label="查看" />
+                  <th>{tr("用时变化")}</th>
+                  <th>{tr("Token 变化")}</th>
+                  <th aria-label={tr("查看", "View")} />
                 </tr>
               </thead>
               <tbody>
@@ -302,7 +317,10 @@ export function Overview({ data }: { data: Cohort[] }) {
                         </span>
                         <small>{c.title}</small>
                       </td>
-                      <td title={names.join(" / ")}>
+                      <td
+                        title={names.join(" / ")}
+                        data-label={tr("对", s.paired === 1 ? "pair" : "pairs")}
+                      >
                         {s.metered} <span className="muted">/ {s.paired}</span>
                       </td>
                       <td>
@@ -311,10 +329,10 @@ export function Overview({ data }: { data: Cohort[] }) {
                       <td
                         data-title={
                           metric === "capability"
-                            ? "能力分差"
+                            ? tr("能力分差")
                             : metric === "cost"
-                              ? "费用变化"
-                              : "综合分差"
+                              ? tr("费用变化")
+                              : tr("综合分差")
                         }
                       >
                         {metric === "cost" ? (
@@ -323,7 +341,7 @@ export function Overview({ data }: { data: Cohort[] }) {
                           <Change v={metric === "capability" ? s.capability : s.score} points />
                         )}
                       </td>
-                      <td>
+                      <td data-title={tr("用时")}>
                         <Change v={s.seconds} />
                       </td>
                       <td>
@@ -339,25 +357,32 @@ export function Overview({ data }: { data: Cohort[] }) {
             </table>
           </div>
         ) : (
-          <Empty>当前筛选没有运行记录，请调整筛选条件。</Empty>
+          <Empty>{tr("当前筛选没有运行记录，请调整筛选条件。", "No trials match these filters.")}</Empty>
         )}
         <div className="foot">
           <span>
             {scope === "all"
-              ? "逐个批次展示。"
-              : "每个模型、档位、Harness 和模式展示计分对数最多的批次。同数取较新记录。"}{" "}
-            变化均相对直连。
-            {metric === "cost" && " 仅展示双侧费用完整且来源一致的批次。历史价格为估算。"}
+              ? tr("逐个批次展示。", "Showing each batch.")
+              : tr(
+                  "每个模型、档位、Harness 和模式展示计分对数最多的批次。同数取较新记录。",
+                  "For each model, effort, harness and mode, the batch with the most scored pairs is shown. Ties favor the latest batch.",
+                )}{" "}
+            {tr("变化均相对直连。", "Changes are relative to direct tools.")}
+            {metric === "cost" &&
+              tr(
+                " 仅展示双侧费用完整且来源一致的批次。历史价格为估算。",
+                " Costs require complete data from the same source on both sides. Historical prices are estimates.",
+              )}
           </span>
           <a className="link" href="#/runs">
-            查看批次 <ArrowUpRight size={14} />
+            {tr("查看批次", "View batch")} <ArrowUpRight size={14} />
           </a>
         </div>
       </section>
       <div className="section-title">
-        <h2>最近批次</h2>
+        <h2>{tr("最近批次", "Recent batches")}</h2>
         <a href="#/runs" className="link">
-          全部记录 <ChevronRight size={14} />
+          {tr("全部记录", "View all")} <ChevronRight size={14} />
         </a>
       </div>
       <div className="recent">
@@ -374,7 +399,7 @@ export function Overview({ data }: { data: Cohort[] }) {
               </div>
               <p>{c.note}</p>
               <small>
-                {c.date}　·　{s.attempts} 次运行　·　{s.metered} 对计分
+                {c.date}　·　{quantity(s.attempts, "次运行")} · {quantity(s.metered, "对计分")}
               </small>
             </a>
           );
@@ -390,8 +415,13 @@ export function History({ data }: { data: Cohort[] }) {
     <>
       <div className="page-title">
         <div>
-          <h1>评测批次</h1>
-          <p>按构建与试验计划分别保存。点击批次查看逐题结果。</p>
+          <h1>{tr("评测批次")}</h1>
+          <p>
+            {tr(
+              "按构建与试验计划分别保存。点击批次查看逐题结果。",
+              "Each build and schedule has its own record. Select a batch to see individual tasks.",
+            )}
+          </p>
         </div>
         <Export groups={groups.map((c) => ({ c, pairs: c.pairs }))} />
       </div>
@@ -400,8 +430,8 @@ export function History({ data }: { data: Cohort[] }) {
           <Search />
           <input
             type="search"
-            aria-label="搜索批次"
-            placeholder="搜索批次、构建或日期"
+            aria-label={tr("搜索批次", "Search batches")}
+            placeholder={tr("搜索批次、构建或日期", "Search batch, build or date")}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -412,25 +442,25 @@ export function History({ data }: { data: Cohort[] }) {
         <div className="card-head">
           <h2 className="row">
             <Database />
-            {groups.length} 个批次
+            {quantity(groups.length, "个批次")}
           </h2>
-          <span className="muted">从直连到 CodeMode</span>
+          <span className="muted">{tr("从直连到 CodeMode", "Direct → CodeMode")}</span>
         </div>
         {!groups.length ? (
-          <Empty>没有符合条件的批次</Empty>
+          <Empty>{tr("没有符合条件的批次", "No matching batches")}</Empty>
         ) : (
           <div className="scroll">
             <table>
               <thead>
                 <tr>
-                  <th>批次 / 构建</th>
-                  <th>模型</th>
-                  <th>模式</th>
-                  <th>运行</th>
-                  <th>计分 / 配对</th>
-                  <th>总用时</th>
-                  <th>总 Token</th>
-                  <th>分差</th>
+                  <th>{tr("批次 / 构建", "Batch / build")}</th>
+                  <th>{tr("模型")}</th>
+                  <th>{tr("模式")}</th>
+                  <th>{tr("运行", "Trials")}</th>
+                  <th>{tr("计分 / 配对")}</th>
+                  <th>{tr("总用时")}</th>
+                  <th>{tr("总 Token")}</th>
+                  <th>{tr("分差")}</th>
                   <th />
                 </tr>
               </thead>
@@ -468,7 +498,7 @@ export function History({ data }: { data: Cohort[] }) {
                       <td>
                         {s.metered} / {s.paired}
                       </td>
-                      <td>
+                      <td data-title={tr("用时")}>
                         <Change v={s.seconds} />
                         <small>{s.seconds?.map((n) => fmt(n) + " s").join(" → ")}</small>
                       </td>

@@ -6,8 +6,8 @@ mod meter;
 pub use app::bridge;
 use clients::Client;
 use liftgate_bench_core::{
-    Arm, Cohort, Entry, Invalid, Mode, Pair, Plan, Report, Run, Side, State, Status, Summary,
-    Trace, now_ms, task,
+    Arm, Cohort, Entry, Invalid, Language, Mode, Pair, Plan, Report, Run, Side, State, Status,
+    Summary, Trace, now_ms,
 };
 use liftgate_bench_store::Store;
 use liftgate_bench_tasks::{Settings, Source, Work, sandbox};
@@ -152,10 +152,12 @@ impl Job {
         }
         let head = plan.pairs.first().ok_or(Error::Client)?;
         let models: HashSet<_> = plan.pairs.iter().map(|p| &p.entry.model).collect();
-        let name = if models.len() == 1 {
-            format!("{} · {} 对", head.entry.model, plan.pairs.len())
-        } else {
-            format!("{} 个模型 · {} 对", models.len(), plan.pairs.len())
+        let count = plan.pairs.len();
+        let name = match (plan.lang, models.len()) {
+            (Language::Zh, 1) => format!("{} · {count} 对", head.entry.model),
+            (Language::Zh, n) => format!("{n} 个模型 · {count} 对"),
+            (Language::En, 1) => format!("{} · Pairs {count}", head.entry.model),
+            (Language::En, n) => format!("Models {n} · Pairs {count}"),
         };
         let record = Run::new(name, Some(plan), Report::default(), store.capture_enabled());
         Ok(Self {
@@ -187,7 +189,7 @@ impl Job {
         version: &str,
     ) -> Result<(Arm, Option<Trace>)> {
         let plan = self.record.plan.as_ref().ok_or(Error::Client)?;
-        let task = task(&entry.task)?;
+        let task = plan.lang.task(&entry.task)?;
         let tmp = Work::new()?;
         let tree = tmp.path.join("candidate");
         source.prepare(task, &tree).await?;
@@ -204,7 +206,13 @@ impl Job {
         };
         let started = now_ms();
         let (status, seconds) = client
-            .run(entry, side, &tmp.path.join("home"), &tree)
+            .run(
+                entry,
+                &task.instruction,
+                side,
+                &tmp.path.join("home"),
+                &tree,
+            )
             .await?;
         let window = before.window(self.gateway.snapshot(true).await?)?;
         let mut arm = window.measure(entry, side, status, seconds, started)?;
@@ -277,10 +285,16 @@ impl Job {
                 build: build.into(),
                 limit: plan.limit,
                 mode,
-                note: format!(
-                    "网关 {version} · 种子 {} · 计划 {n} 对 · 图片工具关闭",
-                    plan.seed
-                ),
+                note: match plan.lang {
+                    Language::Zh => format!(
+                        "网关 {version} · 种子 {} · 计划 {n} 对 · 图片工具关闭",
+                        plan.seed
+                    ),
+                    Language::En => format!(
+                        "Gateway {version} · Seed {} · Planned pairs {n} · Image tools off",
+                        plan.seed
+                    ),
+                },
                 pairs: Vec::new(),
             });
             groups.len() - 1
@@ -290,7 +304,10 @@ impl Job {
             first: first.into(),
             off: None,
             on: None,
-            instruction: None,
+            instruction: match plan.lang {
+                Language::Zh => None,
+                Language::En => Some(plan.lang.task(&entry.task)?.instruction.clone()),
+            },
         });
         Ok(index)
     }
@@ -303,7 +320,7 @@ impl Job {
             let tasks: Vec<_> = plan
                 .pairs
                 .iter()
-                .map(|p| task(&p.entry.task))
+                .map(|p| plan.lang.task(&p.entry.task))
                 .collect::<std::result::Result<_, _>>()?;
             let source = Source::load(self.settings.clone(), &tasks).await?;
             Ok::<_, Error>((source, version, build, tasks.len()))

@@ -1,7 +1,11 @@
 //! Portable, deterministic coding benchmark contracts. No client or storage dependency.
+mod difficulty;
+mod language;
 mod plan;
 mod report;
 
+pub use difficulty::*;
+pub use language::*;
 pub use plan::*;
 pub use report::*;
 use serde::{Deserialize, Serialize};
@@ -18,22 +22,24 @@ pub const MAX_REPORT_BYTES: usize = 8_000_000;
 #[error("{0}")]
 pub struct Invalid(pub &'static str);
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Catalog {
+    pub quick: Vec<String>,
     pub base: String,
     pub tasks: Vec<Task>,
     pub rubric: Rubric,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Rubric {
     pub id: String,
     pub points: [u8; 6],
     pub rule: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Task {
+    pub difficulty: Difficulty,
     pub id: String,
     pub title: String,
     pub suite: String,
@@ -56,7 +62,7 @@ impl Task {
         }
     }
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Harness {
     pub id: String,
     pub command: String,
@@ -85,21 +91,7 @@ pub static HARNESSES: LazyLock<Vec<Harness>> = LazyLock::new(|| {
 });
 
 pub fn task(id: &str) -> Result<&'static Task, Invalid> {
-    CATALOG
-        .tasks
-        .iter()
-        .find(|t| t.id.eq_ignore_ascii_case(id))
-        .ok_or(Invalid("Unknown task ID"))
-}
-pub fn categories() -> std::collections::BTreeMap<&'static str, Vec<&'static str>> {
-    let mut groups = std::collections::BTreeMap::new();
-    for t in &CATALOG.tasks {
-        groups
-            .entry(t.category.as_str())
-            .or_insert_with(Vec::new)
-            .push(t.id.as_str());
-    }
-    groups
+    Language::Zh.task(id)
 }
 pub fn harness(id: &str) -> Result<&'static Harness, Invalid> {
     HARNESSES

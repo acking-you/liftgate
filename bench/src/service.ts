@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { base, readReport, type Cohort } from "./data";
 
@@ -7,6 +8,7 @@ export const connected = Boolean(root && location.protocol === "http:");
 
 export type Status = {
   version: string;
+  auto_update: boolean;
   base: string;
   lg_port: number | null;
   active: string | null;
@@ -33,7 +35,8 @@ export const Connection = createContext<{ status?: Status; byCohort: Map<string,
 });
 
 export async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  if (!connected) throw Error("离线页面无法访问运行器。");
+  if (!connected)
+    throw Error(tr("离线页面无法访问运行器。", "The offline page cannot access the runner."));
   const response = await fetch(root + path, {
     signal,
     ...(body !== undefined
@@ -79,7 +82,13 @@ export function useService(focus: string | null) {
       try {
         const info = await get<Status>("/status");
         if (ac.signal.aborted) return;
-        if (info.base !== base) throw Error("当前评测器与前端的源码版本不同，请重新加载。");
+        if (info.base !== base)
+          throw Error(
+            tr(
+              "当前评测器与前端的源码版本不同，请重新加载。",
+              "The runner and dashboard use different source revisions. Reload the page.",
+            ),
+          );
         setStatus(info);
         if (revision.current !== info.storage_revision || !info.storage_connected) {
           cache.current.clear();
@@ -124,7 +133,7 @@ export function useService(focus: string | null) {
             if (ac.signal.aborted) return;
             // A deep link from another database must not hide the current run list.
             cache.current.delete(focus);
-            warning = e instanceof Error ? e.message : "找不到指定的运行记录。";
+            warning = e instanceof Error ? e.message : tr("找不到指定的运行记录。", "Run not found.");
           }
         }
         if (ac.signal.aborted) return;
@@ -136,7 +145,8 @@ export function useService(focus: string | null) {
         setError(warning);
         if (info.active || result.some((s) => s.summary.state === "running")) interval = 2000;
       } catch (e) {
-        if (!ac.signal.aborted) setError(e instanceof Error ? e.message : "无法连接评测器");
+        if (!ac.signal.aborted)
+          setError(e instanceof Error ? e.message : tr("无法连接评测器", "Cannot connect to the runner"));
       } finally {
         if (!ac.signal.aborted) timer = window.setTimeout(read, interval);
       }

@@ -209,6 +209,10 @@ nav > div:first-child .nav-group {
   margin-bottom: 2px;
   white-space: nowrap;
 }
+.icon.locale {
+  font-size: 12px;
+  font-weight: 600;
+}
 .nav svg,
 .icon svg,
 .row > svg {
@@ -913,6 +917,27 @@ dd {
   width: 38px;
   padding-right: 2px;
 }
+.tier {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--lg-fg-2);
+}
+.tier svg,
+.tier b {
+  color: var(--lg-accent-fg);
+}
+.difficulty {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 6px 16px;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.difficulty b {
+  float: right;
+}
 .task-preview {
   max-width: 0;
   width: 55%;
@@ -998,6 +1023,12 @@ dialog::backdrop {
 }
 .sheet-body .metrics {
   table-layout: fixed;
+}
+.sheet-body .metrics th,
+.sheet-body .pill,
+.task-preview b {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .sheet-body td:last-child {
   font-weight: 500;
@@ -1389,16 +1420,13 @@ dialog::backdrop {
     color: var(--lg-fg-3);
   }
   .compare-table td:nth-child(3):after {
-    content: " 对";
+    content: " " attr(data-label);
   }
   .compare-table td:nth-child(4) {
     grid-column: 1/-1;
   }
-  .compare-table td:nth-child(5):before {
+  .compare-table td[data-title]:before {
     content: attr(data-title) " ";
-  }
-  .compare-table td:nth-child(6):before {
-    content: "用时 ";
   }
   .compare-table td:nth-child(7):before {
     content: "Token ";
@@ -2079,7 +2107,7 @@ table.model-table :is(td, th):nth-child(2) {
     display: none;
   }
   .library thead tr:after {
-    content: "选择全部筛选结果";
+    content: attr(data-label);
     font-size: 12px;
     color: var(--lg-fg-3);
   }
@@ -2130,7 +2158,7 @@ table.model-table :is(td, th):nth-child(2) {
     text-align: right;
   }
   .library td:nth-child(7):not(:has(span)):after {
-    content: " 次运行";
+    content: " " attr(data-label);
   }
   .library td:last-child {
     grid-area: link;

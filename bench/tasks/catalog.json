@@ -1,8 +1,10 @@
 {
   "base": "ff15fb337f3216c23130e6e8a8843b28eff85aa0",
+  "quick": ["r71", "r74", "w72"],
   "tasks": [
     {
       "id": "r01",
+      "difficulty": [1, 0, 1, 2],
       "suite": "original",
       "category": "用量与计费",
       "title": "额度时间窗新旧线协议",
@@ -21,6 +23,7 @@
     },
     {
       "id": "r02",
+      "difficulty": [2, 3, 1, 3],
       "suite": "original",
       "category": "协议与网络",
       "title": "ACP 上游错误分类与优先级",
@@ -39,6 +42,7 @@
     },
     {
       "id": "r03",
+      "difficulty": [3, 5, 5, 5],
       "suite": "original",
       "category": "工具与编排",
       "title": "CodeMode 静态嵌套调用统计",
@@ -57,6 +61,7 @@
     },
     {
       "id": "r04",
+      "difficulty": [2, 3, 3, 4],
       "suite": "original",
       "category": "会话与记忆",
       "title": "Codex 子代理信箱归一化",
@@ -75,6 +80,7 @@
     },
     {
       "id": "r05",
+      "difficulty": [1, 0, 1, 3],
       "suite": "original",
       "category": "调度与诊断",
       "title": "路由追踪中保留溢出信息",
@@ -93,6 +99,7 @@
     },
     {
       "id": "r06",
+      "difficulty": [4, 5, 5, 5],
       "suite": "original",
       "category": "工具与编排",
       "title": "裸 exec 的增量透传",
@@ -111,6 +118,7 @@
     },
     {
       "id": "r07",
+      "difficulty": [3, 3, 3, 4],
       "suite": "original",
       "category": "模型与路由",
       "title": "Oh My Pi 的模型与推理级别",
@@ -129,6 +137,7 @@
     },
     {
       "id": "r08",
+      "difficulty": [3, 4, 4, 4],
       "suite": "original",
       "category": "用量与计费",
       "title": "预计算额度历史区间",
@@ -147,6 +156,7 @@
     },
     {
       "id": "r09",
+      "difficulty": [2, 3, 2, 4],
       "suite": "original",
       "category": "工具与编排",
       "title": "审批请求与实际拒绝分类",
@@ -165,6 +175,7 @@
     },
     {
       "id": "r10",
+      "difficulty": [3, 3, 2, 4],
       "suite": "original",
       "category": "工具与编排",
       "title": "上下文分页工具名一致性",
@@ -183,6 +194,7 @@
     },
     {
       "id": "r11",
+      "difficulty": [3, 4, 3, 5],
       "suite": "original",
       "category": "协议与网络",
       "title": "OpenAPI 中的会话与终端声明",
@@ -201,6 +213,7 @@
     },
     {
       "id": "r12",
+      "difficulty": [2, 2, 3, 3],
       "suite": "original",
       "category": "多模态与附件",
       "title": "实时会话中的图片声明与预算",
@@ -219,6 +232,7 @@
     },
     {
       "id": "r13",
+      "difficulty": [2, 3, 2, 3],
       "suite": "followup",
       "category": "模型与路由",
       "title": "模型后缀与原生推理级别",
@@ -237,6 +251,7 @@
     },
     {
       "id": "r14",
+      "difficulty": [4, 3, 3, 4],
       "suite": "followup",
       "category": "模型与路由",
       "title": "Gemini 推理档位与请求生成",
@@ -255,6 +270,7 @@
     },
     {
       "id": "r15",
+      "difficulty": [3, 4, 4, 4],
       "suite": "followup",
       "category": "用量与计费",
       "title": "按共享额度池构造消费索引",
@@ -273,6 +289,7 @@
     },
     {
       "id": "r16",
+      "difficulty": [3, 3, 4, 3],
       "suite": "followup",
       "category": "模型与路由",
       "title": "路由图编辑的模型组与展示规则",
@@ -291,6 +308,7 @@
     },
     {
       "id": "r17",
+      "difficulty": [2, 3, 3, 4],
       "suite": "followup",
       "category": "协议与网络",
       "title": "HTTP 错误的结构化分类",
@@ -309,6 +327,7 @@
     },
     {
       "id": "r18",
+      "difficulty": [2, 5, 3, 5],
       "suite": "followup",
       "category": "工具与编排",
       "title": "CodeMode 模板文本的字面量修复",
@@ -327,6 +346,7 @@
     },
     {
       "id": "r19",
+      "difficulty": [3, 4, 4, 4],
       "suite": "reserve",
       "category": "工具与编排",
       "title": "MCP 批次与借用消息",
@@ -345,6 +365,7 @@
     },
     {
       "id": "r20",
+      "difficulty": [2, 4, 3, 4],
       "suite": "reserve",
       "category": "调度与诊断",
       "title": "捕获内容按指针分页",
@@ -363,6 +384,7 @@
     },
     {
       "id": "r21",
+      "difficulty": [2, 2, 0, 2],
       "suite": "reserve",
       "category": "命令行与安装",
       "title": "终端时间显示",
@@ -381,6 +403,7 @@
     },
     {
       "id": "r22",
+      "difficulty": [2, 3, 2, 4],
       "suite": "reserve",
       "category": "模型与路由",
       "title": "显式供应商与路由选择器",
@@ -399,6 +422,7 @@
     },
     {
       "id": "r23",
+      "difficulty": [1, 4, 5, 4],
       "suite": "reserve",
       "category": "工具与编排",
       "title": "流式工具调用预览",
@@ -417,6 +441,7 @@
     },
     {
       "id": "r24",
+      "difficulty": [1, 4, 2, 4],
       "suite": "reserve",
       "category": "工具与编排",
       "title": "补丁输入中的转义兼容",
@@ -435,6 +460,7 @@
     },
     {
       "id": "r25",
+      "difficulty": [3, 3, 2, 4],
       "suite": "reserve",
       "category": "会话与记忆",
       "title": "会话命令行别名",
@@ -453,6 +479,7 @@
     },
     {
       "id": "r26",
+      "difficulty": [2, 4, 4, 3],
       "suite": "reserve",
       "category": "命令行与安装",
       "title": "下载速率与剩余时间",
@@ -471,6 +498,7 @@
     },
     {
       "id": "r27",
+      "difficulty": [4, 5, 5, 4],
       "suite": "reserve",
       "category": "调度与诊断",
       "title": "定时器持有与续期",
@@ -489,6 +517,7 @@
     },
     {
       "id": "r28",
+      "difficulty": [2, 3, 2, 4],
       "suite": "reserve",
       "category": "工具与编排",
       "title": "工具失败识别",
@@ -507,6 +536,7 @@
     },
     {
       "id": "r29",
+      "difficulty": [1, 2, 2, 2],
       "suite": "reserve",
       "category": "工具与编排",
       "title": "XML 工具恢复策略",
@@ -525,6 +555,7 @@
     },
     {
       "id": "r30",
+      "difficulty": [3, 5, 5, 5],
       "suite": "reserve",
       "category": "协议与网络",
       "title": "系统标签提取与替换",
@@ -543,6 +574,7 @@
     },
     {
       "id": "r31",
+      "difficulty": [3, 3, 4, 4],
       "suite": "regression",
       "category": "用量与计费",
       "title": "模型档位与过期通知",
@@ -561,6 +593,7 @@
     },
     {
       "id": "r32",
+      "difficulty": [3, 5, 3, 5],
       "suite": "regression",
       "category": "协议与网络",
       "title": "SDK 压缩与字面值",
@@ -579,6 +612,7 @@
     },
     {
       "id": "r33",
+      "difficulty": [2, 3, 3, 3],
       "suite": "regression",
       "category": "工具与编排",
       "title": "托管工具的结束状态",
@@ -597,6 +631,7 @@
     },
     {
       "id": "r34",
+      "difficulty": [3, 4, 3, 4],
       "suite": "regression",
       "category": "模型与路由",
       "title": "Codex 选项名称与路由",
@@ -615,6 +650,7 @@
     },
     {
       "id": "r35",
+      "difficulty": [1, 2, 2, 2],
       "suite": "regression",
       "category": "多模态与附件",
       "title": "图片接续和失败元数据",
@@ -633,6 +669,7 @@
     },
     {
       "id": "r36",
+      "difficulty": [3, 3, 3, 3],
       "suite": "regression",
       "category": "调度与诊断",
       "title": "作业覆盖与调度边界",
@@ -651,6 +688,7 @@
     },
     {
       "id": "r37",
+      "difficulty": [2, 4, 4, 4],
       "suite": "regression",
       "category": "多模态与附件",
       "title": "多条消息中的图片保留",
@@ -669,6 +707,7 @@
     },
     {
       "id": "r38",
+      "difficulty": [3, 4, 4, 5],
       "suite": "regression",
       "category": "模型与路由",
       "title": "会话模型槽位的稳定性",
@@ -687,6 +726,7 @@
     },
     {
       "id": "r39",
+      "difficulty": [2, 3, 2, 4],
       "suite": "regression",
       "category": "命令行与安装",
       "title": "全局目录和安装命令",
@@ -705,6 +745,7 @@
     },
     {
       "id": "r40",
+      "difficulty": [2, 3, 3, 4],
       "suite": "regression",
       "category": "命令行与安装",
       "title": "Codex 入口判断",
@@ -723,6 +764,7 @@
     },
     {
       "id": "r41",
+      "difficulty": [3, 3, 3, 3],
       "suite": "regression",
       "category": "会话与记忆",
       "title": "跨窗口消息投影",
@@ -741,6 +783,7 @@
     },
     {
       "id": "r42",
+      "difficulty": [2, 3, 2, 4],
       "suite": "regression",
       "category": "协议与网络",
       "title": "端点主机名与本地地址",
@@ -759,6 +802,7 @@
     },
     {
       "id": "r51",
+      "difficulty": [0, 1, 0, 1],
       "suite": "feature",
       "category": "命令行与安装",
       "title": "终端大容量和速率",
@@ -777,6 +821,7 @@
     },
     {
       "id": "r52",
+      "difficulty": [2, 2, 2, 2],
       "suite": "feature",
       "category": "工具与编排",
       "title": "工具状态与网关活动",
@@ -795,6 +840,7 @@
     },
     {
       "id": "r53",
+      "difficulty": [1, 2, 1, 3],
       "suite": "feature",
       "category": "协议与网络",
       "title": "Chat 输出上限的兼容输入",
@@ -813,6 +859,7 @@
     },
     {
       "id": "r54",
+      "difficulty": [1, 3, 5, 3],
       "suite": "feature",
       "category": "工具与编排",
       "title": "组合 Schema 下的工具参数识别",
@@ -831,6 +878,7 @@
     },
     {
       "id": "r55",
+      "difficulty": [1, 3, 2, 4],
       "suite": "feature",
       "category": "工具与编排",
       "title": "MCP 数据包的 UTF-8 签名",
@@ -849,6 +897,7 @@
     },
     {
       "id": "r56",
+      "difficulty": [1, 4, 4, 4],
       "suite": "feature",
       "category": "协议与网络",
       "title": "SDK 提取兼容长围栏",
@@ -867,6 +916,7 @@
     },
     {
       "id": "r57",
+      "difficulty": [1, 3, 2, 3],
       "suite": "feature",
       "category": "命令行与安装",
       "title": "彩色包管理器输出",
@@ -885,6 +935,7 @@
     },
     {
       "id": "r58",
+      "difficulty": [2, 3, 2, 3],
       "suite": "feature",
       "category": "工具与编排",
       "title": "工具失败中的运行时崩溃",
@@ -903,6 +954,7 @@
     },
     {
       "id": "r59",
+      "difficulty": [1, 3, 1, 4],
       "suite": "feature",
       "category": "命令行与安装",
       "title": "配置字符串的 YAML 类型保真",
@@ -921,6 +973,7 @@
     },
     {
       "id": "r60",
+      "difficulty": [2, 3, 2, 3],
       "suite": "feature",
       "category": "会话与记忆",
       "title": "统一的显式恢复目标",
@@ -939,6 +992,7 @@
     },
     {
       "id": "r61",
+      "difficulty": [1, 3, 2, 3],
       "suite": "feature",
       "category": "模型与路由",
       "title": "显式模型参数覆盖顺序",
@@ -957,6 +1011,7 @@
     },
     {
       "id": "r62",
+      "difficulty": [2, 4, 5, 4],
       "suite": "feature",
       "category": "工具与编排",
       "title": "CodeMode 间接工具调用统计",
@@ -975,6 +1030,7 @@
     },
     {
       "id": "w01",
+      "difficulty": [3, 3, 3, 3],
       "suite": "original",
       "category": "会话与记忆",
       "title": "聊天搜索词和来源事件",
@@ -993,6 +1049,7 @@
     },
     {
       "id": "w02",
+      "difficulty": [5, 4, 5, 5],
       "suite": "original",
       "category": "协议与网络",
       "title": "Chat Completions 探针全链路",
@@ -1011,6 +1068,7 @@
     },
     {
       "id": "w03",
+      "difficulty": [1, 4, 3, 3],
       "suite": "original",
       "category": "界面与可视化",
       "title": "上下文差异的替换行顺序",
@@ -1029,6 +1087,7 @@
     },
     {
       "id": "w04",
+      "difficulty": [4, 3, 4, 4],
       "suite": "original",
       "category": "工具与编排",
       "title": "工具账本与会话标题",
@@ -1047,6 +1106,7 @@
     },
     {
       "id": "w05",
+      "difficulty": [4, 4, 5, 5],
       "suite": "original",
       "category": "模型与路由",
       "title": "路由编辑器断流回填",
@@ -1065,6 +1125,7 @@
     },
     {
       "id": "w06",
+      "difficulty": [3, 2, 2, 2],
       "suite": "original",
       "category": "用量与计费",
       "title": "多页面缓存指标一致性",
@@ -1083,6 +1144,7 @@
     },
     {
       "id": "w07",
+      "difficulty": [1, 2, 2, 3],
       "suite": "original",
       "category": "多模态与附件",
       "title": "聊天图片按格式签名纠正 MIME",
@@ -1101,6 +1163,7 @@
     },
     {
       "id": "w08",
+      "difficulty": [4, 3, 3, 4],
       "suite": "original",
       "category": "命令行与安装",
       "title": "Oh My Pi 与 CodeBuddy 面板指令",
@@ -1119,6 +1182,7 @@
     },
     {
       "id": "w09",
+      "difficulty": [2, 3, 3, 4],
       "suite": "original",
       "category": "会话与记忆",
       "title": "搜索活动摘要及来源卡片去重",
@@ -1137,6 +1201,7 @@
     },
     {
       "id": "w10",
+      "difficulty": [2, 3, 4, 3],
       "suite": "original",
       "category": "用量与计费",
       "title": "使用量页的额度刷新时机",
@@ -1155,6 +1220,7 @@
     },
     {
       "id": "w11",
+      "difficulty": [3, 4, 5, 4],
       "suite": "original",
       "category": "会话与记忆",
       "title": "历史记录串行回填与重连",
@@ -1173,6 +1239,7 @@
     },
     {
       "id": "w12",
+      "difficulty": [3, 2, 1, 2],
       "suite": "original",
       "category": "用量与计费",
       "title": "低缓存分析的本地化",
@@ -1191,6 +1258,7 @@
     },
     {
       "id": "w13",
+      "difficulty": [2, 4, 4, 5],
       "suite": "followup",
       "category": "会话与记忆",
       "title": "聊天历史的保留与淘汰",
@@ -1209,6 +1277,7 @@
     },
     {
       "id": "w14",
+      "difficulty": [2, 2, 3, 2],
       "suite": "followup",
       "category": "用量与计费",
       "title": "上下文分段与消息类型的统计",
@@ -1227,6 +1296,7 @@
     },
     {
       "id": "w15",
+      "difficulty": [2, 4, 4, 4],
       "suite": "followup",
       "category": "协议与网络",
       "title": "探测流状态与输出裁剪",
@@ -1245,6 +1315,7 @@
     },
     {
       "id": "w16",
+      "difficulty": [3, 4, 5, 4],
       "suite": "followup",
       "category": "会话与记忆",
       "title": "助手工作区的并发存储",
@@ -1263,6 +1334,7 @@
     },
     {
       "id": "w17",
+      "difficulty": [4, 2, 2, 4],
       "suite": "followup",
       "category": "命令行与安装",
       "title": "接入手册中的客户端示例",
@@ -1281,6 +1353,7 @@
     },
     {
       "id": "w18",
+      "difficulty": [2, 3, 3, 4],
       "suite": "followup",
       "category": "界面与可视化",
       "title": "旧版仪表盘链接的迁移",
@@ -1299,6 +1372,7 @@
     },
     {
       "id": "w19",
+      "difficulty": [2, 2, 2, 2],
       "suite": "reserve",
       "category": "用量与计费",
       "title": "面板工具与上下文汇总",
@@ -1317,6 +1391,7 @@
     },
     {
       "id": "w20",
+      "difficulty": [2, 3, 3, 4],
       "suite": "reserve",
       "category": "模型与路由",
       "title": "路由剪贴板互通",
@@ -1335,6 +1410,7 @@
     },
     {
       "id": "w21",
+      "difficulty": [2, 3, 2, 2],
       "suite": "reserve",
       "category": "模型与路由",
       "title": "仪表盘供应商排序与就绪态",
@@ -1353,6 +1429,7 @@
     },
     {
       "id": "w22",
+      "difficulty": [1, 2, 0, 2],
       "suite": "reserve",
       "category": "用量与计费",
       "title": "界面费用精度",
@@ -1371,6 +1448,7 @@
     },
     {
       "id": "w23",
+      "difficulty": [2, 2, 1, 3],
       "suite": "reserve",
       "category": "多模态与附件",
       "title": "捕获图片预览",
@@ -1389,6 +1467,7 @@
     },
     {
       "id": "w24",
+      "difficulty": [2, 3, 2, 3],
       "suite": "reserve",
       "category": "界面与可视化",
       "title": "任务筛选条件联动",
@@ -1407,6 +1486,7 @@
     },
     {
       "id": "w25",
+      "difficulty": [3, 5, 5, 5],
       "suite": "reserve",
       "category": "会话与记忆",
       "title": "会话文档分段与标题",
@@ -1425,6 +1505,7 @@
     },
     {
       "id": "w26",
+      "difficulty": [3, 2, 2, 3],
       "suite": "reserve",
       "category": "工具与编排",
       "title": "客户端身份和工具模式",
@@ -1443,6 +1524,7 @@
     },
     {
       "id": "w27",
+      "difficulty": [3, 5, 4, 5],
       "suite": "reserve",
       "category": "界面与可视化",
       "title": "代码高亮与多行输出",
@@ -1461,6 +1543,7 @@
     },
     {
       "id": "w28",
+      "difficulty": [3, 4, 4, 4],
       "suite": "reserve",
       "category": "会话与记忆",
       "title": "助手对话记录提取",
@@ -1479,6 +1562,7 @@
     },
     {
       "id": "w29",
+      "difficulty": [2, 2, 1, 1],
       "suite": "reserve",
       "category": "界面与可视化",
       "title": "延迟色带和阈值",
@@ -1497,6 +1581,7 @@
     },
     {
       "id": "w30",
+      "difficulty": [3, 3, 4, 4],
       "suite": "reserve",
       "category": "调度与诊断",
       "title": "证据预览和连接切换",
@@ -1515,6 +1600,7 @@
     },
     {
       "id": "w31",
+      "difficulty": [2, 4, 4, 4],
       "suite": "regression",
       "category": "调度与诊断",
       "title": "调度历史与运行耗时",
@@ -1533,6 +1619,7 @@
     },
     {
       "id": "w32",
+      "difficulty": [2, 4, 4, 4],
       "suite": "regression",
       "category": "协议与网络",
       "title": "实例流量与客户端连接",
@@ -1551,6 +1638,7 @@
     },
     {
       "id": "w33",
+      "difficulty": [2, 3, 2, 3],
       "suite": "regression",
       "category": "模型与路由",
       "title": "路由页深链接往返",
@@ -1569,6 +1657,7 @@
     },
     {
       "id": "w34",
+      "difficulty": [1, 2, 2, 2],
       "suite": "regression",
       "category": "命令行与安装",
       "title": "面板自动更新设置",
@@ -1587,6 +1676,7 @@
     },
     {
       "id": "w35",
+      "difficulty": [1, 2, 1, 2],
       "suite": "regression",
       "category": "协议与网络",
       "title": "长上下文与压缩上限",
@@ -1605,6 +1695,7 @@
     },
     {
       "id": "w36",
+      "difficulty": [2, 2, 3, 2],
       "suite": "regression",
       "category": "用量与计费",
       "title": "使用量分组与缓存费用",
@@ -1623,6 +1714,7 @@
     },
     {
       "id": "w37",
+      "difficulty": [2, 3, 4, 3],
       "suite": "regression",
       "category": "模型与路由",
       "title": "请求轨迹与候选节点",
@@ -1641,6 +1733,7 @@
     },
     {
       "id": "w38",
+      "difficulty": [2, 3, 3, 3],
       "suite": "regression",
       "category": "工具与编排",
       "title": "工具结果与任务状态",
@@ -1659,6 +1752,7 @@
     },
     {
       "id": "w39",
+      "difficulty": [2, 2, 2, 3],
       "suite": "regression",
       "category": "模型与路由",
       "title": "自定义端点的图标和缩写",
@@ -1677,6 +1771,7 @@
     },
     {
       "id": "w40",
+      "difficulty": [2, 3, 2, 4],
       "suite": "regression",
       "category": "多模态与附件",
       "title": "助手附件地址与字数",
@@ -1695,6 +1790,7 @@
     },
     {
       "id": "w41",
+      "difficulty": [2, 4, 4, 3],
       "suite": "regression",
       "category": "调度与诊断",
       "title": "调度时间线与密度控制",
@@ -1713,6 +1809,7 @@
     },
     {
       "id": "w42",
+      "difficulty": [1, 3, 2, 2],
       "suite": "regression",
       "category": "模型与路由",
       "title": "代理面板的有效路由",
@@ -1731,6 +1828,7 @@
     },
     {
       "id": "w51",
+      "difficulty": [1, 1, 0, 2],
       "suite": "feature",
       "category": "界面与可视化",
       "title": "长耗时的日时分显示",
@@ -1749,6 +1847,7 @@
     },
     {
       "id": "w52",
+      "difficulty": [1, 1, 0, 1],
       "suite": "feature",
       "category": "界面与可视化",
       "title": "差异视图的不可见字符",
@@ -1767,6 +1866,7 @@
     },
     {
       "id": "w53",
+      "difficulty": [1, 4, 1, 4],
       "suite": "feature",
       "category": "界面与可视化",
       "title": "ISO 周日期导入",
@@ -1785,6 +1885,7 @@
     },
     {
       "id": "w54",
+      "difficulty": [1, 4, 3, 4],
       "suite": "feature",
       "category": "多模态与附件",
       "title": "聊天文档的带空格附件标签",
@@ -1803,6 +1904,7 @@
     },
     {
       "id": "w55",
+      "difficulty": [1, 3, 2, 3],
       "suite": "feature",
       "category": "模型与路由",
       "title": "路由编辑器粘贴代码围栏",
@@ -1821,6 +1923,7 @@
     },
     {
       "id": "w56",
+      "difficulty": [2, 3, 3, 3],
       "suite": "feature",
       "category": "会话与记忆",
       "title": "搜索活动的多查询摘要",
@@ -1839,6 +1942,7 @@
     },
     {
       "id": "w57",
+      "difficulty": [1, 3, 3, 3],
       "suite": "feature",
       "category": "模型与路由",
       "title": "聊天模型列表档位兼容",
@@ -1857,6 +1961,7 @@
     },
     {
       "id": "w58",
+      "difficulty": [1, 4, 4, 4],
       "suite": "feature",
       "category": "协议与网络",
       "title": "流式事件的断线续传元数据",
@@ -1875,6 +1980,7 @@
     },
     {
       "id": "w59",
+      "difficulty": [1, 3, 4, 3],
       "suite": "feature",
       "category": "用量与计费",
       "title": "配额刷新批量上限",
@@ -1893,6 +1999,7 @@
     },
     {
       "id": "w60",
+      "difficulty": [3, 2, 2, 3],
       "suite": "feature",
       "category": "多模态与附件",
       "title": "AVIF 附件和捕获预览",
@@ -1911,6 +2018,7 @@
     },
     {
       "id": "w61",
+      "difficulty": [1, 4, 4, 4],
       "suite": "feature",
       "category": "界面与可视化",
       "title": "独立统一差异的文件统计",
@@ -1929,6 +2037,7 @@
     },
     {
       "id": "w62",
+      "difficulty": [2, 3, 3, 3],
       "suite": "feature",
       "category": "命令行与安装",
       "title": "接入指南按字段检索",
@@ -1947,6 +2056,7 @@
     },
     {
       "id": "r71",
+      "difficulty": [1, 3, 0, 4],
       "suite": "pilot",
       "category": "用量与计费",
       "title": "超大 token 计数和进位",
@@ -1965,6 +2075,7 @@
     },
     {
       "id": "r74",
+      "difficulty": [1, 3, 4, 3],
       "suite": "pilot",
       "category": "命令行与安装",
       "title": "断点下载速率重新计量",
@@ -1983,6 +2094,7 @@
     },
     {
       "id": "r77",
+      "difficulty": [2, 3, 4, 3],
       "suite": "pilot",
       "category": "会话与记忆",
       "title": "实时会话的结束边界",
@@ -2001,6 +2113,7 @@
     },
     {
       "id": "w72",
+      "difficulty": [1, 2, 3, 3],
       "suite": "pilot",
       "category": "多模态与附件",
       "title": "Responses 与 Anthropic 图片探针",
@@ -2019,6 +2132,7 @@
     },
     {
       "id": "w73",
+      "difficulty": [2, 4, 3, 5],
       "suite": "pilot",
       "category": "工具与编排",
       "title": "跨平台工具输出",
@@ -2037,6 +2151,7 @@
     },
     {
       "id": "w77",
+      "difficulty": [1, 3, 2, 2],
       "suite": "pilot",
       "category": "会话与记忆",
       "title": "助手记忆的同名覆盖",

@@ -44,7 +44,7 @@ CLI 与 App Server 当时分别为 0.179.0、0.179.0-alpha.5.1。Sonnet 与 Gemi
 | 批次 | `mode`, `limit`, `pairs` | 开启侧类型 hybrid / strict / native，统一时限秒数，配对数组 |
 | 配对 | `task`, `model`, `harness`, `client`, `effort` | 已知小写题号、实际请求的模型、Harness ID、客户端入口和档位。同批次内该组合唯一 |
 | 配对 | `first`, `off`, `on` | 先运行 off / on，或 parallel。至少提供一侧，缺失的一侧直接省略 |
-| 配对 | `instruction` | 可选。与当前标准题面不同时保留当时的题面，用于判断能否进入同题比较 |
+| 配对 | `instruction` | 省略时代表标准中文题面。英文或自定义题面保存完整原文，比较时要求实际题面一致 |
 | 单次运行 | `status`, `checks`, `seconds` | 交付状态、按验收顺序的六位 0/1 字符串、正数墙钟秒数 |
 | 单次运行 | `build`, `tokens`, `net` | 可选的构建是否通过、含缓存总量、扣除缓存读取后的总量。缺失字段直接省略，不能用 0 代替缺失总量 |
 | 单次运行 | `usage` | 可选。四个非负整数 `input`、`cachedInput`、`cacheWrite`、`output` 的和须等于 `tokens`。如提供 `net`，应等于 `tokens - cachedInput` |

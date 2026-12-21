@@ -4,9 +4,7 @@ mod management;
 use clap::Parser;
 use cli::{Action, Cli};
 use liftgate_bench_api as api;
-use liftgate_bench_core::{
-    CATALOG, HARNESSES, Invalid, MAX_REPORT_BYTES, Report, State, now_ms, select, task,
-};
+use liftgate_bench_core::{CATALOG, Invalid, MAX_REPORT_BYTES, Report, State, now_ms};
 use liftgate_bench_runner::{Job, bridge};
 use liftgate_bench_settings::Manager;
 use liftgate_bench_tasks::{Settings, Source, pack, write_results};
@@ -103,7 +101,7 @@ fn config(cli: &Cli, root: &Path) -> Result<Config> {
     Ok(toml::from_str(&fs::read_to_string(path)?)?)
 }
 
-fn emit(pretty: bool, value: &impl Serialize) -> Result<bool> {
+fn emit<T: Serialize + ?Sized>(pretty: bool, value: &T) -> Result<bool> {
     let mut out = io::stdout().lock();
     if pretty {
         serde_json::to_writer_pretty(&mut out, value)?;
@@ -141,6 +139,7 @@ async fn interrupt() {
 
 async fn start(cli: Cli) -> Result<bool> {
     let pretty = cli.pretty;
+    let lang = cli.lang;
     // Offline exploration never needs a configured database, checkout or provider.
     match &cli.action {
         Action::Storage {
@@ -151,17 +150,18 @@ async fn start(cli: Cli) -> Result<bool> {
         }
         Action::Cancel { id, port } => return management::cancel(*port, *id, pretty).await,
         Action::Api => return emit_bundled(pretty, api::OPENAPI),
-        Action::Task { id } => return emit(pretty, task(id)?),
-        Action::Categories => return emit(pretty, &liftgate_bench_core::categories()),
-        Action::Tasks { tasks } => return emit(pretty, &select(tasks)?),
-        Action::Harnesses => return emit(pretty, &*HARNESSES),
-        Action::Modes => return emit_bundled(pretty, liftgate_bench_core::MODES),
-        Action::Rubric => return emit(pretty, &CATALOG.rubric),
+        Action::Task { id } => return emit(pretty, lang.task(id)?),
+        Action::Categories => return emit(pretty, &lang.categories()),
+        Action::Tasks { tasks } => return emit(pretty, &lang.select(tasks)?),
+        Action::Harnesses => return emit(pretty, lang.harnesses()),
+        Action::Difficulty => return emit_bundled(pretty, liftgate_bench_core::DIFFICULTY),
+        Action::Modes => return emit_bundled(pretty, lang.modes()),
+        Action::Rubric => return emit(pretty, &lang.catalog().rubric),
         Action::Compare(args) if args.run_id.is_none() && args.with_run.is_none() => {
             return emit(pretty, &args.filter().compare(&api::history()?)?);
         }
         Action::Search(args) => {
-            if let Some(hits) = args.query()?.builtin() {
+            if let Some(hits) = args.query(lang)?.builtin() {
                 return emit(pretty, &hits);
             }
         }
@@ -177,11 +177,11 @@ async fn start(cli: Cli) -> Result<bool> {
             };
         }
         Action::Pack { tasks, directory } => {
-            let tasks = select(tasks)?;
-            pack(directory, &tasks)?;
+            let tasks = lang.select(tasks)?;
+            pack(directory, &tasks, lang.catalog())?;
             return emit(pretty, &json!({"directory":directory,"tasks":tasks.len()}));
         }
-        Action::Plan(args) => return emit(pretty, &args.request()?.plan()?),
+        Action::Plan(args) => return emit(pretty, &args.request(lang)?.plan()?),
         _ => {}
     }
     let root = std::path::absolute(
@@ -223,7 +223,7 @@ async fn start(cli: Cli) -> Result<bool> {
     let settings = Settings::new(&std::path::absolute(repo)?, &root.join("cache"));
     match &cli.action {
         Action::Audit { tasks } => {
-            let selected = select(tasks)?;
+            let selected = lang.select(tasks)?;
             let source = Source::load(settings, &selected).await?;
             let mut verified = Vec::new();
             for t in selected {
@@ -237,14 +237,14 @@ async fn start(cli: Cli) -> Result<bool> {
             return emit(pretty, &json!({"base":CATALOG.base,"verified":verified}));
         }
         Action::Prepare { id, workdir } => {
-            let t = task(id)?;
+            let t = lang.task(id)?;
             let source = Source::load(settings, &[t]).await?;
             source.prepare(t, &std::path::absolute(workdir)?).await?;
             println!("{}", t.instruction);
             return Ok(true);
         }
         Action::Verify { id, workdir, out } => {
-            let t = task(id)?;
+            let t = lang.task(id)?;
             let source = Source::load(settings, &[t]).await?;
             let start = now_ms();
             let result = source.verify(t, Some(workdir)).await?;
@@ -299,9 +299,10 @@ async fn start(cli: Cli) -> Result<bool> {
             .map_err(|e| eprintln!("Storage disconnected. {e}"))
             .ok();
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        let address = listener.local_addr()?;
         emit(
             pretty,
-            &json!({"url":format!("http://{}/",listener.local_addr()?),"storage":storage,"storage_connected":store.is_some(),"lg_port":gateway,"embedded_web":!WEB.is_empty()}),
+            &json!({"url":format!("http://{address}/"),"storage":storage,"storage_connected":store.is_some(),"lg_port":gateway,"embedded_web":!WEB.is_empty()}),
         )?;
         let opts = api::Options {
             storage: tokio::sync::RwLock::new(api::Database { manager, store }),
@@ -319,7 +320,17 @@ async fn start(cli: Cli) -> Result<bool> {
             tokio::select! {r=&mut server=>r?,()=interrupt()=>{stop.cancel();server.await?;false}};
         if restart {
             let mut next = std::process::Command::new(exe);
-            next.args(env::args_os().skip(1));
+            // Keep clients on the same origin even when the first launch requested port 0.
+            let mut args = env::args_os().skip(1);
+            while let Some(arg) = args.next() {
+                if arg == "--port" {
+                    args.next();
+                } else if !arg.as_encoded_bytes().starts_with(b"--port=") {
+                    next.arg(arg);
+                    continue;
+                }
+                next.arg(format!("--port={}", address.port()));
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::process::CommandExt as _;
@@ -338,7 +349,7 @@ async fn start(cli: Cli) -> Result<bool> {
             "auto_update":cfg.auto_update.unwrap_or(true),"lg_port":gateway,"embedded_web":!WEB.is_empty()}),
         ),
         Action::Run(args) => {
-            let plan = args.request()?.plan()?;
+            let plan = args.request(lang)?.plan()?;
             let job = Job::create(
                 store,
                 settings,
@@ -366,7 +377,7 @@ async fn start(cli: Cli) -> Result<bool> {
             api::include_cohort(&store, &mut report, &filter).await?;
             emit(pretty, &filter.compare(&report)?)
         }
-        Action::Search(args) => emit(pretty, &store.search(args.query()?).await?),
+        Action::Search(args) => emit(pretty, &store.search(args.query(lang)?).await?),
         Action::Show { id } => emit(pretty, &store.get(id).await?.ok_or(api::Error::Missing)?),
         Action::Scores { id } => emit(
             pretty,

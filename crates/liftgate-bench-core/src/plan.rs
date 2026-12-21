@@ -1,32 +1,42 @@
-use super::{CATALOG, Invalid, Task, harness, task};
+use super::{CATALOG, Invalid, Language, Task, canonical_category, harness};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, str::FromStr};
 
-pub fn select(query: &str) -> Result<Vec<&'static Task>, Invalid> {
-    let suite: Vec<_> = CATALOG
-        .tasks
-        .iter()
-        .filter(|t| query == "all" || t.suite == query || t.category == query)
-        .collect();
-    if !suite.is_empty() {
-        return Ok(suite);
-    }
-    let input = if query == "quick" {
-        "r71,r74,w72"
-    } else {
+impl Language {
+    pub fn select(self, query: &str) -> Result<Vec<&'static Task>, Invalid> {
+        if query == "quick" {
+            return CATALOG.quick.iter().map(|id| self.task(id)).collect();
+        }
+        let category = canonical_category(query);
+        let tier = super::tier(query);
+        let suite: Vec<_> = self
+            .catalog()
+            .tasks
+            .iter()
+            .zip(&CATALOG.tasks)
+            .filter(|(_, t)| {
+                query == "all"
+                    || t.suite == query
+                    || t.category == category
+                    || tier == Some(t.difficulty.tier)
+            })
+            .map(|(t, _)| t)
+            .collect();
+        if !suite.is_empty() {
+            return Ok(suite);
+        }
+        let mut seen = HashSet::new();
         query
-    };
-    let mut seen = HashSet::new();
-    input
-        .split(',')
-        .map(|id| {
-            let t = task(id)?;
-            if !seen.insert(&t.id) {
-                return Err(Invalid("Duplicate task ID"));
-            }
-            Ok(t)
-        })
-        .collect()
+            .split(',')
+            .map(|id| {
+                let t = self.task(id)?;
+                if !seen.insert(&t.id) {
+                    return Err(Invalid("Duplicate task ID"));
+                }
+                Ok(t)
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -126,6 +136,8 @@ pub const fn seed() -> u64 {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanRequest {
+    #[serde(default)]
+    pub lang: Language,
     #[serde(default = "quick")]
     pub tasks: String,
     pub models: Vec<String>,
@@ -159,6 +171,8 @@ pub struct Planned {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default)]
+    pub lang: Language,
     pub base: String,
     pub limit: Limit,
     pub strict: bool,
@@ -199,8 +213,11 @@ impl PlanRequest {
         if !matches!(effort, "low" | "medium" | "high" | "xhigh") {
             return Err(Invalid("Expected low, medium, high or xhigh"));
         }
-        let (mut web, mut rust): (Vec<_>, Vec<_>) =
-            select(&self.tasks)?.into_iter().partition(|t| t.web());
+        let (mut web, mut rust): (Vec<_>, Vec<_>) = self
+            .lang
+            .select(&self.tasks)?
+            .into_iter()
+            .partition(|t| t.web());
         let mut rng = fastrand::Rng::with_seed(self.seed);
         rng.shuffle(&mut web);
         rng.shuffle(&mut rust);
@@ -253,6 +270,7 @@ impl PlanRequest {
             }
         }
         Ok(Plan {
+            lang: self.lang,
             base: CATALOG.base.clone(),
             limit: self.limit,
             strict: self.strict,

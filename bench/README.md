@@ -1,5 +1,32 @@
 # Liftgate Bench
 
+[中文指南](#中文指南) · [English quick start](#english-quick-start)
+
+## English quick start
+
+`lg-bench` compares direct tools and CodeMode in separate workspaces with the same model, harness, prompt, revision and time limit. The dashboard includes 114 coding tasks and 320 historical trials. The UI follows the browser language. Use the language button to switch without changing an evaluation.
+
+Download the `lg-bench-<target>` archive from a [release](https://github.com/acking-you/liftgate/releases) that includes Bench, verify it against `SHA256SUMS` and put the executable on your PATH. To build from source, follow the [build instructions](#第一次使用) in a checkout with submodules. After installation, these commands work without a gateway.
+
+```sh
+lg-bench --lang en task w72
+lg-bench difficulty
+lg-bench --lang en tasks --tasks platinum
+lg-bench compare --cohort grok-v7 --tier platinum
+lg-bench plan --lang en --tasks quick --model example --client both
+lg-bench serve
+```
+
+Open [Tasks](http://127.0.0.1:5176/#/tasks) to filter by category and tier. Difficulty is an editorial estimate of scope, logic, data and state, and compatibility. Each dimension has a 0–5 rating. Multiply their sum by five for the 100-point scale. The ten tiers run from Iron through Challenger. Six independent checks determine model credit. Time, tokens, cost and task difficulty do not change that credit.
+
+Use [Runs & storage](http://127.0.0.1:5176/#/jobs) to test or switch from the default local directory to ClickHouse. Trace capture is opt-in for both. Bench checks for verified updates after 45 seconds, then every 30 minutes. Installation waits for idle time and restarts on the same port. Use `serve --no-auto-update` to opt out or `upgrade --check` for a manual check.
+
+The [REST API](openapi.json) accepts `GET /api/v1/tasks/w72?lang=en` and `POST /api/v1/plan` with `{"tasks":"quick","models":["example"],"lang":"en"}`. Chinese prompts are the default. Matching uses the exact submitted text, so an English rerun and a Chinese historical run stay separate.
+
+To run an evaluation, use a full Liftgate checkout on macOS or Linux with Git, tar, cp, Bun, the pinned Rust toolchain, a sandbox, `lg` and the selected clients. [Configure a dedicated local gateway](../docs/usage.md). Start `lg-bench serve --lg-port 28721` with its actual port, select a configured model, choose the prompt language and preview the plan. Starting a run consumes provider quota. Keep the service on trusted loopback. The portable HTML viewer works offline.
+
+## 中文指南
+
 `lg-bench` 是独立的 Rust 程序，内嵌网页，提供 CLI 和本机 REST 服务。它通过已有的 `lg` 网关和客户端，在同一模型、Harness、题目、起始源码和预算下各跑一次直连工具与 CodeMode。结果分别展示交付质量、墙钟时间、总 Token 与扣除缓存读取的 Token。
 
 内置 114 道编程题，每题 6 项独立验收。[历史数据](data/README.md)包含 20 个批次的 320 次运行，全部来自 Codex CLI 或桌面 App Server。其中 159 对有双侧记录，149 对用量完整。其他 Harness 的适配检查不计入历史成绩。
@@ -19,11 +46,11 @@ lg-bench serve
 打开 [本机页面](http://127.0.0.1:5176/)。`serve --port 0` 会选择空闲端口并在第一行 JSON 中打印 URL。只监听本机，供同一台可信机器上的用户和 Agent 使用。不要通过反向代理对外开放。未指定独立网关时，可以浏览、比较、检索、导入和预览排程。运行模型还需要指定 `--lg-port`。
 
 - **评测总览**按模型、档位、Harness、模式与并行方式分组。默认显示每组完整计量配对最多的批次，可切换全部批次、指标，导出 CSV。
-- **[模型对比](http://127.0.0.1:5176/#/models)**按共同题目与入口比较能力、完整通过率、部分得分题数、费用、秒数和用量。支持按模型、分类、入口与开关侧筛选，查看分项均分、散点图和逐题得分。
+- **[模型对比](http://127.0.0.1:5176/#/models)**按共同题目与入口比较能力、完整通过率、部分得分题数、费用、秒数和用量。支持按模型、段位、分类、入口与开关侧筛选，查看分项均分、散点图和逐题得分。
 - **开关比较**只使用两组共同的任务与相同题面，每组与自己的直连侧比较。允许观察时限不同的批次，并在页面标明差异。
 - **评测批次**可展开六项验收、观察交付与计量差异、重跑指定题目、下载不含 trace 明细的报告。
 - **运行与存储**显示进度、存储方式与 trace 策略。可取消本服务发起的运行，已保存的结果保留。顶部“导入结果”默认只在页面内存中展示，勾选持久保存后写入当前后端。
-- **题目库**按 9 个功能分类、题组、语言和运行状态筛选，可搜索计分点、批量选题。每题列出六项行为、分值和起始状态。
+- **题目库**按 9 个功能分类、难度段位、题组、编程语言和运行状态筛选，可搜索计分点、批量选题。每题列出六项行为、分值和起始状态。
 - **评测方法**收录编程对照、固定回放、浏览器与电脑操作、媒体任务的复验经验。内置自动运行器覆盖编程题。
 
 网页复用 Liftgate 的[主题](../web/src/theme.css)和[品牌图标](../web/src/lib/brands.ts)。单独开发时在 `bench/` 下运行 `bun install --frozen-lockfile` 和 `bun run dev`。`bun run build` 生成离线单文件 `dist/index.html`，可直接打开和导入报告。离线文件不请求后端，不启动模型。调试版 Rust 构建缺少前端依赖时可仅编译 CLI 和 REST，以 `status` 的 `embedded_web` 为准。
@@ -41,7 +68,26 @@ curl -fsS -H 'Content-Type: application/json' -d '{"check":true}' http://127.0.0
 
 `serve` 默认开启自动更新，启动 45 秒后首次检查，之后每 30 分钟检查。在 [config.toml](config.example.toml) 设置 `auto_update` 和 `auto_update_interval_mins`（5 到 1440 分钟），或用 `--auto-update` / `--no-auto-update` 临时覆盖。与 `lg` 共用发布源、下载校验和原子替换流程。检查和安装前均确认状态目录没有评测。忙时推迟，手动安装遇忙返回冲突。
 
-向运行中的服务提交 `{"check":false}` 会安装新版并在处理完请求后以原参数重启。CLI 直接升级在下次启动时生效，可用 `--version <tag>` 指定版本或 `--force` 重装。离线查看 HTML、题库查询和单次运行均不会触发自动更新。
+在“运行与存储”可查看自动更新状态、检查更新并确认安装。向运行中的服务提交 `{"check":false}` 会安装新版并在处理完请求后沿用原端口重启，包含使用 `--port 0` 分配的端口。CLI 直接升级在下次启动时生效，可用 `--version <tag>` 指定版本或 `--force` 重装。离线查看 HTML、题库查询和单次运行均不会触发自动更新。
+
+## 语言与题目难度
+
+网页跟随浏览器语言，顶栏可切换中英文。新建评测时单独选择题面语言，默认中文。CLI 用 `--lang en` 切换题目、评分点、模式说明及执行题面。REST 查询使用 `?lang=en`，`/plan` 和 `/runs` 在 JSON 中传 `"lang":"en"`。英文运行保留实际发送的题面，查看译文不会改变历史报告。模型对比始终按实际题面匹配。
+
+[分级表](data/difficulty.json)记录题目预估难度。逐题评估改动范围、规则复杂度、数据与状态、兼容边界，各项从 0 到 5 级，合计乘 5，满分 100。每 10 分对应一个段位，名称参考[英雄联盟排位](https://support-leagueoflegends.riotgames.com/hc/en-us/articles/4406004330643-Ranked-Tiers-Divisions-and-Queues)。例如 W72 四项为 1、2、3、3，难度 45，铂金。题目详情另列已载入有效运行的满分次数。模型得分仍由验收结果决定，段位不随样本量或通过率变化。
+
+```sh
+lg-bench difficulty
+lg-bench tasks --tasks 铂金
+lg-bench plan --tasks challenger --lang en --model example
+lg-bench compare --cohort grok-v7 --tier platinum
+api=http://127.0.0.1:5176/api/v1
+curl -fsS "$api/difficulty"
+curl -fsS "$api/tasks?tasks=platinum&lang=en"
+curl -fsS "$api/history/compare?cohort=grok-v7&tier=platinum"
+```
+
+`--tasks` 和排程的 `tasks` 字段接受段位 ID 或中文名，也可继续使用题号、分类和题组。`pack` 在 `task.toml` 写入难度与四项原始等级。给被测模型的输入仍只有题面。
 
 ## 比较模型与费用
 

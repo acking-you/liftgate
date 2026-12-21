@@ -1,5 +1,5 @@
 use super::{Error, Result, app};
-use liftgate_bench_core::{Entry, Side, Status, harness, task};
+use liftgate_bench_core::{Entry, Side, Status, harness};
 use liftgate_bench_tasks::process::{isolate, spawn};
 use std::{
     num::NonZeroU16,
@@ -53,13 +53,13 @@ impl Client<'_> {
     pub async fn run(
         &self,
         entry: &Entry,
+        prompt: &str,
         side: Side,
         home: &Path,
         cwd: &Path,
     ) -> Result<(Status, f64)> {
         let client = harness(&entry.harness)?;
         let app = entry.client == "app";
-        let prompt = &task(&entry.task)?.instruction;
         let mut cmd = Command::new(self.lg);
         isolate(&mut cmd, home, self.vendor)?;
         cmd.current_dir(cwd)

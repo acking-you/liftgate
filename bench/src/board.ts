@@ -1,4 +1,4 @@
-import { byId, rubric, type Arm, type Cohort, type Pair, type Side } from "./data";
+import { byId, promptOf, rubric, type Arm, type Cohort, type Pair, type Side } from "./data";
 import { capability, summarize } from "./stats";
 
 type Entry = { c: Cohort; pair: number; p: Pair };
@@ -62,8 +62,7 @@ export function grouped(groups: Group[]) {
   });
 }
 
-const keyOf = (p: Pair) =>
-  JSON.stringify([p.task, p.client, p.instruction ?? byId.get(p.task)!.instruction]);
+const keyOf = (p: Pair) => JSON.stringify([p.task, p.client, promptOf(p)]);
 export function compatible(group: Group, all: Group[]) {
   const keys = new Set(group.entries.map((e) => keyOf(e.p)));
   return all.filter(
@@ -116,18 +115,29 @@ function summarizeModel(model: string, samples: Sample[]) {
 }
 export type ModelRow = ReturnType<typeof summarizeModel>;
 
+export function matchesTask(p: Pair, client: string, category: string, tier: string) {
+  const task = byId.get(p.task)!;
+  return (
+    (!client || p.client === client) &&
+    (!category || task.category === category) &&
+    (!tier || task.tier.id === tier)
+  );
+}
+
 // The offline HTML and lg-bench compare use the same intersection. Determine
 // the model set before filtering unavailable arms to prevent silent dropouts.
-export function compare(entries: Entry[], models: string[], side: Side, client = "", category = "") {
+export function compare(
+  entries: Entry[],
+  models: string[],
+  side: Side,
+  client = "",
+  category = "",
+  tier = "",
+) {
   const cells = new Map<string, Map<string, Sample>>();
   for (const e of entries) {
     const p = e.p;
-    if (
-      !models.includes(p.model) ||
-      (client && p.client !== client) ||
-      (category && byId.get(p.task)!.category !== category)
-    )
-      continue;
+    if (!models.includes(p.model) || !matchesTask(p, client, category, tier)) continue;
     const key = keyOf(p);
     const cell = cells.get(key) ?? new Map<string, Sample>();
     cells.set(key, cell);

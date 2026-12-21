@@ -13,6 +13,8 @@ fn main() {
         "tools/build.js",
         "tasks/catalog.json",
         "openapi.json",
+        "data/difficulty.json",
+        "data/en.json",
         "data/history.json",
         "data/harnesses.json",
         "data/modes.json",
@@ -23,6 +25,7 @@ fn main() {
         "../web/THIRD_PARTY_NOTICES.txt",
         "../web/src/theme.css",
         "../web/src/lib/brands.ts",
+        "../web/src/lib/locale.ts",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }

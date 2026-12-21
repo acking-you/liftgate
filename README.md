@@ -214,7 +214,7 @@ replayed. Events stream back as OpenAI or Anthropic events
 
 ## Docs
 
-[Liftgate Bench](bench/README.md) is a separate `lg-bench` binary with a dashboard, CLI and REST API.
+[Liftgate Bench](bench/README.md#english-quick-start) is a separate `lg-bench` binary with a bilingual dashboard, CLI and REST API. Its 114 coding tasks support Chinese and English prompts and ten difficulty tiers.
 It compares direct tools and CodeMode across models and harnesses through `lg`. Results are stored
 locally or in ClickHouse. Trace collection is off by default.
 

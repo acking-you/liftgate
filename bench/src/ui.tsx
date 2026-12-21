@@ -1,9 +1,14 @@
+import { tr } from "./i18n";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Copy, Download, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, Shield, X } from "lucide-react";
 import { BRAND_SVG, ID_SUFFIX, type Brand } from "../../web/src/lib/brands";
 import {
   base,
   byId,
+  tierName,
+  tiers,
+  type Task,
+  reportSource,
   modelName,
   rubric,
   schema,
@@ -51,6 +56,37 @@ export function Model({ id }: { id: string }) {
     </span>
   );
 }
+export function TierBadge({ task }: { task: Task }) {
+  return (
+    <span className="tier" title={tr("题目难度", "Task difficulty") + " · " + task.score + "/100"}>
+      <Shield size={13} aria-hidden="true" />
+      {tierName(task.tier)} <b>{task.score}</b>
+    </span>
+  );
+}
+
+export function TierSelect({
+  value,
+  change,
+  available = tiers,
+}: {
+  value: string;
+  change: (id: string) => void;
+  available?: typeof tiers;
+}) {
+  return (
+    <Select
+      label={tr("难度段位", "Difficulty tier")}
+      value={value}
+      change={change}
+      options={[
+        ["", tr("全部段位", "All tiers")],
+        ...available.map((t): [string, string] => [t.id, tierName(t)]),
+      ]}
+    />
+  );
+}
+
 export function Pill({ children, tone = "" }: { children: ReactNode; tone?: string }) {
   return <span className={"pill " + tone}>{children}</span>;
 }
@@ -60,7 +96,7 @@ export function Change({ v, points = false }: { v: Values | null; points?: boole
   return (
     <span
       className={Math.abs(good) < 0.005 ? "muted" : good > 0 ? "better" : "worse"}
-      title={v ? fmt(v[0], 2) + " → " + fmt(v[1], 2) : "缺少可比数据"}
+      title={v ? fmt(v[0], 2) + " → " + fmt(v[1], 2) : tr("缺少可比数据", "No comparable data")}
     >
       {signed(n, points ? "" : "%", points ? 2 : 1)}
     </span>
@@ -112,7 +148,7 @@ export function Segments<T extends string>({
     </div>
   );
 }
-export function CopyButton({ text, label = "复制" }: { text: string; label?: string }) {
+export function CopyButton({ text, label = tr("复制", "Copy") }: { text: string; label?: string }) {
   const [state, set] = useState("");
   useEffect(() => {
     if (state) {
@@ -123,14 +159,14 @@ export function CopyButton({ text, label = "复制" }: { text: string; label?: s
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
-      set("已复制");
+      set(tr("已复制"));
     } catch {
-      set("请手动复制");
+      set(tr("请手动复制", "Copy manually"));
     }
   }
   return (
     <button className="btn small" onClick={copy}>
-      {state === "已复制" ? <Check /> : <Copy />}
+      {state === tr("已复制") ? <Check /> : <Copy />}
       {state || label}
     </button>
   );
@@ -163,7 +199,7 @@ export function Sheet({
       <section className="sheet">
         <header>
           <h2 id={titleId}>{title}</h2>
-          <button className="icon" aria-label="关闭" onClick={close}>
+          <button className="icon" aria-label={tr("关闭", "Close")} onClick={close}>
             <X />
           </button>
         </header>
@@ -174,7 +210,12 @@ export function Sheet({
 }
 export function Mask({ checks }: { checks: string }) {
   return (
-    <span className="mask" role="img" aria-label={checks} title={"首项为主行为 · " + checks}>
+    <span
+      className="mask"
+      role="img"
+      aria-label={checks}
+      title={tr("首项为主行为 · ", "The first check covers core behavior · ") + checks}
+    >
       {[...checks].map((b, i) => (
         <i key={i} data-pass={b === "1"} />
       ))}
@@ -211,7 +252,11 @@ export function download(filename: string, body: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 export function exportReport(c: Cohort) {
-  download(c.id + ".json", JSON.stringify({ schema, base, cohorts: [c] }, null, 2), "application/json");
+  download(
+    c.id + ".json",
+    JSON.stringify({ schema, base, cohorts: [reportSource(c)] }, null, 2),
+    "application/json",
+  );
 }
 function csvCell(n: unknown) {
   let s = String(n ?? "");
@@ -272,12 +317,15 @@ export function exportCsv(filename: string, samples: Iterable<Measurement>) {
       "costSource",
       "meanCapability",
       "meanCostUsd",
+      "difficultyTier",
+      "difficultyScore",
     ]),
   ];
   for (const { c, p, side, means } of samples) {
     const a = p[side];
     if (!a) continue;
     const grade = capability(p.task, a);
+    const task = byId.get(p.task)!;
     rows.push(
       line([
         c.id,
@@ -293,7 +341,7 @@ export function exportCsv(filename: string, samples: Iterable<Measurement>) {
         side === "off" ? "direct" : c.mode,
         ...columns.map((k) => a[k]),
         score(p, side)?.toFixed(4),
-        byId.get(p.task)!.category,
+        task.category,
         grade?.total,
         ...rubric.points.map((_, i) => grade?.points[i]),
         a.usage?.input,
@@ -304,6 +352,8 @@ export function exportCsv(filename: string, samples: Iterable<Measurement>) {
         a.cost?.source,
         means?.score,
         means?.meanCostUsd,
+        task.tier.id,
+        task.score,
       ]),
     );
   }
@@ -321,7 +371,7 @@ export function Export({ groups }: { groups: { c: Cohort; pairs: Pair[] }[] }) {
       onClick={() => exportCsv("liftgate-bench.csv", samples())}
     >
       <Download />
-      导出 CSV
+      {tr("导出 CSV")}
     </button>
   );
 }

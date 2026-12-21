@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Liftgate Bench",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Use status and storage to inspect the local runner. Compare matched model scores and per-attempt cost via history/compare or runs/{id}/compare. Preview each plan before launching. POST bodies use application/json."
   },
   "servers": [
@@ -35,14 +35,18 @@
     "/tasks": {
       "get": {
         "operationId": "listTasks",
-        "summary": "Select all, quick, a suite, category name or comma-separated task IDs",
+        "summary": "Select all, quick, a suite, category name, difficulty tier or comma-separated task IDs",
         "parameters": [
           {
             "name": "tasks",
             "in": "query",
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/TaskSelection",
+              "default": "all"
             }
+          },
+          {
+            "$ref": "#/components/parameters/Language"
           }
         ],
         "responses": {
@@ -77,6 +81,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/Language"
           }
         ],
         "responses": {
@@ -117,7 +124,12 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
       }
     },
     "/history": {
@@ -302,13 +314,7 @@
         "summary": "Read the latest checkpoint, including partial results",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/RunId"
           }
         ],
         "responses": {
@@ -334,13 +340,7 @@
         "summary": "Read paired scores or exclusion reasons",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/RunId"
           }
         ],
         "responses": {
@@ -369,13 +369,7 @@
         "summary": "Export the portable report without trace contents",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/RunId"
           }
         ],
         "responses": {
@@ -401,13 +395,7 @@
         "summary": "Use the traceOrdinal from a report arm. Requires opt-in",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/RunId"
           },
           {
             "name": "ordinal",
@@ -442,13 +430,7 @@
         "summary": "Request cancellation and retain prior checkpoints",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/RunId"
           }
         ],
         "requestBody": {
@@ -561,11 +543,7 @@
             }
           },
           {
-            "name": "harness",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Harness"
           },
           {
             "name": "limit",
@@ -585,6 +563,9 @@
               "minimum": 0,
               "default": 0
             }
+          },
+          {
+            "$ref": "#/components/parameters/Language"
           }
         ],
         "responses": {
@@ -649,7 +630,12 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
       }
     },
     "/rubric": {
@@ -670,7 +656,12 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
       }
     },
     "/categories": {
@@ -697,7 +688,12 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
       }
     },
     "/history/compare": {
@@ -706,77 +702,34 @@
         "summary": "Compare models in historical cohorts",
         "parameters": [
           {
-            "name": "cohort",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "Evaluate this cohort. By default each cohort stays separate."
+            "$ref": "#/components/parameters/Cohort"
           },
           {
-            "name": "with",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "Optional compatible cohort ID with other models. Requires cohort."
+            "$ref": "#/components/parameters/With"
           },
           {
-            "name": "with_run",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "description": "A saved run containing the additional cohort. Requires with."
+            "$ref": "#/components/parameters/WithRun"
           },
           {
-            "name": "side",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "on",
-                "off"
-              ],
-              "default": "on"
-            }
+            "$ref": "#/components/parameters/Side"
           },
           {
-            "name": "models",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "Comma-separated model IDs, default all models in the condition group."
+            "$ref": "#/components/parameters/Models"
           },
           {
-            "name": "harness",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Harness"
           },
           {
-            "name": "effort",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Effort"
           },
           {
-            "name": "client",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Client"
           },
           {
-            "name": "category",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Tier"
           }
         ],
         "responses": {
@@ -805,86 +758,37 @@
         "summary": "Compare models in a saved run",
         "parameters": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "$ref": "#/components/parameters/RunId"
           },
           {
-            "name": "cohort",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "Evaluate this cohort. By default each cohort stays separate."
+            "$ref": "#/components/parameters/Cohort"
           },
           {
-            "name": "with",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "Optional compatible cohort ID with other models. Requires cohort."
+            "$ref": "#/components/parameters/With"
           },
           {
-            "name": "with_run",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "description": "A saved run containing the additional cohort. Requires with."
+            "$ref": "#/components/parameters/WithRun"
           },
           {
-            "name": "side",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "on",
-                "off"
-              ],
-              "default": "on"
-            }
+            "$ref": "#/components/parameters/Side"
           },
           {
-            "name": "models",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "Comma-separated model IDs, default all models in the condition group."
+            "$ref": "#/components/parameters/Models"
           },
           {
-            "name": "harness",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Harness"
           },
           {
-            "name": "effort",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Effort"
           },
           {
-            "name": "client",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Client"
           },
           {
-            "name": "category",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Tier"
           }
         ],
         "responses": {
@@ -1116,6 +1020,27 @@
           }
         }
       }
+    },
+    "/difficulty": {
+      "get": {
+        "operationId": "getDifficulty",
+        "summary": "Read the task difficulty rubric and bilingual tiers in ascending order",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DifficultyScale"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1228,6 +1153,9 @@
           },
           "category": {
             "type": "string"
+          },
+          "difficulty": {
+            "$ref": "#/components/schemas/Difficulty"
           }
         },
         "required": [
@@ -1239,7 +1167,8 @@
           "initial",
           "build",
           "labels",
-          "category"
+          "category",
+          "difficulty"
         ]
       },
       "Harness": {
@@ -1290,9 +1219,8 @@
             "maxItems": 32
           },
           "tasks": {
-            "type": "string",
-            "default": "quick",
-            "description": "Category name from /categories, suite ID, quick, all or comma-separated task IDs."
+            "$ref": "#/components/schemas/TaskSelection",
+            "default": "quick"
           },
           "harnesses": {
             "type": "array",
@@ -1338,6 +1266,9 @@
           "strict": {
             "type": "boolean",
             "default": false
+          },
+          "lang": {
+            "$ref": "#/components/schemas/Language"
           }
         },
         "required": [
@@ -1354,7 +1285,8 @@
             "pi"
           ],
           "client": "both",
-          "effort": "high"
+          "effort": "high",
+          "lang": "zh"
         }
       },
       "Plan": {
@@ -1409,6 +1341,9 @@
                 "first"
               ]
             }
+          },
+          "lang": {
+            "$ref": "#/components/schemas/Language"
           }
         },
         "required": [
@@ -1555,7 +1490,8 @@
             ]
           },
           "instruction": {
-            "type": "string"
+            "type": "string",
+            "description": "Exact prompt override. If omitted, use the original Chinese catalog prompt for this task ID."
           },
           "off": {
             "$ref": "#/components/schemas/Arm"
@@ -2751,6 +2687,129 @@
           "published_at",
           "installed_binaries"
         ]
+      },
+      "Language": {
+        "type": "string",
+        "enum": [
+          "zh",
+          "en"
+        ],
+        "default": "zh",
+        "description": "Language of the bundled catalog or evaluation prompt. Independent of the dashboard language."
+      },
+      "Tier": {
+        "type": "string",
+        "enum": [
+          "iron",
+          "bronze",
+          "silver",
+          "gold",
+          "platinum",
+          "emerald",
+          "diamond",
+          "master",
+          "grandmaster",
+          "challenger"
+        ]
+      },
+      "Difficulty": {
+        "type": "object",
+        "description": "Editorial task rating. Each of four levels contributes five points. Independent of evaluation scores.",
+        "required": [
+          "factors",
+          "score",
+          "tier"
+        ],
+        "properties": {
+          "score": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 100,
+            "multipleOf": 5
+          },
+          "tier": {
+            "$ref": "#/components/schemas/Tier"
+          },
+          "factors": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5
+            },
+            "description": "In the order returned by GET /difficulty."
+          }
+        }
+      },
+      "DifficultyScale": {
+        "type": "object",
+        "required": [
+          "version",
+          "source",
+          "pointsPerLevel",
+          "dimensions",
+          "tiers"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "pointsPerLevel": {
+            "type": "integer"
+          },
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "zh",
+                "en",
+                "guideZh",
+                "guideEn"
+              ],
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "zh",
+                "en",
+                "max"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/components/schemas/Tier"
+                },
+                "zh": {
+                  "type": "string"
+                },
+                "en": {
+                  "type": "string"
+                },
+                "max": {
+                  "type": "integer",
+                  "description": "Inclusive upper score bound."
+                }
+              }
+            }
+          }
+        }
+      },
+      "TaskSelection": {
+        "type": "string",
+        "description": "Category name from /categories, tier ID from /difficulty, suite ID, quick, all or comma-separated task IDs."
       }
     },
     "responses": {
@@ -2762,6 +2821,105 @@
               "$ref": "#/components/schemas/Error"
             }
           }
+        }
+      }
+    },
+    "parameters": {
+      "Language": {
+        "name": "lang",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/Language"
+        }
+      },
+      "RunId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "Harness": {
+        "name": "harness",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Cohort": {
+        "name": "cohort",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Evaluate this cohort. By default each cohort stays separate."
+      },
+      "With": {
+        "name": "with",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Optional compatible cohort ID with other models. Requires cohort."
+      },
+      "WithRun": {
+        "name": "with_run",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "description": "A saved run containing the additional cohort. Requires with."
+      },
+      "Side": {
+        "name": "side",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "on",
+            "off"
+          ],
+          "default": "on"
+        }
+      },
+      "Models": {
+        "name": "models",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Comma-separated model IDs, default all models in the condition group."
+      },
+      "Effort": {
+        "name": "effort",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Client": {
+        "name": "client",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Category": {
+        "name": "category",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Tier": {
+        "name": "tier",
+        "in": "query",
+        "description": "Match this task difficulty tier ID or its Chinese label.",
+        "schema": {
+          "type": "string"
         }
       }
     }

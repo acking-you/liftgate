@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { tr } from "./i18n";
+import { activeLocale, setLocale, subscribeLocale } from "../../web/src/lib/locale";
+import { useSyncExternalStore, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowLeftRight,
@@ -32,16 +34,6 @@ import { Search } from "./Search";
 import { Connection, connected, request, useService, type Summary } from "./service";
 import { Mark, Sheet } from "./ui";
 
-const nav = [
-  ["overview", "评测总览", LayoutDashboard],
-  ["models", "模型对比", ChartNoAxesCombined],
-  ["compare", "开关比较", ArrowLeftRight],
-  ["runs", "评测批次", HistoryIcon],
-  ["jobs", "运行与存储", Database],
-  ["tasks", "题目库", Layers3],
-  ["methods", "评测方法", BookOpenText],
-  ["new", "新建评测", Plus],
-] as const;
 function theme() {
   try {
     const t = localStorage.getItem("liftgate-bench-theme");
@@ -50,6 +42,19 @@ function theme() {
   return matchMedia("(prefers-color-scheme: dark)").matches;
 }
 function App() {
+  const locale = useSyncExternalStore(subscribeLocale, activeLocale);
+  const switchLabel = locale === "zh" ? "Switch to English" : "切换到中文";
+  const nav = [
+    ["overview", tr("评测总览", "Overview"), LayoutDashboard],
+    ["models", tr("模型对比"), ChartNoAxesCombined],
+    ["compare", tr("开关比较"), ArrowLeftRight],
+    ["runs", tr("评测批次"), HistoryIcon],
+    ["jobs", tr("运行与存储"), Database],
+    ["tasks", tr("题目库"), Layers3],
+    ["methods", tr("评测方法"), BookOpenText],
+    ["new", tr("新建评测"), Plus],
+  ] as const;
+
   const [hash, route] = useState(location.hash);
   const [dark, toggleDark] = useState(theme);
   const [collapsed, collapse] = useState(false),
@@ -87,6 +92,8 @@ function App() {
   }, []);
   useEffect(() => {
     document.title = (page === "runs" && batch ? batch.title : title) + " · Liftgate Bench";
+  }, [batch?.title, page, title]);
+  useEffect(() => {
     window.scrollTo(0, 0);
   }, [page, page === "runs" ? key : ""]);
   useEffect(() => {
@@ -102,7 +109,10 @@ function App() {
     e.target.value = "";
     if (!file) return;
     try {
-      if (file.size > 8_000_000) throw Error("文件超过 8 MB，请按批次拆分。");
+      if (file.size > 8_000_000)
+        throw Error(
+          tr("文件超过 8 MB，请按批次拆分。", "File exceeds 8 MB. Split it into separate batches."),
+        );
       const raw = JSON.parse(await file.text());
       const added = readReport(raw);
       if (persist && connected) {
@@ -112,7 +122,12 @@ function App() {
         return;
       }
       if (added.some((c) => service.byCohort.has(c.id) || history.some((h) => h.id === c.id)))
-        throw Error("该编号与已保存或内置批次重复。持久导入会为副本分配新编号。");
+        throw Error(
+          tr(
+            "该编号与已保存或内置批次重复。持久导入会为副本分配新编号。",
+            "This ID conflicts with a saved or built-in batch. Saving a copy assigns a new ID.",
+          ),
+        );
       setImports((old) => [...added, ...old.filter((o) => !added.some((c) => c.id === o.id))]);
       showImport(false);
       location.hash = "#/runs/" + added[0]!.id;
@@ -120,7 +135,7 @@ function App() {
       setError(
         e instanceof Error && !(e instanceof SyntaxError || e instanceof TypeError)
           ? e.message
-          : "文件无法读取，请检查 JSON 结构。",
+          : tr("文件无法读取，请检查 JSON 结构。", "Cannot read the report. Check the JSON structure."),
       );
     }
   }
@@ -132,7 +147,13 @@ function App() {
   return (
     <Connection.Provider value={{ status: service.status, byCohort: service.byCohort }}>
       <div className="shell" data-collapsed={collapsed} data-drawer={drawer}>
-        {drawer && <button className="scrim" aria-label="关闭导航" onClick={() => openDrawer(false)} />}
+        {drawer && (
+          <button
+            className="scrim"
+            aria-label={tr("关闭导航", "Close navigation")}
+            onClick={() => openDrawer(false)}
+          />
+        )}
         <aside>
           <a href="#/overview" className="brand" onClick={() => openDrawer(false)}>
             <Mark id="liftgate" size={28} />
@@ -140,11 +161,13 @@ function App() {
               Liftgate <b>Bench</b>
             </span>
           </a>
-          <nav aria-label="导航">
+          <nav aria-label={tr("导航", "Navigation")}>
             {nav.map(([target, name, Icon], i) => (
               <div key={target}>
                 {(i === 0 || target === "tasks") && (
-                  <div className="nav-group">{i === 0 ? "评测" : "资源与工具"}</div>
+                  <div className="nav-group">
+                    {i === 0 ? tr("评测", "Evaluation") : tr("资源与工具", "Resources")}
+                  </div>
                 )}
                 <a
                   className="nav"
@@ -162,15 +185,19 @@ function App() {
           </nav>
           <div className="side-foot">
             {service.status && (
-              <a className="nav" href="#/jobs" title="查看运行与存储设置">
+              <a
+                className="nav"
+                href="#/jobs"
+                title={tr("查看运行与存储设置", "View runs and storage settings")}
+              >
                 <Database />
-                <span>{service.status.storage.backend === "local" ? "本地目录" : "ClickHouse"}</span>
+                <span>{service.status.storage.backend === "local" ? tr("本地目录") : "ClickHouse"}</span>
                 <small>
                   {service.status.active
-                    ? "运行中"
+                    ? tr("运行中")
                     : service.status.storage.capture_traces
-                      ? "Trace 开"
-                      : "Trace 关"}
+                      ? tr("Trace 开", "Trace on")
+                      : tr("Trace 关", "Trace off")}
                 </small>
               </a>
             )}
@@ -179,7 +206,7 @@ function App() {
               href={"https://github.com/acking-you/liftgate/tree/" + base}
               target="_blank"
               rel="noreferrer"
-              title="查看固定的源码版本"
+              title={tr("查看固定的源码版本", "View the pinned source revision")}
             >
               <GitBranch />
               <span>Liftgate</span>
@@ -192,11 +219,15 @@ function App() {
             <button
               className="icon desktop"
               onClick={() => collapse(!collapsed)}
-              aria-label="折叠或展开导航"
+              aria-label={tr("折叠或展开导航", "Toggle navigation")}
             >
               <PanelLeft />
             </button>
-            <button className="icon mobile" onClick={() => openDrawer(true)} aria-label="打开导航">
+            <button
+              className="icon mobile"
+              onClick={() => openDrawer(true)}
+              aria-label={tr("打开导航", "Open navigation")}
+            >
               <Menu />
             </button>
             <span className="divider" />
@@ -217,16 +248,25 @@ function App() {
                 />
               )}
               <button
+                className="icon locale"
+                lang={locale === "zh" ? "en" : "zh"}
+                aria-label={switchLabel}
+                title={switchLabel}
+                onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
+              >
+                {locale === "zh" ? "EN" : "中"}
+              </button>
+              <button
                 className="icon"
-                title={dark ? "浅色主题" : "深色主题"}
-                aria-label="切换主题"
+                title={dark ? tr("浅色主题", "Light theme") : tr("深色主题", "Dark theme")}
+                aria-label={tr("切换主题", "Switch theme")}
                 onClick={() => toggleDark(!dark)}
               >
                 {dark ? <Sun /> : <Moon />}
               </button>
               <button
                 className="btn"
-                aria-label="导入结果"
+                aria-label={tr("导入结果")}
                 onClick={() => {
                   setError("");
                   setPersist(false);
@@ -234,26 +274,27 @@ function App() {
                 }}
               >
                 <Upload />
-                <span>导入结果</span>
+                <span>{tr("导入结果")}</span>
               </button>
-              <a href="#/new" className="btn primary" aria-label="新建评测">
+              <a href="#/new" className="btn primary" aria-label={tr("新建评测")}>
                 <Plus />
-                <span>新建评测</span>
+                <span>{tr("新建评测")}</span>
               </a>
             </div>
           </header>
           <main className="stack">
             {service.error && (
               <div className="notice between wrap" role="alert">
-                评测服务连接异常 · {service.error}
+                {tr("评测服务连接异常 ·", "Bench connection error ·")} {service.error}
                 <button className="link" onClick={service.refresh}>
-                  重试
+                  {tr("重试", "Retry")}
                 </button>
               </div>
             )}
             {service.status?.active && page !== "jobs" && (
               <a className="notice between" href={"#/jobs/" + service.status.active}>
-                正在运行评测 <span>查看进度 →</span>
+                {tr("正在运行评测", "Evaluation in progress")}{" "}
+                <span>{tr("查看进度 →", "View progress →")}</span>
               </a>
             )}
             {page === "overview" ? (
@@ -286,16 +327,22 @@ function App() {
           </main>
         </div>
         {importing && (
-          <Sheet title="导入结果" close={() => showImport(false)}>
+          <Sheet title={tr("导入结果")} close={() => showImport(false)}>
             <section>
               <h3 className="row">
                 <FileJson />
-                Liftgate Bench 报告
+                {tr("Liftgate Bench 报告", "Liftgate Bench report")}
               </h3>
               <p>
                 {persist
-                  ? "把报告保存为新记录，服务端会重新计算分数。请先确认不含私有内容。"
-                  : "文件仅在本页读取，刷新后清空。相同编号会更新本页已导入的版本。"}
+                  ? tr(
+                      "把报告保存为新记录，服务端会重新计算分数。请先确认不含私有内容。",
+                      "Save a new record and recalculate scores on the server. Check for private data first.",
+                    )
+                  : tr(
+                      "文件仅在本页读取，刷新后清空。相同编号会更新本页已导入的版本。",
+                      "The file stays in this tab until you reload. A matching ID replaces the previous import.",
+                    )}
               </p>
               {service.status?.storage_connected && (
                 <label className="row save-choice">
@@ -304,13 +351,14 @@ function App() {
                     checked={persist}
                     onChange={(e) => setPersist(e.target.checked)}
                   />
-                  持久保存到{service.status.storage.backend === "local" ? "本地目录" : " ClickHouse"}
+                  {tr("持久保存到", "Save to")}
+                  {service.status.storage.backend === "local" ? tr("本地目录") : " ClickHouse"}
                 </label>
               )}
               <input type="file" accept=".json,application/json" hidden onChange={load} ref={input} />
               <button className="btn primary" onClick={() => input.current?.click()}>
                 <Upload />
-                选择 JSON 文件
+                {tr("选择 JSON 文件", "Select JSON file")}
               </button>
               {error && (
                 <div role="alert" className="notice">
@@ -321,14 +369,14 @@ function App() {
             <section>
               <h3 className="row">
                 <Database />
-                本地批次 · {imports.length}
+                {tr("本地批次 ·", "Local batches ·")} {imports.length}
               </h3>
               {imports.map((c) => (
                 <div className="record between" key={c.id}>
                   <a href={"#/runs/" + c.id}>{c.title}</a>
                   <button
                     className="icon"
-                    aria-label={"移除 " + c.id}
+                    aria-label={tr("移除 ", "Remove ") + c.id}
                     onClick={() => {
                       setImports((old) => old.filter((x) => x.id !== c.id));
                       if (page === "compare" || key === c.id) location.hash = "#/runs";

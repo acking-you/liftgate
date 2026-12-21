@@ -1,21 +1,58 @@
+import { labels, localized, tr } from "./i18n";
 import catalog from "../tasks/catalog.json";
 import snapshot from "../data/history.json";
-import harnesses from "../data/harnesses.json";
-import modes from "../data/modes.json";
+import clients from "../data/harnesses.json";
+import descriptions from "../data/modes.json";
+import en from "../data/en.json";
+import difficulty from "../data/difficulty.json";
 
-export { harnesses, modes };
-export const { base, tasks, rubric } = catalog;
+export const { tiers, dimensions } = difficulty;
+export const tierName = (tier: (typeof tiers)[number]) => tr(tier.zh, tier.en);
+
+export const { base, quick } = catalog;
+export const rubric = localized(catalog.rubric, { rule: en.rule });
+export const modes = localized(descriptions, en.modes);
+export const harnesses = clients.map((h) =>
+  localized(h, en.harnesses[h.id as keyof typeof en.harnesses]),
+);
+export const categoryName = (id: string) => tr(id, en.categories[id as keyof typeof en.categories] ?? id);
+
+export const tasks = catalog.tasks.map((t) => {
+  const text = en.tasks[t.id as keyof typeof en.tasks];
+  const score = t.difficulty.reduce((a, b) => a + b) * difficulty.pointsPerLevel;
+  const tier = tiers.find((rank) => score <= rank.max)!;
+  const search = [
+    t.id,
+    tier.zh,
+    tier.en,
+    t.scope,
+    t.category,
+    en.categories[t.category as keyof typeof en.categories],
+    t.title,
+    t.instruction,
+    ...t.labels,
+    text.title,
+    text.instruction,
+    ...text.labels,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return localized(
+    { ...t, score, tier, original: t.instruction, english: text.instruction, search },
+    text,
+  );
+});
 export const categories = [...new Set(tasks.map((t) => t.category))];
 export type Task = (typeof tasks)[number];
 export const byId = new Map(tasks.map((t) => [t.id, t]));
-export const suites: Record<string, string> = {
+export const suites: Record<string, string> = labels({
   pilot: "Grok 复测",
   feature: "新增功能",
   regression: "高档回归",
   reserve: "低档留出",
   followup: "同题复验",
   original: "首轮主测",
-};
+});
 const models: Record<string, string> = {
   "claude-sonnet-5-5@agy": "Claude Sonnet 5.5",
   "gemini-4-carbon@agy": "Gemini 4 Carbon",
@@ -27,20 +64,26 @@ export const modelName = (id: string) => (Object.hasOwn(models, id) ? models[id]
 export const harnessName = (id: string) => harnesses.find((h) => h.id === id)?.name ?? id;
 export const clientName = (id: string) => (id === "app" ? "App Server" : id === "cli" ? "CLI" : id);
 export const modeName = {
-  hybrid: modes.hybrid.name,
-  strict: modes.strict.name,
-  native: modes.native.name,
+  get hybrid() {
+    return modes.hybrid.name;
+  },
+  get strict() {
+    return modes.strict.name;
+  },
+  get native() {
+    return modes.native.name;
+  },
 };
-export const costSource = { reference: "历史参考价", gateway: "网关估算", reported: "导入实付" };
-export const usageLabels = {
+export const costSource = labels({ reference: "历史参考价", gateway: "网关估算", reported: "导入实付" });
+export const usageLabels = labels({
   input: "新输入",
   cachedInput: "缓存读取",
   cacheWrite: "缓存写入",
   output: "输出",
-};
+});
 export const modelId = /^[a-zA-Z0-9][a-zA-Z0-9_./@:+-]{0,149}$/;
 export const efforts = ["low", "medium", "high", "xhigh"];
-export const statusText = {
+export const statusText = labels({
   valid: "交付",
   timeout: "超时",
   scope: "无合规改动",
@@ -48,12 +91,12 @@ export const statusText = {
   build: "构建失败",
   primary: "主行为失败",
   unverified: "环境异常",
-};
-export const issues = {
+});
+export const issues = labels({
   "no-request": "网关未收到主请求。请确认客户端已安装、模型 ID 和端口正确。",
   routing: "主请求无法归属到单一模型和提供方。",
   mode: "网关观察到的编排工具与请求的开关状态不符。",
-};
+});
 export const sides = ["off", "on"] as const;
 export type Side = (typeof sides)[number];
 export type Arm = {
@@ -114,7 +157,7 @@ declare const BENCH_ARM_FIELDS: string[];
 const armFields = new Set(BENCH_ARM_FIELDS);
 
 function validateArm(a: Arm, id: string) {
-  const bad = "运行数据无效 · " + id;
+  const bad = tr("运行数据无效 · ", "Invalid trial data · ") + id;
   expect(
     member(statusText, a.status) &&
       duration(a.seconds) &&
@@ -141,7 +184,7 @@ function validateArm(a: Arm, id: string) {
         Object.keys(usageLabels).every((k) => count(u[k as keyof typeof u])) &&
         u.input + u.cachedInput + u.cacheWrite + u.output === a.tokens &&
         (a.net === undefined || a.net + u.cachedInput === a.tokens),
-      "分项用量与总量不符 · " + id,
+      tr("分项用量与总量不符 · ", "Token breakdown differs from total · ") + id,
     );
   }
   if (a.cost !== undefined) {
@@ -154,7 +197,7 @@ function validateArm(a: Arm, id: string) {
         c.usd >= 0 &&
         c.usd < 1e12 &&
         (c.source === "reported" || a.usage),
-      "缺少费用来源、金额或计量依据 · " + id,
+      tr("缺少费用来源、金额或计量依据 · ", "Missing cost source, amount or usage · ") + id,
     );
   }
   for (const field of [a.resolved, a.provider, a.observed])
@@ -163,7 +206,10 @@ function validateArm(a: Arm, id: string) {
   expect(a.firstRequest === undefined || (Number.isFinite(a.firstRequest) && a.firstRequest >= 0), bad);
   expect(
     Object.keys(a).every((k) => armFields.has(k)),
-    "运行含未知字段或调用明细，请导入标准报告。",
+    tr(
+      "运行含未知字段或调用明细，请导入标准报告。",
+      "Unexpected fields or trace data found. Import a standard report.",
+    ),
   );
   expect(
     a.traceOrdinal === undefined ||
@@ -177,17 +223,23 @@ export function readReport(raw: unknown): Cohort[] {
   const report = raw as typeof snapshot;
   expect(
     report?.schema === schema && report.base === base,
-    "报告格式或源码版本不匹配，请导入 liftgate.bench/1 报告。",
+    tr(
+      "报告格式或源码版本不匹配，请导入 liftgate.bench/1 报告。",
+      "Incorrect schema or source revision. Import a liftgate.bench/1 report.",
+    ),
   );
   expect(
     Array.isArray(report.cohorts) && report.cohorts.length > 0 && report.cohorts.length <= 128,
-    "报告需要 1 到 128 个批次。",
+    tr("报告需要 1 到 128 个批次。", "A report must contain 1–128 batches."),
   );
   let pairCount = 0;
   const ids = new Set<string>();
   const cohorts = report.cohorts as Cohort[];
   for (const c of cohorts) {
-    expect(label(c.id) && /^[a-z0-9-]+$/.test(c.id) && !ids.has(c.id), "批次编号无效或重复。");
+    expect(
+      label(c.id) && /^[a-z0-9-]+$/.test(c.id) && !ids.has(c.id),
+      tr("批次编号无效或重复。", "Invalid or duplicate batch ID."),
+    );
     ids.add(c.id);
     expect(
       label(c.title) &&
@@ -202,11 +254,17 @@ export function readReport(raw: unknown): Cohort[] {
         /^\d{4}-\d\d-\d\d$/.test(c.date) &&
         Number.isFinite(Date.parse(c.date)) &&
         new Date(c.date).toISOString().startsWith(c.date),
-      "批次元数据不完整。",
+      tr("批次元数据不完整。", "Incomplete batch metadata."),
     );
-    expect(Array.isArray(c.pairs) && c.pairs.length > 0, "批次缺少有效样本。");
+    expect(
+      Array.isArray(c.pairs) && c.pairs.length > 0,
+      tr("批次缺少有效样本。", "The batch has no valid samples."),
+    );
     pairCount += c.pairs.length;
-    expect(pairCount <= 5000, "单个报告最多包含 5,000 对记录。");
+    expect(
+      pairCount <= 5000,
+      tr("单个报告最多包含 5,000 对记录。", "A report may contain up to 5,000 pairs."),
+    );
     const keys = new Set<string>();
     for (const p of c.pairs) {
       expect(
@@ -214,21 +272,45 @@ export function readReport(raw: unknown): Cohort[] {
           [p.model, p.harness, p.client, p.effort].every((s) => label(s, 200)) &&
           ["off", "on", "parallel"].includes(p.first) &&
           (p.off !== undefined || p.on !== undefined),
-        "样本缺少已知题号、模型、入口或结果。",
+        tr(
+          "样本缺少已知题号、模型、入口或结果。",
+          "Each sample needs a known task ID, model, client and result.",
+        ),
       );
       expect(
         p.instruction === undefined ||
           (typeof p.instruction === "string" &&
             p.instruction.length > 0 &&
             [...p.instruction].length <= 5000),
-        "题面无效。",
+        tr("题面无效。", "Invalid task prompt."),
       );
       const key = JSON.stringify([p.task, p.model, p.harness, p.client, p.effort]);
-      expect(!keys.has(key), "同批次重复配对，请拆为独立复测。");
+      expect(
+        !keys.has(key),
+        tr("同批次重复配对，请拆为独立复测。", "Repeated pairs must go into separate batches."),
+      );
       keys.add(key);
       for (const side of sides) if (p[side] !== undefined) validateArm(p[side], p.task);
     }
   }
   return cohorts;
 }
-export const history = readReport(snapshot);
+// Match the actual prompt, independent of the language used to browse the catalog.
+export const promptOf = (p: Pair) => p.instruction ?? byId.get(p.task)!.original;
+export const promptLanguage = (p: Pair) => (p.instruction === byId.get(p.task)!.english ? "en" : "zh");
+const originals = readReport(snapshot);
+export const history = originals.map((c) => {
+  const [title, note] = en.history[c.id as keyof typeof en.history];
+  return localized(c, { title: title!, note: note! });
+});
+export const reportSource = (c: Cohort) => originals[history.indexOf(c)] ?? c;
+
+export function displayPrompt(pair: Pair) {
+  const task = byId.get(pair.task)!;
+  if (!pair.instruction || pair.instruction === task.english || pair.instruction === task.original)
+    return task.instruction;
+  const short = en.short[pair.task as keyof typeof en.short];
+  return short && originals.some((c) => c.id === "helium-short" && c.pairs.includes(pair))
+    ? tr(pair.instruction, short)
+    : pair.instruction;
+}

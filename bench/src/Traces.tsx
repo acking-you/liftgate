@@ -1,3 +1,4 @@
+import { quantity, tr } from "./i18n";
 import { useContext, useState } from "react";
 import { Activity } from "lucide-react";
 import { Connection, request } from "./service";
@@ -39,15 +40,22 @@ export type TaskTrace = {
 export function LiveTrace({ trace }: { trace: TaskTrace }) {
   return (
     <>
-      {trace.partial && <div className="notice">网关未返回全部路由或调用记录，以下为可用部分。</div>}
+      {trace.partial && (
+        <div className="notice">
+          {tr(
+            "网关未返回全部路由或调用记录，以下为可用部分。",
+            "Some routes or calls are missing. Showing the available records.",
+          )}
+        </div>
+      )}
       {trace.requests.map((t) => (
         <details className="well trace" key={t.task_id}>
           <summary>
-            {t.auxiliary ? "辅助请求 · " : ""}
+            {t.auxiliary ? tr("辅助请求 · ", "Auxiliary request · ") : ""}
             {t.provider} / {t.model} · {t.phase} · {fmt(t.elapsed_ms)} ms
           </summary>
           <p>
-            {t.task_id} · 首次输出 {fmt(t.ttft_ms)} ms
+            {t.task_id} {tr("· 首次输出", "· First output")} {fmt(t.ttft_ms)} ms
           </p>
           {t.route && (
             <p>
@@ -60,11 +68,11 @@ export function LiveTrace({ trace }: { trace: TaskTrace }) {
           <table className="metrics">
             <thead>
               <tr>
-                <th>工具</th>
-                <th>耗时 ms</th>
-                <th>输入 B</th>
-                <th>返回 B</th>
-                <th>转发 B</th>
+                <th>{tr("工具")}</th>
+                <th>{tr("耗时 ms", "Time (ms)")}</th>
+                <th>{tr("输入 B", "Input (B)")}</th>
+                <th>{tr("返回 B", "Result (B)")}</th>
+                <th>{tr("转发 B", "Sent (B)")}</th>
               </tr>
             </thead>
             <tbody>
@@ -111,11 +119,11 @@ function Inspect({
         const entry = (await request<Legacy[]>(path)).find(
           (row) => row.cohort === legacy.cohort && row.pair === legacy.pair && row.side === legacy.side,
         );
-        if (!entry) throw Error("没有对应的脱敏调用索引。");
+        if (!entry) throw Error(tr("没有对应的脱敏调用索引。", "No matching redacted trace index."));
         setOld(entry);
       } else setLive(await request<TaskTrace>(path));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "读取失败");
+      setError(e instanceof Error ? e.message : tr("读取失败", "Could not load"));
     } finally {
       wait(false);
     }
@@ -125,7 +133,7 @@ function Inspect({
       <div className="row wrap">
         <button className="btn" disabled={waiting} onClick={load}>
           <Activity />
-          {label} · {waiting ? "读取中" : "查看 trace"}
+          {label} · {waiting ? tr("读取中", "Loading") : tr("查看 trace", "View trace")}
         </button>
         {error && <small>{error}</small>}
       </div>
@@ -136,12 +144,12 @@ function Inspect({
         <h3>
           {label} ·{" "}
           {live
-            ? live.requests.length + " 个请求 · " + live.tools.length + " 条调用"
-            : old?.tools.length + " 条调用"}
+            ? quantity(live.requests.length, "个请求") + " · " + quantity(live.tools.length, "条调用")
+            : quantity(old?.tools.length ?? 0, "条调用")}
         </h3>
         {live && (
           <a className="link" href={"/api/v1" + path} download>
-            导出 trace
+            {tr("导出 trace", "Export trace")}
           </a>
         )}
       </div>
@@ -150,10 +158,10 @@ function Inspect({
         <table className="metrics">
           <thead>
             <tr>
-              <th>序号</th>
-              <th>工具</th>
-              <th>并行命令</th>
-              <th>返回字节</th>
+              <th>{tr("序号", "No.")}</th>
+              <th>{tr("工具")}</th>
+              <th>{tr("并行命令", "Concurrent commands")}</th>
+              <th>{tr("返回字节")}</th>
             </tr>
           </thead>
           <tbody>
@@ -181,16 +189,23 @@ export function Traces({ c, p }: { c: Cohort; p: Pair }) {
     return (
       <small>
         {legacy
-          ? "历史调用索引按需读取。可用 lg-bench serve --capture-traces 查看。"
-          : "Trace 读取已关闭。如需了解请求路由，可在对应的 lg 实例查看。"}
+          ? tr(
+              "历史调用索引按需读取。可用 lg-bench serve --capture-traces 查看。",
+              "To browse the historical trace index, run lg-bench serve --capture-traces.",
+            )
+          : tr(
+              "Trace 读取已关闭。如需了解请求路由，可在对应的 lg 实例查看。",
+              "Trace access is off. You can inspect request routing in the corresponding lg instance.",
+            )}
       </small>
     );
-  if (owner && !owner.capture_traces) return <small>本次运行未采集 trace。</small>;
+  if (owner && !owner.capture_traces)
+    return <small>{tr("本次运行未采集 trace。", "This run did not capture traces.")}</small>;
   return (
     <>
       {sides.map((side) => {
         const n = p[side]?.traceOrdinal;
-        const label = side === "off" ? "直连" : "CodeMode";
+        const label = side === "off" ? tr("直连") : "CodeMode";
         if (legacy)
           return (
             <Inspect

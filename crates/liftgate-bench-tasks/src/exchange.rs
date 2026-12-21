@@ -1,17 +1,17 @@
 use super::{Outcome, Result, checker, create_new, workspace::SETUPS};
-use liftgate_bench_core::{CATALOG, Task, now_ms};
+use liftgate_bench_core::{Catalog, Task, now_ms};
 use liftgate_state_file::write_json_private;
 use serde_json::json;
 use std::{fs, path::Path};
 
-pub fn pack(dir: &Path, tasks: &[&Task]) -> Result<()> {
+pub fn pack(dir: &Path, tasks: &[&Task], catalog: &Catalog) -> Result<()> {
     create_new(dir)?;
     for task in tasks {
         let root = dir.join(&task.id);
         let metadata = json!({"metadata":{
             "id":task.id,"title":task.title,"language":if task.web(){"TypeScript"}else{"Rust"},
-            "category":task.category,"suite":task.suite,
-            "repository":"https://github.com/acking-you/liftgate","base_commit":CATALOG.base,"scope":task.scope_path()
+            "category":task.category,"difficulty":task.difficulty,"suite":task.suite,
+            "repository":"https://github.com/acking-you/liftgate","base_commit":catalog.base,"scope":task.scope_path()
         }});
         fs::create_dir_all(root.join("environment"))?;
         fs::create_dir(root.join("tests"))?;
@@ -28,7 +28,7 @@ pub fn pack(dir: &Path, tasks: &[&Task]) -> Result<()> {
         write_json_private(&root.join("tests/checks.json"), &task.labels)?;
         write_json_private(
             &root.join("tests/rubric.json"),
-            &json!({"id":CATALOG.rubric.id,"points":CATALOG.rubric.points,"rule":CATALOG.rubric.rule,"initial":task.initial}),
+            &json!({"id":catalog.rubric.id,"points":catalog.rubric.points,"rule":catalog.rubric.rule,"initial":task.initial}),
         )?;
         fs::write(
             root.join(if task.web() {

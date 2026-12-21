@@ -3,9 +3,9 @@
 mod documents;
 mod index;
 
-pub use documents::{Document, Hit, pairs, trace};
+pub use documents::{Document, Hit, localized, pairs, trace};
 pub use index::Index;
-use liftgate_bench_core::{CATALOG, HISTORY, Invalid, Report};
+use liftgate_bench_core::{CATALOG, HISTORY, Invalid, Language, Report};
 use serde::Deserialize;
 use std::{str::FromStr, sync::LazyLock};
 use uuid::Uuid;
@@ -35,6 +35,7 @@ impl FromStr for Scope {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
+    pub lang: Language,
     pub scope: Scope,
     pub q: String,
     pub run_id: Option<Uuid>,
@@ -105,6 +106,9 @@ impl TryFrom<Request> for Query {
     }
 }
 impl Query {
+    pub fn lang(&self) -> Language {
+        self.input.lang
+    }
     pub fn scope(&self) -> Scope {
         self.input.scope
     }
@@ -159,13 +163,14 @@ impl Query {
             Scope::History => &*HISTORY_INDEX,
             Scope::Runs | Scope::Traces => return None,
         };
-        Some(
+        Some(localized(
+            self.lang(),
             index
                 .hits(self)
                 .skip(self.offset())
                 .take(self.limit())
                 .cloned()
                 .collect(),
-        )
+        ))
     }
 }

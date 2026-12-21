@@ -1,9 +1,10 @@
+import { labels, tr } from "./i18n";
 import { byId, rubric, type Arm, type Pair, type Side } from "./data";
 
 type Complete = Pair & { on: Arm; off: Arm };
 export type Values = [number, number];
 export type Metric = "capability" | "score" | "cost" | "seconds" | "tokens" | "net" | "rate";
-export const metrics: Record<Metric, string> = {
+export const metrics: Record<Metric, string> = labels({
   capability: "能力分",
   score: "开关综合分",
   cost: "平均费用 / USD",
@@ -11,13 +12,13 @@ export const metrics: Record<Metric, string> = {
   tokens: "Token",
   net: "扣除缓存读取",
   rate: "通过率",
-};
+});
 
 export function reason(p: Pair) {
-  if (p.off?.status === "unverified" || p.on?.status === "unverified") return "环境异常";
-  if (!p.off || !p.on) return "缺少一侧";
-  if (p.off.provider !== p.on.provider) return "提供方不一致";
-  if (p.off.resolved !== p.on.resolved) return "实际模型不一致";
+  if (p.off?.status === "unverified" || p.on?.status === "unverified") return tr("环境异常");
+  if (!p.off || !p.on) return tr("缺少一侧", "Missing side");
+  if (p.off.provider !== p.on.provider) return tr("提供方不一致", "Different providers");
+  if (p.off.resolved !== p.on.resolved) return tr("实际模型不一致", "Different resolved models");
   return null;
 }
 export function quality(a: Arm) {

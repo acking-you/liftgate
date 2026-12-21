@@ -9,8 +9,8 @@ use axum::{
 };
 use liftgate_bench_compare::Filter;
 use liftgate_bench_core::{
-    CATALOG, HARNESSES, HISTORY, MAX_REPORT_BYTES, Plan, PlanRequest, Report, Run, Score, Summary,
-    Task, Trace, select, task,
+    CATALOG, HISTORY, Language, MAX_REPORT_BYTES, Plan, PlanRequest, Report, Run, Score, Summary,
+    Task, Trace,
 };
 use liftgate_bench_settings::{Change, MAX_SETTINGS_BYTES, Revision, View};
 use serde::Deserialize;
@@ -205,13 +205,15 @@ async fn reload_storage(State(app): App, body: Body<Cancel>) -> Result<Json<View
 }
 #[derive(Deserialize)]
 struct TaskQuery {
+    #[serde(default)]
+    lang: Language,
     tasks: Option<String>,
 }
 async fn tasks(Query(q): Query<TaskQuery>) -> Result<Json<Vec<&'static Task>>> {
-    Ok(Json(select(q.tasks.as_deref().unwrap_or("all"))?))
+    Ok(Json(q.lang.select(q.tasks.as_deref().unwrap_or("all"))?))
 }
-async fn one(Path(id): Path<String>) -> Result<Json<&'static Task>> {
-    Ok(Json(task(&id).map_err(|_| Error::Missing)?))
+async fn one(Path(id): Path<String>, Query(q): Query<TaskQuery>) -> Result<Json<&'static Task>> {
+    Ok(Json(q.lang.task(&id).map_err(|_| Error::Missing)?))
 }
 async fn models(State(app): App) -> Result<Json<impl serde::Serialize>> {
     let port = app.options.gateway.ok_or(Error::Disabled)?;
@@ -334,13 +336,26 @@ pub(super) fn router(server: Arc<Server>) -> Router {
         .route("/status", get(status))
         .route("/tasks", get(tasks))
         .route(
+            "/difficulty",
+            get(async || raw(liftgate_bench_core::DIFFICULTY)),
+        )
+        .route(
             "/categories",
-            get(async || Json(liftgate_bench_core::categories())),
+            get(async |Query(q): Query<TaskQuery>| Json(q.lang.categories())),
         )
         .route("/tasks/{id}", get(one))
-        .route("/harnesses", get(async || Json(&*HARNESSES)))
-        .route("/modes", get(async || raw(liftgate_bench_core::MODES)))
-        .route("/rubric", get(async || Json(&CATALOG.rubric)))
+        .route(
+            "/harnesses",
+            get(async |Query(q): Query<TaskQuery>| Json(q.lang.harnesses())),
+        )
+        .route(
+            "/modes",
+            get(async |Query(q): Query<TaskQuery>| raw(q.lang.modes())),
+        )
+        .route(
+            "/rubric",
+            get(async |Query(q): Query<TaskQuery>| Json(&q.lang.catalog().rubric)),
+        )
         .route("/models", get(models))
         .route("/search", get(search))
         .route("/history", get(async || raw(HISTORY)))
@@ -373,7 +388,12 @@ mod tests {
 
     #[test]
     fn only_local_agents_and_the_same_origin_may_submit_jobs_or_credentials() {
-        for path in ["/api/v1/runs", "/api/v1/storage", "/api/v1/storage/test"] {
+        for path in [
+            "/api/v1/runs",
+            "/api/v1/storage",
+            "/api/v1/storage/test",
+            "/api/v1/upgrade",
+        ] {
             let post = |host: &str, origin: Option<&str>, content: &str| {
                 let mut req = Request::post(path)
                     .header("host", host)

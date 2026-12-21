@@ -1,3 +1,4 @@
+import { labels, tr } from "./i18n";
 import { useState } from "react";
 import { ChartNoAxesColumn, ChartScatter } from "lucide-react";
 import { type ModelRow } from "./board";
@@ -5,14 +6,15 @@ import { modelName, rubric } from "./data";
 import { compact, fmt, usd } from "./stats";
 import { Model, Segments } from "./ui";
 
-const axes = {
+const axes = labels({
   meanCostUsd: "费用",
   meanSeconds: "用时",
   meanTokens: "总 Token",
   meanOutput: "输出 Token",
   meanRequests: "请求数",
-};
+});
 type Axis = keyof typeof axes;
+const meanLabel = (axis: Axis) => tr("平均" + axes[axis], "Mean " + axes[axis].toLowerCase());
 function value(axis: Axis, n: number | null) {
   if (n === null) return "—";
   if (axis === "meanCostUsd") return usd(n);
@@ -27,7 +29,15 @@ const color = (i: number) => "var(--lg-s" + ((i % 6) + 1) + ")";
 function Plot({ rows, axis }: { rows: ModelRow[]; axis: Axis }) {
   const [focus, select] = useState("");
   const measured = rows.filter((r) => r[axis] !== null);
-  if (!measured.length) return <p className="plot-empty">没有完整的{axes[axis]}数据，请切换指标。</p>;
+  if (!measured.length)
+    return (
+      <p className="plot-empty">
+        {tr(
+          "没有完整的" + axes[axis] + "数据，请切换指标。",
+          "No complete data for " + axes[axis].toLowerCase() + ". Choose another metric.",
+        )}
+      </p>
+    );
   const xs = measured.map((r) => r[axis]!);
   const min = Math.min(...xs),
     max = Math.max(...xs);
@@ -40,15 +50,15 @@ function Plot({ rows, axis }: { rows: ModelRow[]; axis: Axis }) {
   return (
     <div className="model-plot">
       <div className="between wrap">
-        <small>能力分 ↑</small>
+        <small>{tr("能力分 ↑", "Capability ↑")}</small>
         <small aria-live="polite">
           {active
             ? modelName(active.model) +
               " · " +
               points(active.score) +
-              " 分 · " +
+              tr(" 分 · ", " pts · ") +
               value(axis, active[axis])
-            : "左上方表示得分较高、消耗较低"}
+            : tr("左上方表示得分较高、消耗较低", "Higher scores with lower usage are at the top left")}
         </small>
       </div>
       <div className="model-plane">
@@ -65,7 +75,9 @@ function Plot({ rows, axis }: { rows: ModelRow[]; axis: Axis }) {
         {measured.map((r) => (
           <button
             key={r.model}
-            aria-label={modelName(r.model) + " " + points(r.score) + " 分 " + value(axis, r[axis])}
+            aria-label={
+              modelName(r.model) + " " + points(r.score) + tr(" 分 ", " pts ") + value(axis, r[axis])
+            }
             className="plane-dot"
             style={{
               left: ((r[axis]! - left) / (right - left)) * 100 + "%",
@@ -81,7 +93,7 @@ function Plot({ rows, axis }: { rows: ModelRow[]; axis: Axis }) {
           />
         ))}
       </div>
-      <small className="axis-name">平均{axes[axis]} →</small>
+      <small className="axis-name">{meanLabel(axis)} →</small>
       <div className="row wrap plot-models">
         {measured.map((r) => (
           <button
@@ -96,13 +108,16 @@ function Plot({ rows, axis }: { rows: ModelRow[]; axis: Axis }) {
             <i style={{ background: color(rows.indexOf(r)) }} />
             {modelName(r.model)}
             <small>
-              {points(r.score)} 分 · {value(axis, r[axis])}
+              {points(r.score)} {tr("分 ·", "pts ·")} {value(axis, r[axis])}
             </small>
           </button>
         ))}
       </div>
       {measured.length !== rows.length && (
-        <p>已略去 {rows.length - measured.length} 个缺少该指标的模型。</p>
+        <p>
+          {tr("已略去", "Omitted")} {rows.length - measured.length}{" "}
+          {tr("个缺少该指标的模型。", "models missing this metric.")}
+        </p>
       )}
     </div>
   );
@@ -117,16 +132,25 @@ export function ModelChart({ rows }: { rows: ModelRow[] }) {
   const complete = rows.every((r) => r[axis] !== null) && (axis !== "meanCostUsd" || sources.size === 1);
   const cheapest = rows.reduce((x, y) => ((x[axis] ?? Infinity) <= (y[axis] ?? Infinity) ? x : y));
   const best = rows[0]!;
+  const tied = rows.every((r) => r.score === best.score);
+  const savings = max ? fmt((1 - (cheapest[axis] ?? 0) / max) * 100, 1) + "%" : "";
   return (
     <section className="card model-chart">
       <div className="card-head">
-        <h2>能力与{axes[axis]}</h2>
+        <h2>{tr("能力与" + axes[axis], "Capability vs. " + axes[axis].toLowerCase())}</h2>
         <div className="row wrap">
-          <Segments<Axis> label="比较指标" value={axis} labels={axes} change={change} />
+          <Segments<Axis>
+            label={tr("比较指标", "Comparison metric")}
+            value={axis}
+            labels={axes}
+            change={change}
+          />
           <button
             className="icon"
-            aria-label={plot ? "切换到条形图" : "切换到散点图"}
-            title={plot ? "条形图" : "散点图"}
+            aria-label={
+              plot ? tr("切换到条形图", "Switch to bars") : tr("切换到散点图", "Switch to scatter plot")
+            }
+            title={plot ? tr("条形图", "Bars") : tr("散点图", "Scatter")}
             onClick={() => toggle(!plot)}
           >
             {plot ? <ChartNoAxesColumn /> : <ChartScatter />}
@@ -138,21 +162,29 @@ export function ModelChart({ rows }: { rows: ModelRow[] }) {
       ) : (
         <div className="compare-bars">
           <div className="bar-label muted">
-            <span>模型</span>
-            <span>能力均分 / 100　↑</span>
-            <span>平均{axes[axis]}　↓</span>
+            <span>{tr("模型")}</span>
+            <span>{tr("能力均分 / 100　↑", "Mean capability / 100 ↑")}</span>
+            <span>{meanLabel(axis)}　↓</span>
           </div>
           {rows.map((r) => (
             <div className="model-bar" key={r.model}>
               <Model id={r.model} />
               <div className="bar-value">
-                <small>能力均分</small>
+                <small>{tr("能力均分")}</small>
                 <div className="bar-track points-track">
                   {r.meanPoints.map((p, i) => (
                     <div
                       key={i}
                       style={{ width: rubric.points[i] + "%" }}
-                      title={"第 " + (i + 1) + " 项得 " + points(p) + " / " + rubric.points[i] + " 分"}
+                      title={
+                        tr("第 ") +
+                        (i + 1) +
+                        tr(" 项得 ", " earned ") +
+                        points(p) +
+                        " / " +
+                        rubric.points[i] +
+                        tr(" 分", " pts")
+                      }
                     >
                       <i style={{ width: (100 * p) / rubric.points[i]! + "%" }} />
                     </div>
@@ -161,7 +193,7 @@ export function ModelChart({ rows }: { rows: ModelRow[] }) {
                 <b>{points(r.score)}</b>
               </div>
               <div className="bar-value">
-                <small>平均{axes[axis]}</small>
+                <small>{meanLabel(axis)}</small>
                 <div className={"bar-track resource-track" + (r[axis] === null ? " missing" : "")}>
                   <i style={{ width: (max ? ((r[axis] ?? 0) * 100) / max : 0) + "%" }} />
                 </div>
@@ -174,18 +206,33 @@ export function ModelChart({ rows }: { rows: ModelRow[] }) {
       <div className="foot">
         {!complete
           ? axis === "meanCostUsd"
-            ? "费用不全或来源不同，仅列出可用数值。"
-            : "存在缺失记录，横线表示无法计算均值。"
+            ? tr(
+                "费用不全或来源不同，仅列出可用数值。",
+                "Costs are incomplete or sources differ. Showing the available values.",
+              )
+            : tr(
+                "存在缺失记录，横线表示无法计算均值。",
+                "Records are missing. Dashes mark unavailable means.",
+              )
           : rows.length >= 2 && max && cheapest[axis] !== max && cheapest.score === best.score
-            ? modelName(cheapest.model) +
-              " 获得" +
-              (rows.every((r) => r.score === best.score) ? "相同得分" : "最高分") +
-              "，平均" +
-              axes[axis] +
-              "比本组最高值低 " +
-              fmt((1 - cheapest[axis]! / max) * 100, 1) +
-              "%。"
-            : "能力分只按行为计分，资源指标按每次运行取平均。"}
+            ? tr(
+                modelName(cheapest.model) +
+                  (tied ? " 得分持平，" : " 获得最高分，") +
+                  meanLabel(axis) +
+                  "比本组最高值低 " +
+                  savings +
+                  "。",
+                modelName(cheapest.model) +
+                  (tied ? " tied on capability. " : " had the highest capability. ") +
+                  meanLabel(axis) +
+                  " was " +
+                  savings +
+                  " below the group maximum.",
+              )
+            : tr(
+                "能力分只按行为计分，资源指标按每次运行取平均。",
+                "Capability uses behavior checks only. Usage is averaged per trial.",
+              )}
       </div>
     </section>
   );

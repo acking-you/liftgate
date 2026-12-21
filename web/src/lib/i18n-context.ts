@@ -1,7 +1,8 @@
 import { createContext } from "react";
 import type { Messages } from "@/i18n";
 
-export type Locale = "zh" | "en";
+import type { Locale } from "./locale";
+export type { Locale } from "./locale";
 
 export interface I18nState {
   locale: Locale;

@@ -1,3 +1,4 @@
+import { quantity, tr } from "./i18n";
 import { useState, type ReactNode } from "react";
 import {
   ArrowLeft,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   byId,
+  promptLanguage,
   costSource,
   rubric,
   usageLabels,
@@ -63,8 +65,12 @@ import { Traces } from "./Traces";
 import { Instruction } from "./Tasks";
 
 function verdict(a?: Arm) {
-  if (!a) return "缺失";
-  return a.status !== "valid" ? statusText[a.status] : quality(a) === 60 ? "完整通过" : "部分通过";
+  if (!a) return tr("缺失", "Missing");
+  return a.status !== "valid"
+    ? statusText[a.status]
+    : quality(a) === 60
+      ? tr("完整通过")
+      : tr("部分通过");
 }
 function SideStatus({ a }: { a?: Arm }) {
   return (
@@ -92,6 +98,7 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
     "?" +
     new URLSearchParams({
       model: p.model,
+      lang: promptLanguage(p),
       client: p.client,
       effort: p.effort,
       mode: c.mode,
@@ -106,10 +113,14 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
           {harnessName(p.harness)} · {clientName(p.client)}
         </span>
         <span className="muted">
-          {p.first === "parallel" ? "同时起跑" : p.first === "on" ? "先开" : "先关"}
+          {p.first === "parallel"
+            ? tr("同时起跑", "Parallel start")
+            : p.first === "on"
+              ? tr("先开", "On first")
+              : tr("先关", "Off first")}
         </span>
       </div>
-      <Instruction task={t} text={p.instruction} />
+      <Instruction task={t} pair={p} />
       {sides.map(
         (s) =>
           p[s]?.issue && (
@@ -120,26 +131,26 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
       )}
       <section>
         <div className="between">
-          <h3>逐项对照</h3>
+          <h3>{tr("逐项对照", "Trial comparison")}</h3>
           <ModeHelp active={c.mode} />
         </div>
         <table className="metrics">
           <thead>
             <tr>
-              <th>指标</th>
-              <th>直连</th>
+              <th>{tr("指标")}</th>
+              <th>{tr("直连")}</th>
               <th>CodeMode · {modeName[c.mode]}</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>能力分 / 100</td>
+              <td>{tr("能力分 / 100", "Capability / 100")}</td>
               {breakdown(p, (a) => (
                 <b>{fmt(capability(p.task, a)?.total)}</b>
               ))}
             </tr>
             <tr>
-              <td>费用 / USD</td>
+              <td>{tr("费用 / USD", "Cost / USD")}</td>
               {breakdown(p, (a) =>
                 a.cost ? (
                   <span title={"$" + a.cost.usd}>
@@ -152,31 +163,33 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
               )}
             </tr>
             <tr>
-              <td>交付</td>
+              <td>{tr("交付")}</td>
               {breakdown(p, (a) => (
                 <SideStatus a={a} />
               ))}
             </tr>
             <tr>
-              <td>构建 / 类型检查</td>
-              {breakdown(p, (a) => (a.build === undefined ? "—" : a.build ? "通过" : "失败"))}
+              <td>{tr("构建 / 类型检查", "Build / type check")}</td>
+              {breakdown(p, (a) =>
+                a.build === undefined ? "—" : a.build ? tr("通过", "Passed") : tr("失败"),
+              )}
             </tr>
             {(p.off?.observed || p.on?.observed) && (
               <tr>
-                <td>注册的编排方式</td>
+                <td>{tr("注册的编排方式", "Registered mode")}</td>
                 {breakdown(p, (a) => a.observed ?? "—")}
               </tr>
             )}
             {(p.off?.provider || p.on?.provider) && (
               <tr>
-                <td>提供方</td>
+                <td>{tr("提供方", "Provider")}</td>
                 {breakdown(p, (a) => a.provider ?? "—")}
               </tr>
             )}
             <tr>
               <td>
                 <button className="link" aria-expanded={expanded} onClick={() => expand(!expanded)}>
-                  六项计分{" "}
+                  {tr("六项计分", "Six checks")}{" "}
                   <ChevronRight size={13} style={{ transform: expanded ? "rotate(90deg)" : undefined }} />
                 </button>
               </td>
@@ -188,7 +201,8 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
                   <td>
                     {i + 1}　{name}{" "}
                     <small>
-                      {rubric.points[i]} 分{t.initial[i] === "1" ? " · 起始已通过" : ""}
+                      {rubric.points[i]} {tr("分")}
+                      {t.initial[i] === "1" ? tr(" · 起始已通过", " · Passed at baseline") : ""}
                     </small>
                   </td>
                   {breakdown(p, (a) =>
@@ -196,22 +210,22 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
                       "—"
                     ) : (
                       <span className={a.checks[i] === "1" ? "point-earned" : "muted"}>
-                        {a.checks[i] === "1" ? "✓" : "×"}　{capability(p.task, a)?.points[i]} 分
+                        {a.checks[i] === "1" ? "✓" : "×"}　{capability(p.task, a)?.points[i]} {tr("分")}
                       </span>
                     ),
                   )}
                 </tr>
               ))}
             <tr>
-              <td>配对质量分 / 60</td>
+              <td>{tr("配对质量分 / 60", "Quality / 60")}</td>
               {breakdown(p, (a) => (a.status === "unverified" ? "—" : quality(a)))}
             </tr>
             <tr>
-              <td>用时</td>
+              <td>{tr("用时")}</td>
               {breakdown(p, (a) => fmt(a.seconds, 2) + " s")}
             </tr>
             <tr>
-              <td>总 Token</td>
+              <td>{tr("总 Token")}</td>
               {breakdown(p, (a) => fmt(a.tokens))}
             </tr>
             {(p.off?.usage || p.on?.usage) &&
@@ -222,35 +236,35 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
                 </tr>
               ))}
             <tr>
-              <td>扣除缓存读取</td>
+              <td>{tr("扣除缓存读取")}</td>
               {breakdown(p, (a) => fmt(a.net))}
             </tr>
             <tr>
-              <td>网关请求</td>
+              <td>{tr("网关请求", "Gateway requests")}</td>
               {breakdown(p, (a) => fmt(a.requests))}
             </tr>
             <tr>
-              <td>模型轮次</td>
+              <td>{tr("模型轮次", "Model turns")}</td>
               {breakdown(p, (a) => fmt(a.rounds))}
             </tr>
             <tr>
-              <td>工具调用</td>
+              <td>{tr("工具调用", "Tool calls")}</td>
               {breakdown(p, (a) => fmt(a.tools))}
             </tr>
             <tr>
-              <td>其中 exec</td>
+              <td>{tr("其中 exec", "Of which exec")}</td>
               {breakdown(p, (a) => fmt(a.execs))}
             </tr>
             <tr>
-              <td>工具报错</td>
+              <td>{tr("工具报错", "Tool errors")}</td>
               {breakdown(p, (a) => fmt(a.errors))}
             </tr>
             <tr>
-              <td>首个网关请求</td>
+              <td>{tr("首个网关请求", "First gateway request")}</td>
               {breakdown(p, (a) => (a.firstRequest == null ? "—" : fmt(a.firstRequest, 2) + " s"))}
             </tr>
             <tr>
-              <td>开关综合分 / 100</td>
+              <td>{tr("开关综合分 / 100", "Combined score / 100")}</td>
               {sides.map((s) => (
                 <td key={s}>
                   <b>{fmt(score(p, s), 2)}</b>
@@ -262,31 +276,45 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
         <p>
           {why ??
             (score(p, "on") == null
-              ? "用量不全，保留能力分和用时，不计算本对综合分。"
-              : "能力分按可交付的行为累计，开关综合分沿用历史规则。横线表示没有可用数据。")}
+              ? tr(
+                  "用量不全，保留能力分和用时，不计算本对综合分。",
+                  "Usage is incomplete. Capability and time remain available, but this pair has no combined score.",
+                )
+              : tr(
+                  "能力分按可交付的行为累计，开关综合分沿用历史规则。横线表示没有可用数据。",
+                  "Capability measures delivered behavior. The combined score follows the historical rules. Dashes mark unavailable data.",
+                ))}
         </p>
         {(p.on?.resolved || p.off?.resolved) && (
           <small>
-            实际模型　{p.off?.resolved ?? "—"} → {p.on?.resolved ?? "—"}
+            {tr("实际模型", "Resolved model")}　{p.off?.resolved ?? "—"} → {p.on?.resolved ?? "—"}
           </small>
         )}
       </section>
       <Traces key={pairKey(p)} c={c} p={p} />
       <div className="between">
         <a className="link" href={"#/tasks/" + t.id}>
-          查看题目历史 <ArrowUpRight size={14} />
+          {tr("查看题目历史", "Task history")} <ArrowUpRight size={14} />
         </a>
         {supported && (
           <a href={replay} className="btn primary">
             <Play />
-            复跑此题
+            {tr("复跑此题")}
           </a>
         )}
       </div>
       {!supported && (
         <div className="notice">
-          当前运行器无法复现该客户端配置。请按 bench/README.md 使用 <code>prepare {t.id}</code>{" "}
-          准备工作区，交给原客户端后用 <code>verify {t.id}</code> 验收。
+          {tr(
+            "当前运行器无法复现该客户端配置。请按 bench/README.md 使用",
+            "This runner cannot reproduce that client configuration. Follow bench/README.md and use",
+          )}{" "}
+          <code>prepare {t.id}</code>{" "}
+          {tr(
+            "准备工作区，交给原客户端后用",
+            "to prepare the workspace. Run the original client, then use",
+          )}{" "}
+          <code>verify {t.id}</code> {tr("验收。", "to verify.")}
         </div>
       )}
     </Sheet>
@@ -312,11 +340,13 @@ function Scatter({ pairs, show }: { pairs: Pair[]; show: (p: Pair) => void }) {
   return (
     <section className="card scatter">
       <div className="card-head">
-        <h2>用时与 Token 变化</h2>
-        <small>相对直连 · {dots.length} 对</small>
+        <h2>{tr("用时与 Token 变化", "Time and token changes")}</h2>
+        <small>
+          {tr("相对直连 ·", "Relative to direct ·")} {quantity(dots.length, "对")}
+        </small>
       </div>
       {!dots.length ? (
-        <Empty>没有两侧用量完整的样本</Empty>
+        <Empty>{tr("没有两侧用量完整的样本", "No pairs with full usage on both sides")}</Empty>
       ) : (
         <>
           <div className="plot">
@@ -324,9 +354,9 @@ function Scatter({ pairs, show }: { pairs: Pair[]; show: (p: Pair) => void }) {
             <span className="bottom-y">−{ly}%</span>
             <span className="left-x">−{lx}%</span>
             <span className="right-x">+{lx}%</span>
-            <span className="x-axis">用时 →</span>
+            <span className="x-axis">{tr("用时 →", "Time →")}</span>
             <span className="y-axis">Token →</span>
-            <span className="quadrant">更快且更省</span>
+            <span className="quadrant">{tr("更快且更省", "Faster and fewer tokens")}</span>
             {dots.map(({ p, x, y }) => (
               <button
                 className={
@@ -339,7 +369,7 @@ function Scatter({ pairs, show }: { pairs: Pair[]; show: (p: Pair) => void }) {
                   modelName(p.model) +
                   " " +
                   p.task +
-                  " 用时 " +
+                  tr(" 用时 ", " Time ") +
                   signed(x, "%") +
                   " Token " +
                   signed(y, "%")
@@ -355,14 +385,16 @@ function Scatter({ pairs, show }: { pairs: Pair[]; show: (p: Pair) => void }) {
           <div className="plot-note">
             {current ? (
               <b>
-                {current.p.task.toUpperCase()} · {modelName(current.p.model)}　用时{" "}
+                {current.p.task.toUpperCase()} · {modelName(current.p.model)}　{tr("用时")}{" "}
                 {signed(current.x, "%")}　Token {signed(current.y, "%")}
               </b>
             ) : (
               <>
-                <span className="key win">双侧通过且更快更省</span>
-                <span className="key enabled">其余双侧通过</span>
-                <span className="key partial">有未通过</span>
+                <span className="key win">
+                  {tr("双侧通过且更快更省", "Both passed, faster and fewer tokens")}
+                </span>
+                <span className="key enabled">{tr("其余双侧通过", "Other pairs with both passing")}</span>
+                <span className="key partial">{tr("有未通过", "At least one failed")}</span>
               </>
             )}
           </div>
@@ -424,12 +456,12 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
       <div className="between wrap">
         <a className="link" href="#/runs">
           <ArrowLeft size={14} />
-          全部批次
+          {tr("全部批次")}
         </a>
         <div className="row">
           <button className="btn" onClick={() => exportReport(c)}>
             <Download />
-            整批 JSON
+            {tr("整批 JSON", "Batch JSON")}
           </button>
           <Export groups={pairs.length ? [{ c, pairs }] : []} />
         </div>
@@ -441,12 +473,18 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
         </div>
       </div>
       <div className="row wrap muted">
-        <Pill>{modeName[c.mode]}模式</Pill>
+        <Pill>
+          {modeName[c.mode]} {tr("模式", "mode")}
+        </Pill>
         <ModeHelp active={c.mode} />
         {c.date}
-        <span title={c.build}>构建 {c.build.slice(0, 12)}</span>
-        <span>时限 {c.limit} s</span>
-        <span>{s.attempts} 次运行</span>
+        <span title={c.build}>
+          {tr("构建")} {c.build.slice(0, 12)}
+        </span>
+        <span>
+          {tr("时限")} {c.limit} s
+        </span>
+        <span>{quantity(s.attempts, "次运行")}</span>
         <a
           href={
             "#/models/" +
@@ -455,16 +493,16 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
           }
           className="link"
         >
-          比较模型与费用 <ArrowUpRight size={14} />
+          {tr("比较模型与费用", "Compare models and costs")} <ArrowUpRight size={14} />
         </a>
       </div>
       <div className="filters">
         <Select
-          label="模型和 Harness"
+          label={tr("模型和 Harness", "Model & harness")}
           value={group}
           change={setGroup}
           options={[
-            ["", "全部模型与 Harness"],
+            ["", tr("全部模型与 Harness", "All models and harnesses")],
             ...groups.map(([k, p]): [string, string] => [
               k,
               modelName(p.model) + " · " + p.effort + " · " + harnessName(p.harness),
@@ -472,20 +510,20 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
           ]}
         />
         <Select
-          label="入口"
+          label={tr("入口")}
           value={client}
           change={setClient}
           options={[
-            ["", "全部入口"],
+            ["", tr("全部入口")],
             ...uniq(c.pairs.map((p) => p.client)).map((s): [string, string] => [s, clientName(s)]),
           ]}
         />
         <Select
-          label="语言"
+          label={tr("语言")}
           value={language}
           change={setLanguage}
           options={[
-            ["", "全部语言"],
+            ["", tr("全部语言")],
             ["r", "Rust"],
             ["w", "Web"],
           ]}
@@ -499,7 +537,7 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
               setLanguage("");
             }}
           >
-            重置
+            {tr("重置")}
           </button>
         )}
       </div>
@@ -507,7 +545,11 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
         pairs.flatMap((p) => sides.flatMap((side) => (p[side]?.issue ? [issues[p[side].issue]] : []))),
       ).map((msg) => (
         <div className="notice" key={msg}>
-          {msg} 受影响的配置已暂停，不计入对照。
+          {msg}{" "}
+          {tr(
+            "受影响的配置已暂停，不计入对照。",
+            "Affected configurations are paused and excluded from comparisons.",
+          )}
         </div>
       ))}
       <div className="stats detail-stats">
@@ -515,12 +557,12 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
           label={
             <>
               <Gauge />
-              开关综合分
+              {tr("开关综合分")}
             </>
           }
           foot={
             <>
-              分差 <Change v={s.score} points /> · {s.metered} 对计分
+              {tr("分差")} <Change v={s.score} points /> · {quantity(s.metered, "对计分")}
             </>
           }
         >
@@ -530,12 +572,13 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
           label={
             <>
               <CheckCircle2 />
-              完整通过
+              {tr("完整通过")}
             </>
           }
           foot={
             <>
-              共 {s.paired} 对 · 能力分 {label(s.capability, (n) => fmt(n, 1))}
+              {tr("共")} {quantity(s.paired, "对")} · {tr("能力分")}{" "}
+              {label(s.capability, (n) => fmt(n, 1))}
             </>
           }
         >
@@ -545,12 +588,12 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
           label={
             <>
               <Clock3 />
-              总用时
+              {tr("总用时")}
             </>
           }
           foot={
             <>
-              <Change v={s.seconds} /> · {s.paired} 对
+              <Change v={s.seconds} /> · {quantity(s.paired, "对")}
             </>
           }
         >
@@ -560,12 +603,13 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
         <Stat
           label={
             <>
-              <Coins />总 Token
+              <Coins />
+              {tr("总 Token")}
             </>
           }
           foot={
             <>
-              <Change v={s.tokens} /> · 扣除缓存 <Change v={s.net} />
+              <Change v={s.tokens} /> {tr("· 扣除缓存", "· Excl. cache")} <Change v={s.net} />
             </>
           }
         >
@@ -576,14 +620,14 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
         <Scatter pairs={pairs} show={modal} />
         <section className="card distribution">
           <div className="card-head">
-            <h2>逐题得分</h2>
-            <small>以 CodeMode 为准</small>
+            <h2>{tr("逐题得分", "Task scores")}</h2>
+            <small>{tr("以 CodeMode 为准", "From CodeMode’s perspective")}</small>
           </div>
           <div className="outcomes">
             {[s.wins, s.ties, s.losses].map((n, i) => (
               <div key={i}>
                 <b>{n}</b>
-                {["胜", "平", "负"][i]}
+                {[tr("胜", "Wins"), tr("平", "Ties"), tr("负", "Losses")][i]}
               </div>
             ))}
           </div>
@@ -593,40 +637,42 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
             ))}
           </div>
           <dl>
-            <dt>两侧通过且更快更省</dt>
+            <dt>{tr("两侧通过且更快更省", "Both passed, faster and fewer tokens")}</dt>
             <dd>
               {s.both} / {s.metered}
             </dd>
-            <dt>缺用量的配对</dt>
+            <dt>{tr("缺用量的配对", "Missing usage")}</dt>
             <dd>{s.paired - s.metered}</dd>
-            <dt>未配对或不可比较</dt>
+            <dt>{tr("未配对或不可比较", "Unpaired or incomparable")}</dt>
             <dd>{pairs.length - s.paired}</dd>
-            <dt>双侧符号检验 p</dt>
+            <dt>{tr("双侧符号检验 p", "Two-sided sign test p")}</dt>
             <dd>
               {groups.length > 1 && !group
-                ? "请先选择单组"
+                ? tr("请先选择单组", "Select one group first")
                 : s.sign != null && s.sign < 0.0001
                   ? "< 0.0001"
                   : fmt(s.sign, 4)}
             </dd>
           </dl>
           <a href="#/methods" className="link">
-            计分与样本限制 <ArrowUpRight size={14} />
+            {tr("计分与样本限制", "Scoring and sample limits")} <ArrowUpRight size={14} />
           </a>
         </section>
       </div>
       <section className="card">
         <div className="card-head">
-          <h2>逐题记录 · {pairs.length}</h2>
+          <h2>
+            {tr("逐题记录 ·", "Task records ·")} {pairs.length}
+          </h2>
           <Select
-            label="逐题排序"
+            label={tr("逐题排序", "Sort tasks")}
             value={sort}
             change={setSort}
             options={[
-              ["", "原始顺序"],
-              ["score", "分差从低到高"],
-              ["seconds", "最慢优先"],
-              ["tokens", "用量增幅优先"],
+              ["", tr("原始顺序", "Original order")],
+              ["score", tr("分差从低到高", "Lowest score delta")],
+              ["seconds", tr("最慢优先", "Slowest first")],
+              ["tokens", tr("用量增幅优先", "Largest token increase")],
             ]}
           />
         </div>
@@ -635,13 +681,13 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
             <table>
               <thead>
                 <tr>
-                  <th>任务</th>
-                  <th>模型 / 入口</th>
-                  <th>直连</th>
+                  <th>{tr("任务", "Task")}</th>
+                  <th>{tr("模型 / 入口", "Model / client")}</th>
+                  <th>{tr("直连")}</th>
                   <th>CodeMode</th>
-                  <th>用时变化</th>
-                  <th>Token 变化</th>
-                  <th>综合分差</th>
+                  <th>{tr("用时变化")}</th>
+                  <th>{tr("Token 变化")}</th>
+                  <th>{tr("综合分差")}</th>
                   <th />
                 </tr>
               </thead>
@@ -663,8 +709,9 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
                       <small>
                         {reason(p) ??
                           (score(p, "on") == null
-                            ? "用量不全"
-                            : "综合分 " + label([score(p, "off")!, score(p, "on")!], (n) => fmt(n, 2)))}
+                            ? tr("用量不全", "Partial usage")
+                            : tr("综合分 ", "Combined score ") +
+                              label([score(p, "off")!, score(p, "on")!], (n) => fmt(n, 2)))}
                       </small>
                     </td>
                     <td>
@@ -708,10 +755,13 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
             </table>
           </div>
         ) : (
-          <Empty>当前筛选没有样本</Empty>
+          <Empty>{tr("当前筛选没有样本", "No matching samples")}</Empty>
         )}
         <div className="foot">
-          状态旁为能力分，满分 100。数值顺序为直连 → CodeMode。费用按来源标注在详情中。
+          {tr(
+            "状态旁为能力分，满分 100。数值顺序为直连 → CodeMode。费用按来源标注在详情中。",
+            "The score next to each status is capability out of 100. Values run from direct to CodeMode. See details for cost sources.",
+          )}
         </div>
       </section>
       {active && <PairSheet close={() => modal()} p={active} c={c} />}

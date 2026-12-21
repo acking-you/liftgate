@@ -1,4 +1,4 @@
-use liftgate_bench_core::{self as core, Entry, Mode, Report, Side, Status, Task, Trace};
+use liftgate_bench_core::{self as core, Entry, Language, Mode, Report, Side, Status, Task, Trace};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -50,12 +50,26 @@ impl Document {
             doc.add(value);
         }
         if let Ok(t) = core::task(&entry.task) {
-            doc.add(&t.title);
-            doc.add(&t.scope);
-            doc.add(&t.suite);
-            doc.add(&t.category);
+            doc.catalog(t, false);
         }
         doc
+    }
+
+    fn catalog(&mut self, task: &Task, full: bool) {
+        self.add(&task.scope);
+        self.add(&task.suite);
+        self.add(task.difficulty.tier);
+        self.add(task.difficulty.tier_zh);
+        for t in std::iter::once(task).chain(Language::En.task(&task.id)) {
+            self.add(&t.title);
+            self.add(&t.category);
+            if full {
+                self.add(&t.instruction);
+                for label in &t.labels {
+                    self.add(label);
+                }
+            }
+        }
     }
 }
 
@@ -66,22 +80,26 @@ pub(super) fn task(t: &Task) -> Document {
             title: t.title.clone(),
             ..Hit::default()
         },
-        text: String::new(),
+        text: t.id.clone(),
     };
-    for s in [
-        &t.id,
-        &t.title,
-        &t.instruction,
-        &t.scope,
-        &t.suite,
-        &t.category,
-    ]
-    .into_iter()
-    .chain(&t.labels)
-    {
-        doc.add(s);
-    }
+    doc.catalog(t, true);
     doc
+}
+
+pub fn localized(lang: Language, mut hits: Vec<Hit>) -> Vec<Hit> {
+    if lang == Language::En {
+        for hit in &mut hits {
+            if let Ok(t) = lang.task(&hit.task) {
+                hit.title.clone_from(&t.title);
+            }
+            if hit.run_id.is_none()
+                && let Some([title, _]) = hit.cohort.as_deref().and_then(core::english_history)
+            {
+                hit.batch = Some(title.clone());
+            }
+        }
+    }
+    hits
 }
 
 pub fn pairs(id: Option<Uuid>, report: &Report) -> impl Iterator<Item = Document> + '_ {
@@ -95,6 +113,10 @@ pub fn pairs(id: Option<Uuid>, report: &Report) -> impl Iterator<Item = Document
             // must not spuriously match every pair in an imported run.
             if id.is_none() {
                 doc.add(&c.id);
+                if let Some([title, note]) = core::english_history(&c.id) {
+                    doc.add(title);
+                    doc.add(note);
+                }
             }
             for s in [&c.title, &c.date, &c.build, &c.note] {
                 doc.add(s);

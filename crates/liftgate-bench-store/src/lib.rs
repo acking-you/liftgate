@@ -202,10 +202,12 @@ impl Store {
         if let Some(hits) = query.builtin() {
             return Ok(hits);
         }
-        match &self.engine {
+        let lang = query.lang();
+        let hits = match &self.engine {
             Engine::Local(db) => db.search(query).await,
             Engine::Clickhouse(db) => db.search(&query).await,
-        }
+        }?;
+        Ok(liftgate_bench_search::localized(lang, hits))
     }
     pub async fn trace(&self, id: Uuid, ordinal: u32) -> Result<Option<Trace>> {
         if !self.capture {

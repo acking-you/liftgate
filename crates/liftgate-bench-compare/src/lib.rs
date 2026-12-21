@@ -18,6 +18,7 @@ pub struct Filter {
     pub models: Option<String>,
     pub client: Option<String>,
     pub category: Option<String>,
+    pub tier: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -169,6 +170,17 @@ impl Filter {
             .as_ref()
             .map(|s| s.split(',').map(str::trim).collect::<BTreeSet<_>>());
         let mut pools = BTreeMap::new();
+        let tier = self
+            .tier
+            .as_deref()
+            .map(|name| {
+                liftgate_bench_core::tier(name).ok_or(Invalid("Unknown task difficulty tier"))
+            })
+            .transpose()?;
+        let category = self
+            .category
+            .as_deref()
+            .map(liftgate_bench_core::canonical_category);
         for batch in std::iter::once(c).chain(other) {
             for (pair, p) in batch.pairs.iter().enumerate() {
                 let e = &p.entry;
@@ -189,7 +201,8 @@ impl Filter {
                 pool.models.insert(model);
                 let t = task(&e.task)?;
                 if self.client.as_ref().is_some_and(|v| *v != e.client)
-                    || self.category.as_ref().is_some_and(|v| *v != t.category)
+                    || category.is_some_and(|v| v != t.category)
+                    || tier.is_some_and(|v| v != t.difficulty.tier)
                 {
                     continue;
                 }
