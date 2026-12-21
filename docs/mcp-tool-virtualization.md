@@ -313,8 +313,10 @@ message fits, it remains intact. With very little space, one numbered
 diagnostic takes priority over surrounding lines. The original command
 metadata and byte offsets remain available in the shared result.
 
-When no compiler or test failure needs that space, a preview can also
-show a structured `STOP stage=…`, `receipt:` or indented `violation:` line.
+When no failure needs that space, the preview can include short CLI
+records such as `key: value` or `EVENT key=value`. A fragment at either
+cut cannot qualify as a complete record.
+
 The reader range includes a partially omitted line at either end. In the
 route trace, an archived tool result has reason `archive_budget`, while
 a live MCP result has reason `tool_result_budget`. Reusing a stored result

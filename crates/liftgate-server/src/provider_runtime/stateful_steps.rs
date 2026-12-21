@@ -154,8 +154,8 @@ const CELL_PREVIEW_BYTES: usize = 16 * 1024;
 const CELL_SPILL_THRESHOLD: usize = CELL_PREVIEW_BYTES + 4 * 1024;
 
 impl CodexReply {
-    pub(super) fn from_input(mut args: Value) -> Self {
-        if args.get("code").is_some() {
+    pub(super) fn from_input(mut args: Value, custom: bool) -> Self {
+        if !custom || args.get("code").is_some() {
             return Self::Other;
         }
         if let Some(patch) = args.get_mut("patch") {
@@ -175,6 +175,46 @@ impl CodexReply {
             count: commands.len(),
             listings: CodexOutputLayout::listings(&args),
         }
+    }
+
+    /// Prefer a complete rendering. When spilling, use the original so
+    /// reader offsets address the exact text returned by the client.
+    async fn render(
+        &self,
+        raw: &str,
+        failed: bool,
+        layout: Option<&CodexOutputLayout>,
+        history: Option<&liftgate_spill::HistorySpill>,
+    ) -> Option<(String, bool)> {
+        if failed {
+            let Self::Patch(patch) = self else {
+                return None;
+            };
+            return crate::tool_calls::diagnose_cell_patch(
+                raw,
+                patch,
+                crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES,
+            )
+            .map(|report| (report, false));
+        }
+        let layout = layout?;
+        let compact = match self {
+            Self::Commands {
+                listings: Some(batch),
+                ..
+            } => layout.compact_listings(raw, raw, *batch),
+            Self::Patch(_) | Self::Commands { listings: None, .. } | Self::Other => None,
+        };
+        if compact.as_deref().unwrap_or(raw).len() > CELL_SPILL_THRESHOLD
+            && let Some(history) = history
+            && !self.fits_queue(layout, raw)
+            && let Some(preview) = history
+                .fit_codex_cell(raw, layout, CELL_PREVIEW_BYTES)
+                .await
+        {
+            return Some(preview);
+        }
+        compact.map(|text| (text, false))
     }
 
     // A queued batch replaces up to two ordinary calls. Keep it whole
@@ -550,61 +590,32 @@ where
                             let raw = o.output.as_str();
                             let failed = o.is_error
                                 || (parked.cell.is_some() && raw.starts_with("Script failed\n"));
-                            let layout = parked
-                                .cell
-                                .as_ref()
-                                .and_then(|_| req.codex_output(&o.call_id, &parked.tool_name));
-                            let mut compact = match &parked.cell {
-                                Some(CodexReply::Patch(patch)) => {
-                                    crate::tool_calls::diagnose_cell_patch(
+                            // Append the follow-up separately. It is not part of the tool
+                            // result, its stored preview or the telemetry for this call.
+                            let text = if code_mode_enhancements
+                                && let Some(cell) = parked.cell
+                                && let Some((text, spilled)) = cell
+                                    .render(
                                         raw,
-                                        patch,
-                                        crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES,
+                                        failed,
+                                        req.codex_output(&o.call_id, &parked.tool_name),
+                                        history
+                                            .filter(|_| attached.handle.has_context_spill_reader()),
                                     )
-                                }
-                                Some(CodexReply::Commands {
-                                    listings: Some(listings),
-                                    ..
-                                }) if !failed => layout.and_then(|layout| {
-                                    layout.compact_listings(raw, raw, *listings)
-                                }),
-                                _ => None,
-                            };
-                            let mut spilled = false;
-                            // A complete rendering takes precedence. Always
-                            // budget the original so the reader's offsets match.
-                            if !failed
-                                && code_mode_enhancements
-                                && compact.as_deref().unwrap_or(raw).len() > CELL_SPILL_THRESHOLD
-                                && let (Some(layout), Some(history)) = (layout, history)
-                                && !parked
-                                    .cell
-                                    .as_ref()
-                                    .is_some_and(|cell| cell.fits_queue(layout, raw))
-                                && attached.handle.has_context_spill_reader()
-                                && let Some((preview, saved)) = history
-                                    .fit_codex_cell(raw, layout, CELL_PREVIEW_BYTES)
                                     .await
                             {
-                                compact = Some(preview);
-                                spilled = saved;
-                            }
-                            // Attribute only the tool result to this call. A user
-                            // follow-up appended below is separate conversation text.
-                            if let Some(forwarded) = &compact {
                                 task.record_observed_tool_result(
                                     &parked.call_id,
                                     &parked.tool_name,
                                     raw,
-                                    forwarded,
+                                    &text,
                                     spilled,
                                 );
-                            }
-                            (
-                                compact.unwrap_or_else(|| o.output.clone()),
-                                failed,
-                                o.images.as_slice(),
-                            )
+                                text
+                            } else {
+                                o.output.clone()
+                            };
+                            (text, failed, o.images.as_slice())
                         }
                         None => (
                             format!(

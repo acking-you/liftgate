@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::net::Ipv4Addr;
 use std::num::NonZeroUsize;
 use std::sync::{
@@ -33,7 +33,9 @@ pub use liftgate_tool_virtualizer::{
     plan_virtualization, plan_virtualization_with_session_options, read_context_spill_input_schema,
     sanitize_mcp_tool_name, strip_call_prefix, validate_apply_patch_preflight,
 };
-use liftgate_types::{acp::McpServerConfig, canonical::CanonicalToolSpec};
+use liftgate_types::{
+    acp::McpServerConfig, canonical::CanonicalToolSpec, session_key::McpOrchestratorContract,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use tokio::{
@@ -239,15 +241,28 @@ impl McpSessionHandle {
             .unwrap_or(name)
     }
 
-    fn command_batch(&self, name: &str) -> Option<(u64, bool)> {
-        let schema = &self
+    // Both lazy MCP transports expose the same argument shapes. Derive
+    // them from the registered schema, including the active batch limit.
+    fn append_exec_inputs(&self, text: &mut String, name: &str) {
+        if let Some(tool) = self
             .catalog
             .wire_tools
             .iter()
-            .find(|tool| tool.name == name)?
-            .input_schema;
-        let max = schema.pointer("/properties/commands/maxItems")?.as_u64()?;
-        Some((max, schema.pointer("/properties/patch").is_some()))
+            .find(|tool| tool.name == name)
+            && let Some(props) = tool.input_schema.get("properties")
+            && let Some(max) = props.pointer("/commands/maxItems").and_then(Value::as_u64)
+        {
+            let _ = write!(
+                text,
+                " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent shell commands, one ordered reply)."
+            );
+            if props.get("patch").is_some() {
+                text.push_str(
+                    " {\"patch\":\"...\"} applies a V4A edit. Optional `commands` run on success.",
+                );
+            }
+        }
+        text.push_str(" {\"code\":\"...\"} runs JavaScript.");
     }
 
     fn direct_ui_repl(&self) -> Option<&str> {
@@ -258,9 +273,6 @@ impl McpSessionHandle {
     // The caller's persistent REPL owns its UI handles. Grok rewrites
     // separators in MCP names, but the JavaScript binding stays literal.
     fn append_nested_ui(&self, text: &mut String) {
-        use liftgate_types::session_key::McpOrchestratorContract;
-        use std::fmt::Write as _;
-
         if let Some(McpOrchestratorContract::CodexExec {
             mcp_name, tools, ..
         }) = self.catalog.orchestrator_contract()
@@ -278,9 +290,6 @@ impl McpSessionHandle {
     /// Identify the caller in the first ACP prompt, where host tools and
     /// client tools can otherwise look interchangeable.
     pub(crate) fn prepend_grok_workspace(&self, prompt: &mut String) {
-        use liftgate_types::session_key::McpOrchestratorContract;
-        use std::fmt::Write as _;
-
         let spec = self.catalog.prompt_spec();
         if !spec.is_codex {
             return;
@@ -303,21 +312,8 @@ impl McpSessionHandle {
         if let Some(mcp_name) = exec {
             let name = self.wire_name(mcp_name);
             let _ = write!(head, " CallDynamicTool toolName={name} arguments");
-            if let Some((max, patch)) = self.command_batch(mcp_name) {
-                if patch {
-                    head.push_str(" {\"patch\":\"...\",\"commands\":[\"...\"]} applies a V4A edit and runs checks on success. Either field can be used alone.");
-                } else {
-                    head.push_str(" {\"commands\":[\"...\"]}.");
-                }
-                let _ = write!(
-                    head,
-                    " `commands` accepts 1–{max} independent shell commands and returns results in order."
-                );
-            }
-            let _ = write!(
-                head,
-                " {{\"code\":\"...\"}} runs JavaScript. Legacy {server}__{name} takes the same input."
-            );
+            self.append_exec_inputs(&mut head, mcp_name);
+            let _ = write!(head, " Legacy {server}__{name} takes the same input.");
         }
         if let Some(name) = command {
             let _ = write!(
@@ -353,9 +349,6 @@ impl McpSessionHandle {
         directive: &mut Option<String>,
         constraints: Option<&liftgate_types::canonical::ToolCallConstraints>,
     ) {
-        use liftgate_types::session_key::McpOrchestratorContract;
-        use std::fmt::Write as _;
-
         // A named choice already supplies its own exact server and tool.
         if !self.catalog.prompt_spec().is_codex
             || self.catalog.is_empty()
@@ -369,23 +362,15 @@ impl McpSessionHandle {
             text,
             "\n<caller_workspace>Lazy MCP tools use `call_mcp_tool` with ServerName=`{server}`, ToolName and Arguments."
         );
-        let exec = self.catalog.orchestrator_contract();
-        if let Some(McpOrchestratorContract::CodexExec {
-            mcp_name, tools, ..
-        }) = exec
-            && tools.command.nested()
-        {
+        let exec = match self.catalog.orchestrator_contract() {
+            Some(McpOrchestratorContract::CodexExec {
+                mcp_name, tools, ..
+            }) if tools.command.nested() => Some(mcp_name),
+            _ => None,
+        };
+        if let Some(mcp_name) = exec {
             let _ = write!(text, " ToolName=`{mcp_name}`");
-            if let Some((max, patch)) = self.command_batch(mcp_name) {
-                let _ = write!(
-                    text,
-                    " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent shell commands, one ordered reply)."
-                );
-                if patch {
-                    text.push_str(" {\"patch\":\"...\",\"commands\":[\"...\"]} (V4A, optional checks only on success).");
-                }
-            }
-            text.push_str(" {\"code\":\"...\"} (JavaScript).");
+            self.append_exec_inputs(text, mcp_name);
         }
         // A lazy host can hide the direct bindings even when exec exists.
         if let Some(command) = self.direct_name("exec_command") {
@@ -403,9 +388,7 @@ impl McpSessionHandle {
             self.append_nested_ui(text);
         }
         if self.catalog.has_context_spill_reader {
-            let scope = if let Some(McpOrchestratorContract::CodexExec { tools, .. }) = exec
-                && tools.command.nested()
-            {
+            let scope = if exec.is_some() {
                 " per call, shared across commands"
             } else {
                 ""
@@ -427,7 +410,7 @@ impl McpSessionHandle {
     ) {
         if matches!(
             self.catalog.orchestrator_contract(),
-            Some(liftgate_types::session_key::McpOrchestratorContract::CodexExec { .. })
+            Some(McpOrchestratorContract::CodexExec { .. })
         ) {
             CodexToolProfile.append_binding_changes(out, previous, current);
         }

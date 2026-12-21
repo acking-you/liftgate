@@ -10,7 +10,7 @@ use liftgate_types::{
     canonical::CanonicalToolSpec,
     session_key::{
         CodexExecTools, CodexToolAccess, McpOrchestratorContract, is_code_mode_custom_exec,
-        is_code_mode_orchestrator_tool, is_codex_exec_orchestrator_tool,
+        is_code_mode_orchestrator_tool, is_codex_exec_orchestrator_tool, is_codex_wait_tool,
         split_code_mode_ts_declaration,
     },
 };
@@ -65,7 +65,7 @@ impl HarnessToolProfile for CodexToolProfile {
                 custom_unwrap_key: Some("code"),
             };
         }
-        if name == "wait" || is_code_mode_orchestrator_tool(spec) {
+        if is_codex_wait_tool(spec) || is_code_mode_orchestrator_tool(spec) {
             return ToolPlacement::Orchestrator {
                 custom_unwrap_key: None,
             };
@@ -376,7 +376,7 @@ fn exec_tools(exec: &str, client_tools: &[CanonicalToolSpec]) -> CodexExecTools 
             .lines()
             .any(|line| method_args(line, "mcp__cua_repl__js").is_some()),
         image: exec.contains("`image("),
-        wait: client_tools.iter().any(|t| t.name == "wait"),
+        wait: client_tools.iter().any(is_codex_wait_tool),
         storage: exec.contains("`store(") && exec.contains("`load("),
     }
 }

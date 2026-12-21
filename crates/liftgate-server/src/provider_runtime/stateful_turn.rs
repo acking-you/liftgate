@@ -772,7 +772,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                 wire_arguments,
                 v4a_auto_repaired: repaired,
             });
-            custom && spec.is_some_and(liftgate_types::session_key::is_codex_exec_orchestrator_tool)
+            spec.is_some_and(|tool| req.is_codex_cell_tool(tool))
         };
 
         loop {
@@ -854,7 +854,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 call_id: call_id.clone(),
                                 tool_name: client_name.clone(),
                                 cell: (codex && resolved.optimization.code_mode_enhancements)
-                                    .then(|| CodexReply::from_input(wire_arguments)),
+                                    .then(|| CodexReply::from_input(wire_arguments, is_custom)),
                                 reply_tx,
                             });
                             stop_reason = "tool_use".to_owned();

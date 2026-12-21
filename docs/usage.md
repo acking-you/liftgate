@@ -744,15 +744,15 @@ On the loopback MCP bridge, a model can use `exec` to read a definition
 and its callers together. It can submit a patch alone or include local
 checks in the same call. Checks start only after Codex confirms the edit. A
 running check returns a session ID. Use `write_stdin` with empty input
-to get its exit status. Commands in a batch run concurrently,
-so keep dependent steps in the same command
-and avoid running a formatter alongside a build that reads those files.
+to get its exit status. Each batch accepts up to 12 commands, with at
+most 6 calls in flight. Keep dependent steps in one command so a formatter
+finishes before a build reads the files it changes.
 The client still handles approvals and sandboxing. See
 [command batches](mcp-tool-virtualization.md#codex-command-batches).
 
 With Code Mode enhancements enabled, invalid fields in a declared MCP
 function can be reported by path before dispatch. A long output preview
-can include the numbered failure or receipt. Its reader range includes
+can include a numbered failure or a short result field. Its reader range includes
 any line split at a preview boundary. For batches of successful searches
 and numbered reads, the preview may show a filename once above a group of
 matches. The saved result retains the original paths and line numbering.

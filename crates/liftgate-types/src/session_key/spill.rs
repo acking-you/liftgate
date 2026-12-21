@@ -305,6 +305,7 @@ pub fn truncate_head_tail_lines_with_spill<S: TruncationSpillSink>(
 
 /// Enough for a numbered diagnostic and its immediate context.
 const DIAGNOSTIC_WITH_CONTEXT_BYTES: usize = 160;
+const EXCERPT_LINE_BYTES: usize = 260;
 
 /// Fit a large Codex cell to the provider's existing byte limit. Save the
 /// original once, and only when a complete rendering does not fit. The same
@@ -638,28 +639,26 @@ fn diagnostic_match(line: &str) -> Option<(usize, usize)> {
         .then(|| (line.len() - line.trim_start().len(), 3))
 }
 
-// A structured CLI can report its result without a compiler-style error.
-// Require the marker at the start of a line, not a mention in prose.
+// Short CLI records use a leading field ("key: value") or an event with
+// attributes ("EVENT key=value"). Ignore prose and partial fields.
 fn result_marker(line: &str) -> Option<(usize, usize)> {
-    let trimmed = line.trim_start();
-    let indent = line.len() - trimmed.len();
-    if trimmed
-        .strip_prefix("STOP stage=")
-        .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-    {
-        return Some((indent, 3));
+    if line.len() > EXCERPT_LINE_BYTES {
+        return None;
     }
-    if line
-        .strip_prefix("receipt:")
-        .is_some_and(|v| !v.trim().is_empty())
-        || (indent > 0
-            && trimmed
-                .strip_prefix("violation:")
-                .is_some_and(|v| !v.trim().is_empty()))
-    {
-        return Some((indent, 0));
-    }
-    None
+    let mut words = line.split_ascii_whitespace();
+    let label = words.next()?;
+    let value = words.next()?;
+    let key = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'-'))
+    };
+    let field = label.strip_suffix(':').is_some_and(key);
+    let event = label.bytes().all(|c| c.is_ascii_uppercase())
+        && value
+            .split_once('=')
+            .is_some_and(|(k, v)| key(k) && !v.is_empty());
+    (field || event).then(|| (line.len() - line.trim_start().len(), 0))
 }
 
 /// Reserve only the bytes used by the excerpt. A secondary CLI receipt must
@@ -689,13 +688,10 @@ fn preview_with_diagnostics(
         if !has_marker {
             return None;
         }
-        // Only complete line starts can introduce a structured result.
-        let (body, number) = if head.is_empty() {
-            (middle, first)
-        } else {
-            (middle.split_once('\n')?.1, first + 1)
-        };
-        diagnostic_excerpt(body, number, budget, result_marker)
+        // Neither edge of a clipped line is a complete CLI record.
+        let (_, remainder) = middle.split_once('\n')?;
+        let (body, _) = remainder.rsplit_once('\n')?;
+        diagnostic_excerpt(body, first + 1, budget, result_marker)
     }) else {
         return plain;
     };
@@ -730,7 +726,6 @@ fn diagnostic_excerpt(
     }
     // One line of lookahead keeps the line before a diagnostic without
     // indexing an entire log for each clipped item.
-    const LINE_LIMIT: usize = 260;
     let mut lines = omitted_slice
         .lines()
         .enumerate()
@@ -755,7 +750,7 @@ fn diagnostic_excerpt(
         // the space needed to show the failure itself.
         if prev_idx.is_none()
             && diagnostic.is_none()
-            && raw_line.len().min(LINE_LIMIT) > max_excerpt_bytes / 3
+            && raw_line.len().min(EXCERPT_LINE_BYTES) > max_excerpt_bytes / 3
         {
             continue;
         }
@@ -773,7 +768,7 @@ fn diagnostic_excerpt(
         let _ = write!(out, "  L{}: ", first_omitted_line + idx);
         let room = max_excerpt_bytes
             .saturating_sub(out.len() + 1)
-            .min(LINE_LIMIT);
+            .min(EXCERPT_LINE_BYTES);
         let line = raw_line.trim_end();
         if line.len() <= room {
             out.push_str(line);

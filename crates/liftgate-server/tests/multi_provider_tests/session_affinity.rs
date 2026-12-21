@@ -101,6 +101,8 @@ for raw in sys.stdin:
                       else {{"name":"exec","arguments":{{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}}})
             if "Queued batch" in txt:
                 params["arguments"]["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
+            if "Wait for cell" in txt:
+                params = {{"name":"wait","arguments":{{"cell_id":"1"}}}}
             payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
             # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
@@ -111,7 +113,7 @@ for raw in sys.stdin:
             if "Queued batch" in txt:
                 assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
                 tool_out = "complete batch"
-            if "Large batch" in txt:
+            if "Large batch" in txt or "Wait for cell" in txt:
                 assert "hidden row" not in tool_out and "short reply" in tool_out
                 ref = tool_out.split("with path `")[1].split("`")[0]
                 lookup = {{"name":"read_context_spill","arguments":{{"path":ref,"query":"hidden row"}}}}
@@ -737,6 +739,9 @@ for raw in sys.stdin:
     let uri = "/p/grok-acp/v1/responses";
     // A directly registered UI tool takes precedence over the JS binding.
     let desktop_tools = json!([grok_tools[0], grok_tools[1], {
+        "type":"function","name":"wait",
+        "parameters":{"type":"object","properties":{"cell_id":{"type":"string"}}}
+    }, {
         "type":"namespace","name":"mcp__cua_repl","tools":[{
             "type":"function","name":"js",
             "parameters":{"type":"object","properties":{"code":{"type":"string"}}}
@@ -750,21 +755,18 @@ for raw in sys.stdin:
     // Seven moderate replies fit in two ordinary previews. Avoid clipping
     // the middle of every file just because they arrived together.
     let edge = "line\n".repeat(360);
-    let queued = (0..7)
+    let queued: Vec<_> = (0..7)
         .map(|i| {
             format!(
                 "{{\"exit_code\":0,\"original_token_count\":900}}\n{edge}middle row {i}\n{edge}"
             )
         })
         .collect();
+    let oversized = [large, "short reply".to_owned()];
     for (label, replies, expected, spilled) in [
-        (
-            "Large batch",
-            vec![large, "short reply".to_owned()],
-            "hidden row",
-            true,
-        ),
-        ("Queued batch", queued, "complete batch", false),
+        ("Large batch", oversized.as_slice(), "hidden row", true),
+        ("Wait for cell", oversized.as_slice(), "hidden row", true),
+        ("Queued batch", &queued, "complete batch", false),
     ] {
         let batch = |input: Value, previous: Option<&Value>| {
             json!({"model":"grok-4.20","stream":false,"tools":desktop_tools,
@@ -777,10 +779,18 @@ for raw in sys.stdin:
         let mut output = vec![json!({"type":"input_text","text":header})];
         output.extend(
             replies
-                .into_iter()
+                .iter()
                 .map(|text| json!({"type":"input_text","text":text})),
         );
-        let reply = json!([{"type":"custom_tool_call_output","call_id":id,"output":output}]);
+        let kind = if label == "Wait for cell" {
+            assert_eq!(first["output"][0]["name"], "wait");
+            assert_eq!(first["output"][0]["type"], "function_call");
+            "function_call_output"
+        } else {
+            assert_eq!(first["output"][0]["type"], "custom_tool_call");
+            "custom_tool_call_output"
+        };
+        let reply = json!([{"type":kind,"call_id":id,"output":output}]);
         let (_, _, second) = api_with(
             &router,
             "POST",

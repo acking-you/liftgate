@@ -161,8 +161,8 @@ export interface CommandBatchInput {
   params: Array<[string, string]>;
 }
 
-/** Present the requested operations from the wire. Never infer execution
- * or reconstruct commands by parsing a JavaScript program. */
+/** Show the submitted operations. The gateway that accepted the batch owns
+ * its size limit, which may differ between live and archived sessions. */
 export function codexBatchInput(call: ToolCallDetail): CommandBatchInput | null {
   const name = call.client_tool_name;
   if (
@@ -180,7 +180,7 @@ export function codexBatchInput(call: ToolCallDetail): CommandBatchInput | null 
   if (patch !== undefined && (typeof patch !== "string" || !looksLikePatch(patch))) return null;
   if (
     commands !== undefined &&
-    (!Array.isArray(commands) || !commands.length || commands.length > 6 ||
+    (!Array.isArray(commands) || !commands.length ||
       !commands.every((cmd) => typeof cmd === "string" && cmd.trim().length > 0))
   ) return null;
   return {

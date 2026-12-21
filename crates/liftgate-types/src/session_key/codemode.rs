@@ -235,6 +235,15 @@ pub fn is_codex_exec_orchestrator_tool(tool: &CanonicalToolSpec) -> bool {
     is_code_mode_custom_exec(tool) || is_code_mode_orchestrator_tool(tool)
 }
 
+/// A generic `wait` tool may wait for a job or an agent instead of a V8 cell.
+#[must_use]
+pub fn is_codex_wait_tool(tool: &CanonicalToolSpec) -> bool {
+    tool.name == "wait"
+        && matches!(&tool.kind, CanonicalToolKind::Function { parameters_json }
+            if serde_json::from_str::<serde_json::Value>(parameters_json)
+                .is_ok_and(|schema| schema.pointer("/properties/cell_id").is_some()))
+}
+
 /// Returns `true` when `tool` is OpenCode's `@opencode/codemode` (`v2`) or `@opencode-ai/codemode`
 /// (`v1`) `execute` JavaScript orchestrator.
 ///
