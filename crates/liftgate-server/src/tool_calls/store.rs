@@ -381,8 +381,20 @@ impl ToolCallStore {
             v4a_auto_repaired,
         } = start;
         let key = call_key(&call_id).to_owned();
-        let input_bytes = client_arguments.as_deref().unwrap_or(&wire_arguments).len();
-        let input_preview = preview(client_arguments.as_deref().unwrap_or(&wire_arguments));
+        let client = client_arguments.as_deref().unwrap_or(&wire_arguments);
+        let input_bytes = client.len();
+        // A generated cell begins with the same JavaScript for every
+        // request. Make rows searchable by the submitted command or patch.
+        let input_preview = if is_orchestrator
+            && ctx.orchestrator_mode == Some("codex_exec")
+            && client_arguments.is_some()
+            && let Ok(cell) = serde_json::from_str::<CodexCellInput<'_>>(&wire_arguments)
+            && let Some(operation) = cell.patch.or(cell.commands)
+        {
+            preview(operation.get())
+        } else {
+            preview(client)
+        };
         let (wire_stored, wire_cut) = self.clip(&wire_arguments, "tool call arguments");
         let (client_stored, client_cut) = match client_arguments.as_deref() {
             Some(args) => {
@@ -421,7 +433,7 @@ impl ToolCallStore {
                 nested_tool_sites: if is_orchestrator
                     && !matches!(code_language.as_deref(), Some("py" | "sh"))
                 {
-                    nested_tool_sites(client_arguments.as_deref().unwrap_or(&wire_arguments))
+                    nested_tool_sites(client)
                 } else {
                     Default::default()
                 },
@@ -777,7 +789,17 @@ impl ToolCallStore {
         result_task_id: &str,
         forwarded: &str,
     ) -> ForwardedOutputChange {
-        self.attach_forwarded(call_id, result_task_id, Some(forwarded), true, false)
+        self.record_observed_output(call_id, result_task_id, forwarded, true)
+    }
+
+    pub(crate) fn record_observed_output(
+        &mut self,
+        call_id: &str,
+        result_task_id: &str,
+        forwarded: &str,
+        spilled: bool,
+    ) -> ForwardedOutputChange {
+        self.attach_forwarded(call_id, result_task_id, Some(forwarded), spilled, false)
     }
 
     fn attach_forwarded(

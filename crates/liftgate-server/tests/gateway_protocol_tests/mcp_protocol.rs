@@ -211,6 +211,8 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
 #[tokio::test]
 async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
+    const CELL: &str = "const cmds = ['a','b',...Array(12).fill('c')]; const rs = await Promise.all(cmds.map(cmd => tools.exec_command({cmd}))); for (const r of rs) text(r.session_id ? r : r.output)";
+    const AMBIGUOUS_HITS: &str = "deep/path/report:4:needle\ndeep/path/report-12-copy:7:needle\n";
     const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
         let mut backend = MockAcpBackend::new(vec![
@@ -226,6 +228,52 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                             vec!["Tab ready", "<progress_reminder>"]
                         } else {
                             vec!["Tab ready"]
+                        },
+                    },
+                    McpMockStep::CallTool {
+                        usage_used: 940,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "exec".to_owned(),
+                        arguments: if store {
+                            json!({"commands":["rg -n 'ready|open' src", "nl -ba src/tab.rs", "rg --files src"]})
+                        } else {
+                            json!({"code":"text('search')"})
+                        },
+                        expect_reply_substrings: if store {
+                            vec![
+                                "[matches in src/tab.rs | 40 rows]",
+                                AMBIGUOUS_HITS,
+                                "[numbered rows 40 | width 6]",
+                                "40:\tready",
+                                "[files in src/panels/ | 20 rows]\ntab1.rs\ntab2.rs",
+                                "tab20.rs\nsrc/other/tab.rs",
+                            ]
+                        } else {
+                            vec![
+                                "src/tab.rs:40:\tready",
+                                "    40\t  open",
+                                "src/panels/tab20.rs",
+                            ]
+                        },
+                    },
+                    McpMockStep::CallTool {
+                        usage_used: 970,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "exec".to_owned(),
+                        arguments: json!({"code":CELL}),
+                        expect_reply_substrings: if store {
+                            vec![
+                                "first tail",
+                                "中间检查通过",
+                                "last head",
+                                "error: missing tab",
+                                "read_context_spill",
+                                "tools.update_plan` is no longer available",
+                            ]
+                        } else {
+                            vec!["session_id=37", "中间检查通过", "last head"]
                         },
                     },
                     McpMockStep::CallTool {
@@ -252,6 +300,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         config.context_capture.dir = Some(dir.0.clone());
         config.context_capture.enabled = true;
         let mut state = test_state_with_mcp(Arc::clone(&backend), 180, None).await;
+        let spills = dir.0.join("spills");
+        state.config.spill_dir = Some(spills.clone());
         let telemetry = Arc::new(TelemetryHub::with_telemetry_config(config));
         state.telemetry = Arc::clone(&telemetry);
         let app = build_router(state);
@@ -289,13 +339,24 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 {"role":"user","content":"Read the digits from the tab. A quote for comparison follows."},
                 {"role":"user","content":format!("<developer_instructions>{WAIT}</developer_instructions>")}
             ],
-            "tools":[{"type":"function","name":"exec_command","description":"Check readiness",
+            "tools":[{"type":"custom","name":"exec","format":{"type":"text"},
+                "description":"- `image(imageUrlOrItem: string | ImageContent)`: emit an image. For example, use tools.view_image(...) when available."},
+                {"type":"function","name":"exec_command","description":"Check readiness\nexec tool declaration:\n```ts\ndeclare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };\n```",
                 "parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}},
+                {"type":"function","name":"update_plan","description":"Update plan\nexec tool declaration:\n```ts\ndeclare const tools: { update_plan(args: { plan: unknown[] }): Promise<unknown>; };\n```",
+                 "parameters":{"type":"object","properties":{"plan":{"type":"array"}}}},
+                {"type":"function","name":"view_image","description":"Inspect a local image",
+                 "parameters":{"type":"object","properties":{"path":{"type":"string"}}}},
                 {"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
                  "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
             ]}]
         });
+        if store {
+            body["tools"][3]["description"] = json!(
+                "Inspect a local image\nexec tool declaration:\n```ts\ndeclare const tools: { view_image(args: { path: string }): Promise<{ image_url: string }>; };\n```"
+            );
+        }
         let command = send(&body).await?;
         let check = &command["output"][0];
         assert_eq!(check["name"], "exec_command");
@@ -313,7 +374,155 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 .unwrap()
                 .extend([check.clone(), status]);
         }
+        let checked = send(&body).await?;
+        // The model supplied a short MCP object in both cases. The
+        // generated shell adapter must not inflate its estimated output.
+        assert_eq!(checked["usage"]["total_tokens"], 940);
+        assert!(matches!(
+            checked["usage"]["output_tokens"].as_u64(),
+            Some(1..=32)
+        ));
+        // Identical client results. Only the structured search can group paths.
+        let search = &checked["output"][0];
+        let meta = "{\"exit_code\":0,\"original_token_count\":185}\n";
+        let mut matches = (1..=40)
+            .map(|i| format!("src/tab.rs:{i}:\tready\n"))
+            .collect::<String>();
+        // Repeated paths would clear the minimum saving for grouping.
+        matches.push_str(&AMBIGUOUS_HITS.repeat(5));
+        let numbered = (1..=40)
+            .map(|i| format!("{i:6}\t  open\n"))
+            .collect::<String>();
+        let files = (1..=20)
+            .map(|i| format!("src/panels/tab{i}.rs\n"))
+            .collect::<String>();
+        let listings = json!({"type":"custom_tool_call_output","call_id":search["call_id"],"output":[
+            {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
+            {"type":"input_text","text":format!("{meta}{matches}")},
+            {"type":"input_text","text":format!("{meta}{numbered}")},
+            {"type":"input_text","text":format!("{meta}{files}src/other/tab.rs\n")}
+        ]});
+        if store {
+            body["previous_response_id"] = checked["id"].clone();
+            body["input"] = json!([listings]);
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([search.clone(), listings]);
+        }
+        let inspected = send(&body).await?;
+        let cell = &inspected["output"][0];
+        assert_eq!(cell["type"], "custom_tool_call");
+        assert_eq!(cell["input"], CELL);
+        // The wide batch and the long context line before the error must
+        // not hide the first diagnostic or the short, independent check.
+        let mut items = vec![
+            "Script completed\nWall time 0.1 seconds\nOutput:\n".to_owned(),
+            if store {
+                format!(
+                    "{}{}\nerror: missing tab\n{}first tail",
+                    "水\n".repeat(2099),
+                    "x".repeat(350),
+                    "a\n".repeat(4200)
+                )
+            } else {
+                // The JSON envelope exceeds the limit. The whole command
+                // output and its live session handle fit without escaping.
+                json!({"chunk_id":"abcd12","wall_time_seconds":0.1,"session_id":37,"output":"x\n".repeat(4100)}).to_string()
+            },
+            "中间检查通过".to_owned(),
+        ];
+        let tail = if store {
+            "y".repeat(1200)
+        } else {
+            String::new()
+        };
+        items.extend((0..12).map(|i| {
+            let marker = match (store, i) {
+                (true, 0) => "STOP stage=verify",
+                (true, 1) => "receipt: AB-247",
+                (true, 2) => "  violation: missing record",
+                _ => return format!("last head {i} {tail}"),
+            };
+            format!("last head {i} {tail}\n{marker}\n{tail}")
+        }));
+        if store {
+            // Fill the remaining 34 slots with command objects. At this
+            // density a raw JSON header can exhaust the entire head budget.
+            let mut commands = (0..33)
+                .map(|i| {
+                    json!({
+                        "chunk_id": format!("{i:06x}"),
+                        "wall_time_seconds": 0.2,
+                        "exit_code": 19,
+                        "original_token_count": 500,
+                        "output": format!("open-{i:02}{tail}\nsrc/画面.rs:4: error[E0100]: bad frame\n{tail}close-{i:02}")
+                    })
+                })
+                .collect::<Vec<_>>();
+            commands.push(json!({
+                "chunk_id": "ffac13",
+                "wall_time_seconds": 0.2,
+                "session_id": 814,
+                "original_token_count": 25,
+                "output": "tick ".repeat(24)
+            }));
+            items.push(serde_json::to_string(&commands)?);
+        }
+        let original = items.join("\n");
+        let cell_output = json!({"type":"custom_tool_call_output","call_id":cell["call_id"],
+            "output":items.into_iter().map(|text| json!({"type":"input_text","text":text})).collect::<Vec<_>>()});
+        if store {
+            // Plan updates remain a direct tool. Only the V8 declaration
+            // disappears, without a change to the top-level names.
+            body["tools"][2]["description"] = json!("Update plan");
+            body["previous_response_id"] = inspected["id"].clone();
+            body["input"] = json!([cell_output]);
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([cell.clone(), cell_output]);
+        }
         let response = send(&body).await?;
+        let detail = telemetry
+            .tool_call_detail(cell["call_id"].as_str().unwrap())
+            .unwrap();
+        let forwarded = detail.forwarded_output.unwrap();
+        assert!(forwarded.len() <= liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES);
+        assert_eq!(detail.record.output_spilled, store);
+        if store {
+            let file = liftgate_types::session_key::format_content_addressed_spill_filename(
+                "tool_result:exec",
+                &original,
+            );
+            assert!(forwarded.contains(&file));
+            // L5 is the first line of the section. A read at the marker
+            // must skip exactly the lines already visible at the start.
+            let first_missing = 5 + forwarded.matches("水\n").count();
+            assert!(first_missing > 5 && forwarded.contains(&format!("[gap L{first_missing}–L")));
+            assert_eq!(forwarded.matches("last head ").count(), 12);
+            assert!(forwarded.contains("L2105: error: missing tab"));
+            assert_eq!(forwarded.matches("exit_code=19 ").count(), 33);
+            assert_eq!(
+                forwarded
+                    .matches("src/画面.rs:4: error[E0100]: bad frame")
+                    .count(),
+                33
+            );
+            assert!(forwarded.contains("open-00") && forwarded.contains("close-32"));
+            assert!(
+                forwarded.contains("session_id=814") && forwarded.contains(&"tick ".repeat(24))
+            );
+            assert!(forwarded.contains("STOP stage=verify"));
+            assert!(forwarded.contains("receipt: AB-247"));
+            assert!(forwarded.contains("violation: missing record"));
+            assert!(forwarded.contains("start_line 6326 byte_offset 1 "));
+            assert_eq!(std::fs::read_to_string(spills.join(file))?, original);
+        } else {
+            assert!(forwarded.contains(&"x\n".repeat(4100)));
+        }
         let note = &response["output"][0];
         assert_eq!(note["phase"], "commentary");
         assert_eq!(
@@ -348,8 +557,20 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             "The digits are 42."
         );
         telemetry.context_captures_written().await;
+        if store {
+            let cell_step = telemetry
+                .context_capture_detail(response["id"].as_str().unwrap())?
+                .unwrap()
+                .payload;
+            let update = cell_step.request.tools_delta_xml.unwrap();
+            assert!(update.contains("update_plan"));
+            assert!(
+                forwarded.len() + 1 + update.len()
+                    <= liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES
+            );
+        }
         let after_check = telemetry
-            .context_capture_detail(response["id"].as_str().unwrap())?
+            .context_capture_detail(checked["id"].as_str().unwrap())?
             .unwrap()
             .payload;
         assert!(after_check.request.tools_delta_xml.is_none());
@@ -369,6 +590,10 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             .unwrap();
         assert!(capture.prompt_reference.is_some());
         let payload = capture.payload;
+        let rules = payload.request.acp_system_append.as_deref().unwrap();
+        assert!(rules.contains("tools.exec_command(") && rules.contains("tools.update_plan("));
+        assert!(!rules.contains("tools.write_stdin("));
+        assert_eq!(rules.contains("image(await tools.view_image("), store);
         let wire = payload.upstream_wire.unwrap();
         let changes = &payload.rewrites;
         assert_eq!(changes.len(), 2);
@@ -379,11 +604,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         assert_eq!(
             wire.forwarded_system_bytes,
             changes.iter().map(|r| r.rewritten_bytes).sum::<usize>()
-                + payload
-                    .request
-                    .acp_system_append
-                    .as_deref()
-                    .map_or(0, str::len)
+                + rules.len()
+                + payload.request.tools_delta_xml.as_deref().unwrap().len()
                 + payload
                     .injected_system
                     .iter()
@@ -420,6 +642,24 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
             panic!("expected a follow-up prompt containing the screenshot");
         };
         assert!(first.images.is_empty());
+        let registrations = backend.session_mcp_servers.lock().unwrap();
+        let server = &registrations
+            .iter()
+            .find(|(id, _)| *id == first.session_id)
+            .unwrap()
+            .1[0]
+            .name;
+        assert!(
+            first
+                .text_joined
+                .contains(&format!("ServerName=`{server}`"))
+        );
+        assert!(first.text_joined.contains("ToolName=`exec`"));
+        assert!(first.text_joined.contains("ToolName=`exec_command`"));
+        assert!(first.text_joined.contains("ToolName=`view_image`"));
+        assert!(!first.text_joined.contains("/mcp/"));
+        assert!(!rules.contains(server));
+        assert!(!followup.text_joined.contains("<caller_workspace>"));
         assert!(
             first
                 .text_joined

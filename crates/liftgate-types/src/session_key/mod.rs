@@ -15,11 +15,12 @@ use crate::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole, Canonical
 use crate::config::ModelId;
 
 pub use codemode::{
-    ClaudeFileTools, McpOrchestratorContract, compact_mcp_tool_description,
-    is_code_mode_custom_exec, is_code_mode_orchestrator_tool, is_codex_exec_orchestrator_tool,
-    is_dsh_run_code_orchestrator_tool, is_omp_eval_orchestrator_tool,
-    is_opencode_execute_orchestrator_tool, is_opencode_full_code_mode_exec,
-    is_pi_codemode_orchestrator_tool, split_code_mode_ts_declaration,
+    ClaudeFileTools, CodexExecTools, CodexToolAccess, McpOrchestratorContract,
+    compact_mcp_tool_description, is_code_mode_custom_exec, is_code_mode_orchestrator_tool,
+    is_codex_exec_orchestrator_tool, is_codex_wait_tool, is_dsh_run_code_orchestrator_tool,
+    is_omp_eval_orchestrator_tool, is_opencode_execute_orchestrator_tool,
+    is_opencode_full_code_mode_exec, is_pi_codemode_orchestrator_tool,
+    split_code_mode_ts_declaration,
 };
 pub use prompt_plan::{
     MAX_ACP_PROMPT_TEXT_BYTES, build_acp_prompt_blocks, build_acp_prompt_blocks_with_spill,
@@ -28,8 +29,9 @@ pub use prompt_plan::{
 #[cfg(any(test, feature = "test-support"))]
 pub use spill::MemorySpillSink;
 pub use spill::{
-    NoopSpillSink, SpillReaderName, TruncationSpillSink, format_content_addressed_spill_filename,
-    scrub_terminal_control_noise, truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
+    NoopSpillSink, SpillReaderName, TruncationSpillSink, fit_codex_tool_result,
+    format_content_addressed_spill_filename, scrub_terminal_control_noise,
+    truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
 };
 pub use system_append::{
     AGY_FORBIDDEN_HOST_TOOLS, INTERNAL_CODEX_LOCAL_SHELL_TOOL, INTERNAL_CODEX_TOOL_SEARCH_TOOL,

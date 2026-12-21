@@ -60,13 +60,115 @@ pub(super) fn preflight_error_decision(message: String) -> VirtualizedCallDecisi
     }
 }
 
+/// Per-turn bindings for Code Mode. Only a Codex loopback session can use
+/// the shortcut. Native transports and other harnesses keep their own schema.
+#[derive(Clone, Copy)]
+pub(super) struct CodeModeTools<'a> {
+    tools: &'a [CanonicalToolSpec],
+    routing: &'a McpRoutingTable,
+}
+
+impl McpRoutingTable {
+    pub(super) fn code_mode_tools<'a>(
+        &'a self,
+        tools: &'a [CanonicalToolSpec],
+    ) -> Option<CodeModeTools<'a>> {
+        self.code_mode_enhancements.then_some(CodeModeTools {
+            tools,
+            routing: self,
+        })
+    }
+
+    // The profile already classified the catalog. Recheck live bindings
+    // without scanning every unrelated description on each tool call.
+    pub(super) fn has_active_orchestrator(&self, tools: &[CanonicalToolSpec]) -> bool {
+        self.all_indexed_tools.iter().any(|entry| {
+            entry.placement == PlacementTier::Orchestrator
+                && tools.iter().any(|tool| {
+                    tool.name == entry.client_name && is_code_mode_orchestrator_tool(tool)
+                })
+        })
+    }
+}
+
+impl CodeModeTools<'_> {
+    fn is_codex_exec(self, name: &str) -> bool {
+        self.routing.target_mode.is_loopback()
+            && self.routing.profile_id == crate::profiles::CodexToolProfile::ID
+            && (name == "exec" || name.ends_with(".exec"))
+    }
+    pub(super) fn batch(self, name: &str) -> Option<crate::profiles::CommandBatch> {
+        if !self.is_codex_exec(name) {
+            return None;
+        }
+        let spec = self.tools.iter().find(|t| t.name == name)?;
+        crate::profiles::CommandBatch::detect(spec, self.tools)
+    }
+
+    // A direct call and a call through a gateway dispatcher must use the
+    // same client runtime. A field called "code" alone says nothing about it.
+    fn normalize_code(self, spec: &CanonicalToolSpec, code: &mut String) -> bool {
+        let Cow::Owned(healed) = normalize_code_mode_script(spec, self.tools, code) else {
+            return false;
+        };
+        let had_v4a = code.contains("*** Begin Patch");
+        *code = healed;
+        had_v4a
+    }
+
+    // Check a single live schema, never a cached copy from a previous turn.
+    // Larger or more complex contracts remain the client's responsibility.
+    fn argument_error(
+        self,
+        name: &str,
+        fields: &serde_json::Map<String, Value>,
+        max_bytes: usize,
+    ) -> Option<String> {
+        if !self.routing.target_mode.is_loopback()
+            || !self.routing.has_active_orchestrator(self.tools)
+        {
+            return None;
+        }
+        let spec = self.tools.iter().find(|spec| spec.name == name)?;
+        let CanonicalToolKind::Function { parameters_json } = &spec.kind else {
+            return None;
+        };
+        if parameters_json.len() > max_bytes {
+            return None;
+        }
+        let schema = serde_json::from_str(parameters_json).ok()?;
+        let field = liftgate_tool_input::check_fields(fields, &schema).err()?;
+        Some(format!("Tool did not run. {field}."))
+    }
+}
+
 pub(super) fn resolve_custom_tool_call(
     client_name: &str,
     raw_args: &Value,
     unwrap_custom_key: Option<&'static str>,
     v4a_patch: Option<V4aPatchContract>,
-    code_mode_js: Option<CodeModeJsOptions>,
+    js_tools: Option<CodeModeTools<'_>>,
 ) -> VirtualizedCallDecision {
+    if unwrap_custom_key == Some("code")
+        && (raw_args.get("commands").is_some() || raw_args.get("patch").is_some())
+        && let Some(context) = js_tools
+        && context.is_codex_exec(client_name)
+    {
+        let Some(batch) = context.batch(client_name) else {
+            return preflight_error_decision(
+                "Cell did not run. No nested exec_command declaration on this turn.".to_owned(),
+            );
+        };
+        return match batch.compile(raw_args) {
+            Ok((arguments, patch_repaired)) => VirtualizedCallDecision::ForwardToClient {
+                client_name: client_name.to_owned(),
+                arguments,
+                is_custom: true,
+                patch_repaired,
+            },
+            Err(error) => preflight_error_decision(error.to_string()),
+        };
+    }
     let extracted = extract_custom_tool_input(raw_args, unwrap_custom_key);
     if matches!(v4a_patch, Some(V4aPatchContract::CustomFreeform)) {
         let normalized = normalize_apply_patch_text(&extracted);
@@ -80,15 +182,40 @@ pub(super) fn resolve_custom_tool_call(
             is_custom: true,
         };
     }
-    if let Some(js_opts) = code_mode_js
+    if let Some(context) = js_tools
         && unwrap_custom_key == Some("code")
+        && let Some(spec) = context.tools.iter().find(|tool| tool.name == client_name)
     {
-        let normalized = normalize_code_mode_exec_js_with_options(&extracted, js_opts);
+        // A quoted JSON key followed by a colon cannot begin a statement
+        // in a JS module. Ask for a new call instead of guessing at a broken
+        // string or executing a second layer of encoded tool arguments.
+        if context.is_codex_exec(client_name)
+            && extracted
+                .trim_start()
+                .strip_prefix('{')
+                .and_then(|s| s.trim_start().strip_prefix(r#""code""#))
+                .is_some_and(|s| s.trim_start().starts_with(':'))
+        {
+            return preflight_error_decision(
+                "Cell did not run. Pass an Arguments object with one code field containing raw JavaScript. Remove the extra JSON wrapper.".to_owned(),
+            );
+        }
+        let mut normalized = normalize_code_mode_script(spec, context.tools, &extracted);
         let repaired = normalized.as_ref() != extracted && extracted.contains("*** Begin Patch");
+        if repaired
+            && normalized.contains("\n@@ -")
+            && let Some(batch) = context.batch(client_name)
+            && let Some(script) = batch.repair_hunks(&normalized)
+        {
+            normalized = Cow::Owned(script);
+        }
         return VirtualizedCallDecision::ForwardToClient {
             client_name: client_name.to_owned(),
             patch_repaired: repaired,
-            arguments: normalized.into_owned(),
+            arguments: match normalized {
+                Cow::Borrowed(code) if code.len() == extracted.len() => extracted,
+                other => other.into_owned(),
+            },
             is_custom: true,
         };
     }
@@ -276,7 +403,7 @@ pub(super) fn format_direct_tool_arguments(
     bridged: &McpBridgedTool,
     active_spec: &CanonicalToolSpec,
     max_schema_bytes: usize,
-    code_mode_js: Option<CodeModeJsOptions>,
+    js_tools: Option<CodeModeTools<'_>>,
 ) -> Result<(String, bool), String> {
     if bridged.is_custom {
         return Ok((
@@ -303,20 +430,10 @@ pub(super) fn format_direct_tool_arguments(
         if let Some(ref params_json) = bridged.parameters_json {
             let _ = coerce_stringified_container_fields(map, params_json);
         }
-        if let Some(js_opts) = code_mode_js
-            && (liftgate_types::session_key::is_codex_exec_orchestrator_tool(active_spec)
-                || liftgate_types::session_key::is_opencode_execute_orchestrator_tool(active_spec)
-                || liftgate_types::session_key::is_pi_codemode_orchestrator_tool(active_spec))
+        if let Some(context) = js_tools
             && let Some(Value::String(raw_code)) = map.get_mut("code")
         {
-            patch_repaired |= apply_healed_orchestrator_code(raw_code, |s| {
-                normalize_code_mode_exec_js_with_options(s, js_opts)
-            });
-        } else if code_mode_js.is_some()
-            && liftgate_types::session_key::is_dsh_run_code_orchestrator_tool(active_spec)
-            && let Some(Value::String(raw_code)) = map.get_mut("code")
-        {
-            patch_repaired |= apply_healed_orchestrator_code(raw_code, normalize_dsh_run_code_ts);
+            patch_repaired = context.normalize_code(active_spec, raw_code);
         }
         patch_repaired |= heal_and_validate_json_patch_field(bridged.v4a_patch, map)
             .map_err(|err| err.to_string())?;
@@ -329,6 +446,11 @@ pub(super) fn format_direct_tool_arguments(
                 bridged.parameters_json.as_deref(),
                 max_schema_bytes,
             )?;
+        }
+        if let Some(msg) =
+            js_tools.and_then(|ctx| ctx.argument_error(&bridged.client_name, map, max_schema_bytes))
+        {
+            return Err(msg);
         }
     }
     Ok((
@@ -399,7 +521,7 @@ pub(super) fn finalize_indexed_tool_call(
     outer_summary_fallback: Option<&str>,
     enforce_required_preflight: bool,
     max_schema_bytes: usize,
-    code_mode_js: Option<CodeModeJsOptions>,
+    js_tools: Option<CodeModeTools<'_>>,
 ) -> VirtualizedCallDecision {
     if indexed.is_custom {
         return resolve_custom_tool_call(
@@ -407,7 +529,7 @@ pub(super) fn finalize_indexed_tool_call(
             inner_args,
             indexed.unwrap_custom_key,
             indexed.v4a_patch,
-            code_mode_js,
+            js_tools,
         );
     }
 
@@ -432,14 +554,14 @@ pub(super) fn finalize_indexed_tool_call(
     if let Some(ref params_json) = indexed.parameters_json {
         let _ = coerce_stringified_container_fields(&mut map, params_json);
     }
-    let mut code_patch_repaired = false;
-    if code_mode_js.is_some()
-        && indexed.client_name == "run_code"
-        && indexed.required_fields.iter().any(|r| r == "code")
+    let code_patch_repaired = if let Some(context) = js_tools
         && let Some(Value::String(raw_code)) = map.get_mut("code")
+        && let Some(spec) = context.tools.iter().find(|t| t.name == indexed.client_name)
     {
-        code_patch_repaired = apply_healed_orchestrator_code(raw_code, normalize_dsh_run_code_ts);
-    }
+        context.normalize_code(spec, raw_code)
+    } else {
+        false
+    };
     let patch_repaired = match heal_and_validate_json_patch_field(indexed.v4a_patch, &mut map) {
         Ok(repaired) => repaired || code_patch_repaired,
         Err(preflight_err) => return preflight_error_decision(preflight_err.to_string()),
@@ -459,29 +581,17 @@ pub(super) fn finalize_indexed_tool_call(
         return preflight_error_decision(msg);
     }
 
+    if let Some(msg) =
+        js_tools.and_then(|ctx| ctx.argument_error(&indexed.client_name, &map, max_schema_bytes))
+    {
+        return preflight_error_decision(msg);
+    }
     let arguments = serde_json::to_string(&Value::Object(map)).unwrap_or_else(|_| "{}".to_owned());
     VirtualizedCallDecision::ForwardToClient {
         client_name: indexed.client_name.clone(),
         arguments,
         is_custom: false,
         patch_repaired,
-    }
-}
-
-fn apply_healed_orchestrator_code(
-    raw_code: &mut String,
-    normalize: impl for<'a> FnOnce(&'a str) -> Cow<'a, str>,
-) -> bool {
-    let healed_opt = match normalize(raw_code) {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(healed) => Some(healed),
-    };
-    if let Some(healed_code) = healed_opt {
-        let had_v4a = raw_code.contains("*** Begin Patch");
-        *raw_code = healed_code;
-        had_v4a
-    } else {
-        false
     }
 }
 

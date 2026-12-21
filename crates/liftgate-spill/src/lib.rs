@@ -37,6 +37,8 @@ pub const DEFAULT_MAX_SPILL_FILES: usize = 256;
 /// Default cumulative disk cap (`256 MiB`) across retained spill files.
 pub const DEFAULT_MAX_SPILL_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 
+const MAX_SPILL_SLICE_OUTPUT_BYTES: usize = 9_000;
+
 const _: () = {
     assert!(
         DEFAULT_MAX_SPILL_FILES >= 16,
@@ -353,7 +355,6 @@ impl SpillStore {
     ) -> Result<String, SpillReadError> {
         const MAX_SPILL_SCAN_BYTES: u64 = 512 * 1024 * 1024;
         const MAX_SINGLE_LINE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-        const MAX_SPILL_SLICE_OUTPUT_BYTES: usize = 9_000;
         const MAX_SPILL_SLICE_LINES: usize = 400;
 
         let mut remaining_scan_bytes = MAX_SPILL_SCAN_BYTES;
@@ -373,7 +374,8 @@ impl SpillStore {
         if hit_eof_while_skipping {
             if let Some(needle) = clean_query {
                 return Ok(format!(
-                    "[Context spill `{file_name}` ({skipped_lines} lines) · 0 matches for `{needle}` from line {start_ln}]"
+                    "[Context spill `{file_name}` ({skipped_lines} lines) · 0 matches for {} from line {start_ln}]",
+                    query_label(needle)
                 ));
             }
             return Ok(format!(
@@ -392,6 +394,7 @@ impl SpillStore {
             let needle_unicode_lower = (!needle.is_ascii()).then(|| needle.to_lowercase());
             let mut chunk_lower_buf = String::new();
             let mut total_matches = 0usize;
+            let mut next_match = None;
             while remaining_scan_bytes > 0
                 && read_next_spill_line(
                     &mut reader,
@@ -422,45 +425,52 @@ impl SpillStore {
                     continue;
                 };
                 total_matches = total_matches.saturating_add(1);
-                if emitted >= limit || body.len() >= MAX_SPILL_SLICE_OUTPUT_BYTES {
+                // Keep counting after the first omitted hit, but never let a
+                // later short line jump ahead of it in the page.
+                if next_match.is_some() {
                     continue;
                 }
-                let abs_match_pos = search_start.saturating_add(rel_pos);
                 let can_emit_full = search_start == 0
                     && line.len().saturating_add(24).saturating_add(body.len())
                         <= MAX_SPILL_SLICE_OUTPUT_BYTES;
+                if emitted >= limit || (!can_emit_full && !body.is_empty()) {
+                    next_match = Some(line_no);
+                    continue;
+                }
+                if first_ln == 0 {
+                    first_ln = line_no;
+                }
+                last_ln = line_no;
+                emitted += 1;
                 if can_emit_full {
-                    if first_ln == 0 {
-                        first_ln = line_no;
-                    }
-                    last_ln = line_no;
                     body.push_str(&format!("L{line_no}: {line}\n"));
-                    emitted = emitted.saturating_add(1);
-                } else if body.is_empty() {
-                    if first_ln == 0 {
-                        first_ln = line_no;
-                    }
-                    last_ln = line_no;
+                } else {
                     push_match_centered_overlong_row(
                         tool,
                         &mut body,
                         line_no,
                         line,
                         search_start,
-                        abs_match_pos,
-                        MAX_SPILL_SLICE_OUTPUT_BYTES,
+                        search_start + rel_pos,
+                        needle.len(),
                     );
-                    emitted = emitted.saturating_add(1);
                 }
             }
             let total_lines = line_no;
             if emitted == 0 {
                 return Ok(format!(
-                    "[Context spill `{file_name}` ({total_lines} lines) · 0 matches for `{needle}` from line {start_ln}]"
+                    "[Context spill `{file_name}` ({total_lines} lines) · 0 matches for {} from line {start_ln}]",
+                    query_label(needle)
+                ));
+            }
+            if let Some(next) = next_match {
+                body.push_str(&format!(
+                    "[Next matching line: repeat query with start_line={next}, byte_offset=0.]\n"
                 ));
             }
             return Ok(format!(
-                "[Context spill `{file_name}` ({total_lines} lines) · showing {emitted} of {total_matches} matches for `{needle}` (L{first_ln}..=L{last_ln})]\n{body}"
+                "[Context spill `{file_name}` ({total_lines} lines) · showing {emitted} of {total_matches} matches for {} (L{first_ln}..=L{last_ln})]\n{body}",
+                query_label(needle)
             ));
         }
 
@@ -684,6 +694,17 @@ fn decode_line_lossless_or_lossy(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     }
 }
 
+// Leave space for both the page and continuation hints in the MCP reply.
+fn query_label(needle: &str) -> impl std::fmt::Display {
+    std::fmt::from_fn(move |f| {
+        if needle.len() <= 128 && !needle.contains(|c: char| c == '`' || c.is_control()) {
+            write!(f, "`{needle}`")
+        } else {
+            write!(f, "{}-byte query", needle.len())
+        }
+    })
+}
+
 fn push_match_centered_overlong_row(
     tool: &str,
     body: &mut String,
@@ -691,11 +712,11 @@ fn push_match_centered_overlong_row(
     line: &str,
     min_start: usize,
     match_pos: usize,
-    max_bytes: usize,
+    needle_bytes: usize,
 ) {
-    let window_budget = max_bytes.saturating_sub(300).max(256);
-    let raw_start = match_pos.saturating_sub(window_budget / 3).max(min_start);
-    let win_start = floor_utf8_boundary(line, raw_start);
+    let window_budget = MAX_SPILL_SLICE_OUTPUT_BYTES - 300;
+    let before = (window_budget / 3).min(window_budget.saturating_sub(needle_bytes));
+    let win_start = line.ceil_char_boundary(match_pos.saturating_sub(before).max(min_start));
     let win_end = floor_utf8_boundary(
         line,
         win_start.saturating_add(window_budget).min(line.len()),
@@ -709,7 +730,7 @@ fn push_match_centered_overlong_row(
     ));
     if win_end < line_total {
         body.push_str(&format!(
-            "[... match line L{line_no} continues at byte_offset={win_end} of {line_total} bytes; call {tool} with start_line={line_no}, byte_offset={win_end} to continue ...]\n"
+            "[... match line L{line_no} continues at byte_offset={win_end} of {line_total} bytes; call {tool} with start_line={line_no}, byte_offset={win_end} without query to continue ...]\n"
         ));
     }
 }

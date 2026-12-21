@@ -1,4 +1,4 @@
-use liftgate_provider_instances::{build_agy_extra_args, ensure_instance_dir};
+use liftgate_provider_instances::{AgyClientWorkspace, build_agy_extra_args, ensure_instance_dir};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -258,8 +258,30 @@ async fn serve_inner(
     if maybe_binary_path.is_none() && !allow_missing_agy {
         return Err(CliError::AgyBinaryNotFound);
     }
-    let (_, session_cwd) = prepare_isolated_session_cwd(args.acp_cwd)?;
-    let isolated_session_cwd = session_cwd.clone();
+    let (_, isolated_session_cwd) = prepare_isolated_session_cwd(args.acp_cwd)?;
+    // The service owns the directory. Recycled workers and outstanding
+    // references to the backend must not determine the profile lifetime.
+    let client_workspace = if args.agy_client_workspace && maybe_binary_path.is_some() {
+        let parent = isolated_session_cwd.clone();
+        Some(
+            tokio::task::spawn_blocking(move || AgyClientWorkspace::create_in(&parent))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(std::convert::identity)
+                .map_err(
+                    |source| liftgate_server::platform::SessionCwdError::CreateDir {
+                        path: isolated_session_cwd.clone(),
+                        source,
+                    },
+                )?,
+        )
+    } else {
+        None
+    };
+    let session_cwd = client_workspace
+        .as_ref()
+        .map_or(isolated_session_cwd.as_path(), AgyClientWorkspace::path)
+        .to_owned();
     let spill_dir = state_paths.ensure_spill_dir()?;
 
     // Bind TCP listeners BEFORE spawning `agy acp` so port conflicts fail instantaneously
@@ -297,6 +319,7 @@ async fn serve_inner(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "none (non-agy provider mode)".to_owned()),
         session_cwd = %session_cwd.display(),
+        agy_client_workspace = args.agy_client_workspace,
         default_model = %default_model,
         acp_mode = %acp_mode,
         agy_proxy = agy_proxy
@@ -322,6 +345,7 @@ async fn serve_inner(
             LiveAcpClient::spawn_and_init(LiveAcpConfig {
                 binary_path: binary_path.clone(),
                 extra_args: Vec::new(),
+                client_workspace: args.agy_client_workspace,
                 session_cwd,
                 spill_dir: Some(spill_dir.clone()),
                 limits,
@@ -456,6 +480,7 @@ async fn serve_inner(
                 let client = LiveAcpClient::spawn_and_init(LiveAcpConfig {
                     binary_path,
                     extra_args,
+                    client_workspace: false,
                     session_cwd,
                     spill_dir: Some(spill_dir),
                     limits,
@@ -695,6 +720,7 @@ async fn serve_inner(
     pool.clear_for_shutdown();
     pool.flush_resumable_sessions().await;
     drop(app_state);
+    drop(client_workspace);
 
     serve_res
 }

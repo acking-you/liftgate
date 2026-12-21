@@ -6,7 +6,7 @@ import {
   guessScriptLanguage,
   normalizeLanguage,
 } from "@/lib/highlight";
-import type { TaskSnapshot, ToolCallRecord, ToolCallRoute } from "@/types/telemetry";
+import type { TaskSnapshot, ToolCallDetail, ToolCallRecord, ToolCallRoute } from "@/types/telemetry";
 
 /** The task keeps counters after ledger eviction. Never add static CodeMode sites to calls. */
 export function taskToolCount(task: TaskSnapshot, observed = 0): number {
@@ -153,6 +153,43 @@ export function toolOutcomesByTask(
 }
 
 /* ---------- input rendering ---------- */
+
+export interface CommandBatchInput {
+  view: "batch";
+  patch?: string;
+  commands: string[];
+  params: Array<[string, string]>;
+}
+
+/** Show the submitted operations. The gateway that accepted the batch owns
+ * its size limit, which may differ between live and archived sessions. */
+export function codexBatchInput(call: ToolCallDetail): CommandBatchInput | null {
+  const name = call.client_tool_name;
+  if (
+    !call.is_orchestrator || call.orchestrator_mode !== "codex_exec" ||
+    (name !== "exec" && !name?.endsWith(".exec")) ||
+    call.input_truncated || !call.client_arguments
+  ) return null;
+  const args = tryParseObject(call.wire_arguments);
+  if (!args || Object.keys(args).some((k) => !["patch", "commands", "toolSummary"].includes(k))) {
+    return null;
+  }
+  const { commands, patch, toolSummary } = args;
+  if (patch === undefined && commands === undefined) return null;
+  if (toolSummary !== undefined && typeof toolSummary !== "string") return null;
+  if (patch !== undefined && (typeof patch !== "string" || !looksLikePatch(patch))) return null;
+  if (
+    commands !== undefined &&
+    (!Array.isArray(commands) || !commands.length ||
+      !commands.every((cmd) => typeof cmd === "string" && cmd.trim().length > 0))
+  ) return null;
+  return {
+    view: "batch",
+    patch,
+    commands: commands ?? [],
+    params: scalarParams(args, new Set(["commands", "patch"])),
+  };
+}
 
 export type ParsedToolInput =
   | { view: "code"; language: CodeLanguage; code: string; params: Array<[string, string]> }

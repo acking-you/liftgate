@@ -126,6 +126,16 @@ client, so Codex or Claude Code keeps running file edits and shell commands
 under its own permissions. Liftgate itself serves `web_search` and an
 SSRF-safe `web_fetch` that refuses private, loopback and link-local addresses.
 
+The optional `--agy-client-workspace` profile starts the built-in instance
+with `--agent=liftgate-client`. The service owns a temporary workspace
+containing the main agent definition for the lifetime of the worker pool.
+This agent excludes default components and keeps the hosted web tools.
+For ACP permission requests, the gateway can select `allow_once` only for
+an active prompt's registered MCP server and tool, or for a web operation
+enabled on that prompt. Other requests are cancelled. The client still
+decides whether a forwarded tool can run. Both normal session restore and
+compaction require the recorded main agent profile to match the live backend.
+
 ### Session reuse
 
 HTTP clients resend the whole conversation every turn. Liftgate hashes the
@@ -340,6 +350,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | Path | Owns |
 | --- | --- |
 | `crates/liftgate-codemode-js` | zero-dependency Code Mode JavaScript healer (template literals, V4A patches) and the bare-V8 `btoa`/`atob` polyfill |
+| `crates/liftgate-codex-output` | Codex `exec` and `wait` text boundaries, command result formatting and byte budgets for multi-item previews |
 | `crates/liftgate-prompt-compact` | structural prompt and XML skills/docs catalog compaction |
 | `crates/liftgate-ts-sdk-compact` | lossless TypeScript tool declaration compaction |
 | `crates/liftgate-v4a` | validation and repair shared by native and streamed patch tools |
@@ -485,7 +496,8 @@ liftgate-provider-instances -> liftgate-agy-home
 liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
-                              liftgate-prompt-compact, liftgate-codemode-js
+                              liftgate-prompt-compact, liftgate-codemode-js,
+                              liftgate-codex-output
 ```
 
 Leaf crates compile in parallel; heavy dependencies (`axum`, `clap`,

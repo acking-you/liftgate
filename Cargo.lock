@@ -1408,6 +1408,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-codex-cell"
+version = "0.3.55"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-codex-delegation"
 version = "0.3.55"
 dependencies = [
@@ -1442,6 +1449,14 @@ dependencies = [
 
 [[package]]
 name = "liftgate-codex-models"
+version = "0.3.55"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "liftgate-codex-output"
 version = "0.3.55"
 dependencies = [
  "serde",
@@ -1906,6 +1921,7 @@ version = "0.3.55"
 dependencies = [
  "liftgate-agy-home",
  "liftgate-types",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 
@@ -2137,6 +2153,7 @@ dependencies = [
  "liftgate-chat-completions",
  "liftgate-cli-install",
  "liftgate-codemode-js",
+ "liftgate-codex-cell",
  "liftgate-codex-models",
  "liftgate-context-capture",
  "liftgate-desktop-catalog",
@@ -2257,6 +2274,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-tool-input"
+version = "0.3.55"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-tool-parser"
 version = "0.3.55"
 dependencies = [
@@ -2270,6 +2294,8 @@ dependencies = [
 name = "liftgate-tool-virtualizer"
 version = "0.3.55"
 dependencies = [
+ "liftgate-codex-cell",
+ "liftgate-tool-input",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -2318,7 +2344,9 @@ version = "0.3.55"
 dependencies = [
  "base64",
  "liftgate-codemode-js",
+ "liftgate-codex-cell",
  "liftgate-codex-models",
+ "liftgate-codex-output",
  "liftgate-config-defaults",
  "liftgate-prompt-compact",
  "liftgate-tool-parser",

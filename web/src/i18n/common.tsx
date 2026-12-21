@@ -87,7 +87,7 @@ const en: CommonMessages = {
   patch: "Patch",
   showMoreLines: (n) => `Show ${n} more lines`,
   showMoreChars: (n) => `Show ${n} more characters`,
-  lines: (n) => `${n} lines`,
+  lines: (n) => n === "1" ? "1 line" : `${n} lines`,
   pager: (page, pages, total) => `${page} / ${pages} · ${total} total`,
   prevPage: "Previous",
   nextPage: "Next",

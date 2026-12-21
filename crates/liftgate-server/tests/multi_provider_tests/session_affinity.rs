@@ -93,8 +93,16 @@ for raw in sys.stdin:
         with open({turns_lit}, "a") as tf:
             tf.write(f"PROMPT_{{prompt_idx}}:" + json.dumps(txt) + "\n")
         if prompt_idx == 1 and mcp_url:
+            if "Read Cargo.toml" in txt:
+                for kind, text in [("agent_message_chunk", "Looking"), ("agent_thought_chunk", "fixture"), ("agent_message_chunk", "Reading")]:
+                    update = {{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}
+                    print(json.dumps({{"jsonrpc":"2.0","method":"session/update","params":{{"update":update}}}}), flush=True)
             params = ({{"name":"wait_agent","arguments":{{}}}} if "wait for a peer" in txt
-                      else {{"name":"read_file","arguments":{{"path":"Cargo.toml"}}}})
+                      else {{"name":"exec","arguments":{{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}}})
+            if "Queued batch" in txt:
+                params["arguments"]["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
+            if "Wait for cell" in txt:
+                params = {{"name":"wait","arguments":{{"cell_id":"1"}}}}
             payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
             # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
@@ -102,6 +110,16 @@ for raw in sys.stdin:
             with direct.open(req, timeout=10) as resp:
                 mcp_res = json.loads(resp.read().decode("utf-8"))
             tool_out = mcp_res["result"]["content"][0]["text"]
+            if "Queued batch" in txt:
+                assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
+                tool_out = "complete batch"
+            if "Large batch" in txt or "Wait for cell" in txt:
+                assert "hidden row" not in tool_out and "short reply" in tool_out
+                ref = tool_out.split("with path `")[1].split("`")[0]
+                lookup = {{"name":"read_context_spill","arguments":{{"path":ref,"query":"hidden row"}}}}
+                payload = json.dumps({{"jsonrpc":"2.0","id":12,"method":"tools/call","params":lookup}}).encode()
+                with direct.open(urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json"}}), timeout=10) as resp:
+                    tool_out = json.load(resp)["result"]["content"][0]["text"]
             if params["name"] == "wait_agent":
                 tool_out = str(os.getpid()) + " " + tool_out
             chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok MCP resumed: " + tool_out}}}}}}}}
@@ -326,7 +344,7 @@ for raw in sys.stdin:
         config: GatewayRuntimeConfig {
             resources: None,
             title_model_file: None,
-            spill_dir: None,
+            spill_dir: Some(tmp_dir.join("spills")),
             settings_path: None,
             default_model: ModelId::fallback_primary().into(),
             acp_mode: AcpModeId::try_new("agent").unwrap(),
@@ -396,6 +414,10 @@ for raw in sys.stdin:
         "description": "Read file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
     }]);
+    let grok_tools = json!([tool_decl[0], {
+        "type":"custom", "name":"exec", "format":{"type":"text"},
+        "description":"declare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };\ndeclare const tools: { mcp__cua_repl__js(args: { code: string }): Promise<unknown>; };"
+    }]);
 
     let mut last_response_id = String::new();
     for (route_prefix, model_name, expected_resume_prefix, expected_turn3_prefix, other) in [
@@ -409,7 +431,7 @@ for raw in sys.stdin:
         (
             "/p/grok-acp/v1/responses",
             "grok-4.20",
-            "Grok MCP resumed: [workspace]",
+            "[matches in crates/cli/Cargo.toml | 20 rows]",
             "Grok Turn 3 delta OK: Summarize workspace",
             "codex-app-server",
         ),
@@ -428,6 +450,8 @@ for raw in sys.stdin:
             "pi",
         ),
     ] {
+        let grok = route_prefix == "/p/grok-acp/v1/responses";
+        let tool_decl = if grok { &grok_tools } else { &tool_decl };
         let r1 = router
             .clone()
             .oneshot(
@@ -438,7 +462,7 @@ for raw in sys.stdin:
                     .body(Body::from(
                         json!({
                             "model": model_name,
-                            "stream": false,
+                            "stream": grok,
                             "instructions": "Answer in one line.",
                             "input": "Read Cargo.toml",
                             "reasoning": {"effort": "max"},
@@ -451,17 +475,53 @@ for raw in sys.stdin:
             .await
             .unwrap();
         let st1 = r1.status();
-        let b1: Value =
-            serde_json::from_slice(&to_bytes(r1.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        let body = to_bytes(r1.into_body(), 64 * 1024).await.unwrap();
+        let b1: Value = if grok {
+            std::str::from_utf8(&body)
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok())
+                .find(|event| event["type"] == "response.completed")
+                .unwrap()["response"]
+                .take()
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
         assert_eq!(st1, StatusCode::OK, "{route_prefix}: {b1}");
         let r1_id = b1["id"].as_str().unwrap().to_owned();
+        let (kind, name) = if grok {
+            ("custom_tool_call", "exec")
+        } else {
+            ("function_call", "read_file")
+        };
         let fc = b1["output"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|i| i["type"] == "function_call" && i["name"] == "read_file")
-            .expect("expected read_file function_call on Turn 1");
+            .find(|i| i["type"] == kind && i["name"] == name)
+            .expect("expected a client tool call on Turn 1");
         let call_id = fc["call_id"].as_str().unwrap().to_owned();
+        let result = if grok {
+            let detail = telemetry.tool_call_detail(&call_id).unwrap();
+            assert!(detail.record.is_orchestrator);
+            assert_eq!(detail.record.code_language.as_deref(), Some("js"));
+            assert_eq!(
+                detail.wire_arguments,
+                r#"{"commands":["cat fixture","rg -n -C 3 'workspace|package' crates | head -80"]}"#
+            );
+            assert_eq!(detail.client_arguments.as_deref(), fc["input"].as_str());
+            let raw = (1..=20)
+                .map(|i| format!("crates/cli/Cargo.toml:{i}:workspace = true\n"))
+                .collect::<String>();
+            let rows = raw.replace(":19:workspace", "-19-workspace");
+            json!({"type":"custom_tool_call_output","call_id":call_id,"output":[
+                {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                {"type":"input_text","text":format!("{{\"exit_code\":1,\"original_token_count\":175}}\n{raw}")},
+                {"type":"input_text","text":format!("{{\"exit_code\":0,\"original_token_count\":175}}\n{rows}")}
+            ]})
+        } else {
+            json!({"type":"function_call_output","call_id":call_id,"output":"[workspace]"})
+        };
         // A small host can retire unrelated idle CLIs without losing the
         // outstanding tool RPC. The follow-up below must still be a delta.
         registry.stateful_pool().retire_idle();
@@ -470,6 +530,28 @@ for raw in sys.stdin:
             .refresh_signed_in(&ProviderId::try_new(other).unwrap())
             .await;
 
+        let mut next = json!({
+            "model": model_name, "stream": false, "tools": tool_decl,
+        });
+        if grok {
+            // Codex replays the whole prefix without a previous_response_id.
+            let mut input = vec![json!({"role":"user", "content":"Read Cargo.toml"})];
+            let output = b1["output"].as_array().unwrap();
+            assert_eq!(
+                output
+                    .iter()
+                    .filter(|item| item["type"] == "message")
+                    .count(),
+                2
+            );
+            input.extend_from_slice(output);
+            input.push(result);
+            next["instructions"] = json!("Answer in one line.");
+            next["input"] = Value::Array(input);
+        } else {
+            next["previous_response_id"] = json!(r1_id);
+            next["input"] = json!([result]);
+        }
         let r2 = router
             .clone()
             .oneshot(
@@ -477,20 +559,7 @@ for raw in sys.stdin:
                     .method("POST")
                     .uri(route_prefix)
                     .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({
-                            "model": model_name,
-                            "stream": false,
-                            "previous_response_id": r1_id,
-                            "input": [{
-                                "type": "function_call_output",
-                                "call_id": call_id,
-                                "output": "[workspace]"
-                            }],
-                            "tools": tool_decl
-                        })
-                        .to_string(),
-                    ))
+                    .body(Body::from(next.to_string()))
                     .unwrap(),
             )
             .await
@@ -503,6 +572,16 @@ for raw in sys.stdin:
             b2.to_string().contains(expected_resume_prefix),
             "Turn 2 did not resume warm session for {route_prefix}: {b2}"
         );
+        if grok {
+            let detail = telemetry.tool_call_detail(&call_id).unwrap();
+            let sent = detail.forwarded_output.unwrap();
+            assert!(sent.contains(expected_resume_prefix) && sent.contains("20:workspace = true"));
+            assert!(sent.contains("-19-workspace = true"));
+            assert!(sent.contains("crates/cli/Cargo.toml:19:workspace = true"));
+            assert!(sent.contains("\"exit_code\":1"));
+            assert_eq!(sent.matches(expected_resume_prefix).count(), 1);
+            assert!(!detail.record.output_spilled);
+        }
 
         let r3 = router
             .clone()
@@ -594,6 +673,14 @@ for raw in sys.stdin:
     let codex_turn_log = std::fs::read_to_string(&codex_turns).unwrap();
     assert!(codex_turn_log.contains("TURN_2:\"Summarize workspace\""));
     let grok_turn_log = std::fs::read_to_string(&grok_turns).unwrap();
+    // Only the cold prompt identifies the caller's actual MCP tools. A
+    // nested command does not grant direct shell or edit capabilities.
+    assert_eq!(grok_turn_log.matches("<caller_workspace>").count(), 1);
+    assert!(grok_turn_log.contains("CallDynamicTool toolName=exec "));
+    assert!(grok_turn_log.contains("tools.mcp__cua_repl__js"));
+    assert!(!grok_turn_log.contains("toolName=mcp_cua_repl_js"));
+    assert!(grok_turn_log.contains("lg__exec ") && grok_turn_log.contains("commands"));
+    assert!(!grok_turn_log.contains("lg__exec_command") && !grok_turn_log.contains("V4A"));
     assert!(grok_turn_log.contains("PROMPT_2:\"Summarize workspace\""));
     let pi_turn_log = std::fs::read_to_string(&pi_turns).unwrap();
     assert!(pi_turn_log.contains("TURN_2:\"Summarize workspace\""));
@@ -646,6 +733,85 @@ for raw in sys.stdin:
             .unwrap()
             .contains("Still there?")
     );
+
+    // The live ACP reader must reach the original batch via the reference
+    // in the preview, without a second round trip to Codex.
+    let uri = "/p/grok-acp/v1/responses";
+    // A directly registered UI tool takes precedence over the JS binding.
+    let desktop_tools = json!([grok_tools[0], grok_tools[1], {
+        "type":"function","name":"wait",
+        "parameters":{"type":"object","properties":{"cell_id":{"type":"string"}}}
+    }, {
+        "type":"namespace","name":"mcp__cua_repl","tools":[{
+            "type":"function","name":"js",
+            "parameters":{"type":"object","properties":{"code":{"type":"string"}}}
+        }]
+    }]);
+    let large = format!(
+        "{}hidden row\n{}",
+        "line\n".repeat(4_000),
+        "more\n".repeat(4_000)
+    );
+    // Seven moderate replies fit in two ordinary previews. Avoid clipping
+    // the middle of every file just because they arrived together.
+    let edge = "line\n".repeat(360);
+    let queued: Vec<_> = (0..7)
+        .map(|i| {
+            format!(
+                "{{\"exit_code\":0,\"original_token_count\":900}}\n{edge}middle row {i}\n{edge}"
+            )
+        })
+        .collect();
+    let oversized = [large, "short reply".to_owned()];
+    for (label, replies, expected, spilled) in [
+        ("Large batch", oversized.as_slice(), "hidden row", true),
+        ("Wait for cell", oversized.as_slice(), "hidden row", true),
+        ("Queued batch", &queued, "complete batch", false),
+    ] {
+        let batch = |input: Value, previous: Option<&Value>| {
+            json!({"model":"grok-4.20","stream":false,"tools":desktop_tools,
+                   "instructions":label, "previous_response_id":previous, "input":input})
+        };
+        let (_, _, first) =
+            api_with(&router, "POST", uri, &[], Some(batch(json!(label), None))).await;
+        let id = first["output"][0]["call_id"].as_str().unwrap();
+        let header = "Script completed\nWall time 0.1 seconds\nOutput:\n";
+        let mut output = vec![json!({"type":"input_text","text":header})];
+        output.extend(
+            replies
+                .iter()
+                .map(|text| json!({"type":"input_text","text":text})),
+        );
+        let kind = if label == "Wait for cell" {
+            assert_eq!(first["output"][0]["name"], "wait");
+            assert_eq!(first["output"][0]["type"], "function_call");
+            "function_call_output"
+        } else {
+            assert_eq!(first["output"][0]["type"], "custom_tool_call");
+            "custom_tool_call_output"
+        };
+        let reply = json!([{"type":kind,"call_id":id,"output":output}]);
+        let (_, _, second) = api_with(
+            &router,
+            "POST",
+            uri,
+            &[],
+            Some(batch(reply, Some(&first["id"]))),
+        )
+        .await;
+        assert!(second.to_string().contains(expected), "{second}");
+        assert_eq!(
+            telemetry
+                .tool_call_detail(id)
+                .unwrap()
+                .record
+                .output_spilled,
+            spilled
+        );
+    }
+    let desktop_log = std::fs::read_to_string(&grok_turns).unwrap();
+    assert!(desktop_log.contains("toolName=mcp_cua_repl_js "));
+    assert_eq!(desktop_log.matches("tools.mcp__cua_repl__js").count(), 1);
 
     // With a mailbox wake, the desktop can omit both wait_agent items.
     // Identical siblings must resume their own MCP calls, even out of LRU order.

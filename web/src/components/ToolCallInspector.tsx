@@ -23,6 +23,7 @@ import { useRevisionResource } from "@/hooks/useResource";
 import { byteLength, formatBytes, formatNumber, formatSmartTime, shortId } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import {
+  codexBatchInput,
   displayToolName,
   errorKindLabel,
   isFailure,
@@ -105,6 +106,56 @@ function previewDetail(record: ToolCallRecord): ToolCallDetail {
   };
 }
 
+/** The inspector and captured turns expose the same two sets of arguments. */
+export function ToolCallInput({
+  call,
+  label,
+  maxHeight,
+}: {
+  call: ToolCallDetail;
+  label?: string;
+  maxHeight?: number;
+}): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.tools.inspector;
+  const [choice, setChoice] = useState<"client" | "wire" | null>(null);
+  const batch = React.useMemo(() => codexBatchInput(call), [call]);
+  const unwrapped = typeof call.client_arguments === "string" && call.client_arguments !== call.wire_arguments;
+  // A repaired patch can differ from the submitted one. Keep the actual
+  // client input in view in that case.
+  const view = choice ?? (batch && !call.v4a_auto_repaired ? "wire" : "client");
+  const wire = unwrapped && view === "wire";
+  return (
+    <>
+      <ToolInputView
+        key={view}
+        toolName={wire ? call.wire_tool_name : displayToolName(call)}
+        raw={wire ? call.wire_arguments : (call.client_arguments ?? call.wire_arguments)}
+        isOrchestrator={call.is_orchestrator}
+        language={call.code_language}
+        batch={wire ? batch : null}
+        label={label}
+        maxHeight={maxHeight}
+        aside={
+          unwrapped ? (
+            <Segmented<"client" | "wire">
+              ariaLabel={t.argView}
+              value={view}
+              onChange={setChoice}
+              options={
+                batch
+                  ? [{ value: "wire", label: t.modelInput }, { value: "client", label: t.clientScript }]
+                  : [{ value: "client", label: t.unwrapped }, { value: "wire", label: t.wire }]
+              }
+            />
+          ) : undefined
+        }
+      />
+      {call.input_truncated && <p className="lg-hint m-0">{t.inputTruncated}</p>}
+    </>
+  );
+}
+
 /**
  * Everything about one tool call: the route it took, what went in, what came
  * back. Renders without chrome so it can sit in a docked pane or a sheet.
@@ -137,18 +188,12 @@ export function ToolCallInspector({
     record.call_id,
     `${record.status}|${record.revision}`,
   );
-  const [argView, setArgView] = useState<"client" | "wire">("client");
   const full = detail.status === "ready" ? detail.data : null;
   const shown = full ?? previewDetail(record);
   const loading = full === null && (detail.status === "loading" || detail.status === "idle");
   const previewOnly = full === null && !loading;
-  const unwrapped =
-    full !== null &&
-    typeof full.client_arguments === "string" &&
-    full.client_arguments !== full.wire_arguments;
-  const showWire = unwrapped && argView === "wire";
-  const inputRaw = showWire ? shown.wire_arguments : (shown.client_arguments ?? shown.wire_arguments);
-  const inputTool = showWire ? record.wire_tool_name : displayToolName(record);
+  const wireBytes = full?.orchestrator_mode === "codex_exec" && full.is_orchestrator &&
+    full.client_arguments && !full.input_truncated ? byteLength(full.wire_arguments) : null;
   const forwardedOutput = full?.forwarded_output ?? null;
   const forwardedBytes =
     full?.forwarded_output_bytes ??
@@ -156,32 +201,7 @@ export function ToolCallInspector({
     (forwardedOutput !== null ? byteLength(forwardedOutput) : null);
   const resultTask = record.result_task_id;
 
-  const inputSection = (
-    <>
-      <ToolInputView
-        key={`${record.call_id}-${showWire ? "wire" : "client"}`}
-        toolName={inputTool}
-        raw={inputRaw}
-        isOrchestrator={record.is_orchestrator}
-        language={record.code_language}
-        aside={
-          unwrapped ? (
-            <Segmented<"client" | "wire">
-              ariaLabel={t.argView}
-              value={argView}
-              onChange={setArgView}
-              options={[
-                { value: "client", label: t.unwrapped },
-                { value: "wire", label: t.wire },
-              ]}
-            />
-          ) : undefined
-        }
-      />
-      {full?.input_truncated && <p className="lg-hint m-0">{t.inputTruncated}</p>}
-    </>
-  );
-
+  const inputSection = <ToolCallInput key={record.call_id} call={shown} />;
   const outputSection = <ToolResultComparison call={shown} />;
 
   return (
@@ -193,11 +213,19 @@ export function ToolCallInspector({
           label={t.duration}
           value={record.status === "pending" ? t.running : <Latency ms={record.duration_ms} kind="tool" />}
         />
-        <Figure
-          label={t.input}
-          value={formatBytes(record.input_bytes)}
-          sub={`≈ ${formatNumber(record.input_tokens_est)} tokens`}
-        />
+        {wireBytes === null ? (
+          <Figure
+            label={t.input}
+            value={formatBytes(record.input_bytes)}
+            sub={`≈ ${formatNumber(record.input_tokens_est)} tokens`}
+          />
+        ) : (
+          <Figure
+            label={t.modelInput}
+            value={formatBytes(wireBytes)}
+            sub={`${t.clientScript} · ${formatBytes(record.input_bytes)}`}
+          />
+        )}
         <Figure
           label={t.output}
           value={

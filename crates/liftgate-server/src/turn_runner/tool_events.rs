@@ -281,16 +281,15 @@ fn normalize_emitted_tool_arguments(
                     })
             })
             .unwrap_or(arguments);
-        if matched_spec.is_some_and(|s| {
-            liftgate_types::session_key::is_codex_exec_orchestrator_tool(s)
-                || liftgate_types::session_key::is_opencode_execute_orchestrator_tool(s)
-        }) {
-            let options =
-                liftgate_tool_virtualizer::schema::code_mode_js_options_for_tools(active_tools);
-            return liftgate_types::parser::normalize_code_mode_exec_js_with_options(
-                &unwrapped, options,
-            )
-            .into_owned();
+        if let Some(spec) = matched_spec
+            && let std::borrow::Cow::Owned(script) =
+                liftgate_tool_virtualizer::schema::normalize_code_mode_script(
+                    spec,
+                    active_tools,
+                    &unwrapped,
+                )
+        {
+            return script;
         }
         return unwrapped;
     }

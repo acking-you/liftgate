@@ -521,7 +521,11 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
   // The URL argument is either a call to open or a search to run.
   const appliedArg = useRef<string | null>(null);
   useEffect(() => {
-    if (arg === null || toolCallsStatus !== "ready" || appliedArg.current === arg) return;
+    if (arg === null) {
+      appliedArg.current = null;
+      return;
+    }
+    if (toolCallsStatus !== "ready" || appliedArg.current === arg) return;
     appliedArg.current = arg;
     if (arg === "spilled" || arg.startsWith("spilled:")) {
       openSpilled(arg.startsWith("spilled:") ? arg.slice("spilled:".length) : undefined);
@@ -550,9 +554,12 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
   const selectedIndex = selected ? pageRecords.findIndex((r) => r.call_id === selected.call_id) : -1;
   const autoPicked = wide && selected !== null && selected.call_id !== selectedId ? selected.call_id : null;
   useEffect(() => {
-    // Pin the automatic pick: calls that arrive later must not steal the pane.
-    if (autoPicked !== null) setSelectedId(autoPicked);
-  }, [autoPicked]);
+    // Pin the first row unless the URL selected a specific call in the
+    // same render. A later arrival should not steal either selection.
+    if (autoPicked !== null) {
+      setSelectedId((current) => current === selectedId ? autoPicked : current);
+    }
+  }, [autoPicked, selectedId]);
 
   const select = useCallback((rec: ToolCallRecord, reveal = false): void => {
     setSelectedId(rec.call_id);

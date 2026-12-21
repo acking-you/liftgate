@@ -1,0 +1,11 @@
+[package]
+name = "liftgate-codex-cell"
+description = "Generate Codex command cells and display their arguments in read-only history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true

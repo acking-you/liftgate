@@ -1,13 +1,17 @@
 //! Zero-cost [`HarnessToolProfile`] tuned for OpenAI Codex CLI & Codex App (`app-server`).
 
+mod commands;
+pub(crate) use commands::CommandBatch;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 use liftgate_types::{
     canonical::CanonicalToolSpec,
     session_key::{
-        McpOrchestratorContract, is_code_mode_custom_exec, is_code_mode_orchestrator_tool,
-        is_codex_exec_orchestrator_tool,
+        CodexExecTools, CodexToolAccess, McpOrchestratorContract, is_code_mode_custom_exec,
+        is_code_mode_orchestrator_tool, is_codex_exec_orchestrator_tool, is_codex_wait_tool,
+        split_code_mode_ts_declaration,
     },
 };
 
@@ -28,7 +32,8 @@ use crate::{
 /// 2. **Core PTY & Workspace Pair**: `exec_command`, `write_stdin`, `local_shell` / `shell`
 ///    variants, `view_image`, `update_plan`, and `tool_search` stay 1:1 Direct Eager.
 /// 3. **Codex Apps & Built-in Families**: Strips `mcp__codex_apps__` cleanly (`ns__github`,
-///    `ns__linear`, `ns__slack`), groups `mcp__codex_tui` / `mcp__node_repl` / `mcp__cua_repl`,
+///    `ns__linear`, `ns__slack`), groups `mcp__codex_tui` / `mcp__node_repl`, keeps
+///    the desktop UI REPL direct when available,
 ///    and unifies both dotted (`multi_agent_v1.*`, `clock.*`) and top-level un-namespaced Codex
 ///    families (`spawn_agent`..`close_agent`, `request_user_input*`, `get_goal*`, `js_repl*`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,7 +65,7 @@ impl HarnessToolProfile for CodexToolProfile {
                 custom_unwrap_key: Some("code"),
             };
         }
-        if name == "wait" || is_code_mode_orchestrator_tool(spec) {
+        if is_codex_wait_tool(spec) || is_code_mode_orchestrator_tool(spec) {
             return ToolPlacement::Orchestrator {
                 custom_unwrap_key: None,
             };
@@ -223,16 +228,10 @@ impl HarnessToolProfile for CodexToolProfile {
     ) -> Option<McpOrchestratorContract<'a>> {
         is_codex_exec_orchestrator_tool(spec).then(|| McpOrchestratorContract::CodexExec {
             mcp_name,
-            has_apply_patch: client_tools
-                .iter()
-                .any(|t| t.name.eq_ignore_ascii_case("apply_patch")),
-            has_update_plan: client_tools
-                .iter()
-                .any(|t| t.name.eq_ignore_ascii_case("update_plan"))
-                || spec
-                    .description
-                    .as_deref()
-                    .is_some_and(description_declares_builtin_update_plan),
+            tools: exec_tools(
+                spec.description.as_deref().unwrap_or_default(),
+                client_tools,
+            ),
             has_thread_tools: spec.description.as_deref().is_some_and(|description| {
                 description.contains("ALL_TOOLS")
                     && description.contains("mcp__codex_app__list_threads")
@@ -252,6 +251,19 @@ impl HarnessToolProfile for CodexToolProfile {
                 .find(|name| description.contains(name))
             }),
         })
+    }
+
+    fn compact_runtime_help(self, spec: &CanonicalToolSpec, description: &mut String) {
+        // Match the published V8 preamble exactly, after blank lines have
+        // been collapsed. Keep custom instructions and future helpers intact.
+        const HEADER: &str = include_str!("codex_exec_v8.txt");
+        let header = HEADER.trim_end();
+        if is_codex_exec_orchestrator_tool(spec)
+            && let Some(tail) = description.strip_prefix(header)
+            && (tail.is_empty() || tail.starts_with('\n'))
+        {
+            description.replace_range(..header.len(), EXEC_HELP);
+        }
     }
 
     fn search_aliases(self, _spec: &CanonicalToolSpec, namespace: Option<&str>) -> &'static str {
@@ -278,11 +290,115 @@ impl HarnessToolProfile for CodexToolProfile {
     }
 }
 
-fn description_declares_builtin_update_plan(desc: &str) -> bool {
+const EXEC_HELP: &str = "The code field runs raw JavaScript in a fresh async V8 module. No top-level return, require, Node, filesystem, network or console. Calls use await tools.name(objectOrString). Pending work is discarded on exit.
+Optional first line `// @exec: {\"yield_time_ms\":30000,\"max_output_tokens\":10000}` (defaults).
+text(value) appends text or JSON. image(item) and audio(item) accept matching MCP content blocks or base64 data URLs. generatedImage(result) accepts image_url and optional output_hint, no HTTP URLs.
+store(key,value) persists JSON across cells in this session. load(key) returns undefined if absent. notify(value) sends immediate output. exit() ends the cell. Await timers set with setTimeout, cancel via clearTimeout. ALL_TOOLS lists names and descriptions. await yield_control() flushes output and continues.";
+
+impl CodexToolProfile {
+    /// A change to an exec declaration can add or remove a binding even
+    /// though the list of top-level tool names stays exactly the same.
+    pub fn append_binding_changes(
+        self,
+        out: &mut String,
+        previous: &[CanonicalToolSpec],
+        current: &[CanonicalToolSpec],
+    ) {
+        use std::fmt::Write as _;
+
+        let bindings = |tools: &[CanonicalToolSpec]| {
+            let exec = tools.iter().find(|t| is_codex_exec_orchestrator_tool(t))?;
+            Some((
+                exec_tools(exec.description.as_deref().unwrap_or_default(), tools),
+                CommandBatch::detect(exec, tools).map(CommandBatch::summary),
+            ))
+        };
+        let (Some((old, before)), Some((new, after))) = (bindings(previous), bindings(current))
+        else {
+            return;
+        };
+        // A change in required fields can remove the shorthand even if
+        // the same tools remain callable from JavaScript.
+        if before != after {
+            out.push_str("Codex exec inputs changed. ");
+            out.push_str(after.unwrap_or("Only JavaScript in `code` is available.\n"));
+        }
+        for (name, before, after) in [
+            (
+                "tools.exec_command",
+                old.command.nested(),
+                new.command.nested(),
+            ),
+            ("tools.write_stdin", old.stdin.nested(), new.stdin.nested()),
+            ("tools.apply_patch", old.patch.nested(), new.patch.nested()),
+            ("tools.update_plan", old.plan.nested(), new.plan.nested()),
+            (
+                "tools.view_image",
+                old.view_image.nested(),
+                new.view_image.nested(),
+            ),
+            ("tools.mcp__cua_repl__js", old.nested_cua, new.nested_cua),
+            ("image()", old.image, new.image),
+            ("store()/load()", old.storage, new.storage),
+        ] {
+            if before != after {
+                let state = if after {
+                    "now available"
+                } else {
+                    "no longer available"
+                };
+                let _ = writeln!(out, "Inside Codex exec, `{name}` is {state}.");
+            }
+        }
+    }
+}
+
+fn exec_tools(exec: &str, client_tools: &[CanonicalToolSpec]) -> CodexExecTools {
+    let access = |name: &str| {
+        let direct = client_tools.iter().find(|t| t.name == name);
+        let footer = tool_declaration(direct);
+        let nested =
+            footer.is_some_and(|ts| declares_binding(ts, name)) || declares_binding(exec, name);
+        match (direct.is_some(), nested) {
+            (true, true) => CodexToolAccess::Both,
+            (true, false) => CodexToolAccess::Direct,
+            (false, true) => CodexToolAccess::Nested,
+            (false, false) => CodexToolAccess::Unavailable,
+        }
+    };
+    CodexExecTools {
+        command: access("exec_command"),
+        stdin: access("write_stdin"),
+        patch: access("apply_patch"),
+        plan: access("update_plan"),
+        view_image: access("view_image"),
+        nested_cua: exec
+            .lines()
+            .any(|line| method_args(line, "mcp__cua_repl__js").is_some()),
+        image: exec.contains("`image("),
+        wait: client_tools.iter().any(is_codex_wait_tool),
+        storage: exec.contains("`store(") && exec.contains("`load("),
+    }
+}
+
+fn tool_declaration(spec: Option<&CanonicalToolSpec>) -> Option<&str> {
+    spec.and_then(|t| t.description.as_deref())
+        .and_then(|desc| split_code_mode_ts_declaration(desc).1)
+}
+
+fn method_args<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.trim_start()
+        .strip_prefix("declare const tools: { ")?
+        .strip_prefix(name)?
+        .strip_prefix('(')
+}
+
+// The generic exec prologue shows an example even when a tool isn't enabled.
+// Read declarations, never a substring in an example or a similarly named MCP tool.
+fn declares_binding(desc: &str, name: &str) -> bool {
     desc.lines().any(|line| {
         let line = line.trim();
-        line == "### `update_plan`"
-            || line.starts_with("declare const tools: { update_plan(")
-            || line.starts_with("tools.update_plan(")
+        line.strip_prefix("### `").and_then(|s| s.strip_suffix('`')) == Some(name)
+            || method_args(line, name).is_some()
     })
 }

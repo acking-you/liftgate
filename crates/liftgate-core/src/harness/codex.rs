@@ -311,19 +311,22 @@ pub(super) async fn build_codex_invocation(
             format!(r#"mcp_servers.{server}.env_vars=["LIFTGATE_URL","LIFTGATE_API_KEY"]"#),
         );
     }
-    if args.no_code_mode {
-        push_cfg(&mut full_args, "features.code_mode=false".to_owned());
-        push_cfg(&mut full_args, "features.code_mode_only=false".to_owned());
-    } else {
+    if !args.no_code_mode {
         push_cfg(
             &mut full_args,
             "suppress_unstable_features_warning=true".to_owned(),
         );
-        push_cfg(&mut full_args, "features.code_mode=true".to_owned());
-        if args.code_mode_only {
-            push_cfg(&mut full_args, "features.code_mode_only=true".to_owned());
-        }
     }
+    // As in the desktop profile, set both flags so an inherited strict
+    // feature cannot disagree with the selected hybrid catalog.
+    push_cfg(
+        &mut full_args,
+        format!("features.code_mode={}", !args.no_code_mode),
+    );
+    push_cfg(
+        &mut full_args,
+        format!("features.code_mode_only={}", args.code_mode_only),
+    );
     if matches!(
         invocation,
         CodexInvocationKind::InteractiveSession | CodexInvocationKind::AgentsView

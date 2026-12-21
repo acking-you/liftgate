@@ -44,6 +44,8 @@ stdio 工具将文件保存到客户端的 `<state-dir>/images/`。`reference_im
 
 Codex 在工具结果里以 `input_image` 返回截图时，Liftgate 会把截图作为 ACP 提示中的图片块交给 Antigravity。较大的 MCP 结果如果直接内联，可能被上游替换成网关机器上的文件路径。验证时可在测试页画布中绘制随机数字，让模型读图后再和页面记录比对。
 
+在 macOS 上隔离测试配置时，保留系统原有的 `HOME`，使用 `lg --state-dir <目录> cxa --no-bypass`。本地实测将 `HOME` 指向空临时目录后，浏览器可以使用，原生应用返回 `Sky Computer Use native pipe startup failed`。恢复原有主目录并重启测试窗口后，原生应用恢复可用。应用权限仍由桌面端和 macOS 管理。
+
 Liftgate 的 Codex 模型目录声明 `multi_agent_version = "v2"`。网关保留 `agent_message` 的发送人、接收人和明文，遇到加密片段时整条消息按不可读处理。对 `collaboration` 的三类明文投递调用，在 JSON 和 SSE 输出里都发送 [Codex 所需的空数组](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/router.rs#L74-L92) `encrypted_function_args: []`。`collab_spawn` 使用自己的线程 ID 路由，避免与父线程或同级线程共享会话绑定。
 
 ### 跨实例会话

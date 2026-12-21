@@ -22,6 +22,11 @@ impl McpRejections {
             let route = client_tool_route(bare);
             let wire_tool_name = format!("mcp_{}_{bare}", handle.server_config().name);
             let wire_arguments = incoming.arguments.to_string();
+            let listings = if handle.catalog().prompt_spec().is_codex {
+                liftgate_types::canonical::CodexOutputLayout::listings(&incoming.arguments)
+            } else {
+                None
+            };
             let started_ms = unix_timestamp_ms();
             match handle.resolve_incoming_call(incoming, tools) {
                 ResolvedMcpIncoming::ImmediateLocalReply {
@@ -129,11 +134,13 @@ impl McpRejections {
                     is_custom,
                     patch_repaired,
                     reply_tx,
+                    ..
                 } => {
                     self.disabled = 0;
                     self.preflight = 0;
                     forwarded.push(ForwardedMcpCall {
                         client_name,
+                        listings,
                         arguments,
                         is_custom,
                         reply_tx,
