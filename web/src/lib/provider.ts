@@ -177,6 +177,9 @@ export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" 
   return loginCommand(p.id, p.driver, opensLoginTerminal(p));
 }
 
+/** Signs in with a session cookie the person pastes, not a key or a CLI's login. */
+export const signsInWithCookie = (driver: ProviderDriverKind | null): boolean => driver === "gemini_app";
+
 /** Drivers that sign in through their CLI (Grok Bot: in the browser) when no key is given. */
 const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "grok_acp", "codebuddy_acp", "grok_bot"]);
 
@@ -245,8 +248,11 @@ export function supportsWebSignIn(
   return p.native_login ?? opensLoginTerminal(p);
 }
 
-/** How an instance signs in: its CLI's own login, a key, or nothing at all (a keyless endpoint). */
-export function signInKind(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family">): "login" | "key" | null {
+/** How an instance signs in: its CLI's own login, a key, a cookie, or nothing at all (a keyless endpoint). */
+export function signInKind(
+  p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family">,
+): "login" | "key" | "cookie" | null {
+  if (signsInWithCookie(p.driver)) return "cookie";
   if (opensLoginTerminal(p)) return "login";
   if (p.auth_source !== "cli/none") return "key";
   return p.family === "stateful_session" ? "login" : null;

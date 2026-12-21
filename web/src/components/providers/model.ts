@@ -92,7 +92,7 @@ export function links(tasks: readonly Routed[]): Link[] {
   return [...byKey.values()];
 }
 
-/** Drivers whose instances sign in through their own CLI (Grok Bot: to Cursor): a new instance logs in to an account. */
+/** Drivers whose instances sign in to an account: through their own CLI, or (Grok Bot, Gemini App) without one. */
 export const CLI_DRIVERS: readonly ProviderDriverKind[] = [
   "agy_acp",
   "codex_app_server",

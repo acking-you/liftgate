@@ -16,11 +16,12 @@ export const READINESS_TONE: Record<ProviderReadiness, Tone> = {
 export const titleOf = (p: Pick<ProviderTelemetrySummary, "id" | "display_name">): string => p.display_name || p.id;
 
 /** How an instance signs in, in words. Environment variable names and unknown sources stay verbatim. */
-export function CredentialLabel({ source }: { source: string }): React.ReactNode {
+export function CredentialLabel({ source, cookie = false }: { source: string; cookie?: boolean }): React.ReactNode {
   const { m } = useI18n();
   const credential = credentialOf(source);
   if (credential.kind === "env") return <code className="lg-num">{credential.name}</code>;
   if (credential.kind === "other") return <code className="lg-num">{credential.raw}</code>;
+  if (cookie) return m.providers.page.credential[credential.kind === "stored" ? "cookie" : "signedOut"];
   return m.providers.page.credential[credential.kind];
 }
 

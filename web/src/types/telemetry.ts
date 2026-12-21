@@ -610,7 +610,7 @@ export type ClientToolTransport =
   | {
       kind: "xml_fallback";
       reason: "mcp_disabled" | "listener_unavailable" | "desktop_plugin_unsupported"
-        | "desktop_plugin_failed" | "session_without_plugin" | "unknown";
+        | "desktop_plugin_failed" | "session_without_plugin" | "chat_only" | "unknown";
     };
 
 export interface XmlCounters {

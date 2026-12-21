@@ -1360,6 +1360,9 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
 
 /** Built-in models of a demo provider; `edited` applies one user override to show the limits editor. */
 function demoModelCatalog(defaultModel: string, edited: boolean): ProviderModelEntry[] {
+  if (defaultModel === "gemini-app-auto") {
+    return [{ id: defaultModel, display_name: "Gemini App Auto", context_window_tokens: 128_000, auto_compact_token_limit: 108_800 }];
+  }
   if (defaultModel === "grok-bot-auto" || defaultModel === "grok-bot-chat") {
     return [
       { id: "grok-bot-auto", display_name: "Grok Bot Auto", context_window_tokens: 256_000, auto_compact_token_limit: 217_600 },
@@ -2276,6 +2279,25 @@ export function createDemoClient(): GatewayClient {
       spill_enabled: false,
     },
     {
+      id: "gemini-app",
+      display_name: "Gemini App (gemini.google.com)",
+      driver: "gemini_app",
+      family: "stateful_session",
+      wire_protocol: "gemini_app_web",
+      tool_wire_mode: "native_api_tools",
+      enabled: true,
+      active: false,
+      status: "missing_credentials",
+      auth_configured: false,
+      auth_source: "cli/none",
+      endpoint: "https://gemini.google.com",
+      default_model: "gemini-app-auto",
+      fast_model: "gemini-app-auto",
+      title_model: "gemini-app-auto",
+      spill_enabled: false,
+      web_login: true,
+    },
+    {
       id: "pi",
       display_name: "Pi Coding Agent (pi --mode rpc)",
       driver: "pi_rpc",
@@ -2645,7 +2667,7 @@ export function createDemoClient(): GatewayClient {
           fast_model: p.fast_model ?? null,
           title_model: p.title_model ?? null,
         },
-        builtin: ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"].includes(p.id),
+        builtin: ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot", "gemini-app"].includes(p.id),
         has_stored_key: p.auth_source === "stored:vault",
         status: p.status ?? null,
         effective_proxy: resolveDemoEffectiveProxy(p),
@@ -2654,7 +2676,7 @@ export function createDemoClient(): GatewayClient {
       });
     },
     providerTemplates() {
-      const builtins = DEMO_PROVIDERS.filter((p) => ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"].includes(p.id));
+      const builtins = DEMO_PROVIDERS.filter((p) => ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot", "gemini-app"].includes(p.id));
       const suggest = (base: string): string => {
         let n = 2;
         while (DEMO_PROVIDERS.some((x) => x.id === `${base}-${n}`)) n++;
@@ -2710,7 +2732,8 @@ export function createDemoClient(): GatewayClient {
       if (state === "ready" && run.new_instance && !DEMO_PROVIDERS.some((p) => p.id === run.provider_id)) {
         const source = DEMO_PROVIDERS.find((p) => p.driver === run.driver);
         if (source) {
-          const isGrokBot = run.driver === "grok_bot";
+          // Its sign-in is stored, not a CLI's in a directory of its own.
+          const stored = run.driver === "grok_bot" || run.driver === "gemini_app";
           DEMO_PROVIDERS.push({
             ...source,
             id: run.provider_id,
@@ -2720,10 +2743,10 @@ export function createDemoClient(): GatewayClient {
             builtin: false,
             enabled: true,
             status: "ready",
-            auth_source: isGrokBot ? "stored:vault" : source.auth_source,
-            isolated_state: !isGrokBot,
-            data_dir: isGrokBot ? null : `~/.liftgate/providers/${run.provider_id}`,
-            managed_state: !isGrokBot,
+            auth_source: stored ? "stored:vault" : source.auth_source,
+            isolated_state: !stored,
+            data_dir: stored ? null : `~/.liftgate/providers/${run.provider_id}`,
+            managed_state: !stored,
             shares_sign_in_with: [],
           });
         }
@@ -2858,7 +2881,8 @@ export function createDemoClient(): GatewayClient {
           profile.driver === "codebuddy_acp" ||
           profile.driver === "pi_rpc" ||
           profile.driver === "omp_rpc" ||
-          profile.driver === "grok_bot"
+          profile.driver === "grok_bot" ||
+          profile.driver === "gemini_app"
             ? "stateful_session"
             : "stateless_http",
         wire_protocol: profile.driver,

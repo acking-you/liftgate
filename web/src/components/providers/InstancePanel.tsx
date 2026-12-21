@@ -39,6 +39,7 @@ import {
   providerLoginCommand,
   providerReadiness,
   signInKind,
+  signsInWithCookie,
   supportsWebSignIn,
 } from "@/lib/provider";
 import type {
@@ -225,7 +226,9 @@ function SignIn({
     ? t.panel.hostOnlyHint
     : kind === "key"
       ? t.panel.keyHint
-      : t.sheet.loginHint;
+      : kind === "cookie"
+        ? t.panel.cookieHint
+        : t.sheet.loginHint;
   return (
     <Section title={t.sheet.login}>
       <div className="flex flex-col gap-2.5 rounded-lg border border-line p-3">
@@ -239,8 +242,8 @@ function SignIn({
         {webCapable ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button size="sm" variant="primary" onClick={() => onOpenSignIn()}>
-              {kind === "key" ? <KeyRound /> : <LogIn />}
-              {kind === "key" ? t.panel.updateKey : t.login}
+              {kind === "login" ? <LogIn /> : <KeyRound />}
+              {kind === "key" ? t.panel.updateKey : kind === "cookie" ? t.panel.updateCookie : t.login}
             </Button>
             <details className="min-w-0 text-[11.5px] text-fg-3">
               <summary className="cursor-pointer select-none hover:text-fg-2">{t.panel.cliFallbackLabel}</summary>
@@ -324,7 +327,7 @@ export function InstancePanel({
       </>,
     ],
     [t.endpoint, p.endpoint ?? t.localCli, p.endpoint ?? undefined],
-    [t.credentials, p.uses_local_account ? m.accounts.linkedLabel : <CredentialLabel source={p.auth_source} />],
+    [t.credentials, p.uses_local_account ? m.accounts.linkedLabel : <CredentialLabel source={p.auth_source} cookie={signsInWithCookie(p.driver)} />],
     [
       t.proxyFact,
       <a href="#/proxies" className="lg-link">
@@ -355,7 +358,7 @@ export function InstancePanel({
           </div>
           <div className="mt-0.5 truncate text-[12px] text-fg-3">
             <code className="lg-num">{p.id}</code> · {driverLabel(p.driver)} ·{" "}
-            {isStatefulProvider(p) ? t.kind.stateful : t.kind.http}
+            {signsInWithCookie(p.driver) ? t.kind.chat : isStatefulProvider(p) ? t.kind.stateful : t.kind.http}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">

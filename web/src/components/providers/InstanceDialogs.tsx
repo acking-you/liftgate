@@ -11,7 +11,7 @@ import { useResource } from "@/hooks/useResource";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, signsInWithCookie, usesVendorEndpoint } from "@/lib/provider";
 import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
@@ -167,7 +167,7 @@ export function WebSignInDialog({
     : null;
   const isNew = target?.kind === "new";
   const local = isNew ? target.local : undefined;
-  const saved = useResource(isNew && !local && !isHttpDriver(driver) && driver !== "grok_bot" && driver !== "gemini_app"
+  const saved = useResource(isNew && !local && !isHttpDriver(driver) && !signsInWithCookie(driver) && driver !== "grok_bot"
     ? client.accounts?.list ?? null : null, client);
   const reusable = saved.data?.accounts.filter((a) => a.available && a.driver === driver) ?? [];
   const [shared, setShared] = useState("");
@@ -216,7 +216,7 @@ export function WebSignInDialog({
     const vendor = target.kind === "new" || !isHttpDriver(driver) || usesVendorEndpoint(target.provider);
     setEnvVar(vendor ? defaultEnvForDriver(driver) : "");
 
-    if (isHttpDriver(driver)) {
+    if (isHttpDriver(driver) || signsInWithCookie(driver)) {
       setMethod("api_key");
       setUpstreamProvider("");
     } else if (driver === "pi_rpc" || driver === "omp_rpc") {
@@ -413,6 +413,7 @@ export function WebSignInDialog({
   };
 
   const isHttp = isHttpDriver(driver);
+  const cookie = signsInWithCookie(driver);
   const plain = (key: LoginMethodKind, label: string): Choice => ({
     key,
     label,
@@ -432,6 +433,8 @@ export function WebSignInDialog({
   const keyed = isNew ? [] : [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)];
   const methodChoices: readonly Choice[] = isHttp
     ? [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)]
+    : cookie
+      ? [plain("api_key", t.addInstance.methods.cookie), plain("env_var", t.addInstance.methods.env_var)]
     : driver === "codex_app_server"
       ? [plain("cli_oauth", t.addInstance.methods.cli_oauth), plain("cli_device_code", t.addInstance.methods.cli_device_code), ...keyed]
       : driver === "grok_acp"
@@ -509,7 +512,7 @@ export function WebSignInDialog({
         >
           <div className="flex items-start gap-3 rounded-lg bg-sunken p-3">
             <ProviderLogo provider={{ id: existingId ?? driver, driver }} size={24} />
-            <p className="m-0 text-[12.5px] text-fg-2">{local ? m.accounts.loginHint : linking ? m.accounts.linkHint : t.addInstance.body}</p>
+            <p className="m-0 text-[12.5px] text-fg-2">{local ? m.accounts.loginHint : linking ? m.accounts.linkHint : cookie ? t.addInstance.cookieBody : t.addInstance.body}</p>
           </div>
 
           {isNew && !local && reusable.length > 0 && (
@@ -570,7 +573,11 @@ export function WebSignInDialog({
           {!linking && methodChoices.length > 0 && <MethodChoices label={t.addInstance.methodLabel} choices={methodChoices} />}
 
           {!linking && method === "api_key" && (
-            <Field label={t.addInstance.apiKeyLabel} htmlFor="lg-signin-apikey">
+            <Field
+              label={cookie ? t.addInstance.cookieLabel : t.addInstance.apiKeyLabel}
+              htmlFor="lg-signin-apikey"
+              hint={cookie ? t.addInstance.cookieHint : undefined}
+            >
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-4" />
                 <input
@@ -578,7 +585,7 @@ export function WebSignInDialog({
                   type="password"
                   value={apiKey}
                   autoComplete="off"
-                  placeholder={t.addInstance.apiKeyPlaceholder}
+                  placeholder={cookie ? "__Secure-1PSID=…; __Secure-1PSIDTS=…" : t.addInstance.apiKeyPlaceholder}
                   onChange={(ev) => setApiKey(ev.target.value)}
                   className="lg-input lg-num w-full pl-8"
                 />
@@ -594,7 +601,7 @@ export function WebSignInDialog({
                 value={envVar}
                 autoComplete="off"
                 spellCheck={false}
-                placeholder={defaultEnvForDriver(driver) || "API_KEY"}
+                placeholder={defaultEnvForDriver(driver) || (cookie ? "GEMINI_APP_COOKIE" : "API_KEY")}
                 onChange={(ev) => setEnvVar(ev.target.value)}
                 className="lg-input lg-num w-full"
               />
@@ -620,7 +627,7 @@ export function WebSignInDialog({
             </Button>
             <Button type="submit" variant="primary" disabled={busy || (Boolean(local || linking) && !id.trim())}>
               <LogIn />
-              {linking ? m.accounts.link : isNew && !local ? t.addInstance.create : t.addInstance.startSignIn}
+              {linking ? m.accounts.link : cookie ? t.editor.saveAndTest : isNew && !local ? t.addInstance.create : t.addInstance.startSignIn}
             </Button>
           </div>
         </form>

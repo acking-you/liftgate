@@ -17,6 +17,7 @@ const zh = {
       desktop_plugin_unsupported: "Grok Bot 不支持桌面 MCP 插件",
       desktop_plugin_failed: "Grok Bot 桌面 MCP 插件挂载失败",
       session_without_plugin: "此会话创建时未挂载桌面 MCP 插件",
+      chat_only: "网页聊天没有工具接口，工具调用随对话文本往返",
       unknown: "未记录回退原因",
     },
     counts: {
@@ -214,6 +215,7 @@ const en: OverviewMessages = {
       desktop_plugin_unsupported: "Grok Bot does not support the desktop MCP plugin",
       desktop_plugin_failed: "Grok Bot could not attach the desktop MCP plugin",
       session_without_plugin: "Session created without the desktop MCP plugin",
+      chat_only: "A web chat has no tool interface, so tool calls travel in its text",
       unknown: "Fallback reason unavailable",
     },
     counts: {
