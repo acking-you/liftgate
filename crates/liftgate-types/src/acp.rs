@@ -267,9 +267,9 @@ pub struct SessionSetModeParams<'a> {
 /// `session/prompt` request parameters.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionPromptParams<'a> {
+pub struct SessionPromptParams<'a, P = &'a [AcpPromptBlock]> {
     pub session_id: &'a str,
-    pub prompt: &'a [AcpPromptBlock],
+    pub prompt: P,
 }
 
 /// Content blocks accepted by ACP `session/prompt`.

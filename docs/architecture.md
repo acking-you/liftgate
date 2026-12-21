@@ -126,6 +126,13 @@ client, so Codex or Claude Code keeps running file edits and shell commands
 under its own permissions. Liftgate itself serves `web_search` and an
 SSRF-safe `web_fetch` that refuses private, loopback and link-local addresses.
 
+The official agy 1.6.1 ACP client can append a second literal `/compact` to
+the end of a request when a standalone token appears in a text block, even
+inside replayed history. On this handshake version only, the stdio encoder
+splits the token between adjacent text blocks. The CLI scans each block for
+commands and concatenates the text without separators. The bytes, canonical
+history, cache keys and logical prompt capture stay unchanged.
+
 ### Session reuse
 
 HTTP clients resend the whole conversation every turn. Liftgate hashes the
