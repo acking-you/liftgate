@@ -212,6 +212,7 @@ async fn agy_resume_registers_current_tools_after_a_tool_free_step()
 async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
     const CELL: &str = "const cmds = ['a','b',...Array(12).fill('c')]; const rs = await Promise.all(cmds.map(cmd => tools.exec_command({cmd}))); for (const r of rs) text(r.session_id ? r : r.output)";
+    const AMBIGUOUS_HITS: &str = "deep/path/report:4:needle\ndeep/path/report-12-copy:7:needle\n";
     const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
         let mut backend = MockAcpBackend::new(vec![
@@ -242,6 +243,7 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                         expect_reply_substrings: if store {
                             vec![
                                 "[matches in src/tab.rs | 40 rows]",
+                                AMBIGUOUS_HITS,
                                 "[numbered rows 40 | width 6]",
                                 "40:\tready",
                                 "[files in src/panels/ | 20 rows]\ntab1.rs\ntab2.rs",
@@ -383,9 +385,11 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         // Identical client results. Only the structured search can group paths.
         let search = &checked["output"][0];
         let meta = "{\"exit_code\":0,\"original_token_count\":185}\n";
-        let matches = (1..=40)
+        let mut matches = (1..=40)
             .map(|i| format!("src/tab.rs:{i}:\tready\n"))
             .collect::<String>();
+        // Repeated paths would clear the minimum saving for grouping.
+        matches.push_str(&AMBIGUOUS_HITS.repeat(5));
         let numbered = (1..=40)
             .map(|i| format!("{i:6}\t  open\n"))
             .collect::<String>();

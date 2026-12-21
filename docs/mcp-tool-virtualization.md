@@ -340,7 +340,8 @@ keeps the original reply for the spill reader. In a mixed batch, the
 gateway uses intact item boundaries to format only eligible commands.
 An unsuccessful search, including a search with no matches, keeps its
 original output and leaves successful searches eligible for grouping.
-Context rows from `rg -n -C` retain their dash. Other items keep their text.
+Context rows from `rg -n -C` retain their dash. Rows with ambiguous separators
+such as `src/report-12-copy:7:hit` keep their full path. Other items keep their text.
 For complete plain path lists from `find`, `rg --files`, `rg -l` and
 `git ls-files`, consecutive files can share a directory heading with a
 row count. Prepend that directory to each of those rows to recover the

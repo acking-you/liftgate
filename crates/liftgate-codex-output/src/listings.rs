@@ -222,22 +222,22 @@ fn numbered(row: &str) -> Option<usize> {
 }
 
 fn filename(row: &str) -> Option<&str> {
-    // ripgrep prints path:line: for hits and path-line- for context.
-    // Keep the context dash so the original separator is unambiguous.
-    for (i, b) in row.bytes().enumerate() {
-        if matches!(b, b':' | b'-') {
-            let rest = row.get(i + 1..)?;
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 && rest.as_bytes().get(digits) == Some(&b) {
-                let name = row.get(..i)?;
-                return name.contains('/').then_some(name);
-            }
-        }
-        if !b.is_ascii_alphanumeric() && !b"./_-@".contains(&b) {
-            return None;
-        }
+    // Both ripgrep separators (:line: and -line-) can occur in a filename.
+    // If there are multiple candidates, keep the entire row verbatim.
+    let mut separators = row.match_indices([':', '-']).filter_map(|(i, sep)| {
+        let rest = row.get(i + 1..)?;
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0 && rest.get(digits..)?.starts_with(sep)).then_some(i)
+    });
+    let path = row.get(..separators.next()?)?;
+    if separators.next().is_some() {
+        return None;
     }
-    None
+    (path.contains('/')
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"./_-@".contains(&b)))
+    .then_some(path)
 }
 
 fn directory(row: &str) -> Option<&str> {
