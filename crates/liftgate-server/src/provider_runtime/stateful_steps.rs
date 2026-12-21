@@ -447,6 +447,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     tools_fp: u64,
     dynamic_tools: &[StatefulClientToolSpec],
     req: &NormalizedTurnRequest,
+    task: &crate::telemetry::ActiveTaskGuard,
     dynamic_name: Option<&str>,
     custom_tool_names: &std::collections::HashSet<String>,
     conv_msgs: &[CanonicalMessage],
@@ -532,6 +533,17 @@ where
                                     .and_then(|layout| layout.compact_listings(raw, raw, *n)),
                                 _ => None,
                             };
+                            // Attribute only the tool result to this call. A user
+                            // follow-up appended below is separate conversation text.
+                            if let Some(forwarded) = &compact {
+                                task.record_observed_tool_result(
+                                    &parked.call_id,
+                                    &parked.tool_name,
+                                    raw,
+                                    forwarded,
+                                    false,
+                                );
+                            }
                             (
                                 compact.unwrap_or_else(|| o.output.clone()),
                                 failed,

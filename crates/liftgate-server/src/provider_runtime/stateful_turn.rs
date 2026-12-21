@@ -692,6 +692,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     tools_fp,
                     &dynamic_tools,
                     &req,
+                    &task_guard,
                     dynamic_name,
                     &custom_names_for_run,
                     &conv_msgs_for_run,
@@ -716,7 +717,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                 elapsed_ms: timeout_secs.saturating_mul(1_000),
             })?
         };
-        tokio::pin!(run_fut);
+        // Keep the session driver out of the worker's state machine so
+        // its resources and task borrow end as soon as polling stops.
+        let mut run_fut = Box::pin(run_fut);
 
         let mut run_done = false;
         let mut run_outcome: Option<StatefulStepCompletion> = None;
@@ -1012,6 +1015,7 @@ pub(super) async fn execute_stateful_dialect_turn(
             }
         }
 
+        drop(run_fut);
         // Credits the upstream reported are charged whether or not the turn then completes.
         let credits_milli = credits_by_request
             .values()

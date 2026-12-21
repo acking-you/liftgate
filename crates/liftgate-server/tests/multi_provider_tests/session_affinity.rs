@@ -529,6 +529,12 @@ for raw in sys.stdin:
             b2.to_string().contains(expected_resume_prefix),
             "Turn 2 did not resume warm session for {route_prefix}: {b2}"
         );
+        if grok {
+            let detail = telemetry.tool_call_detail(&call_id).unwrap();
+            let sent = detail.forwarded_output.unwrap();
+            assert!(sent.contains(expected_resume_prefix) && sent.contains("20:workspace = true"));
+            assert!(!detail.record.output_spilled);
+        }
 
         let r3 = router
             .clone()
