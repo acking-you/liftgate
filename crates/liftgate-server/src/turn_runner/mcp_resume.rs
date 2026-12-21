@@ -200,7 +200,13 @@ pub(super) fn sync_and_build_warm_tools_delta<
     let next_tools = &req.client_tools;
     let directive = if let Some(handle) = mcp_handle {
         handle.sync_client_tools(next_tools);
-        build_mcp_virtualized_tools_delta_xml_with_spill(prev_tools, next_tools, tool_nonce, spill)
+        let mut delta = build_mcp_virtualized_tools_delta_xml_with_spill(
+            prev_tools, next_tools, tool_nonce, spill,
+        );
+        if let Some(text) = &mut delta {
+            handle.append_codex_binding_changes(text, prev_tools, next_tools);
+        }
+        delta
     } else {
         build_client_tools_delta_xml_with_spill(prev_tools, next_tools, tool_nonce, spill)
     };
@@ -452,6 +458,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         let built_replies = build_mcp_tool_replies_with_policy(
             &promoted.pending_calls,
             &delta_for_reply,
+            &req,
             tools_delta.as_deref(),
             &mut spill_store,
             &optimization,

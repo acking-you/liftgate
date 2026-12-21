@@ -70,16 +70,22 @@ export function ToolTrail({ task, includeHosted = true }: { task: TaskSnapshot; 
   const records = callsByTask.get(task.task_id) ?? [];
   const { groups, nested } = summarize(task, includeHosted ? records : records.filter((call) => call.route !== "provider_hosted"));
   const mode = task.orchestrator_mode ?? records.find((call) => call.orchestrator_mode)?.orchestrator_mode;
-  const showMode = mode && mode !== "direct" && mode !== "claude_bash_first" && !groups.some((g) => g.orchestrator);
-  if (!groups.length && !showMode) return null;
+  const firstOrchestrator = groups.find((group) => group.orchestrator);
+  const enabledOnly = mode && mode !== "direct" && mode !== "claude_bash_first" && !firstOrchestrator;
+  if (!groups.length && !enabledOnly) return null;
+  const visible = expanded ? groups : groups.slice(0, VISIBLE_GROUPS);
+  // Keep a recorded call visible if it follows a long list of direct tools.
+  if (!expanded && firstOrchestrator && !visible.includes(firstOrchestrator)) {
+    visible[VISIBLE_GROUPS - 1] = firstOrchestrator;
+  }
   return (
     <span className="lg-tool-trail">
-      {showMode && (
-        <span className="lg-tool-bit" data-kind="code" title={t.modeHint}>
-          <Braces />CodeMode · {orchestratorModeLabel(mode)}
+      {enabledOnly && (
+        <span className="lg-tool-bit" title={t.modeHint}>
+          <CircleDashed /><span className="truncate">CodeMode · {orchestratorModeLabel(mode)}</span><b>×0</b>
         </span>
       )}
-      {(expanded ? groups : groups.slice(0, VISIBLE_GROUPS)).map(({ key, name, query, count, record, orchestrator, failed, pending }) => {
+      {visible.map(({ key, name, query, count, record, orchestrator, failed, pending }) => {
         const hosted = record?.route === "provider_hosted";
         const unfinished = record?.status === "abandoned";
         const label = hosted && name === "web_search" ? t.search

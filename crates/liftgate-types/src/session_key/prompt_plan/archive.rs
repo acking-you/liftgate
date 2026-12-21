@@ -42,7 +42,7 @@ fn render_uncompacted_archival_slice(
             msg,
             tool_nonce,
             PartRenderMode {
-                is_archival: true,
+                target: PartTarget::Backup,
                 strip_billing,
             },
             unlimited_archival,
@@ -75,7 +75,7 @@ fn render_single_archival_entry<S: TruncationSpillSink>(
         msg,
         tool_nonce,
         PartRenderMode {
-            is_archival: true,
+            target: PartTarget::Archive,
             strip_billing,
         },
         limits,
@@ -656,13 +656,22 @@ pub(super) fn render_parts_into<S: TruncationSpillSink>(
                 if !text_acc.is_empty() && !text_acc.ends_with('\n') {
                     text_acc.push('\n');
                 }
-                if mode.is_archival {
+                if mode.target != PartTarget::Active {
                     // Render historical tool invocations without live `<agy_tool_call_...>` XML tags
                     // so multi-turn cold replays never prime the model to continue generating fake
                     // tool results after its own closing `</agy_tool_call_...>` tag.
                     let trimmed_args = arguments.trim();
                     let arg_summary = if is_patch_tool_name(name) {
                         summarize_archival_apply_patch(trimmed_args)
+                    } else if mode.target == PartTarget::Archive
+                        && *is_custom
+                        && (name == "exec" || name.ends_with(".exec"))
+                        && let Some(summary) = liftgate_codex_cell::archive_summary(
+                            arguments,
+                            limits.max_tool_call_bytes,
+                        )
+                    {
+                        summary
                     } else if trimmed_args.len() > limits.max_tool_call_bytes {
                         truncate_middle_utf8_bytes_with_spill(
                             trimmed_args,
@@ -705,7 +714,7 @@ pub(super) fn render_parts_into<S: TruncationSpillSink>(
                 let raw_trimmed = cleaned_output.trim();
                 let scrubbed = scrub_terminal_control_noise(raw_trimmed);
                 let trimmed_output = scrubbed.trim();
-                let rendered_output = if mode.is_archival
+                let rendered_output = if mode.target != PartTarget::Active
                     && let Some(compact_err) = compact_archival_patch_failure_output(trimmed_output)
                 {
                     compact_err

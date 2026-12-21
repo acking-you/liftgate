@@ -77,7 +77,7 @@ impl McpRoutingTable {
             else {
                 return disabled_tool_decision(&bridged.client_name);
             };
-            let code_mode_js = self.code_mode_js_options(active_tools);
+            let js_tools = self.code_mode_tools(active_tools);
             let live_bridged = refresh_bridged_tool_if_changed(bridged, active_spec);
             if live_bridged.is_custom {
                 return resolve_custom_tool_call(
@@ -85,7 +85,7 @@ impl McpRoutingTable {
                     arguments,
                     live_bridged.unwrap_custom_key,
                     live_bridged.v4a_patch,
-                    code_mode_js,
+                    js_tools,
                 );
             }
             let (serialized, patch_repaired) = match format_direct_tool_arguments(
@@ -94,7 +94,7 @@ impl McpRoutingTable {
                 active_spec,
                 self.schema_preflight,
                 self.budget.max_single_schema_in_search_bytes,
-                code_mode_js,
+                js_tools,
             ) {
                 Ok(formatted) => formatted,
                 Err(preflight_msg) => return preflight_error_decision(preflight_msg),
@@ -127,7 +127,7 @@ impl McpRoutingTable {
                 None,
                 self.schema_preflight,
                 self.budget.max_single_schema_in_search_bytes,
-                self.code_mode_js_options(active_tools),
+                self.code_mode_tools(active_tools),
             );
         }
 
@@ -203,7 +203,7 @@ impl McpRoutingTable {
             outer_summary,
             self.schema_preflight,
             self.budget.max_single_schema_in_search_bytes,
-            self.code_mode_js_options(active_tools),
+            self.code_mode_tools(active_tools),
         )
     }
 
@@ -279,7 +279,7 @@ impl McpRoutingTable {
             outer_summary,
             self.schema_preflight,
             self.budget.max_single_schema_in_search_bytes,
-            self.code_mode_js_options(active_tools),
+            self.code_mode_tools(active_tools),
         )
     }
 
@@ -360,9 +360,7 @@ impl McpRoutingTable {
 
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let total_matches = scored.len();
-        let has_code_mode_exec = active_tools
-            .iter()
-            .any(|t| is_code_mode_custom_exec(t) || is_code_mode_orchestrator_tool(t));
+        let has_code_mode_exec = self.has_active_orchestrator(active_tools);
 
         if scored.is_empty() {
             let mut ns_counts: HashMap<&str, usize> = HashMap::new();
@@ -432,10 +430,17 @@ impl McpRoutingTable {
             };
 
             let desc_short = truncate_utf8_prefix(&item.prose_description, 520);
+            let batch_schema = self
+                .code_mode_tools(active_tools)
+                .and_then(|ctx| ctx.batch(&item.client_name))
+                .map(|batch| batch.schema().to_string());
             // An exact lookup can use the gateway's lossless spill reader.
             // Clipping here would permanently discard the end of the schema
             // before the MCP reply budget gets a chance to save it.
-            let schema = item.parameters_json.as_deref().unwrap_or("{}");
+            let schema = batch_schema
+                .as_deref()
+                .or(item.parameters_json.as_deref())
+                .unwrap_or("{}");
             let exact = self.target_mode == VirtualizationTargetMode::AgyAcp
                 && self.has_context_spill_reader
                 && total_matches == 1

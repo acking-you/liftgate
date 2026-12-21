@@ -420,6 +420,19 @@ impl ActiveTaskGuard {
         original: &str,
         forwarded: &str,
     ) {
+        self.record_observed_tool_result(call_id, tool_name, original, forwarded, true);
+    }
+
+    /// A complete, more compact rendering also belongs in the tool detail,
+    /// but must not increment the spill count.
+    pub(crate) fn record_observed_tool_result(
+        &self,
+        call_id: &str,
+        tool_name: &str,
+        original: &str,
+        forwarded: &str,
+        spilled: bool,
+    ) {
         let nonce_suffix = strip_call_prefix(call_id);
         self.record_tool_result_rewrite(
             call_id,
@@ -427,12 +440,13 @@ impl ActiveTaskGuard {
             tool_name,
             original,
             forwarded,
-            true,
+            spilled,
         );
         let mut guard = self.hub.lock_inner();
-        let change = guard
-            .tool_calls
-            .record_observed_spill(call_id, &self.task_id, forwarded);
+        let change =
+            guard
+                .tool_calls
+                .record_observed_output(call_id, &self.task_id, forwarded, spilled);
         if change.newly_spilled
             && let Some(task) = guard.owned_task_mut(&self.task_id, self.owner)
         {

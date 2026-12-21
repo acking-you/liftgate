@@ -265,6 +265,23 @@ pub(super) fn count_logical_lines(s: &str) -> usize {
     }
 }
 
+// A cut through a line leaves fragments in the preview. Include that
+// line in the next read. The head ends before its newline, the tail
+// starts after it, and both cuts can move to make room for diagnostics.
+fn omitted_lines(
+    lines: std::ops::RangeInclusive<usize>,
+    head: &str,
+    middle: &str,
+    tail: &str,
+) -> (usize, usize) {
+    let whole_head = !head.is_empty() && (middle.starts_with('\n') || middle.starts_with("\r\n"));
+    let partial_tail = !tail.is_empty() && !middle.ends_with('\n');
+    let first =
+        lines.start() + head.bytes().filter(|&b| b == b'\n').count() + usize::from(whole_head);
+    let last = lines.end().saturating_sub(count_logical_lines(tail)) + usize::from(partial_tail);
+    (first, last)
+}
+
 /// Truncates an oversized UTF-8 payload in the middle while preserving a generous head (~55%)
 /// and tail (~45%) snapped cleanly to line boundaries, inserting a structured diagnostic marker
 /// with exact byte and 1-based line ranges so coding agents understand that the middle was
@@ -284,6 +301,93 @@ pub fn truncate_head_tail_lines_with_spill<S: TruncationSpillSink>(
     spill: &mut S,
 ) -> String {
     truncate_head_tail_lines_from_source(input, input, None, max_bytes, kind_label, spill)
+}
+
+/// Enough for a numbered diagnostic and its immediate context.
+const DIAGNOSTIC_WITH_CONTEXT_BYTES: usize = 160;
+const EXCERPT_LINE_BYTES: usize = 260;
+
+/// Fit a large Codex cell to the provider's existing byte limit. Save the
+/// original once, and only when a complete rendering does not fit. The same
+/// offsets work with ACP's disk reader and HTTP's request-local reader.
+/// Returns the forwarded text and any saved reference. A single plain
+/// result or stale item boundaries use the ordinary tool-output policy.
+#[must_use]
+pub fn fit_codex_tool_result(
+    input: &str,
+    layout: &crate::canonical::CodexOutputLayout,
+    limit: usize,
+    reader: SpillReaderName,
+    save: impl FnOnce() -> Option<String>,
+) -> Option<(String, Option<String>)> {
+    if input.len() <= limit {
+        return None;
+    }
+    let batch = layout.batch(input)?;
+    if let Some(compact) = batch.compact(limit) {
+        return Some((compact, None));
+    }
+    let path = save();
+    let notice = path.as_ref().map_or_else(
+        || "\n[Full output could not be saved. Narrow the next query.]".to_owned(),
+        |path| {
+            format!(
+                "\n[Full cell output: `{}` with path `{path}`, start_line and max_lines.]",
+                reader.as_str()
+            )
+        },
+    );
+    let preview = batch.preview(
+        limit.saturating_sub(notice.len()),
+        |part, lines, offset, cap| {
+            // Both ends of the missing span are at most the last line.
+            // Reserve their digits before choosing the two cuts.
+            let mut marker = if let Some(offset) = offset {
+                format!(
+                    "\n[… start_line {} byte_offset {offset} …]\n",
+                    lines.start()
+                )
+            } else if lines.start() == lines.end() {
+                format!("\n[… L{}–L{} …]\n", lines.start(), lines.end())
+            } else {
+                format!("\n[gap L{}–L{}]\n", lines.end(), lines.end())
+            };
+            let room = cap.saturating_sub(marker.len());
+            // The whole output may fit once command metadata moves to the spill.
+            if part.len() <= room {
+                return format!("{part}{marker}");
+            }
+            // Keep at least a third for the head and tail. Wide batches
+            // may have room for just one numbered failure without context.
+            let budget = (room / 5)
+                .max(DIAGNOSTIC_WITH_CONTEXT_BYTES)
+                .min(room - room / 3);
+            let (head, middle, tail, diagnostic) =
+                preview_with_diagnostics(part, room, *lines.start(), budget, 0);
+            if lines.start() != lines.end() {
+                use std::fmt::Write as _;
+
+                let (first, last) = omitted_lines(lines, head, middle, tail);
+                marker.clear();
+                let _ = writeln!(marker, "\n[gap L{first}–L{last}]");
+            }
+            let diagnostic = diagnostic.as_deref().unwrap_or_default();
+            format!("{head}{marker}{diagnostic}{tail}")
+        },
+    );
+    let mut text = match preview {
+        Some(text) => text,
+        None if limit >= notice.len() + 80 => {
+            truncate_middle_utf8_bytes_pre_spilled(input, limit - notice.len(), 11, 20, None)
+        }
+        None => {
+            let text =
+                truncate_middle_utf8_bytes_pre_spilled(input, limit, 11, 20, path.as_deref());
+            return Some((text, path));
+        }
+    };
+    text.push_str(&notice);
+    Some((text, path))
 }
 
 /// Strips terminal ANSI escape sequences (`CSI`, `OSC`, `DCS`, 2-byte `ESC`), backspace
@@ -407,17 +511,18 @@ fn has_terminal_control_noise(input: &str) -> bool {
 }
 
 fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    find_ascii_case_insensitive(haystack, needle_lower).is_some()
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> Option<usize> {
     let n_bytes = needle_lower.as_bytes();
     if n_bytes.is_empty() {
-        return true;
+        return Some(0);
     }
-    let h_bytes = haystack.as_bytes();
-    if h_bytes.len() < n_bytes.len() {
-        return false;
-    }
-    h_bytes
+    haystack
+        .as_bytes()
         .windows(n_bytes.len())
-        .any(|win| win.eq_ignore_ascii_case(n_bytes))
+        .position(|win| win.eq_ignore_ascii_case(n_bytes))
 }
 
 fn is_diagnostic_noise_line(line: &str) -> bool {
@@ -425,10 +530,11 @@ fn is_diagnostic_noise_line(line: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    if contains_ascii_case_insensitive(trimmed, "[error] to see the full stack trace")
-        || contains_ascii_case_insensitive(trimmed, "[error] re-run maven")
-        || contains_ascii_case_insensitive(trimmed, "[error] for more information")
-        || contains_ascii_case_insensitive(trimmed, "-> [help 1]")
+    if trimmed.as_bytes().contains(&b'[')
+        && (contains_ascii_case_insensitive(trimmed, "[error] to see the full stack trace")
+            || contains_ascii_case_insensitive(trimmed, "[error] re-run maven")
+            || contains_ascii_case_insensitive(trimmed, "[error] for more information")
+            || contains_ascii_case_insensitive(trimmed, "-> [help 1]"))
     {
         return true;
     }
@@ -447,117 +553,247 @@ fn is_diagnostic_noise_line(line: &str) -> bool {
     false
 }
 
-fn classify_diagnostic_context_lines(line: &str) -> Option<usize> {
-    if is_diagnostic_noise_line(line) {
+/// Byte offset of the diagnostic and number of following context lines.
+fn diagnostic_match(line: &str) -> Option<(usize, usize)> {
+    if line.len() < 6 || is_diagnostic_noise_line(line) {
         return None;
     }
     let trimmed = line.trim();
-    if trimmed.starts_with("STOP stage=")
-        || trimmed.starts_with("receipt:")
-        || trimmed.starts_with("violation:")
-        || trimmed.starts_with("violation ")
-    {
-        return Some(3);
-    }
-    const ROOT_CAUSE_MARKERS: &[&str] = &[
-        "caused by:",
-        "panicked at",
-        "application failed to start",
-        "compilation error",
-        "traceback (most recent call last)",
-        "failures:",
-        "failed tests",
+    // Bit order is diagnostic priority. Preserve the first match of the
+    // highest-priority pattern even when a lower-priority one appears earlier.
+    const MARKERS: &[(&str, usize)] = &[
+        ("caused by:", 5),
+        ("panicked at", 5),
+        ("application failed to start", 5),
+        ("compilation error", 5),
+        ("traceback (most recent call last)", 5),
+        ("failures:", 5),
+        ("failed tests", 5),
+        ("error:", 3),
+        ("error[", 3),
+        ("fatal:", 3),
+        ("fatal error:", 3),
+        ("npm err!", 3),
+        ("--- fail:", 3),
+        ("[  failed  ]", 3),
+        ("build failed", 3),
+        ("compilation failed", 3),
+        ("undefined reference to", 3),
+        ("assertion failed", 3),
+        ("assertionerror", 3),
+        ("syntaxerror:", 3),
+        ("typeerror:", 3),
+        ("referenceerror:", 3),
     ];
-    if ROOT_CAUSE_MARKERS
-        .iter()
-        .any(|m| contains_ascii_case_insensitive(trimmed, m))
-    {
-        return Some(5);
+    // Five bits fold ASCII letter case. A pair is only a prefilter; check
+    // the whole marker before accepting a hit, including for non-ASCII logs.
+    const fn prefix(a: u8, b: u8) -> usize {
+        ((a as usize & 31) << 5) | (b as usize & 31)
     }
-
-    const ERROR_MARKERS: &[&str] = &[
-        "error:",
-        "error[",
-        "fatal:",
-        "fatal error:",
-        "npm err!",
-        "--- fail:",
-        "[  failed  ]",
-        "build failed",
-        "compilation failed",
-        "undefined reference to",
-        "assertion failed",
-        "assertionerror",
-        "syntaxerror:",
-        "typeerror:",
-        "referenceerror:",
-    ];
-    if ERROR_MARKERS
-        .iter()
-        .any(|m| contains_ascii_case_insensitive(trimmed, m))
-    {
-        return Some(3);
+    static CANDIDATES: [u32; 1024] = {
+        assert!(MARKERS.len() <= u32::BITS as usize);
+        let mut table = [0; 1024];
+        let mut i = 0;
+        while i < MARKERS.len() {
+            let s = MARKERS[i].0.as_bytes();
+            table[prefix(s[0], s[1])] |= 1 << i;
+            i += 1;
+        }
+        table
+    };
+    let mut eligible = u32::MAX;
+    let mut best = None;
+    let bytes = line.as_bytes();
+    for (offset, &[a, b]) in bytes.array_windows().enumerate() {
+        let mut candidates = CANDIDATES[prefix(a, b)] & eligible;
+        while candidates != 0 {
+            let rank = candidates.trailing_zeros();
+            let (pattern, context) = MARKERS.get(rank as usize)?;
+            if bytes
+                .get(offset..offset + pattern.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(pattern.as_bytes()))
+            {
+                best = Some((offset, *context));
+                eligible = (1 << rank) - 1;
+                if eligible == 0 {
+                    return best;
+                }
+                break;
+            }
+            candidates &= candidates - 1;
+        }
     }
-    if (contains_ascii_case_insensitive(trimmed, "test ")
-        && trimmed
-            .get(trimmed.len().saturating_sub(10)..)
-            .is_some_and(|tail| contains_ascii_case_insensitive(tail, "... failed")))
-        || trimmed
-            .get(..7)
-            .is_some_and(|head| head.eq_ignore_ascii_case("failed "))
-    {
-        return Some(3);
+    if best.is_some() {
+        return best;
     }
-    None
+    if trimmed
+        .get(trimmed.len().saturating_sub(10)..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case("... failed"))
+        && contains_ascii_case_insensitive(trimmed, "test ")
+    {
+        return Some((line.trim_end().len().saturating_sub(10), 3));
+    }
+    trimmed
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case("failed "))
+        .then(|| (line.len() - line.trim_start().len(), 3))
 }
 
-/// Scans an omitted middle slice of a tool output for compiler/test/runtime failure root causes,
-/// returning a bounded line-numbered excerpt when high-signal diagnostics would otherwise be lost.
-fn extract_omitted_diagnostic_excerpt(
+// Short CLI records use a leading field ("key: value") or an event with
+// attributes ("EVENT key=value"). Ignore prose and partial fields.
+fn result_marker(line: &str) -> Option<(usize, usize)> {
+    if line.len() > EXCERPT_LINE_BYTES {
+        return None;
+    }
+    let mut words = line.split_ascii_whitespace();
+    let label = words.next()?;
+    let value = words.next()?;
+    let key = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'-'))
+    };
+    let field = label.strip_suffix(':').is_some_and(key);
+    let event = label.bytes().all(|c| c.is_ascii_uppercase())
+        && value
+            .split_once('=')
+            .is_some_and(|(k, v)| key(k) && !v.is_empty());
+    (field || event).then(|| (line.len() - line.trim_start().len(), 0))
+}
+
+/// Reserve only the bytes used by the excerpt. A secondary CLI receipt must
+/// never displace a compiler or test failure at either cut.
+fn preview_with_diagnostics(
+    input: &str,
+    usable: usize,
+    first_line: usize,
+    budget: usize,
+    overhead: usize,
+) -> (&str, &str, &str, Option<String>) {
+    let (head, middle, tail) = slice_head_tail_on_lines(input, usable);
+    let plain = (head, middle, tail, None);
+    if budget == 0 {
+        return plain;
+    }
+    // The omitted slice starts before the separator. lines() advances the
+    // number itself when it encounters that initial empty fragment.
+    let first = first_line + head.bytes().filter(|&b| b == b'\n').count();
+    let mut has_marker = false;
+    let primary = diagnostic_excerpt(middle, first, budget, |line| {
+        has_marker = has_marker || result_marker(line).is_some();
+        diagnostic_match(line)
+    });
+    let fallback = primary.is_none();
+    let Some(excerpt) = primary.or_else(|| {
+        if !has_marker {
+            return None;
+        }
+        // Neither edge of a clipped line is a complete CLI record.
+        let (_, remainder) = middle.split_once('\n')?;
+        let (body, _) = remainder.rsplit_once('\n')?;
+        diagnostic_excerpt(body, first + 1, budget, result_marker)
+    }) else {
+        return plain;
+    };
+    let remaining = usable.saturating_sub(excerpt.len() + overhead);
+    let (prefix, omitted, suffix) = slice_head_tail_on_lines(input, remaining);
+    if fallback {
+        // Include the boundary lines in case a cut splits a long message.
+        let left = prefix.rfind('\n').unwrap_or(0);
+        let right =
+            tail.len().saturating_sub(suffix.len()) + suffix.find('\n').unwrap_or(suffix.len());
+        let failure = |s: &str| s.lines().any(|line| diagnostic_match(line).is_some());
+        if (head.len() > prefix.len() && head.get(left..).is_some_and(failure))
+            || (tail.len() > suffix.len() && tail.get(..right).is_some_and(failure))
+        {
+            return plain;
+        }
+    }
+    (prefix, omitted, suffix, Some(excerpt))
+}
+
+fn diagnostic_excerpt(
     omitted_slice: &str,
     first_omitted_line: usize,
     max_excerpt_bytes: usize,
+    mut classify: impl FnMut(&str) -> Option<(usize, usize)>,
 ) -> Option<String> {
-    if max_excerpt_bytes < 160 {
+    // A line number, two ellipses and a useful piece of the message.
+    const MIN_MESSAGE: usize = 48;
+    let single_line = max_excerpt_bytes < DIAGNOSTIC_WITH_CONTEXT_BYTES;
+    if max_excerpt_bytes < MIN_MESSAGE + 12 {
         return None;
     }
-    // Keep a single line of look-behind, not the entire log and a bitmap.
-    // A diagnostic at the end of a large omitted range must remain cheap.
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(max_excerpt_bytes.min(1_024));
-    let mut previous = None;
-    let mut last_written = None;
-    let mut through = None;
-    for (idx, line) in omitted_slice.lines().enumerate() {
-        let context = classify_diagnostic_context_lines(line);
-        if let Some(after) = context {
-            through = Some(through.unwrap_or(0).max(idx.saturating_add(after)));
+    // One line of lookahead keeps the line before a diagnostic without
+    // indexing an entire log for each clipped item.
+    let mut lines = omitted_slice
+        .lines()
+        .enumerate()
+        .map(|(i, line)| (i, line, classify(line)))
+        .peekable();
+    let mut keep_until = 0;
+    let mut out = String::new();
+    let mut prev_idx: Option<usize> = None;
+    while let Some((idx, raw_line, diagnostic)) = lines.next() {
+        if single_line && diagnostic.is_none() {
+            continue;
         }
-        if through.is_some_and(|end| idx <= end) {
-            let before = previous.filter(|_| context.is_some());
-            for (n, raw) in before.into_iter().chain([(idx, line)]) {
-                if last_written == Some(n) || is_diagnostic_noise_line(raw) {
-                    continue;
-                }
-                let checkpoint = out.len();
-                if last_written.is_some_and(|prev| n > prev + 1) {
-                    out.push_str("  ...\n");
-                }
-                let text = raw.trim_end();
-                let (shown, suffix) = if text.len() > 260 {
-                    (&text[..text.floor_char_boundary(257)], "...")
-                } else {
-                    (text, "")
-                };
-                let _ = writeln!(out, "  L{}: {shown}{suffix}", first_omitted_line + n);
-                if out.len() > max_excerpt_bytes {
-                    out.truncate(checkpoint);
-                    return (!out.is_empty()).then_some(out);
-                }
-                last_written = Some(n);
+        if let Some((_, after)) = diagnostic {
+            keep_until = keep_until.max(idx + after + 1);
+        }
+        if (idx >= keep_until && !matches!(lines.peek(), Some((_, _, Some(_)))))
+            || is_diagnostic_noise_line(raw_line)
+        {
+            continue;
+        }
+        // A long context line before the first failure must not consume
+        // the space needed to show the failure itself.
+        if prev_idx.is_none()
+            && diagnostic.is_none()
+            && raw_line.len().min(EXCERPT_LINE_BYTES) > max_excerpt_bytes / 3
+        {
+            continue;
+        }
+        if let Some(prev) = prev_idx
+            && idx > prev + 1
+        {
+            let gap = "  ...\n";
+            if out.len() + gap.len() > max_excerpt_bytes {
+                break;
             }
+            out.push_str(gap);
         }
-        previous = Some((idx, line));
+        use std::fmt::Write as _;
+        let checkpoint = out.len();
+        let _ = write!(out, "  L{}: ", first_omitted_line + idx);
+        let room = max_excerpt_bytes
+            .saturating_sub(out.len() + 1)
+            .min(EXCERPT_LINE_BYTES);
+        let line = raw_line.trim_end();
+        if line.len() <= room {
+            out.push_str(line);
+        } else if room >= 64 || (single_line && room >= MIN_MESSAGE) {
+            // Serialized commands escape newlines. Keep the actual failure
+            // and some preceding context even far into one physical line.
+            let offset = diagnostic.map_or(0, |(pos, _)| pos);
+            let start = line.floor_char_boundary(offset.saturating_sub(room / 3));
+            if start > 0 {
+                out.push_str("...");
+            }
+            let end = line.floor_char_boundary(start + room - if start > 0 { 6 } else { 3 });
+            out.push_str(line.get(start..end).unwrap_or(""));
+            if end < line.len() {
+                out.push_str("...");
+            }
+        } else {
+            out.truncate(checkpoint);
+            break;
+        }
+        out.push('\n');
+        if single_line {
+            break;
+        }
+        prev_idx = Some(idx);
     }
 
     if out.is_empty() { None } else { Some(out) }
@@ -569,7 +805,7 @@ fn slice_head_tail_on_lines(input: &str, usable: usize) -> (&str, &str, &str) {
     let tail_budget = usable.saturating_sub(head_budget);
 
     let raw_head_end = floor_utf8_boundary(input, head_budget);
-    let min_head_snap = (head_budget * 4) / 5;
+    let min_head_snap = input.ceil_char_boundary((head_budget * 4) / 5);
     let head_end = input
         .get(min_head_snap..raw_head_end)
         .and_then(|win| win.rfind('\n').map(|pos| min_head_snap + pos))
@@ -577,8 +813,8 @@ fn slice_head_tail_on_lines(input: &str, usable: usize) -> (&str, &str, &str) {
 
     let raw_tail_start =
         ceil_utf8_boundary(input, total_bytes.saturating_sub(tail_budget)).max(head_end);
-    let max_tail_snap = total_bytes
-        .saturating_sub((tail_budget * 4) / 5)
+    let max_tail_snap = input
+        .floor_char_boundary(total_bytes.saturating_sub((tail_budget * 4) / 5))
         .max(raw_tail_start);
     let tail_start = input
         .get(raw_tail_start..max_tail_snap)
@@ -628,47 +864,24 @@ pub fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
 
     let total_bytes = input.len();
     let usable = max_bytes.saturating_sub(marker_reserve);
-    let (mut head, mut omitted_slice, mut tail) = slice_head_tail_on_lines(input, usable);
-
-    // For oversized tool outputs, rescue buried compiler/test failure lines from the omitted
-    // middle so the model sees root-cause diagnostics inline without an extra file-read turn.
-    let mut diag_excerpt: Option<String> = None;
-    if (matches!(kind_label, "tool output" | "archival tool output")
+    let diag_cap = if (matches!(kind_label, "tool output" | "archival tool output")
         || kind_label.starts_with("tool_result:"))
         && usable >= 2_400
-        && omitted_slice.contains('\n')
     {
-        let diag_cap = (usable / 5).min(4_096);
-        if omitted_slice
-            .lines()
-            .any(|line| classify_diagnostic_context_lines(line).is_some())
-        {
-            let shrunk_usable = usable.saturating_sub(diag_cap.saturating_add(96));
-            let (h2, om2, t2) = slice_head_tail_on_lines(input, shrunk_usable);
-            // The omitted slice still contains the newline after the head.
-            let first_line_2 = h2.bytes().filter(|&b| b == b'\n').count() + 1;
-            if let Some(excerpt) = extract_omitted_diagnostic_excerpt(om2, first_line_2, diag_cap) {
-                head = h2;
-                omitted_slice = om2;
-                tail = t2;
-                diag_excerpt = Some(excerpt);
-            }
-        }
-    }
+        (usable / 5).min(4_096)
+    } else {
+        0
+    };
+    let (head, omitted_slice, tail, diag_excerpt) =
+        preview_with_diagnostics(input, usable, 1, diag_cap, 96);
 
     let omitted_bytes = omitted_slice.len();
 
     let reader = spill.spill_reader().as_str();
     let mut notice = if omitted_slice.contains('\n') {
         let total_lines = count_logical_lines(input);
-        let head_lines = if head.is_empty() {
-            0
-        } else {
-            head.bytes().filter(|&b| b == b'\n').count() + 1
-        };
-        let tail_lines = count_logical_lines(tail);
-        let first_omitted = head_lines + 1;
-        let last_omitted = total_lines.saturating_sub(tail_lines).max(first_omitted);
+        let (first_omitted, last_omitted) =
+            omitted_lines(1..=total_lines, head, omitted_slice, tail);
         let omitted_lines = last_omitted.saturating_sub(first_omitted) + 1;
         if let Some(path) = &spilled_path {
             format!(
@@ -763,11 +976,8 @@ pub(super) fn truncate_middle_utf8_bytes_pre_spilled(
         }
     }
 
-    if max_bytes < 3 {
-        return ".".repeat(max_bytes);
-    }
     if max_bytes <= 80 {
-        let head_end = floor_utf8_boundary(input, max_bytes - 3);
+        let head_end = floor_utf8_boundary(input, max_bytes.saturating_sub(3));
         let head = input.get(..head_end).unwrap_or("");
         return format!("{head}...");
     }

@@ -149,19 +149,11 @@ pub fn build_native_api_bridge_rules(
     }
     let mut out = String::with_capacity(768);
     out.push_str("<api_gateway_bridge_rules>\n");
-    // Code Mode orchestrators (Codex `exec`, OpenCode full `execute`, OMP `eval`) batch
-    // independent calls inside one script; advertising native parallel calls next to them steers
-    // models into fan-outs of direct shell/read calls.
-    let batches = orchestrator.is_some_and(|c| c.batches_workspace_calls());
-    if !batches
-        && matches!(
-            capabilities.tool_dispatch,
-            ToolDispatchStyle::NativeParallel
-        )
-    {
-        out.push_str(
-            "- Native parallel tool calls are supported: emit independent read, search, or check tool calls in parallel in the same turn whenever safe.\n",
-        );
+    if matches!(
+        capabilities.tool_dispatch,
+        ToolDispatchStyle::NativeParallel
+    ) {
+        push_parallel_rules(&mut out, orchestrator);
     }
     push_native_api_contract_rules(
         &mut out,
@@ -171,6 +163,25 @@ pub fn build_native_api_bridge_rules(
     );
     out.push_str("</api_gateway_bridge_rules>");
     Some(out)
+}
+
+// Parallel direct calls can share a single model turn. Only hybrid Codex
+// exposes both routes. A cell must always run alone, including in hybrid mode.
+fn push_parallel_rules(out: &mut String, orchestrator: Option<McpOrchestratorContract<'_>>) {
+    use std::fmt::Write as _;
+
+    match orchestrator {
+        Some(McpOrchestratorContract::CodexExec {
+            mcp_name, tools, ..
+        }) if tools.command.direct() && tools.command.nested() => {
+            let _ = writeln!(
+                out,
+                "- The client runs `{mcp_name}` alone. Independent direct calls can share a turn when permitted."
+            );
+        }
+        Some(contract) if contract.batches_workspace_calls() => {}
+        _ => out.push_str("- Independent tool calls can run in parallel when permitted.\n"),
+    }
 }
 
 /// Appends the Code Mode contract and virtualized-dispatch lines of the native API bridge rules.
@@ -195,7 +206,7 @@ fn push_native_api_contract_rules(
             ));
         }
         out.push_str(
-            "- Virtualized tool discovery & dispatch: call `search_client_tools` first (0-RTT gateway-resolved) to inspect exact action names and JSON `inputSchema`s, then invoke grouped actions via `ns__<namespace>` (`{\"action\": \"<action>\", \"args\": {{ ... }}}}`) or long-tail tools via `call_client_tool` (`{\"name\": \"<exact_tool_name>\", \"arguments\": {{ ... }}}}`).\n",
+            "- `search_client_tools` returns names and schemas. `ns__<namespace>` accepts `action` and `args`. `call_client_tool` accepts `name` and `arguments`.\n",
         );
     }
 }
@@ -267,29 +278,18 @@ pub fn build_codex_app_server_bridge_rules(
     out.push_str(
         "- External coding harness gateway contract: execute all workspace reads, edits, and shell commands strictly via the caller's declared tools; never rely on gateway-host tools.\n",
     );
-    // Code Mode orchestrators batch independent calls inside one script instead.
-    if !orchestrator.is_some_and(|c| c.batches_workspace_calls()) {
-        out.push_str(
-            "- Emit independent read, search, and verification tool calls in parallel in the same turn whenever safe.\n",
-        );
+    if matches!(
+        capabilities.tool_dispatch,
+        ToolDispatchStyle::NativeParallel
+    ) {
+        push_parallel_rules(&mut out, orchestrator);
     }
-    if let Some(inner) = build_native_api_bridge_rules(
-        capabilities,
+    push_native_api_contract_rules(
+        &mut out,
         orchestrator,
         virtualized_hubs,
         has_virtualized_dispatch,
-    ) {
-        let stripped = inner
-            .trim_start_matches("<api_gateway_bridge_rules>")
-            .trim_end_matches("</api_gateway_bridge_rules>")
-            .trim();
-        for line in stripped.lines() {
-            if !line.starts_with("- Native parallel tool calls") {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-    }
+    );
     out.push_str("</api_gateway_bridge_rules>");
     out
 }
@@ -302,19 +302,14 @@ pub fn build_grok_acp_bridge_rules(
     virtualized_hubs: &[(String, String, usize)],
     has_virtualized_dispatch: bool,
 ) -> String {
-    let prefix = format!("{mcp_server_name}__");
     let mut out = String::with_capacity(1024);
     out.push_str("<api_gateway_bridge_rules>\n");
     out.push_str(&format!(
-        "- External coding harness ACP gateway contract: caller tools are mounted on MCP server `{mcp_server_name}` as `{prefix}<tool>`: invoke them via `use_tool` with `{{\"tool_name\": \"{prefix}<tool>\", \"tool_input\": {{ ... }}}}` (use `search_tool` with `{{\"query\": \"{mcp_server_name} <keyword>\"}}` when you need an unfamiliar tool's parameter schema). Never invoke internal Grok host tools or `x.ai/*` operations.\n"
+        "- Only MCP namespace `{mcp_server_name}` reaches the caller. Use CallDynamicTool with namespace=`{mcp_server_name}`, bare toolName and arguments. GetDynamicTools with that namespace and toolName loads a missing schema. On hosts with use_tool instead, use tool_name=`{mcp_server_name}__<tool>` and tool_input. Never substitute host tools or `x.ai/*` operations.\n"
     ));
-    if !orchestrator.is_some_and(|c| c.batches_workspace_calls()) {
-        out.push_str(
-            "- Native parallel tool calls are supported: emit independent `use_tool` calls in parallel in the same turn whenever safe.\n",
-        );
-    }
+    push_parallel_rules(&mut out, orchestrator);
     if let Some(contract) = orchestrator {
-        contract.append_rules(&mut out, &prefix);
+        contract.append_rules(&mut out, "");
     }
     if has_virtualized_dispatch {
         if !virtualized_hubs.is_empty() {
@@ -323,7 +318,7 @@ pub fn build_grok_acp_bridge_rules(
                 .map(|(hub, ns, cnt)| {
                     let bare = hub.strip_prefix("mcp_lg_").unwrap_or(hub.as_str());
                     let safe_hub = collapse_underscore_runs(bare);
-                    format!("`{prefix}{safe_hub}` ({ns}: {cnt} actions)")
+                    format!("`{safe_hub}` ({ns}: {cnt} actions)")
                 })
                 .collect();
             out.push_str(&format!(
@@ -331,9 +326,9 @@ pub fn build_grok_acp_bridge_rules(
                 summary.join(", ")
             ));
         }
-        out.push_str(&format!(
-            "- Virtualized lookup & dispatch: call `{prefix}search_client_tools` via `use_tool` (or `search_tool`) first to inspect schemas, then invoke `{prefix}ns_<namespace>` or `{prefix}call_client_tool` via `use_tool`.\n"
-        ));
+        out.push_str(
+            "- `search_client_tools` lists client tools available through hubs or `call_client_tool`.\n",
+        );
     }
     out.push_str("</api_gateway_bridge_rules>");
     out

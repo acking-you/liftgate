@@ -962,6 +962,8 @@ pub struct DaemonState {
     #[serde(default)]
     pub acp_cwd: Option<PathBuf>,
     #[serde(default)]
+    pub agy_client_workspace: bool,
+    #[serde(default)]
     pub ui_dir: Option<PathBuf>,
     #[serde(default)]
     pub agy_proxy: Option<String>,

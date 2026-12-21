@@ -12,7 +12,8 @@ default = []
 test-support = ["liftgate-types/test-support"]
 
 [dependencies]
-liftgate-tool-schema = { workspace = true }
+liftgate-codex-cell.workspace = true
+liftgate-tool-input = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -412,7 +412,7 @@ fn start_two_slot_gateway() -> Gateway {
     for id in ["second", "third"] {
         run("provider", &["fork", "agy", id]);
     }
-    success(gateway.start().wait_with_output().unwrap());
+    run("start", &["--agy-client-workspace"]);
     let catalog = run("agy", &["models"]);
     assert!(String::from_utf8_lossy(&catalog.stdout).contains("gemini-4-carbon-high"));
 
@@ -425,7 +425,7 @@ fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
     use std::net::TcpStream;
     use std::time::Duration;
 
-    let body = r#"{"model":"gemini-4-carbon-high","messages":[{"role":"user","content":"ping /compact twice /compact keep /compact/a and `/compact`"}]}"#;
+    let body = r#"{"model":"gemini-4-carbon-high","messages":[{"role":"user","content":"ping /compact twice /compact keep /compact/a and `/compact`"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]}"#;
     let mut stream = TcpStream::connect(gateway.addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -436,11 +436,19 @@ fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
         ).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
+    let expected = if id == "agy" {
+        "client-pong"
+    } else {
+        "gateway-pong"
+    };
+    // The client workspace can prepend its tool bindings before the prompt.
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    let json: Value = serde_json::from_str(body).unwrap();
+    let reply = json["choices"][0]["message"]["content"].as_str().unwrap();
     assert!(
         response.starts_with("HTTP/1.1 200")
-            && response.contains(
-                r#"gateway-pong ping /compact twice /compact keep /compact/a and `/compact`""#
-            ),
+            && reply.starts_with(expected)
+            && reply.ends_with("ping /compact twice /compact keep /compact/a and `/compact`"),
         "{id}: {response}"
     );
     let log = fs::read_to_string(gateway.dir.join("starts")).unwrap();

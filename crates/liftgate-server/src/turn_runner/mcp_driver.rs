@@ -130,9 +130,13 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
         let prompt_backend = Arc::clone(&backend);
         let prompt_sid = session_id.clone();
         let rpc_blocks = Arc::clone(&step.outbound_blocks);
+        let tools = crate::acp_client::PromptTools {
+            mcp: Some(Arc::clone(&mcp_handle)),
+            web: step.web_cfg,
+        };
         let mut prompt_fut: UnpinnedPromptFuture = Box::pin(async move {
             prompt_backend
-                .start_prompt(&prompt_sid, &rpc_blocks, acp_tx)
+                .start_prompt_with_tools(&prompt_sid, &rpc_blocks, acp_tx, tools)
                 .await
         });
 
@@ -551,8 +555,14 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                 let prompt_backend = Arc::clone(&backend);
                                 let sid = session_id.clone();
                                 let blocks = Arc::clone(&step.outbound_blocks);
+                                let tools = crate::acp_client::PromptTools {
+                                    mcp: Some(Arc::clone(&mcp_handle)),
+                                    web: step.web_cfg,
+                                };
                                 prompt_fut = Box::pin(async move {
-                                    prompt_backend.start_prompt(&sid, &blocks, tx).await
+                                    prompt_backend
+                                        .start_prompt_with_tools(&sid, &blocks, tx, tools)
+                                        .await
                                 });
                                 continue 'step_loop;
                             }

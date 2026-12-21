@@ -197,7 +197,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     catalog.has_virtualized_dispatch,
                 );
                 if catalog.direct_name("collaboration.spawn_agent").is_some() {
-                    rules.push_str("\n<caller_tool_aliases>Codex owns collaboration. Look up lg collaboration through search_tool and use the exact returned names for spawn_agent, wait_agent and followup_task. Use the requested Codex model ID, including any @instance suffix, and reasoning_effort. The caller's list_agent_models describes that picker.</caller_tool_aliases>");
+                    rules.push_str("\n<caller_tool_aliases>Codex owns collaboration. Use the exact lg names for spawn_agent, wait_agent and followup_task. Use the requested Codex model ID, including any @instance suffix, and reasoning_effort. The caller's list_agent_models describes that picker.</caller_tool_aliases>");
                 }
                 rules
             };
@@ -596,8 +596,8 @@ pub(super) async fn execute_stateful_dialect_turn(
                     .map(|tool| tool.name.as_str())
             });
 
-        let dyn_cat_for_peer = dynamic_catalog.clone();
-        let tools_for_peer = req.client_tools.clone();
+        let dyn_cat_for_peer = dynamic_catalog.as_ref();
+        let tools_for_peer = req.client_tools.as_slice();
         let dyn_searches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dyn_heals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dyn_searches_c = Arc::clone(&dyn_searches);
@@ -626,17 +626,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                     .get(&wire_name)
                     .cloned()
                     .unwrap_or(wire_name);
-                let dyn_cat = dyn_cat_for_peer.clone();
-                let tools = tools_for_peer.clone();
                 let searches = Arc::clone(&dyn_searches_c);
                 let heals = Arc::clone(&dyn_heals_c);
                 let history = history_spill.as_ref();
                 let reads = &reads;
                 async move {
-                    if let Some(ref cat) = dyn_cat {
+                    if let Some(cat) = dyn_cat_for_peer {
                         match cat
                             .routing_table
-                            .resolve_call(&wire_name, &args_val, &tools)
+                            .resolve_call(&wire_name, &args_val, tools_for_peer)
                         {
                             VirtualizedCallDecision::LocalReply {
                                 text,
@@ -685,7 +683,6 @@ pub(super) async fn execute_stateful_dialect_turn(
                 deadline,
                 drive_stateful_session_step(
                     checkout,
-                    &task_guard,
                     &spawn_cfg,
                     dialect,
                     &provider_id_for_run,
@@ -696,14 +693,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                     system_fp,
                     tools_fp,
                     &dynamic_tools,
-                    req.tool_constraints.as_deref(),
+                    &req,
+                    &task_guard,
                     dynamic_name,
                     &custom_names_for_run,
                     &conv_msgs_for_run,
                     history_spill.as_ref(),
                     enable_native_web_search,
                     is_grok_native,
-                    &tools_for_peer,
+                    resolved.optimization.code_mode_enhancements,
                     mcp_server_for_worker.as_ref(),
                     fresh_mcp_catalog,
                     bridge_rules_for_mcp.as_deref(),
@@ -721,6 +719,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                 elapsed_ms: timeout_secs.saturating_mul(1_000),
             })?
         };
+        // Keep the session driver out of the worker's state machine so
+        // its resources and task borrow end as soon as polling stops.
+        let mut run_fut = Box::pin(run_fut);
 
         let mut run_done = false;
         let mut run_outcome: Option<StatefulStepCompletion> = None;
@@ -736,6 +737,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut rpc_err: Option<StatefulRpcError> = None;
         let mut assistant_reasoning = String::new();
         let mut assistant_text = String::new();
+        let mut final_parts = Vec::new();
         let mut assistant_tool_calls: Vec<CanonicalPart> = Vec::new();
         let mut parked_mcp_calls: Vec<ParkedMcpCall> = Vec::new();
         let mut mcp_coalesce_deadline: Option<tokio::time::Instant> = None;
@@ -744,266 +746,287 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut zero_rtt_count = 0usize;
         let resp_stem = response_id_stem(&response_id_for_store).to_owned();
 
-        {
-            tokio::pin!(run_fut);
-            loop {
-                let cur_mcp_handle = match shared_mcp_handle.lock() {
-                    Ok(g) => g.clone(),
-                    Err(p) => p.into_inner().clone(),
-                };
-                let has_mcp = cur_mcp_handle.is_some();
-                let mcp_recv_fut = async {
-                    match cur_mcp_handle.as_ref() {
-                        Some(handle) => {
-                            let mut rx_guard = handle.call_rx().lock().await;
-                            rx_guard.recv().await
-                        }
-                        None => std::future::pending().await,
+        // Both loopback MCP and native dynamic tools can translate a small
+        // model input into a much larger client script. Identify the tool
+        // after routing, preserving both inputs for the inspector.
+        let record_call = |id: &str,
+                           wire_name: String,
+                           wire_arguments: String,
+                           name: &str,
+                           args: &str,
+                           custom: bool,
+                           repaired: bool| {
+            let spec = req.client_tools.iter().find(|tool| tool.name == name);
+            let is_orchestrator = spec.is_some_and(is_code_mode_orchestrator_tool);
+            task_guard.record_client_tool(name);
+            task_guard.begin_tool_call(ToolCallStart {
+                call_id: id.to_owned(),
+                route: ToolCallRoute::ClientRoundtrip,
+                wire_tool_name: wire_name,
+                client_tool_name: Some(name.to_owned()),
+                is_orchestrator,
+                code_language: if is_orchestrator {
+                    crate::tool_calls::script_language(custom, args)
+                } else {
+                    None
+                },
+                client_arguments: (wire_arguments != args).then(|| args.to_owned()),
+                wire_arguments,
+                v4a_auto_repaired: repaired,
+            });
+            spec.is_some_and(|tool| req.is_codex_cell_tool(tool))
+        };
+
+        loop {
+            let cur_mcp_handle = match shared_mcp_handle.lock() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
+            let has_mcp = cur_mcp_handle.is_some();
+            let mcp_recv_fut = async {
+                match cur_mcp_handle.as_ref() {
+                    Some(handle) => {
+                        let mut rx_guard = handle.call_rx().lock().await;
+                        rx_guard.recv().await
                     }
-                };
-                let coalesce_sleep_fut = async {
-                    match mcp_coalesce_deadline {
-                        Some(dl) => tokio::time::sleep_until(dl).await,
-                        None => std::future::pending().await,
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    () = cancel_child.cancelled() => return,
-                    () = coalesce_sleep_fut, if mcp_coalesce_deadline.is_some() => {
-                        mcp_coalesce_deadline = None;
-                        let _ = mcp_suspend_tx.send(true);
-                    }
-                    // A dead peer may replace a still-referenced handle. Refresh
-                    // the receiver on every new registration, including retries.
-                    Ok(()) = mcp_gen_rx.changed(), if !run_done => {}
-                    Some(incoming) = mcp_recv_fut, if has_mcp => {
-                        let Some(ref handle) = cur_mcp_handle else { continue };
-                        match handle.resolve_incoming_call(incoming, &req.client_tools) {
-                            ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, reply, kind } => {
-                                zero_rtt_count = zero_rtt_count.saturating_add(1);
-                                match kind {
-                                    LocalReplyKind::Search => task_guard.record_zero_rtt_search(),
-                                    LocalReplyKind::PreflightError | LocalReplyKind::DisabledTool => {
-                                        task_guard.record_zero_rtt_preflight_heal();
-                                    }
-                                    LocalReplyKind::SpillRead => {}
+                    None => std::future::pending().await,
+                }
+            };
+            let coalesce_sleep_fut = async {
+                match mcp_coalesce_deadline {
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                () = cancel_child.cancelled() => return,
+                () = coalesce_sleep_fut, if mcp_coalesce_deadline.is_some() => {
+                    mcp_coalesce_deadline = None;
+                    let _ = mcp_suspend_tx.send(true);
+                }
+                // A dead peer may replace a still-referenced handle. Refresh
+                // the receiver on every new registration, including retries.
+                Ok(()) = mcp_gen_rx.changed(), if !run_done => {}
+                Some(incoming) = mcp_recv_fut, if has_mcp => {
+                    let Some(ref handle) = cur_mcp_handle else { continue };
+                    match handle.resolve_incoming_call(incoming, &req.client_tools) {
+                        ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, reply, kind } => {
+                            zero_rtt_count = zero_rtt_count.saturating_add(1);
+                            match kind {
+                                LocalReplyKind::Search => task_guard.record_zero_rtt_search(),
+                                LocalReplyKind::PreflightError | LocalReplyKind::DisabledTool => {
+                                    task_guard.record_zero_rtt_preflight_heal();
                                 }
-                                let _ = reply_tx.send(reply);
+                                LocalReplyKind::SpillRead => {}
                             }
-                            ResolvedMcpIncoming::ReadContextSpill { path, start_line, byte_offset, max_lines, query, reply_tx } => {
-                                let (text, is_error) = liftgate_spill::read_history(
-                                    history_spill.as_ref(), &path, start_line, byte_offset, max_lines, query
-                                ).await;
-                                reads.fetch_add(1, Ordering::Relaxed);
-                                let _ = reply_tx.send(McpToolCallReply {
-                                    content: vec![McpContentItem::Text { text }],
-                                    is_error,
-                                });
-                            }
-                            ResolvedMcpIncoming::ForwardToClient {
-                                client_name,
-                                arguments,
+                            let _ = reply_tx.send(reply);
+                        }
+                        ResolvedMcpIncoming::ReadContextSpill { path, start_line, byte_offset, max_lines, query, reply_tx } => {
+                            let (text, is_error) = liftgate_spill::read_history(
+                                history_spill.as_ref(), &path, start_line, byte_offset, max_lines, query
+                            ).await;
+                            reads.fetch_add(1, Ordering::Relaxed);
+                            let _ = reply_tx.send(McpToolCallReply {
+                                content: vec![McpContentItem::Text { text }],
+                                is_error,
+                            });
+                        }
+                        ResolvedMcpIncoming::ForwardToClient {
+                            wire_name,
+                            wire_arguments,
+                            client_name,
+                            arguments,
+                            is_custom,
+                            patch_repaired,
+                            reply_tx,
+                        } => {
+                            any_client_event_emitted.store(true, Ordering::Release);
+                            mcp_call_seq = mcp_call_seq.saturating_add(1);
+                            let call_id = format!("call_{resp_stem}_{mcp_call_seq}");
+                            let codex = record_call(&call_id, wire_name, wire_arguments.to_string(),
+                                &client_name, &arguments, is_custom, patch_repaired);
+                            assistant_tool_calls.push(CanonicalPart::ToolCall {
+                                call_id: call_id.clone(),
+                                name: client_name.clone(),
+                                arguments: arguments.clone(),
                                 is_custom,
-                                patch_repaired,
+                            });
+                            parked_mcp_calls.push(ParkedMcpCall {
+                                call_id: call_id.clone(),
+                                tool_name: client_name.clone(),
+                                cell: (codex && resolved.optimization.code_mode_enhancements)
+                                    .then(|| CodexReply::from_input(wire_arguments, is_custom)),
                                 reply_tx,
+                            });
+                            stop_reason = "tool_use".to_owned();
+                            let _ = events_tx
+                                .send(TurnEvent::ClientToolCall {
+                                    call_id,
+                                    name: client_name,
+                                    arguments,
+                                    is_custom,
+                                })
+                                .await;
+                            if mcp_coalesce_deadline.is_none() {
+                                mcp_coalesce_deadline = Some(
+                                    tokio::time::Instant::now() + Duration::from_millis(15),
+                                );
+                            }
+                        }
+                    }
+                }
+                maybe_ev = st_rx.recv() => {
+                    match maybe_ev {
+                        Some(Ok(ev)) => match ev {
+                            StatefulStreamEvent::ReasoningDelta(d) => {
+                                any_client_event_emitted.store(true, Ordering::Release);
+                                // Responses closes the current commentary item on a
+                                // thought. Codex replays each item as a separate text
+                                // part. Keep those boundaries in the committed prefix.
+                                if req.stream && matches!(protocol, TaskProtocol::OpenaiResponses)
+                                    && !d.is_empty() && !assistant_text.trim().is_empty()
+                                {
+                                    final_parts.push(CanonicalPart::Text(std::mem::take(&mut assistant_text)));
+                                }
+                                assistant_reasoning.push_str(&d);
+                                task_guard.record_thought(&d);
+                                let _ = events_tx.send(TurnEvent::ThoughtDelta(d)).await;
+                            }
+                            StatefulStreamEvent::TextDelta(d) => {
+                                any_client_event_emitted.store(true, Ordering::Release);
+                                assistant_text.push_str(&d);
+                                task_guard.record_text(&d);
+                                let _ = events_tx.send(TurnEvent::TextDelta(d)).await;
+                            }
+                            StatefulStreamEvent::ToolCall {
+                                id,
+                                name: wire_name,
+                                arguments_json: raw_args,
+                                is_custom: raw_is_custom,
                             } => {
                                 any_client_event_emitted.store(true, Ordering::Release);
-                                mcp_call_seq = mcp_call_seq.saturating_add(1);
-                                let call_id = format!("call_{resp_stem}_{mcp_call_seq}");
-                                task_guard.record_client_tool(&client_name);
-                                task_guard.begin_tool_call(ToolCallStart {
-                                    call_id: call_id.clone(),
-                                    route: ToolCallRoute::ClientRoundtrip,
-                                    wire_tool_name: client_name.clone(),
-                                    client_tool_name: Some(client_name.clone()),
-                                    is_orchestrator: false,
-                                    code_language: None,
-                                    wire_arguments: arguments.clone(),
-                                    client_arguments: Some(arguments.clone()),
-                                    v4a_auto_repaired: patch_repaired,
-                                });
+                                let original_name = wire_name;
+                                let wire_name = alias_to_client
+                                    .get(&original_name)
+                                    .unwrap_or(&original_name);
+                                let (client_name, client_args, is_custom, patch_repaired) =
+                                    if let Some(ref cat) = dynamic_catalog {
+                                        let parsed = if raw_is_custom {
+                                            json!({ "code": raw_args, "patch": raw_args, "input": raw_args })
+                                        } else {
+                                            serde_json::from_str::<Value>(&raw_args)
+                                                .unwrap_or_else(|_| json!({}))
+                                        };
+                                        match cat.routing_table.resolve_call(
+                                            wire_name,
+                                            &parsed,
+                                            &req.client_tools,
+                                        ) {
+                                            VirtualizedCallDecision::ForwardToClient {
+                                                client_name,
+                                                arguments,
+                                                is_custom,
+                                                patch_repaired,
+                                            } => (client_name, arguments, is_custom, patch_repaired),
+                                            _ => (
+                                                wire_name.clone(),
+                                                raw_args.clone(),
+                                                raw_is_custom
+                                                    || custom_tool_names.contains(wire_name),
+                                                false,
+                                            ),
+                                        }
+                                    } else {
+                                        (
+                                            wire_name.clone(),
+                                            raw_args.clone(),
+                                            raw_is_custom || custom_tool_names.contains(wire_name),
+                                            false,
+                                        )
+                                    };
+                                record_call(&id, original_name, raw_args, &client_name,
+                                    &client_args, is_custom, patch_repaired);
                                 assistant_tool_calls.push(CanonicalPart::ToolCall {
-                                    call_id: call_id.clone(),
+                                    call_id: id.clone(),
                                     name: client_name.clone(),
-                                    arguments: arguments.clone(),
+                                    arguments: client_args.clone(),
                                     is_custom,
-                                });
-                                parked_mcp_calls.push(ParkedMcpCall {
-                                    call_id: call_id.clone(),
-                                    tool_name: client_name.clone(),
-                                    reply_tx,
                                 });
                                 stop_reason = "tool_use".to_owned();
                                 let _ = events_tx
                                     .send(TurnEvent::ClientToolCall {
-                                        call_id,
+                                        call_id: id,
                                         name: client_name,
-                                        arguments,
+                                        arguments: client_args,
                                         is_custom,
                                     })
                                     .await;
-                                if mcp_coalesce_deadline.is_none() {
-                                    mcp_coalesce_deadline = Some(
-                                        tokio::time::Instant::now() + Duration::from_millis(15),
-                                    );
-                                }
                             }
-                        }
-                    }
-                    maybe_ev = st_rx.recv() => {
-                        match maybe_ev {
-                            Some(Ok(ev)) => match ev {
-                                StatefulStreamEvent::ReasoningDelta(d) => {
+                            StatefulStreamEvent::ProviderTool(tool) => {
+                                web.update(&task_guard, &events_tx, &resp_stem, tool).await;
+                            }
+                            StatefulStreamEvent::HostedWeb(activity, report) => {
+                                let emits_to_client = match &activity {
+                                    HostedWebActivity::Search { .. } => client_emits_web_search,
+                                    HostedWebActivity::Fetch { .. } => client_emits_web_fetch
+                                        || (matches!(protocol, TaskProtocol::OpenaiResponses)
+                                            && client_emits_web_search),
+                                };
+                                if emits_to_client {
                                     any_client_event_emitted.store(true, Ordering::Release);
-                                    assistant_reasoning.push_str(&d);
-                                    task_guard.record_thought(&d);
-                                    let _ = events_tx.send(TurnEvent::ThoughtDelta(d)).await;
                                 }
-                                StatefulStreamEvent::TextDelta(d) => {
-                                    any_client_event_emitted.store(true, Ordering::Release);
-                                    assistant_text.push_str(&d);
-                                    task_guard.record_text(&d);
-                                    let _ = events_tx.send(TurnEvent::TextDelta(d)).await;
+                                web.record(&task_guard, &events_tx, &resp_stem, activity, report, None).await;
+                            }
+                            ev @ (StatefulStreamEvent::Usage(_)
+                            | StatefulStreamEvent::CallUsage { .. }
+                            | StatefulStreamEvent::PromptUsageTotals(_)) => {
+                                turn_usage.record(&ev);
+                            }
+                            StatefulStreamEvent::Credits {
+                                request_id,
+                                credits_milli,
+                            } => match request_id {
+                                Some(id) => {
+                                    credits_by_request.insert(id, credits_milli);
                                 }
-                                StatefulStreamEvent::ToolCall {
-                                    id,
-                                    name: wire_name,
-                                    arguments_json: raw_args,
-                                    is_custom: raw_is_custom,
-                                } => {
-                                    any_client_event_emitted.store(true, Ordering::Release);
-                                    let wire_name = alias_to_client
-                                        .get(&wire_name)
-                                        .cloned()
-                                        .unwrap_or(wire_name);
-                                    let (client_name, client_args, is_custom, patch_repaired) =
-                                        if let Some(ref cat) = dynamic_catalog {
-                                            let parsed = if raw_is_custom {
-                                                json!({ "code": raw_args, "patch": raw_args, "input": raw_args })
-                                            } else {
-                                                serde_json::from_str::<Value>(&raw_args)
-                                                    .unwrap_or_else(|_| json!({}))
-                                            };
-                                            match cat.routing_table.resolve_call(
-                                                &wire_name,
-                                                &parsed,
-                                                &req.client_tools,
-                                            ) {
-                                                VirtualizedCallDecision::ForwardToClient {
-                                                    client_name,
-                                                    arguments,
-                                                    is_custom,
-                                                    patch_repaired,
-                                                } => (client_name, arguments, is_custom, patch_repaired),
-                                                _ => (
-                                                    wire_name.clone(),
-                                                    raw_args.clone(),
-                                                    raw_is_custom
-                                                        || custom_tool_names.contains(&wire_name),
-                                                    false,
-                                                ),
-                                            }
-                                        } else {
-                                            (
-                                                wire_name.clone(),
-                                                raw_args.clone(),
-                                                raw_is_custom || custom_tool_names.contains(&wire_name),
-                                                false,
-                                            )
-                                        };
-                                    task_guard.record_client_tool(&client_name);
-                                    task_guard.begin_tool_call(ToolCallStart {
-                                        call_id: id.clone(),
-                                        route: ToolCallRoute::ClientRoundtrip,
-                                        wire_tool_name: wire_name,
-                                        client_tool_name: Some(client_name.clone()),
-                                        is_orchestrator: false,
-                                        code_language: None,
-                                        wire_arguments: raw_args,
-                                        client_arguments: Some(client_args.clone()),
-                                        v4a_auto_repaired: patch_repaired,
-                                    });
-                                    assistant_tool_calls.push(CanonicalPart::ToolCall {
-                                        call_id: id.clone(),
-                                        name: client_name.clone(),
-                                        arguments: client_args.clone(),
-                                        is_custom,
-                                    });
-                                    stop_reason = "tool_use".to_owned();
-                                    let _ = events_tx
-                                        .send(TurnEvent::ClientToolCall {
-                                            call_id: id,
-                                            name: client_name,
-                                            arguments: client_args,
-                                            is_custom,
-                                        })
-                                        .await;
-                                }
-                                StatefulStreamEvent::ProviderTool(tool) => {
-                                    web.update(&task_guard, &events_tx, &resp_stem, tool).await;
-                                }
-                                StatefulStreamEvent::HostedWeb(activity, report) => {
-                                    let emits_to_client = match &activity {
-                                        HostedWebActivity::Search { .. } => client_emits_web_search,
-                                        HostedWebActivity::Fetch { .. } => client_emits_web_fetch
-                                            || (matches!(protocol, TaskProtocol::OpenaiResponses)
-                                                && client_emits_web_search),
-                                    };
-                                    if emits_to_client {
-                                        any_client_event_emitted.store(true, Ordering::Release);
-                                    }
-                                    web.record(&task_guard, &events_tx, &resp_stem, activity, report, None).await;
-                                }
-                                ev @ (StatefulStreamEvent::Usage(_)
-                                | StatefulStreamEvent::CallUsage { .. }
-                                | StatefulStreamEvent::PromptUsageTotals(_)) => {
-                                    turn_usage.record(&ev);
-                                }
-                                StatefulStreamEvent::Credits {
-                                    request_id,
-                                    credits_milli,
-                                } => match request_id {
-                                    Some(id) => {
-                                        credits_by_request.insert(id, credits_milli);
-                                    }
-                                    None => {
-                                        credits_unkeyed = credits_unkeyed.saturating_add(credits_milli);
-                                    }
-                                },
-                                StatefulStreamEvent::Completed { stop_reason: sr } => {
-                                    stop_reason = sr;
+                                None => {
+                                    credits_unkeyed = credits_unkeyed.saturating_add(credits_milli);
                                 }
                             },
-                            Some(Err(e)) => {
-                                rpc_err = Some(e);
-                                break;
+                            StatefulStreamEvent::Completed { stop_reason: sr } => {
+                                stop_reason = sr;
                             }
-                            None => {
-                                if !run_done {
-                                    match (&mut run_fut).await {
-                                        Ok(fin) => run_outcome = Some(fin),
-                                        Err(e) => rpc_err = Some(e),
-                                    }
+                        },
+                        Some(Err(e)) => {
+                            rpc_err = Some(e);
+                            break;
+                        }
+                        None => {
+                            if !run_done {
+                                match (&mut run_fut).await {
+                                    Ok(fin) => run_outcome = Some(fin),
+                                    Err(e) => rpc_err = Some(e),
                                 }
-                                break;
                             }
+                            break;
                         }
                     }
-                    res = &mut run_fut, if !run_done => {
-                        run_done = true;
-                        match res {
-                            Ok(fin) => run_outcome = Some(fin),
-                            Err(e) => {
-                                rpc_err = Some(e);
-                                break;
-                            }
+                }
+                res = &mut run_fut, if !run_done => {
+                    run_done = true;
+                    match res {
+                        Ok(fin) => run_outcome = Some(fin),
+                        Err(e) => {
+                            rpc_err = Some(e);
+                            break;
                         }
                     }
                 }
             }
         }
 
+        drop(run_fut);
         // Credits the upstream reported are charged whether or not the turn then completes.
         let credits_milli = credits_by_request
             .values()
@@ -1089,9 +1112,8 @@ pub(super) async fn execute_stateful_dialect_turn(
             return;
         }
 
-        let mut final_parts = Vec::new();
         if !assistant_reasoning.is_empty() {
-            final_parts.push(CanonicalPart::Reasoning(assistant_reasoning));
+            final_parts.insert(0, CanonicalPart::Reasoning(assistant_reasoning));
         }
         if !assistant_text.is_empty() {
             final_parts.push(CanonicalPart::Text(assistant_text));

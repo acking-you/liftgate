@@ -57,9 +57,16 @@ struct PartRenderLimits {
     emit_images: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartTarget {
+    Active,
+    Archive,
+    Backup,
+}
+
 #[derive(Clone, Copy)]
 struct PartRenderMode {
-    is_archival: bool,
+    target: PartTarget,
     strip_billing: bool,
 }
 
@@ -329,7 +336,7 @@ fn render_uncompacted_prompt_blocks(
                 msg,
                 tool_nonce,
                 PartRenderMode {
-                    is_archival: true,
+                    target: PartTarget::Archive,
                     strip_billing,
                 },
                 PartRenderLimits::UNBOUNDED,
@@ -352,7 +359,7 @@ fn render_uncompacted_prompt_blocks(
             msg,
             tool_nonce,
             PartRenderMode {
-                is_archival: false,
+                target: PartTarget::Active,
                 strip_billing,
             },
             PartRenderLimits::UNBOUNDED,

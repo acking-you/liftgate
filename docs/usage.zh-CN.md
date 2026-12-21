@@ -225,7 +225,7 @@ Liftgate 不会从现有应用导入凭据。`@local` 仅用于启动，不能�
 ```bash
 cd /path/to/your/project
 liftgate codex                              # 在当前目录启动交互式 Codex CLI（默认开启 Code Mode：`exec` + `wait`）
-liftgate codex --code-mode-only             # 启动纯 Code Mode（仅暴露 `exec` + `wait`）的 Codex CLI
+liftgate codex --code-mode-only             # 工作区工具通过 Code Mode 执行
 liftgate codex --no-code-mode               # 当前会话关闭 Code Mode，恢复直连工具模式（`direct`）
 liftgate claude                             # 在当前目录启动交互式 Claude Code（默认注入 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`）
 liftgate opencode                           # 在当前目录启动交互式 OpenCode TUI（短别名 `lg oc`；默认开启 `@opencode/codemode`）
@@ -347,6 +347,8 @@ SSH 连接使用非交互式认证并验证主机密钥。可以在私有文件 
 
 使用 [Grok Build](https://github.com/xai-org/grok-build) 时，请在网关主机上通过官方 CLI 登录，运行 `lg provider test grok-acp` 获取账号目录。`lg cxa -P grok-acp` 只使用这个实例。需要同时选择多个来源时，使用包含这些实例的共享路由。可以用 `lg cxs models --refresh` 刷新正在运行的 App 菜单，保持网关不变。
 
+开启优化后，新建 Grok ACP 会话的首条请求会标明哪些工具属于 Codex 工作区。工具名称和可用参数来自当前注册的 MCP 目录，帮助模型区分客户端和宿主工具。这条说明不提供进程隔离。在**总览**中可以查看实际到达 Codex 的工具调用。混合模式下，单条命令可以直连 `exec_command`。
+
 - **Grok Build**　读取每个模型的上下文窗口、可选档位和默认档位。比如账号目录为 Grok 4.7 提供 Low 到 XHigh，为 Grok 4.5 提供 Low 到 High，两个模型就会分别显示对应的选项。固定档位的模型无需选择 Effort。
 - **CodeBuddy**　按模型的 ACP `effortOptions` 选择。切换模型后读取更新的思考档位。没有指定默认值时，优先使用支持的 High。
 - **Pi 和 Oh My Pi**　[Pi](https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1316-L1329) 把 `off` 映射到 Codex 的 `none`，过滤禁用的档位。Oh My Pi 使用各模型的 `thinking` 列表或 RPC 提供的档位和默认值。CLI 明确提示未登录时，菜单会移除不可用模型。
@@ -466,6 +468,12 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 - **客户端工具通道**。`agy` 默认通过 MCP 挂载函数工具和 `apply_patch` 等自定义工具。中途新增的连接器会更新到当前会话的路由表。关闭 MCP 桥接或本地监听不可用时，带客户端工具的请求才会回退到 XML。在等待工具结果时按 `Esc`、发送新消息、切换模型或触发 `/compact`，网关会通过 `session/cancel` 退出挂起状态。
 - **切换桥接方式**。启动时可通过 `--no-mcp-tool-bridge` 或 `AGY_MCP_TOOL_BRIDGE=false` 关闭 `agy` 的 MCP 桥接。运行中可在 `lg top` 按 `b`、在 Web 监控面板的「会话池设置」中切换，或调用 `POST /api/telemetry/mcp-tool-bridge`。CodeBuddy 始终使用 MCP。Grok Bot 使用独立的桌面 MCP 插件，当前会话未挂载插件时会回退到 XML。
 
+### 由客户端处理工作区操作
+
+Codex 等客户端已经提供终端、补丁和图片查看工具时，可运行 `lg start --agy-client-workspace` 或 `lg serve --agy-client-workspace`，让默认的 `agy` 实例省去自己的文件和终端工具。此选项需要支持[自定义主智能体](https://antigravity.google/docs/subagents/)的官方 CLI，默认关闭。它对使用该实例的所有客户端生效，其他实例保留各自的启动设置。Code Mode 开关可独立选择。
+
+网关只在 ACP 工作目录的新临时子目录里写入配置，保留项目和全局配置，工作区权限仍由客户端执行。已有后台服务可用 `lg restart --agy-client-workspace true` 开启，普通重启会保留选择。用 `lg restart --agy-client-workspace false` 恢复默认设置。切换配置后会新建 ACP 会话。
+
 ## 快捷生成本地或全局配置文件（`liftgate config`）
 
 如果你希望直接输入裸命令 `claude`、`codex`、`opencode`、`omp`、`pi` 或 `dsh` 使用网关，可用 `liftgate config`（别名 `liftgate setup`）一键生成或无损合并本地/全局配置文件：
@@ -519,9 +527,17 @@ wire_api = "responses"
 
 迁移已有配置时，删除旧的统一 `model_context_window` / `model_auto_compact_token_limit` 覆盖值，或重新执行 `lg config codex --global` 更新托管配置项。新版模型目录的 `max_context_window` 也会在当前 Codex 版本中限制旧全局覆盖；旧客户端可能不支持此上限，仍建议清理残留覆盖。导出的模型目录应与网关当前模式保持一致。
 
-**Code Mode（`exec` + `wait`）**：Liftgate 已完整适配最新 Codex Code Mode（完整保留 `exec` 内嵌的 `declare const tools` TypeScript 类型声明，超过 16 KB `systemPrompt.append` 上限时无损溢出至首轮 `<client_tools_update>`，流式下发带 `call_id` 的 `response.custom_tool_call_input.delta`，支持 `wait` 异步单元轮询、图文/音频输出、`tool_search`、`configuration_update` 热切换推理强度，并将 Guardian 嵌套安全审查分流至极速临时 Flash 会话）。可直接用 `lg cx --code-mode`（混合模式）或 `lg cx --code-mode-only`（纯 Code Mode）启动，也可手动传 `-c features.code_mode=true`（导出 `/v1/codex-models` 时还支持可选参数 `?tool_mode=code_mode`）。
+**CLI 和 App 的 Code Mode。** `lg cx` 和新建的 `lg cxa` 配置默认使用混合模式。可用 `--code-mode` 显式选择混合模式，用 `--code-mode-only` 让工作区工具通过 JavaScript 执行，或用 `--no-code-mode` 直连工具。严格模式下，Codex 仍可能单独提供协作等宿主工具。手动配置时，可将 `-c features.code_mode=true` 与 `/v1/codex-models?tool_mode=code_mode` 搭配使用。
 
-**在 Codex App 和 CLI 中查看进度。** Liftgate 会提示外部模型用你的语言简述第一步，在有新发现或遇到阻碍时更新进展。多步任务可以通过 `update_plan` 显示原生计划，前提是当前模式允许使用该工具。你要求保持安静或只输出指定格式时，模型会收到优先遵守该要求的指令。
+开启 Code Mode 增强时，Liftgate 会核对 Codex 在 `exec` 中实际声明的方法。同一个单元可以并行读取多处内容、先搜索再按结果定位，或在检查时同步计划。单条命令、长时间构建、交互式终端和补丁也可以使用现有的直连工具。计划更新仍受当前模式和工具权限限制。同时提供 `image` 和 `tools.view_image` 时，渲染成功后可在同一个单元里通过绝对路径查看画面，核对实际效果。
+
+通过本地回环 MCP 桥接时，模型可以用一次 `exec` 同时读取定义和调用方。提交补丁时可以只传 `patch`，也可以附带本地检查。Codex 确认修改成功后才会开始检查。如果检查返回了会话 ID，可以用 `write_stdin` 传入空字符串，继续等到拿到退出码。每批最多接收 12 条命令，同时最多发起 6 个调用。有先后依赖的步骤应写在同一条命令里，例如先格式化再编译，避免两个进程同时读写同一份源码。审批和沙箱仍由客户端负责。详见[批量命令](mcp-tool-virtualization.md#codex-command-batches)。
+
+开启 Code Mode 增强后，网关可在转发前指出 MCP 函数参数有误的具体路径，例如 `arguments.plan[1].status`。长输出预览优先展示报错及其原始行号，也可以保留简短的结果字段。回读区间会包含在预览边界处被截断的行。整批搜索或带行号的读取成功后，预览可以把连续匹配的同一文件名放在这组结果上方。另存的结果保留原始路径和行号。
+
+读取大文件时，先筛选所需内容，再用独立的 `text()` 输出每个片段。启用溢出存储后，网关会尽量完整保留短结果，将剩余空间分配给长结果。需要查看全文时，同一个单元只需一份 `read_context_spill` 引用。网关只能找回 Codex 实际发送的内容。详见[输出预算](mcp-tool-virtualization.md#codex-cell-output)。
+
+**在 Codex App 和 CLI 中查看进度。** 默认情况下，模型自行决定是否发送开场消息以及如何完成任务。客户端指令和你要求的输出格式仍然有效。当前模式允许使用 `update_plan` 时，Codex 可以显示原生计划。
 
 等待外部任务时，模型可以用 `clock.sleep` 暂停，并在应用提供 `update_up_next` 时显示下一次检查的安排。已有命令进程用 `write_stdin` 加原会话 ID 和 `chars=""` 查询。暂停的 JavaScript 单元用 `wait` 和原单元 ID 继续。
 
@@ -687,7 +703,7 @@ OpenAI Responses 客户端指向 `http://127.0.0.1:8787/v1`，Anthropic Messages
 
 ## 监控面板
 
-- **总览**按请求显示 TTFT、总耗时、费用或积分和工具明细。CodeMode 标识表示当前启用的编排模式，工具名旁的次数来自调用记录。脚本内另列可识别的调用位置，循环、分支和动态调用会影响实际运行次数。
+- **总览**按请求显示 TTFT、总耗时、费用或积分和工具明细。灰色的 `CodeMode · exec ×0` 表示本轮已开启 CodeMode，网关未记录到编排器调用。大于零的数字表示记录到的调用次数，包括失败的尝试。脚本内另列可识别的调用位置，循环、分支和动态调用会影响实际运行次数。
 - 在**总览 → 最近的请求 → 筛选**中，按**客户端工具通道**查看 MCP、XML 回退、原生工具、无客户端工具或未记录的请求。即使模型只回复文字，标识也会显示该请求挂载工具的方式。点开 XML 回退的请求，可以查看回退原因以及恢复、去重、丢弃残缺尾部和请求纠错的次数。
 - **实时对话**可以搜索会话、定位某一轮、向上滚动暂停跟随，或回到最新一轮。点开 Provider 内置工具可查看查询词、结果和上游返回的来源。查看不会自动开启完整上下文捕获。
 - 在**路由 → 轨迹**里点开请求，选择**系统提示词**。也可以从**完整上下文**或 `#/context/<task_id>:prompts` 直接查看。**等待说明**单独对比 Codex 的长任务规则，**完整差异**展示整段改动，**并排**可以分别查看和复制客户端原文与网关改写结果。若客户端已经带入内置模板且网关原样保留，可用**模板对比**查看上版与当前版的差异。
@@ -718,6 +734,7 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 | `--default-model`（请求未知或通用模型名时使用） | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode`（`auto`、`accept-edits`、`default`、`plan`） | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | 系统临时目录下的独立空目录 |
+| `--agy-client-workspace` | — | 默认关闭，开启后由客户端提供默认 `agy` 实例的工作区工具 |
 | `--api-key`（以 `Authorization: Bearer` 或 `x-api-key` 校验） | `AGY_GATEWAY_API_KEY` | 默认回环免密，非回环监听须配置密钥 |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | 默认关闭。配置 HTTPS 地址时需要[反向代理](remote.zh-CN.md) |
 | `--ui-dir` | `AGY_UI_DIR` | 编译期内嵌的 `web/dist` |

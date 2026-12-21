@@ -126,6 +126,16 @@ client, so Codex or Claude Code keeps running file edits and shell commands
 under its own permissions. Liftgate itself serves `web_search` and an
 SSRF-safe `web_fetch` that refuses private, loopback and link-local addresses.
 
+The optional `--agy-client-workspace` profile starts the built-in instance
+with `--agent=liftgate-client`. The service owns a temporary workspace
+containing the main agent definition for the lifetime of the worker pool.
+This agent excludes default components and keeps the hosted web tools.
+For ACP permission requests, the gateway can select `allow_once` only for
+an active prompt's registered MCP server and tool, or for a web operation
+enabled on that prompt. Other requests are cancelled. The client still
+decides whether a forwarded tool can run. Both normal session restore and
+compaction require the recorded main agent profile to match the live backend.
+
 The official agy 1.6.1 ACP client can append a second literal `/compact` to
 the end of a request when a standalone token appears in a text block, even
 inside replayed history. On this handshake version only, the stdio encoder
@@ -377,6 +387,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | Path | Owns |
 | --- | --- |
 | `crates/liftgate-codemode-js` | zero-dependency Code Mode JavaScript healer (template literals, V4A patches) and the bare-V8 `btoa`/`atob` polyfill |
+| `crates/liftgate-codex-output` | Codex `exec` and `wait` text boundaries, command result formatting and byte budgets for multi-item previews |
 | `crates/liftgate-prompt-compact` | structural prompt and XML skills/docs catalog compaction |
 | `crates/liftgate-ts-sdk-compact` | lossless TypeScript tool declaration compaction |
 | `crates/liftgate-v4a` | validation and repair shared by native and streamed patch tools |
@@ -391,8 +402,8 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-xml-tools` | shared XML instructions, call validation, delivery and recovery policy, and per-turn counters |
 | `crates/liftgate-tool-parser` | streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer |
 | `crates/liftgate-types` | protocol, wire, provider and config types (`ProviderCapabilities`, `OptimizationPolicy`, route specs): no async runtime, HTTP or I/O |
+| `crates/liftgate-tool-input` | bounded, read-only checks for nested client-tool arguments |
 | `crates/liftgate-pi-replay` | branch-scoped recognition and exact replay checks for Pi context notices |
-| `crates/liftgate-tool-schema` | bounded, read-only preflight for nested client-tool arguments |
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (session-scoped names for agy) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-failures` | tool-output failure classification, stable diagnostic categories, and bounded owner-only `tool-failures.jsonl` ledger |
 | `crates/liftgate-usage-ledger` | per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`) |
@@ -524,7 +535,8 @@ liftgate-provider-instances -> liftgate-agy-home
 liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
-                              liftgate-prompt-compact, liftgate-codemode-js
+                              liftgate-prompt-compact, liftgate-codemode-js,
+                              liftgate-codex-output
 ```
 
 Leaf crates compile in parallel; heavy dependencies (`axum`, `clap`,

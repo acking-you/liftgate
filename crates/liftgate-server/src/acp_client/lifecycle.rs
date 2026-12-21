@@ -444,6 +444,10 @@ impl liftgate_agy_instances::ManagedAgyBackend for LiveAcpClient {
 }
 
 impl AcpBackend for Arc<LiveAcpClient> {
+    fn uses_client_workspace(&self) -> bool {
+        self.cfg.client_workspace
+    }
+
     fn available_models(&self) -> Vec<AvailableModel> {
         self.models_rx.borrow().to_vec()
     }
@@ -572,8 +576,22 @@ impl AcpBackend for Arc<LiveAcpClient> {
         prompt: &[AcpPromptBlock],
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
     ) -> Result<PromptTurnResult, AcpError> {
+        self.start_prompt_with_tools(session_id, prompt, updates_tx, PromptTools::default())
+            .await
+    }
+
+    async fn start_prompt_with_tools(
+        &self,
+        session_id: &SessionId,
+        prompt: &[AcpPromptBlock],
+        updates_tx: mpsc::Sender<SessionUpdatePayload>,
+        tools: PromptTools,
+    ) -> Result<PromptTurnResult, AcpError> {
         let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
-        active.inner.prompt(session_id, prompt, updates_tx).await
+        active
+            .inner
+            .prompt(session_id, prompt, updates_tx, tools)
+            .await
     }
 
     fn cancel_prompt_nonblocking(&self, session_id: &SessionId) {
@@ -719,16 +737,20 @@ impl LiveAcpInner {
         session_id: &SessionId,
         prompt: &[AcpPromptBlock],
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
+        tools: PromptTools,
     ) -> Result<PromptTurnResult, AcpError> {
         let _slot_guard = {
-            match self.session_streams.prompts.lock() {
-                Ok(mut guard) => {
-                    guard.insert(session_id.clone(), updates_tx);
-                }
-                Err(poisoned) => {
-                    poisoned.into_inner().insert(session_id.clone(), updates_tx);
-                }
-            }
+            self.session_streams
+                .prompts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    session_id.clone(),
+                    ActivePrompt {
+                        updates: updates_tx,
+                        tools,
+                    },
+                );
             StreamSlotGuard {
                 map: Arc::clone(&self.session_streams),
                 session_id: session_id.clone(),

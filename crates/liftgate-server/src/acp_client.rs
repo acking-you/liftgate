@@ -65,6 +65,11 @@ pub struct AgyLaunch {
 pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 'static {
     fn available_models(&self) -> Vec<AvailableModel>;
 
+    /// The main agent determines the tool and permission surface of saved sessions.
+    fn uses_client_workspace(&self) -> bool {
+        false
+    }
+
     /// A turn pins its worker before checkout, including the gap before its
     /// first session lease. Only bounded process pools need this gate.
     fn worker_gate(&self) -> Option<&WorkerGate> {
@@ -166,6 +171,18 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
     ) -> impl Future<Output = Result<PromptTurnResult, AcpError>> + Send;
 
+    /// The client workspace profile checks permission requests against the
+    /// active prompt's own registration. Other backends need no extra state.
+    fn start_prompt_with_tools(
+        &self,
+        session_id: &SessionId,
+        prompt: &[AcpPromptBlock],
+        updates_tx: mpsc::Sender<SessionUpdatePayload>,
+        _tools: PromptTools,
+    ) -> impl Future<Output = Result<PromptTurnResult, AcpError>> + Send {
+        self.start_prompt(session_id, prompt, updates_tx)
+    }
+
     /// Cancels only the currently running `session/prompt` turn on `session_id` without closing
     /// the session, used to immediately halt runaway post-tool hallucinations.
     fn cancel_prompt_nonblocking(&self, _session_id: &SessionId) {}
@@ -226,6 +243,10 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
 }
 
 impl<T: AcpBackend> AcpBackend for Option<T> {
+    fn uses_client_workspace(&self) -> bool {
+        self.as_ref().is_some_and(AcpBackend::uses_client_workspace)
+    }
+
     fn available_models(&self) -> Vec<AvailableModel> {
         self.as_ref()
             .map_or_else(Vec::new, AcpBackend::available_models)
@@ -368,9 +389,19 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         prompt: &[AcpPromptBlock],
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
     ) -> impl Future<Output = Result<PromptTurnResult, AcpError>> + Send {
+        self.start_prompt_with_tools(session_id, prompt, updates_tx, PromptTools::default())
+    }
+
+    fn start_prompt_with_tools(
+        &self,
+        session_id: &SessionId,
+        prompt: &[AcpPromptBlock],
+        updates_tx: mpsc::Sender<SessionUpdatePayload>,
+        tools: PromptTools,
+    ) -> impl Future<Output = Result<PromptTurnResult, AcpError>> + Send {
         let fut = self
             .as_ref()
-            .map(|b| b.start_prompt(session_id, prompt, updates_tx));
+            .map(|b| b.start_prompt_with_tools(session_id, prompt, updates_tx, tools));
         async move {
             match fut {
                 Some(f) => f.await,
@@ -463,8 +494,19 @@ struct RpcCounters {
 
 type PendingResponseMap =
     Mutex<HashMap<u64, oneshot::Sender<Result<Box<RawValue>, JsonRpcErrorPayload>>>>;
+#[derive(Default)]
+pub struct PromptTools {
+    pub(crate) mcp: Option<Arc<crate::mcp_bridge::McpSessionHandle>>,
+    pub(crate) web: liftgate_types::session_key::WebToolBridgeConfig,
+}
+
+struct ActivePrompt {
+    updates: mpsc::Sender<SessionUpdatePayload>,
+    tools: PromptTools,
+}
+
 struct SessionStreamMap {
-    prompts: Mutex<HashMap<SessionId, mpsc::Sender<SessionUpdatePayload>>>,
+    prompts: Mutex<HashMap<SessionId, ActivePrompt>>,
     // Commands can arrive in the same read as session/new, before a caller
     // has the session ID. A subscriber listens only while opening its probe.
     commands: tokio::sync::broadcast::Sender<(SessionId, bool)>,
@@ -475,6 +517,8 @@ struct SessionStreamMap {
 pub struct LiveAcpConfig {
     pub binary_path: PathBuf,
     pub extra_args: Vec<String>,
+    /// Use a workspace-local custom main agent without host file and shell tools.
+    pub client_workspace: bool,
     pub session_cwd: PathBuf,
     pub spill_dir: Option<PathBuf>,
     pub limits: GatewayLimits,

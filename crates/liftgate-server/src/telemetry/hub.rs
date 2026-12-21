@@ -556,7 +556,7 @@ impl TelemetryHub {
 
     /// Records creation of a new lossless context spill file in `~/.liftgate/spills`.
     pub(super) fn record_context_spill(&self, event: &liftgate_types::telemetry::SpillEvent) {
-        use liftgate_types::telemetry::{HistoryScope, SpillKind, SpillStorage};
+        use liftgate_types::telemetry::{HistoryScope, SpillKind, SpillReason, SpillStorage};
         if event.storage != SpillStorage::Created {
             return;
         }
@@ -570,17 +570,24 @@ impl TelemetryHub {
             .history
             .as_ref()
             .is_some_and(|h| h.scope == HistoryScope::ToolReply);
-        match event.kind {
-            SpillKind::History if !reply => {
+        // Archive replay uses the tool-result reader, while a batch of live
+        // replies uses a history file. Count the purpose of the write.
+        match (event.kind, event.reason) {
+            (SpillKind::ToolResult, SpillReason::ArchiveBudget) | (SpillKind::History, _)
+                if !reply =>
+            {
                 io.history_spills_created = io.history_spills_created.saturating_add(1);
             }
-            SpillKind::ToolResult | SpillKind::History => {
+            (SpillKind::ToolResult | SpillKind::History, _) => {
                 io.tool_result_spills_created = io.tool_result_spills_created.saturating_add(1);
             }
-            SpillKind::ToolCatalog
-            | SpillKind::Instructions
-            | SpillKind::Context
-            | SpillKind::Unknown => {}
+            (
+                SpillKind::ToolCatalog
+                | SpillKind::Instructions
+                | SpillKind::Context
+                | SpillKind::Unknown,
+                _,
+            ) => {}
         }
     }
 

@@ -699,8 +699,9 @@ enum HeaderProbe {
 }
 
 pub use liftgate_codemode_js::{
-    CodeModeJsOptions, normalize_code_mode_exec_js, normalize_code_mode_exec_js_with_options,
-    normalize_dsh_run_code_ts,
+    CodeModeJsOptions, normalize_code_mode_exec_js, normalize_code_mode_exec_js_with_bindings,
+    normalize_code_mode_exec_js_with_options, normalize_dsh_run_code_ts,
+    normalize_dsh_run_code_ts_with_bindings,
 };
 pub use liftgate_v4a::{
     ApplyPatchPreflightError, normalize_apply_patch_text, validate_apply_patch_preflight,

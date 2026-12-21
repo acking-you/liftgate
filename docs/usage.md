@@ -278,7 +278,7 @@ across Windows, macOS, and Linux without polluting project files,
 ```bash
 cd /path/to/your/project
 liftgate codex                              # interactive Codex CLI with Code Mode (`exec` + `wait`) enabled by default
-liftgate codex --code-mode-only             # strict Code Mode (`exec` + `wait` JavaScript orchestration only)
+liftgate codex --code-mode-only             # run workspace tools through Code Mode
 liftgate codex --no-code-mode               # disable Code Mode (`tool_mode = "direct"`) for this session
 liftgate claude                             # interactive Claude Code (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` by default)
 liftgate opencode                           # interactive OpenCode TUI (alias: `lg oc`; `@opencode/codemode` active by default)
@@ -472,6 +472,8 @@ The launcher isolates `CODEX_HOME`, SQLite and Electron data, including on macOS
 
 To use [Grok Build](https://github.com/xai-org/grok-build), sign in to the official CLI on the gateway host and run `lg provider test grok-acp` there. Launch `lg cxa -P grok-acp` for just that account. For a shared picker use the default route with verified providers. Use `lg cxs models --refresh` to update the running App’s menu without changing its gateway. The provider test opens an ACP session without sending a prompt.
 
+On a new optimized Grok ACP session, Liftgate identifies the Codex workspace tools in the first prompt. The names and accepted inputs come from the registered MCP catalog. This helps distinguish the caller's tools from similarly named host tools. It does not enforce process isolation. In **Overview**, check the actual tool calls to see which requests reached Codex. A single command can go through `exec_command` in hybrid mode.
+
 - Grok Build supplies the account's available models, active windows and per-model presets. For example, a CLI listing Low through XHigh for Grok 4.7 and Low through High for Grok 4.5 produces exactly those two menus. A fixed model has no Effort control. Selecting a model never requires appending the effort to its ID.
 - CodeBuddy uses each model’s ACP `effortOptions` and reads the updated thought-level setting after a model switch. When no specific default is supplied, the picker prefers High if supported. [Pi](https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1316-L1329) maps `off` to Codex `none`, removes disabled levels and opts into XHigh or Max per model. Oh My Pi uses the listed `thinking` choices or the RPC effort list and default. An explicit signed-out response from either Pi CLI clears unavailable models.
 - To delegate from a Liftgate chat, ask Codex to use the model ID in `list_agent_models` with a separate reasoning effort. For example, ask a Gemini parent to spawn a `grok-4.7` worker with Low effort, wait for its answer, and follow up with that worker. Use an explicit `@instance` where the picker supplies one. The parent and child can use different gateway providers and consume their respective quotas.
@@ -647,6 +649,22 @@ evicts large coding tools (`exec`, `exec_command`, `Bash`):
   MCP and XML for `agy`. CodeBuddy requires MCP. Grok Bot uses its own
   desktop MCP plugin and falls back to XML when it cannot attach the plugin.
 
+### Keep workspace operations in the client
+
+When a client such as Codex already provides its own shell, patches and image
+viewer, `lg start --agy-client-workspace` or `lg serve --agy-client-workspace`
+can omit the built-in Antigravity agent's file and shell tools. This requires
+an official CLI with [custom main agents](https://antigravity.google/docs/subagents/).
+It affects all clients using the built-in `agy` instance. Other provider
+instances keep their launch settings. Code Mode can be on or off.
+
+The temporary agent lives in a new child directory under the ACP working
+directory. It leaves project and global agent files untouched. The caller
+still enforces its own permissions. Use `lg restart --agy-client-workspace true`
+to enable this on a running daemon. An ordinary restart retains the choice.
+Use `lg restart --agy-client-workspace false` to restore the default. Switching
+profiles starts fresh ACP sessions.
+
 ## Configure local or global client files (`liftgate config`)
 
 If you prefer running bare `claude`, `codex`, `opencode`, `omp`, `pi`, or `dsh`
@@ -712,20 +730,51 @@ old global overrides in current Codex versions; older clients may not honor
 that cap, so clearing stale overrides is still recommended. Keep the exported
 catalog synchronized with the gateway's current mode.
 
-**Code Mode (`exec` + `wait`)**: Liftgate supports Codex Code Mode end-to-end
-(preserving the full generated `declare const tools` TypeScript declarations
-inside `exec`, spilling large MCP catalogs past the 16 KB `systemPrompt.append`
-cap without truncation, streaming `response.custom_tool_call_input.delta` with
-`call_id`, handling yielded cells via `wait`, and routing recursive Guardian
-security reviews to fast Flash ephemerally). Launch with `lg cx --code-mode`
-(hybrid) or `lg cx --code-mode-only` (strict), or pass `-c features.code_mode=true`
-(and optional `?tool_mode=code_mode` when exporting `/v1/codex-models`).
+**Code Mode in the CLI and App.** `lg cx` and new `lg cxa` profiles default to
+hybrid mode. Select it explicitly with `--code-mode`, use `--code-mode-only`
+to run workspace tools through JavaScript, or use `--no-code-mode` for direct
+tools. Codex may keep host controls such as collaboration separate even in
+strict mode. For manual setup, pair `-c features.code_mode=true` with
+`/v1/codex-models?tool_mode=code_mode`.
 
-**Progress in Codex App and CLI.** Liftgate asks external models for a short
-chat update before the first tool call and at meaningful milestones. For
-multi-step work, Codex can show a checklist when it offers `update_plan` and
-the current mode permits it. An explicit request for silence or a strict
-output format takes priority.
+With Code Mode enhancements on, Liftgate checks which methods Codex actually
+declares inside `exec`. A cell can combine independent reads, search and
+follow-up lookups, or a check with a permitted plan update.
+A standalone command, long build, terminal
+session or patch can use its direct tool when available. Use `wait` with a
+cell ID and `write_stdin` with a command session ID. If Codex declares
+both `image` and `tools.view_image`, a cell can inspect a successful
+render by its absolute path. A successful render alone does not establish
+that the image is correct.
+
+On the loopback MCP bridge, a model can use `exec` to read a definition
+and its callers together. It can submit a patch alone or include local
+checks in the same call. Checks start only after Codex confirms the edit. A
+running check returns a session ID. Use `write_stdin` with empty input
+to get its exit status. Each batch accepts up to 12 commands, with at
+most 6 calls in flight. Keep dependent steps in one command so a formatter
+finishes before a build reads the files it changes.
+The client still handles approvals and sandboxing. See
+[command batches](mcp-tool-virtualization.md#codex-command-batches).
+
+With Code Mode enhancements enabled, invalid fields in a declared MCP
+function can be reported by path before dispatch. A long output preview
+can include a numbered failure or a short result field. Its reader range includes
+any line split at a preview boundary. For batches of successful searches
+and numbered reads, the preview may show a filename once above a group of
+matches. The saved result retains the original paths and line numbering.
+
+For large results, filter at the source and use a separate `text()` for
+each excerpt. When spilling is enabled, the gateway can keep short items in
+view and share the remaining space across long ones. If the full result
+still needs a spill, one `read_context_spill` reference serves the whole
+cell. It can recover only the data Codex sent. See the
+[output limits](mcp-tool-virtualization.md#codex-cell-output).
+
+**Progress in Codex App and CLI.** The default workspace prompt leaves the
+opening message and choice of workflow to the model. Caller instructions
+and the requested output format still apply. Codex can show a checklist
+when it offers `update_plan` and the current mode permits it.
 
 When checking an external job, the model can use `clock.sleep` between checks
 and show the next check in the App's Up Next area with `update_up_next`.
@@ -987,7 +1036,7 @@ Messages client at `http://127.0.0.1:8787` ([API](api.md)).
 
 ## Dashboard
 
-- **Overview** shows request latency, TTFT, price or credits and the tools each turn used. A CodeMode badge identifies the active contract. Counts beside a script's tools refer to recognizable call sites in the script. Loops, branches and dynamic calls can change what actually ran.
+- **Overview** shows request latency, TTFT, price or credits and the tools each turn used. A neutral `CodeMode · exec ×0` means the contract was enabled and the gateway recorded no orchestrator calls for that turn. A positive count shows recorded calls, including failed attempts. Counts inside a script refer to recognizable call sites. Loops, branches and dynamic calls can change what actually ran.
 - In **Overview → Recent requests**, open **Filters** and select **XML fallback** under **Client tool transport**. Open a request to see the reason and counts for recovered calls, discarded tails or corrections. The badge shows how the model received client tools, even on a text-only reply. You can also filter by **MCP**, **Native tools**, **No client tools** or **Unrecorded**.
 - In **Live conversations**, search for a conversation and pick a turn. Scroll up to pause following, then jump back to the latest turn. Expand a provider action to see its query, outcome and any sources the provider sent. Watching is read-only and does not enable full-context capture.
 - In **Routing → Traces**, open a request and select **System prompt**. The same comparison is available in **Full context** or at `#/context/<task_id>:prompts`. It shows the captured input, edits, removals and gateway additions. Use **Wait rule** to isolate the Codex monitoring change or **Full diff** to see the entire instruction block. **Compare templates** shows the two built-in catalog versions separately when the client already supplied one unchanged.
@@ -1050,6 +1099,7 @@ UI port with `--ui-listen <addr>` or override assets on disk with `--ui-dir <dir
 | `--default-model` (used for unknown or generic model names) | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode` (`auto`, `accept-edits`, `default`, `plan`) | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | an isolated empty directory under the system temp dir |
+| `--agy-client-workspace` | — | off, opt in to the caller's workspace tools for built-in `agy` |
 | `--api-key` (required as `Authorization: Bearer` or `x-api-key`) | `AGY_GATEWAY_API_KEY` | optional on loopback, required on other listeners |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | disabled by default. Use an HTTPS origin with a [TLS proxy](remote.md) |
 | `--ui-dir` | `AGY_UI_DIR` | embedded `web/dist` bundle |

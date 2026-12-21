@@ -238,13 +238,20 @@ fn visit_nested_tools_in_template(
     }
 }
 
-pub(super) fn rewrite_prefixed_nested_tool_calls(src: &str) -> Cow<'_, str> {
+pub(super) fn rewrite_prefixed_nested_tool_calls(
+    src: &str,
+    declared: impl Fn(&str) -> bool,
+) -> Cow<'_, str> {
     if !src.contains("mcp_lg_") {
         return Cow::Borrowed(src);
     }
     let mut spans: Vec<(usize, usize)> = Vec::new();
     visit_nested_tools(src, 0, 0, &mut |start, name, _| {
-        if name.starts_with("mcp_lg_") && name.len() > 7 && !is_gateway_virtual_mcp_name(name) {
+        if name.starts_with("mcp_lg_")
+            && name.len() > 7
+            && !is_gateway_virtual_mcp_name(name)
+            && !declared(name)
+        {
             spans.push((start, start.saturating_add(7)));
         }
     });

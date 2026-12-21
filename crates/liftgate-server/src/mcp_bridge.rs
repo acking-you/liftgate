@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::net::Ipv4Addr;
 use std::num::NonZeroUsize;
 use std::sync::{
@@ -33,7 +33,9 @@ pub use liftgate_tool_virtualizer::{
     plan_virtualization, plan_virtualization_with_session_options, read_context_spill_input_schema,
     sanitize_mcp_tool_name, strip_call_prefix, validate_apply_patch_preflight,
 };
-use liftgate_types::{acp::McpServerConfig, canonical::CanonicalToolSpec};
+use liftgate_types::{
+    acp::McpServerConfig, canonical::CanonicalToolSpec, session_key::McpOrchestratorContract,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use tokio::{
@@ -59,8 +61,8 @@ pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools on server `l
 /// Keep instructions relative to the actual heading displayed by the ACP host.
 pub(crate) const AGY_MCP_INSTRUCTIONS: &str = "Liftgate caller workspace. Use the current server heading as ServerName and each Lazy tool name as ToolName in call_mcp_tool. Pass Arguments as an object. Invoke directly declared tools as listed.";
 
-/// Grok Build exposes server tools through search_tool and use_tool.
-pub(crate) const GROK_MCP_INSTRUCTIONS: &str = "These are the caller's tools. Search with search_tool and invoke the returned lg__ name with use_tool. Resolve Codex agents and desktop tools on this server. Never substitute a host agent or host workspace.";
+/// The dynamic dispatcher takes a separate namespace and bare MCP tool name.
+pub(crate) const GROK_MCP_INSTRUCTIONS: &str = "Caller workspace, agents and desktop. CallDynamicTool uses namespace lg and a bare toolName. Legacy use_tool takes lg__<name>. Do not substitute host tools.";
 
 /// CodeBuddy loads each tool directly and does not provide agy's lazy dispatcher.
 pub(crate) const CODEBUDDY_MCP_INSTRUCTIONS: &str = "Use the registered mcp__lg__ tools directly for the caller's workspace. Use mcp__lg__search_client_tools when listed to discover grouped actions. Only native MCP calls run. Never write a tool invocation into a message.";
@@ -117,6 +119,9 @@ pub enum ResolvedMcpIncoming {
     },
     /// Validated client tool call ready to suspend and emit over SSE/JSON to the caller.
     ForwardToClient {
+        /// Keep the model's actual input separate from the resolved client call.
+        wire_name: String,
+        wire_arguments: Value,
         client_name: String,
         arguments: String,
         is_custom: bool,
@@ -224,18 +229,191 @@ impl McpSessionHandle {
 
     /// Use the final form from tools/list, including Grok's single-underscore aliases.
     pub(crate) fn direct_name(&self, client: &str) -> Option<&str> {
-        let name = self.catalog.direct_name(client)?;
-        Some(
-            self.wire_aliases
-                .iter()
-                .find_map(|(alias, original)| (original == name).then_some(alias.as_str()))
-                .unwrap_or(name),
-        )
+        self.catalog
+            .direct_name(client)
+            .map(|name| self.wire_name(name))
+    }
+
+    fn wire_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.wire_aliases
+            .iter()
+            .find_map(|(alias, original)| (original == name).then_some(alias.as_str()))
+            .unwrap_or(name)
+    }
+
+    // Both lazy MCP transports expose the same argument shapes. Derive
+    // them from the registered schema, including the active batch limit.
+    fn append_exec_inputs(&self, text: &mut String, name: &str) {
+        if let Some(tool) = self
+            .catalog
+            .wire_tools
+            .iter()
+            .find(|tool| tool.name == name)
+            && let Some(props) = tool.input_schema.get("properties")
+            && let Some(max) = props.pointer("/commands/maxItems").and_then(Value::as_u64)
+        {
+            let _ = write!(
+                text,
+                " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent shell commands, one ordered reply)."
+            );
+            if props.get("patch").is_some() {
+                text.push_str(
+                    " {\"patch\":\"...\"} applies a V4A edit. Optional `commands` run on success.",
+                );
+            }
+        }
+        text.push_str(" {\"code\":\"...\"} runs JavaScript.");
+    }
+
+    fn direct_ui_repl(&self) -> Option<&str> {
+        self.direct_name("mcp__cua_repl.js")
+            .or_else(|| self.direct_name("mcp__cua_repl__js"))
+    }
+
+    // The caller's persistent REPL owns its UI handles. Grok rewrites
+    // separators in MCP names, but the JavaScript binding stays literal.
+    fn append_nested_ui(&self, text: &mut String) {
+        if let Some(McpOrchestratorContract::CodexExec {
+            mcp_name, tools, ..
+        }) = self.catalog.orchestrator_contract()
+            && tools.nested_cua
+        {
+            let name = self.wire_name(mcp_name);
+            let _ = write!(
+                text,
+                " Browser and native UI belong to `tools.mcp__cua_repl__js` inside `{name}`."
+            );
+        }
+    }
+
+    /// Grok can see a native Read even with an MCP-only session profile.
+    /// Identify the caller in the first ACP prompt, where host tools and
+    /// client tools can otherwise look interchangeable.
+    pub(crate) fn prepend_grok_workspace(&self, prompt: &mut String) {
+        let spec = self.catalog.prompt_spec();
+        if !spec.is_codex {
+            return;
+        }
+        let exec = match spec.orchestrator {
+            Some(McpOrchestratorContract::CodexExec {
+                mcp_name, tools, ..
+            }) if tools.command.nested() || tools.nested_cua => Some(mcp_name),
+            _ => None,
+        };
+        let command = self.direct_name("exec_command");
+        let ui = self.direct_ui_repl();
+        if exec.is_none() && command.is_none() && ui.is_none() {
+            return;
+        }
+        let server = &self.server_config.name;
+        let mut head = format!(
+            "<caller_workspace>Codex files are accessible only via MCP namespace {server}. Host file tools are outside this workspace."
+        );
+        if let Some(mcp_name) = exec {
+            let name = self.wire_name(mcp_name);
+            let _ = write!(head, " CallDynamicTool toolName={name} arguments");
+            self.append_exec_inputs(&mut head, mcp_name);
+            let _ = write!(head, " Legacy {server}__{name} takes the same input.");
+        }
+        if let Some(name) = command {
+            let _ = write!(
+                head,
+                " CallDynamicTool toolName={name} arguments {{\"cmd\":\"...\"}} runs a shell command."
+            );
+        }
+        if let Some(ui) = ui {
+            let _ = write!(
+                head,
+                " Browser and native UI use the caller's persistent JS toolName={ui} in namespace {server}. Respect access denials."
+            );
+        } else {
+            self.append_nested_ui(&mut head);
+        }
+        head.push_str("</caller_workspace>\n");
+        prompt.insert_str(0, &head);
     }
 
     #[must_use]
     pub const fn has_virtualized_dispatch(&self) -> bool {
         self.catalog.has_virtualized_dispatch
+    }
+
+    pub(crate) const fn has_context_spill_reader(&self) -> bool {
+        self.catalog.has_context_spill_reader
+    }
+
+    /// A lazy MCP host can omit its server heading. Bind this registration's
+    /// public name in the first request, outside the reusable system prompt.
+    pub(crate) fn append_codex_workspace(
+        &self,
+        directive: &mut Option<String>,
+        constraints: Option<&liftgate_types::canonical::ToolCallConstraints>,
+    ) {
+        // A named choice already supplies its own exact server and tool.
+        if !self.catalog.prompt_spec().is_codex
+            || self.catalog.is_empty()
+            || constraints.and_then(|c| c.named()).is_some()
+        {
+            return;
+        }
+        let server = &self.server_config().name;
+        let text = directive.get_or_insert_with(String::new);
+        let _ = write!(
+            text,
+            "\n<caller_workspace>Lazy MCP tools use `call_mcp_tool` with ServerName=`{server}`, ToolName and Arguments."
+        );
+        let exec = match self.catalog.orchestrator_contract() {
+            Some(McpOrchestratorContract::CodexExec {
+                mcp_name, tools, ..
+            }) if tools.command.nested() => Some(mcp_name),
+            _ => None,
+        };
+        if let Some(mcp_name) = exec {
+            let _ = write!(text, " ToolName=`{mcp_name}`");
+            self.append_exec_inputs(text, mcp_name);
+        }
+        // A lazy host can hide the direct bindings even when exec exists.
+        if let Some(command) = self.direct_name("exec_command") {
+            let _ = write!(text, " ToolName=`{command}` {{\"cmd\":\"...\"}}.");
+        }
+        if let Some(view) = self.direct_name("view_image") {
+            let _ = write!(text, " ToolName=`{view}` {{\"path\":\"...\"}}.");
+        }
+        if let Some(ui) = self.direct_ui_repl() {
+            let _ = write!(
+                text,
+                " Browser and native UI belong to ServerName=`{server}`, ToolName=`{ui}` (persistent JS). Respect access denials."
+            );
+        } else {
+            self.append_nested_ui(text);
+        }
+        if self.catalog.has_context_spill_reader {
+            let scope = if exec.is_some() {
+                " per call, shared across commands"
+            } else {
+                ""
+            };
+            let _ = write!(
+                text,
+                " Inline limit {} bytes{scope}. Overflow is on this server at ToolName=`read_context_spill`, Arguments {{\"path\":\"...\"}}.",
+                liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES
+            );
+        }
+        text.push_str("</caller_workspace>\n");
+    }
+
+    pub(crate) fn append_codex_binding_changes(
+        &self,
+        out: &mut String,
+        previous: &[CanonicalToolSpec],
+        current: &[CanonicalToolSpec],
+    ) {
+        if matches!(
+            self.catalog.orchestrator_contract(),
+            Some(McpOrchestratorContract::CodexExec { .. })
+        ) {
+            CodexToolProfile.append_binding_changes(out, previous, current);
+        }
     }
 
     /// Builds a live MCP routing & virtualization telemetry summary for `SessionSummary.mcp`.
@@ -355,6 +533,8 @@ impl McpSessionHandle {
                 is_custom,
                 patch_repaired,
             } => ResolvedMcpIncoming::ForwardToClient {
+                wire_name: incoming.mcp_name,
+                wire_arguments: incoming.arguments,
                 client_name,
                 arguments,
                 is_custom,

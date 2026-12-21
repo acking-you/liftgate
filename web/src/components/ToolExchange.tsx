@@ -16,6 +16,7 @@ import { formatNumber } from "@/lib/format";
 import { harnessMeta } from "@/lib/harness";
 import { parseWebInput, webToolMode } from "@/lib/webtools";
 import {
+  type CommandBatchInput,
   type ToolKind,
   classifyTool,
   nestedToolUses,
@@ -223,6 +224,7 @@ export function ToolInputView({
   maxHeight = 440,
   label,
   aside,
+  batch,
 }: {
   toolName: string;
   raw: string;
@@ -232,14 +234,15 @@ export function ToolInputView({
   label?: string;
   /** Extra controls rendered beside the heading. */
   aside?: React.ReactNode;
+  batch?: CommandBatchInput | null;
 }): React.JSX.Element {
   const { m } = useI18n();
   const ti = m.tools.input;
   const [showRaw, setShowRaw] = useState(false);
   const [focusTool, setFocusTool] = useState<{ name: string; idx: number; tick: number } | null>(null);
   const parsed = useMemo(
-    () => parseToolInput(toolName, raw, { isOrchestrator, language }),
-    [toolName, raw, isOrchestrator, language],
+    () => batch ?? parseToolInput(toolName, raw, { isOrchestrator, language }),
+    [toolName, raw, isOrchestrator, language, batch],
   );
   const kind = classifyTool(toolName, isOrchestrator);
   const webMode = webToolMode(toolName);
@@ -269,6 +272,23 @@ export function ToolInputView({
       <>
         <WebInputCard mode={webMode} input={webInput} />
         <ParamChips params={webInput.params} />
+      </>
+    );
+  } else if (parsed.view === "batch") {
+    body = (
+      <>
+        <ParamChips params={parsed.params} />
+        {parsed.patch && <PatchBlock patch={parsed.patch} maxHeight={maxHeight} />}
+        {parsed.patch && parsed.commands.length > 0 && <p className="lg-hint m-0">{ti.afterPatch}</p>}
+        {parsed.commands.map((cmd, i) => (
+          <CodeBlock
+            key={i}
+            code={cmd}
+            language="sh"
+            title={ti.batchCommand(i + 1, parsed.commands.length)}
+            maxHeight={maxHeight}
+          />
+        ))}
       </>
     );
   } else if (parsed.view === "code") {
@@ -340,9 +360,9 @@ export function ToolInputView({
 
   return (
     <section className="flex min-w-0 flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="lg-section-title m-0">{label ?? ti.label}</h3>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {aside}
           {raw.trim().length > 0 && (
             <button

@@ -1,6 +1,6 @@
 //! V4A patch normalization, repair and preflight.
 mod diagnostics;
-pub use diagnostics::{diagnose_apply_patch_failure, extract_patch_field};
+pub use diagnostics::{diagnose_after_edit, diagnose_apply_patch_failure, extract_patch_field};
 
 use std::mem;
 use thiserror::Error;
@@ -47,6 +47,16 @@ pub fn normalize_apply_patch_text(raw: &str) -> String {
         && let Some(stem) = text.strip_suffix("\\n*** End Patch")
     {
         text = format!("{stem}\n*** End Patch");
+    }
+
+    // Some clients mirror the leading stars on both outer markers. Match
+    // the pair exactly, leaving file headers and hunk content untouched.
+    if let Some(body) = text
+        .strip_prefix("*** Begin Patch ***\n")
+        .and_then(|s| s.strip_suffix("\n*** End Patch ***"))
+        && starts_with_v4a_file_header(body)
+    {
+        text = format!("*** Begin Patch\n{body}\n*** End Patch");
     }
 
     if !text.contains("*** Begin Patch")

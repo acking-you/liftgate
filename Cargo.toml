@@ -27,13 +27,15 @@ members = [
     "crates/liftgate-grok-bot-proto",
     "crates/liftgate-grounding-redirect",
     "crates/liftgate-codemode-js",
+    "crates/liftgate-codex-cell",
+    "crates/liftgate-codex-output",
     "crates/liftgate-prompt-compact",
     "crates/liftgate-tool-parser",
     "crates/liftgate-xml-tools",
     "crates/liftgate-types",
     "crates/liftgate-chat-completions",
     "crates/liftgate-desktop-catalog",
-    "crates/liftgate-tool-schema",
+    "crates/liftgate-tool-input",
     "crates/liftgate-tool-virtualizer",
     "crates/liftgate-tool-failures",
     "crates/liftgate-media-retention",
@@ -145,12 +147,14 @@ liftgate-grounding-redirect = { path = "crates/liftgate-grounding-redirect" }
 liftgate-desktop-catalog = { path = "crates/liftgate-desktop-catalog" }
 base64 = "0.22.1"
 liftgate-codemode-js = { path = "crates/liftgate-codemode-js", default-features = false }
+liftgate-codex-output = { path = "crates/liftgate-codex-output" }
+liftgate-codex-cell = { path = "crates/liftgate-codex-cell" }
 liftgate-prompt-compact = { path = "crates/liftgate-prompt-compact", default-features = false }
 liftgate-tool-parser = { path = "crates/liftgate-tool-parser", default-features = false }
 liftgate-xml-tools = { path = "crates/liftgate-xml-tools", default-features = false }
 liftgate-types = { path = "crates/liftgate-types", default-features = false }
 liftgate-chat-completions = { path = "crates/liftgate-chat-completions" }
-liftgate-tool-schema = { path = "crates/liftgate-tool-schema" }
+liftgate-tool-input = { path = "crates/liftgate-tool-input" }
 liftgate-tool-virtualizer = { path = "crates/liftgate-tool-virtualizer", default-features = false }
 liftgate-tool-failures = { path = "crates/liftgate-tool-failures", default-features = false }
 liftgate-media-retention = { path = "crates/liftgate-media-retention", default-features = false }

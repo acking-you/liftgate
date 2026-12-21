@@ -169,6 +169,13 @@ pub(super) async fn execute_stateless_http_turn(
         None
     };
 
+    // Named or strict tools preserve the caller's exact catalog. Never
+    // replace data with a reference to a reader we could not mount.
+    let spill_limit = spill_limit.filter(|_| {
+        native_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.has_context_spill_reader)
+    });
     let harness_id = native_catalog
         .as_ref()
         .map(|c| c.profile_id)
@@ -285,16 +292,30 @@ pub(super) async fn execute_stateless_http_turn(
     );
     let tool_outputs = spill_limit
         .map(|limit| {
-            compact_native_tool_results(&mut working_messages, limit, |id, original, forwarded| {
-                let name = find_tool_name_for_call_id(&rendered_cow, id).unwrap_or("tool");
-                task_guard.record_memory_spill(
-                    &provider_id_str,
-                    original.len(),
-                    limit.get(),
-                    forwarded.len(),
-                );
-                task_guard.record_observed_tool_result_spill(id, name, original, forwarded);
-            })
+            compact_native_tool_results(
+                &mut working_messages,
+                limit,
+                |id| {
+                    let name = find_tool_name_for_call_id(&rendered_cow, id).unwrap_or("tool");
+                    let layout = if resolved.optimization.code_mode_enhancements {
+                        req.codex_output(id, name)
+                    } else {
+                        None
+                    };
+                    (name, layout)
+                },
+                |id, name, original, forwarded, spilled| {
+                    if spilled {
+                        task_guard.record_memory_spill(
+                            &provider_id_str,
+                            original.len(),
+                            limit.get(),
+                            forwarded.len(),
+                        );
+                    }
+                    task_guard.record_observed_tool_result(id, name, original, forwarded, spilled);
+                },
+            )
         })
         .unwrap_or_default();
     let harness_sys_block_count = sys_blocks.len();

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use liftgate_types::{
     canonical::{CanonicalToolKind, CanonicalToolSpec},
     session_key::{
-        ClaudeFileTools, McpOrchestratorContract, TruncationSpillSink, compact_mcp_tool_description,
+        ClaudeFileTools, CodexExecTools, McpOrchestratorContract, TruncationSpillSink,
+        compact_mcp_tool_description,
     },
     telemetry::SessionMcpSummary,
 };
@@ -59,8 +60,7 @@ pub struct VirtualizerPlanConfig {
 enum OwnedOrchestratorContract {
     CodexExec {
         mcp_name: String,
-        has_apply_patch: bool,
-        has_update_plan: bool,
+        tools: CodexExecTools,
         has_thread_tools: bool,
         nested_image_tool: Option<&'static str>,
     },
@@ -94,14 +94,12 @@ impl OwnedOrchestratorContract {
         match contract {
             McpOrchestratorContract::CodexExec {
                 mcp_name,
-                has_apply_patch,
-                has_update_plan,
+                tools,
                 has_thread_tools,
                 nested_image_tool,
             } => Self::CodexExec {
                 mcp_name: mcp_name.to_owned(),
-                has_apply_patch,
-                has_update_plan,
+                tools,
                 has_thread_tools,
                 nested_image_tool,
             },
@@ -147,14 +145,12 @@ impl OwnedOrchestratorContract {
         match self {
             Self::CodexExec {
                 mcp_name,
-                has_apply_patch,
-                has_update_plan,
+                tools,
                 has_thread_tools,
                 nested_image_tool,
             } => McpOrchestratorContract::CodexExec {
                 mcp_name,
-                has_apply_patch: *has_apply_patch,
-                has_update_plan: *has_update_plan,
+                tools: *tools,
                 has_thread_tools: *has_thread_tools,
                 nested_image_tool: *nested_image_tool,
             },
@@ -507,13 +503,22 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         } else {
             profile.v4a_patch_contract(spec)
         };
+        let mut command_batch = None;
         let (schema_val, is_custom, unwrap_custom_key, parameters_json) = match &spec.kind {
             CanonicalToolKind::Custom { .. } => {
                 let (unwrap_key, schema_val) = match &placement {
                     ToolPlacement::Orchestrator {
                         custom_unwrap_key: Some(key),
                     } if !config.disable_code_mode_enhancements => {
-                        (*key, code_mode_exec_input_schema())
+                        if P::ID == CodexToolProfile::ID && target_mode.is_loopback() {
+                            command_batch =
+                                crate::profiles::CommandBatch::detect(spec, client_tools);
+                        }
+                        let schema = command_batch.map_or_else(
+                            code_mode_exec_input_schema,
+                            crate::profiles::CommandBatch::schema,
+                        );
+                        (*key, schema)
                     }
                     ToolPlacement::Orchestrator { .. }
                     | ToolPlacement::CoreDirect { .. }
@@ -530,6 +535,9 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
             }
         };
 
+        // Disabling the gateway's guidance does not turn embedded tool
+        // declarations into a redundant footer on a regular function.
+        let declares_runtime = matches!(placement, ToolPlacement::Orchestrator { .. });
         let (cand_kind, is_orchestrator) = match placement {
             ToolPlacement::Orchestrator { .. } if !config.disable_code_mode_enhancements => {
                 (CandidateKind::Orchestrator, true)
@@ -555,12 +563,12 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         let description = if config.disable_virtualization {
             spec.description.clone()
         } else {
-            let max_desc = if is_orchestrator {
+            let max_desc = if declares_runtime {
                 budget.max_orchestrator_desc_bytes
             } else {
                 budget.max_standard_desc_bytes
             };
-            let dehydrated_spec = if is_orchestrator {
+            let dehydrated_spec = if declares_runtime {
                 None
             } else {
                 spec.description.as_deref().and_then(|raw| {
@@ -573,7 +581,16 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
                 })
             };
             let effective_spec = dehydrated_spec.as_ref().unwrap_or(spec);
-            compact_mcp_tool_description(effective_spec, max_desc, spill)
+            let mut wire = compact_mcp_tool_description(effective_spec, max_desc, spill);
+            if is_orchestrator && let Some(desc) = &mut wire {
+                profile.compact_runtime_help(spec, desc);
+                if let Some(batch) = command_batch
+                    && desc.len() + batch.summary().len() <= max_desc
+                {
+                    desc.insert_str(0, batch.summary());
+                }
+            }
+            wire
         };
         let schema_meta = extract_schema_metadata(parameters_json.as_deref());
         let est_wire_bytes =

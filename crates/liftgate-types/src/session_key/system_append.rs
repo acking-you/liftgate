@@ -137,16 +137,39 @@ impl McpOrchestratorContract<'_> {
         match self {
             Self::CodexExec {
                 mcp_name,
-                has_apply_patch,
-                has_update_plan,
+                tools,
                 has_thread_tools,
                 nested_image_tool,
             } => {
                 let _ = write!(
                     out,
-                    "- Codex `{prefix}{mcp_name}` takes raw JavaScript in `code`. Each call has a fresh V8 isolate. Await declared `tools.<name>` calls and emit bounded output with `text(...)` or `image(...)`. No Node globals, shell source or code fences. "
+                    "- Codex `{prefix}{mcp_name}` accepts raw JavaScript in `code`. Nested tools are async. `text(value)` emits output."
                 );
-                out.push_str("Batch independent checks and print only relevant excerpts. For a yielded cell use `wait(cell_id)`. For a running command use `write_stdin(session_id)`. Use the declared surface for each, including nested-only tools.");
+                if tools.command.nested() {
+                    out.push_str("\n- `tools.exec_command(...)` runs in the caller's workspace.");
+                }
+                if tools.storage {
+                    out.push_str(" Cell storage uses store(key,data) and load(key).");
+                }
+                if tools.plan.nested() {
+                    out.push_str(" `tools.update_plan(...)` updates the plan.");
+                }
+                if tools.wait {
+                    let _ = write!(out, " `{prefix}wait` resumes a cell by cell_id.");
+                }
+                if tools.stdin.nested() && !tools.stdin.direct() {
+                    out.push_str(
+                        " `await tools.write_stdin({session_id, chars:''})` polls a command.",
+                    );
+                }
+                if tools.patch.nested() {
+                    out.push_str(" `tools.apply_patch(...)` applies an edit.");
+                }
+                if tools.image && tools.view_image.nested() {
+                    out.push_str(
+                        "\n- `image(await tools.view_image({path}))` takes an absolute path.",
+                    );
+                }
                 if let Some(tool) = nested_image_tool {
                     let _ = write!(
                         out,
@@ -154,19 +177,10 @@ impl McpOrchestratorContract<'_> {
                     );
                 }
                 if has_thread_tools {
-                    out.push_str(" For Codex App chats, inspect `text(ALL_TOOLS.filter(t => t.name.startsWith('mcp__codex_app__') && t.name.includes('thread')))` in this cell, then use only the declared `tools` methods. ");
+                    out.push_str(" `ALL_TOOLS` lists available Codex App thread methods. ");
                     out.push_str(CODEX_THREAD_RULES);
                 }
-                if has_apply_patch {
-                    let _ = write!(
-                        out,
-                        " Use the declared `{prefix}apply_patch` schema for edits."
-                    );
-                }
-                out.push_str("\n- Before the first call and at milestones, send one brief sentence in the user's language immediately before the call. Use assistant text outside code and tool arguments. Skip unchanged polls and respect explicit output constraints.");
-                if has_update_plan {
-                    out.push_str(" For substantial work outside Plan Mode, keep `update_plan` current when allowed. Use at most one in_progress step and close verified steps without reciting the checklist.");
-                }
+                out.push('\n');
             }
             Self::ClaudeBashFirst {
                 bash_mcp_name,
@@ -191,7 +205,7 @@ impl McpOrchestratorContract<'_> {
             Self::ClaudeCodeRepl { mcp_name } => {
                 let _ = write!(
                     out,
-                    "- Claude Code `{prefix}{mcp_name}` runs JavaScript. Only invoke helpers and nested tools explicitly allowed in its declaration. Return a short result."
+                    "- Claude Code `{prefix}{mcp_name}` runs JavaScript. Its declaration specifies the permitted helpers and nested tools."
                 );
             }
             Self::OpenCodeExecute {
@@ -200,7 +214,7 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- OpenCode `{prefix}{mcp_name}` takes JavaScript in `code`. Await declared `tools.<name>(args)` calls and return a small result. "
+                    "- OpenCode `{prefix}{mcp_name}` takes JavaScript in `code`. Nested calls use `await tools.<name>(args)`. "
                 );
                 if full_code_mode {
                     out.push_str(
@@ -216,7 +230,7 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- Oh My Pi `{prefix}{mcp_name}` takes `language` (one of its enum values) and `code`. Use direct workspace tools when available. Inside eval call `await tool.<name>(args)` with singular `tool` and display results with `print(...)`. Keep exact line anchors from the latest read. Respect separate approval requirements."
+                    "- Oh My Pi `{prefix}{mcp_name}` takes `language` (one of its enum values) and `code`.Nested calls use `await tool.<name>(args)` with singular `tool`. Output uses `print(...)`. Separate approvals apply."
                 );
                 if elided_subordinate_tools {
                     out.push_str(" Folded helpers are available inside eval only.");
@@ -228,7 +242,7 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- Pi `{prefix}{mcp_name}` takes JavaScript in `code`. Await `tools.<name>(args)` in QuickJS and return a concise result. No Node globals."
+                    "- Pi `{prefix}{mcp_name}` takes JavaScript in `code`. QuickJS supports `await tools.<name>(args)` and returns the script result."
                 );
                 if only_mode {
                     out.push_str(" Workspace tools are nested only.");
@@ -237,12 +251,10 @@ impl McpOrchestratorContract<'_> {
             Self::DshRunCode { mcp_name, repl } => {
                 let _ = write!(
                     out,
-                    "- DeepSeek Harness `{prefix}{mcp_name}` requires `code` and a short `description`. Use erasable TypeScript and `await tools.<name>(args)` from the caller's SDK. "
+                    "- DeepSeek Harness `{prefix}{mcp_name}` requires `code` and a short `description`. The SDK supports erasable TypeScript and `await tools.<name>(args)`."
                 );
                 if repl {
-                    out.push_str("Write REPL statements. Display selected results with `inspect(...)`. No top-level return or console.");
-                } else {
-                    out.push_str("Use the declared output mechanism and keep results small.");
+                    out.push_str(" The REPL uses `inspect(...)` for output and has no top-level return or console.");
                 }
             }
         }
@@ -270,20 +282,17 @@ fn append_codex_activity_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) 
     if let Some(command) = direct(&["exec_command"], &["max_output_tokens", "yield_time_ms"]) {
         let _ = writeln!(
             out,
-            "- For large logs from `{command}`, filter at the source and bound max_output_tokens. For long commands choose a meaningful yield_time_ms and read the running session before retrying."
+            "- `{command}` supports max_output_tokens and yield_time_ms."
         );
     }
     if let Some(stdin) = direct(&["write_stdin"], &["session_id", "chars"]) {
         let _ = writeln!(
             out,
-            "- To check a running command, call `{stdin}` with its session_id and chars=\"\". Only send input to an interactive session when needed. Closed stdin does not mean the command exited. Read its status before retrying."
+            "- `{stdin}` with session_id and chars=\"\" polls a command. Closed stdin does not imply exit."
         );
     }
     if let Some(sleep) = direct(&["clock.sleep", "clock__sleep"], &["duration_ms"]) {
-        let _ = writeln!(
-            out,
-            "- Between external checks, when no useful work remains, use `{sleep}` with duration_ms so the user can interrupt. Recheck on wake. Avoid shell timers and repeated short polls."
-        );
+        let _ = writeln!(out, "- `{sleep}` accepts duration_ms and is interruptible.");
     }
     if let Some(status) = direct(
         &[
@@ -296,7 +305,7 @@ fn append_codex_activity_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) 
     ) {
         let _ = writeln!(
             out,
-            "- Immediately before sleeping set `{status}` with a short first-person status describing the next check. Include history_summary for meaningful progress. Clear with status=null when work resumes. Keep active progress in chat."
+            "- `{status}` accepts status and optional history_summary. A null status clears Up Next."
         );
     }
 }
@@ -360,7 +369,7 @@ impl crate::canonical::ToolCallConstraints {
             Some(GrokMcp(name)) if prompt_identifier(name) => {
                 let _ = write!(
                     text,
-                    "invoke use_tool with tool_name=lg__{name} and tool_input."
+                    "invoke MCP namespace lg, toolName={name} with arguments (legacy use_tool takes tool_name=lg__{name} and tool_input)."
                 );
             }
             Some(CodeBuddyMcp(name)) if prompt_identifier(name) => {
@@ -392,6 +401,15 @@ fn append_codex_ui_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) {
         matches!(client.as_str(), "mcp__cua_repl.js" | "mcp__cua_repl__js")
             && prompt_identifier(wire)
     }) else {
+        if let Some(McpOrchestratorContract::CodexExec { tools, .. }) = spec.orchestrator
+            && tools.nested_cua
+        {
+            out.push_str("- The persistent UI REPL `tools.mcp__cua_repl__js` owns `cua` and browser or app handles. The outer cell has no `cua` global. Follow the REPL's first-call and access rules.");
+            if tools.image {
+                out.push_str(" Relay screenshot blocks from result.content with `image(block)`.");
+            }
+            out.push('\n');
+        }
         return;
     };
     let Some(doc) = spec
@@ -405,21 +423,25 @@ fn append_codex_ui_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) {
     };
     let _ = write!(
         out,
-        "- For UI actions run JavaScript only in `{wire}` (persistent). `exec` and Node REPL lack the cua binding. Use top-level await without a top-level return. Run one documented entry call alone, then follow its returned API."
+        "- Only the persistent UI REPL `{wire}` owns `cua` and its handles. The first call takes one documented entry operation. Follow the returned API, access limits, takeover and completion rules."
     );
     if doc.contains("cua.createBrowserTab(") && doc.contains("\"iab\"") {
-        out.push_str(" For a new in-app tab use `let tab = await cua.createBrowserTab(\"iab\", url, {visible:true})` when visibility is requested. A background chat may need to be opened in the desktop App before iab is available.");
+        out.push_str(" `let tab = await cua.createBrowserTab(\"iab\", url)` keeps the new tab handle. The chat may need to be open in the App.");
     }
     if doc.contains("cua.getApp(") && doc.contains("bundle ID") {
-        out.push_str(" For a named native app use `let app = await cua.getApp(name)` or its known bundle ID.");
+        out.push_str(" `let app = await cua.getApp(nameOrBundleId)` keeps the native app handle.");
     }
-    out.push_str(" Check results with the same binding. Inspect returned screenshots directly. Respect access limits, takeover and completion instructions.\n");
+    out.push('\n');
 }
 
-fn append_signatures(out: &mut String, tools: &[McpWireTool], has_lookup: bool) {
+fn append_signatures(out: &mut String, spec: McpBridgePromptSpec<'_>, has_lookup: bool) {
     const MAX_INDEX_BYTES: usize = 1_200;
     let start = out.len();
-    for tool in tools {
+    let exec = match spec.orchestrator {
+        Some(McpOrchestratorContract::CodexExec { mcp_name, .. }) => Some(mcp_name),
+        _ => None,
+    };
+    for tool in spec.wire_tools {
         if !prompt_identifier(&tool.name) {
             continue;
         }
@@ -437,16 +459,26 @@ fn append_signatures(out: &mut String, tools: &[McpWireTool], has_lookup: bool) 
         }
         let before = out.len();
         if before == start {
-            out.push_str(if has_lookup {
-                "- Caller tools (required keys only, pass an object, check schemas for optional fields): "
-            } else {
-                "- Caller tools (pass an object, ? marks optional keys, list may be partial): "
-            });
+            out.push_str("- Caller tools (required object keys, ? optional) ");
         } else {
             out.push_str(", ");
         }
         out.push_str(&tool.name);
         out.push('(');
+        // No key is required in every form. A flat signature would
+        // suggest exec() is valid and hide the edit form.
+        if Some(tool.name.as_str()) == exec
+            && fields.is_empty()
+            && tool.input_schema.pointer("/properties/commands").is_some()
+            && tool.input_schema.pointer("/properties/code").is_some()
+        {
+            if tool.input_schema.pointer("/properties/patch").is_some() {
+                out.push_str("{patch?:string,commands:string[]}|{patch:string}");
+            } else {
+                out.push_str("{commands:string[]}");
+            }
+            out.push_str("|{code:string}");
+        }
         for (i, field) in fields
             .iter()
             .filter_map(serde_json::Value::as_str)
@@ -457,29 +489,56 @@ fn append_signatures(out: &mut String, tools: &[McpWireTool], has_lookup: bool) 
             }
             out.push_str(field);
         }
-        if !has_lookup
-            && let Some(properties) = tool
-                .input_schema
-                .get("properties")
-                .and_then(serde_json::Value::as_object)
-        {
-            for key in properties
-                .keys()
-                .filter(|k| prompt_identifier(k) && !fields.iter().any(|v| v.as_str() == Some(k)))
-                .take(8)
-            {
-                if !out.ends_with('(') {
-                    out.push(',');
-                }
-                out.push_str(key);
-                out.push('?');
-            }
-        }
         out.push(')');
         if out.len() - start > MAX_INDEX_BYTES {
             out.truncate(before);
             out.push_str(" …");
             break;
+        }
+    }
+    // Preserve required signatures first. Spend any remaining space on
+    // optional keys when discovery could not fit in the direct catalog.
+    if !has_lookup && out.len() > start {
+        let optional_start = out.len();
+        'optional: for tool in spec.wire_tools {
+            if Some(tool.name.as_str()) == exec || !prompt_identifier(&tool.name) {
+                continue;
+            }
+            let Some(props) = tool
+                .input_schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+            else {
+                continue;
+            };
+            let required = tool
+                .input_schema
+                .get("required")
+                .and_then(serde_json::Value::as_array);
+            for key in props
+                .keys()
+                .filter(|key| {
+                    key.as_str() != "toolSummary"
+                        && prompt_identifier(key)
+                        && !required
+                            .is_some_and(|r| r.iter().any(|v| v.as_str() == Some(key.as_str())))
+                })
+                .take(8)
+            {
+                let before = out.len();
+                out.push_str(if before == optional_start {
+                    "\n- Optional keys by tool "
+                } else {
+                    ", "
+                });
+                out.push_str(&tool.name);
+                out.push('.');
+                out.push_str(key);
+                if out.len() - start > MAX_INDEX_BYTES {
+                    out.truncate(before);
+                    break 'optional;
+                }
+            }
         }
     }
     if out.len() > start {
@@ -521,14 +580,14 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     header_rules.push_str(
         ") or another MCP server. Ignore host folders, artifacts, skills, plugins and slash commands. Use caller paths (`path:line`), never host URIs.\n\
          - Invoke direct tools as listed. For Lazy tools call `call_mcp_tool` with `ServerName` from the current Liftgate server heading, the unprefixed `ToolName` and an `Arguments` object. Use the supplied schemas. Never read host schema files.\n\
-         - Batch independent reads when supported. Order dependencies and edits. Check the result before retrying a side effect. Report only the current assistant turn. Never simulate tool results or emit transcript markers.\n",
+         - Never simulate tool results, duplicate side effects or emit transcript markers.\n",
     );
 
     let has_lookup = mcp_spec
         .wire_tools
         .iter()
         .any(|tool| tool.name == "search_client_tools");
-    append_signatures(&mut header_rules, mcp_spec.wire_tools, has_lookup);
+    append_signatures(&mut header_rules, mcp_spec, has_lookup);
     if let Some((_, wire)) = mcp_spec.bridged_tools.iter().find(|(client, wire)| {
         crate::canonical::is_liftgate_image_tool(client) && prompt_identifier(wire)
     }) {

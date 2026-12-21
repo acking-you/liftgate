@@ -1,6 +1,6 @@
 [package]
-name = "liftgate-tool-schema"
-description = "Bounded local preflight of client tool arguments for Liftgate"
+name = "liftgate-tool-input"
+description = "Check explicit MCP argument constraints without modifying tool calls"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

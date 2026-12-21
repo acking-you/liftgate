@@ -4,7 +4,10 @@
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
+use liftgate_types::canonical::{
+    CanonicalMessage, CanonicalPart, CanonicalRole, CodexOutputLayout,
+};
+use liftgate_types::session_key::{SpillReaderName, fit_codex_tool_result};
 pub use liftgate_types::telemetry::HistoryScope;
 use liftgate_types::telemetry::{HistoryRange, SpillEvent, SpillKind, SpillReason, SpillStorage};
 use thiserror::Error;
@@ -208,6 +211,49 @@ impl HistorySpill {
         drop(refs);
 
         Ok((reference, created))
+    }
+
+    /// A cell preview points directly into the unmodified reply. The message
+    /// headings used for history archives would shift its line references.
+    /// A failed save must leave the ordinary, unabridged reply available.
+    pub async fn fit_codex_cell(
+        &self,
+        raw: &str,
+        layout: &CodexOutputLayout,
+        limit: usize,
+    ) -> Option<(String, bool)> {
+        if raw.len() <= limit {
+            return None;
+        }
+        let this = self.clone();
+        let raw = raw.to_owned();
+        let layout = layout.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut storage = None;
+            let (text, path) =
+                fit_codex_tool_result(&raw, &layout, limit, SpillReaderName::Local, || {
+                    storage = Some(SpillStorage::Failed);
+                    let (path, created) = this.save(&raw).ok()?;
+                    storage = Some(if created {
+                        SpillStorage::Created
+                    } else {
+                        SpillStorage::Reused
+                    });
+                    Some(path)
+                })?;
+            let Some(storage) = storage else {
+                return Some((text, false));
+            };
+            this.store.report(SpillEvent {
+                storage,
+                budget_bytes: Some(limit),
+                inline_bytes: path.as_ref().map(|_| text.len()),
+                ..SpillEvent::context("tool output", raw.len())
+            });
+            path.map(|_| (text, true))
+        })
+        .await
+        .ok()?
     }
 
     /// The requesting model can only page through this bot's own history.

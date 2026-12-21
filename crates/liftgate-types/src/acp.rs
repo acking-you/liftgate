@@ -586,6 +586,7 @@ pub struct RequestPermissionResult {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum PermissionOutcome {
+    Cancelled,
     Selected {
         #[serde(rename = "optionId")]
         option_id: String,

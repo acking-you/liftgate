@@ -91,6 +91,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     // both have virtualization off, but do not share a bridge contract.
     let bridge_compatible = |config: ResumableSessionConfig| {
         config.is_compatible_with(
+            backend.uses_client_workspace(),
             mcp_enabled && cfg.mcp_server.is_some(),
             matches!(
                 optimization.mode(),
@@ -1153,8 +1154,10 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         liftgate_types::provider::OptimizationMode::Passthrough
     );
     let msg_count = req.messages.len();
+    let client_workspace = backend.uses_client_workspace();
     let compat_turn = |rec: &ResumableSessionRecord| {
         rec.config.is_compatible_with(
+            client_workspace,
             want_mcp,
             passthrough,
             optimization.tool_virtualization,
@@ -1164,8 +1167,9 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     // Compaction sends no tools, but a resumed MCP append must still be valid
     // for its new endpoint. Passthrough sessions never received bridge rules.
     let compat_compaction = |rec: &ResumableSessionRecord| {
-        !rec.config.mcp_enabled
-            || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt))
+        rec.config.client_workspace == client_workspace
+            && (!rec.config.mcp_enabled
+                || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt)))
     };
 
     let matched: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = routing
@@ -1310,7 +1314,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         return Ok(None);
     };
 
-    let tools_delta = if let Some(handle) = guard.mcp_handle()
+    let mut tools_delta = if let Some(handle) = guard.mcp_handle()
         && !is_compaction_resume
     {
         // session/resume just received the full active catalog. Describing
@@ -1325,6 +1329,12 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             spill_store,
         )
     };
+    if let Some(handle) = guard.mcp_handle()
+        && !record.config.passthrough
+        && !is_compaction_resume
+    {
+        handle.append_codex_workspace(&mut tools_delta, req.tool_constraints.as_deref());
+    }
 
     let (prompt_blocks, directive_xml, distill_harness) = if is_compaction_resume {
         let directive = build_compaction_directive_xml_with_spill(

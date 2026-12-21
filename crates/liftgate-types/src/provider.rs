@@ -29,6 +29,9 @@ pub const MAX_PROVIDER_ID_BYTES: usize = 64;
 /// for older versions, framing and short bridge directives.
 pub const AGY_ACP_TOOL_RESULT_SPILL_BYTES: usize = 9_600;
 
+/// Keep room for the cell status and spill reference even with a large tool update.
+pub const AGY_ACP_MIN_CELL_PREVIEW_BYTES: usize = 1_024;
+
 /// Single tool-result spill threshold (`16 KiB`) of a stateless HTTP API whose policy turns
 /// `spill_truncation` on; these APIs spill nothing by default.
 pub const NATIVE_API_TOOL_RESULT_SPILL_BYTES: usize = 16 * 1024;

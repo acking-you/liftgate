@@ -351,8 +351,22 @@ pub(super) fn convert_message_content(
 pub(super) fn convert_tool_output_parts(
     call_id: &str,
     output: Option<&Value>,
+    layouts: &mut std::collections::HashMap<String, crate::canonical::CodexOutputLayout>,
 ) -> Result<Vec<CanonicalPart>, ProtocolError> {
-    let (summary_text, image_parts) = extract_tool_output_payload(output)?;
+    let (summary_text, image_parts) = extract_tool_output_payload(output, |items, joined| {
+        use crate::canonical::CodexOutputLayout;
+        // An App tool update affects the inline budget only at resume.
+        // A shorter structured listing still needs the original boundaries
+        // to check every command's exit code before grouping matching paths.
+        let listing = joined.len() >= CodexOutputLayout::MIN_LISTING_BYTES
+            && items.len() > 1
+            && joined.starts_with("Script completed\n");
+        if (listing || joined.len() > crate::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES)
+            && let Some(layout) = CodexOutputLayout::capture(items, joined)
+        {
+            layouts.insert(call_id.to_owned(), layout);
+        }
+    })?;
     let mut out = Vec::with_capacity(1 + image_parts.len());
     out.push(CanonicalPart::ToolResult {
         call_id: call_id.to_owned(),
@@ -374,7 +388,7 @@ pub(super) fn convert_unsolicited_tool_output_parts(
     output: Option<&Value>,
     strip_billing: bool,
 ) -> Result<Vec<CanonicalPart>, ProtocolError> {
-    let (raw_text, image_parts) = extract_tool_output_payload(output)?;
+    let (raw_text, image_parts) = extract_tool_output_payload(output, |_, _| {})?;
     let cleaned = if strip_billing {
         strip_billing_noise(&raw_text)
     } else {
@@ -414,10 +428,14 @@ fn starts_with_xml_element(trimmed: &str) -> bool {
 
 fn extract_tool_output_payload(
     output: Option<&Value>,
+    inspect_text: impl FnOnce(&[&str], &str),
 ) -> Result<(String, Vec<CanonicalPart>), ProtocolError> {
     match output {
         None => Ok((String::new(), Vec::new())),
-        Some(Value::String(s)) => Ok((s.clone(), Vec::new())),
+        Some(Value::String(s)) => {
+            inspect_text(&[s], s);
+            Ok((s.clone(), Vec::new()))
+        }
         Some(Value::Array(items)) => {
             let mut text_pieces = Vec::new();
             let mut image_parts = Vec::new();
@@ -465,17 +483,17 @@ fn extract_tool_output_payload(
                     "input_text" | "output_text" | "text" => {
                         saw_structured_part = true;
                         if let Some(t) = obj.get("text").and_then(Value::as_str) {
-                            text_pieces.push(t.to_owned());
+                            text_pieces.push(t);
                         }
                     }
                     "input_audio" | "audio" => {
                         saw_structured_part = true;
-                        text_pieces.push("[Audio attached in tool output]".to_owned());
+                        text_pieces.push("[Audio attached in tool output]");
                     }
                     _ => {
                         if let Some(t) = obj.get("text").and_then(Value::as_str) {
                             saw_structured_part = true;
-                            text_pieces.push(t.to_owned());
+                            text_pieces.push(t);
                         }
                     }
                 }
@@ -488,6 +506,7 @@ fn extract_tool_output_payload(
             } else {
                 text_pieces.join("\n")
             };
+            inspect_text(&text_pieces, &summary_text);
             Ok((summary_text, image_parts))
         }
         Some(other) => Ok((serde_json::to_string(other)?, Vec::new())),

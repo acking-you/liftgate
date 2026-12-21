@@ -10,6 +10,7 @@ mod pi;
 
 pub use claude_code::ClaudeCodeToolProfile;
 pub use codex::CodexToolProfile;
+pub(crate) use codex::CommandBatch;
 pub use dsh::{DshCatalogPrepass, DshToolProfile};
 pub use generic::GenericToolProfile;
 pub use omp::OmpToolProfile;

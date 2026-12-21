@@ -7,6 +7,44 @@ use super::spill::{
 };
 use super::strip_tag_blocks;
 
+/// A top-level function and its V8 binding are separate capabilities. In
+/// hybrid mode the binding is declared on the function itself, in strict
+/// mode on the enclosing exec tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexToolAccess {
+    Unavailable,
+    Direct,
+    Nested,
+    Both,
+}
+
+impl CodexToolAccess {
+    #[must_use]
+    pub const fn direct(self) -> bool {
+        matches!(self, Self::Direct | Self::Both)
+    }
+
+    #[must_use]
+    pub const fn nested(self) -> bool {
+        matches!(self, Self::Nested | Self::Both)
+    }
+}
+
+/// Only advertise built-ins which the caller exposed for this session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodexExecTools {
+    pub command: CodexToolAccess,
+    pub stdin: CodexToolAccess,
+    pub patch: CodexToolAccess,
+    pub plan: CodexToolAccess,
+    pub view_image: CodexToolAccess,
+    /// Persistent browser and native-app REPL declared inside exec.
+    pub nested_cua: bool,
+    pub image: bool,
+    pub wait: bool,
+    pub storage: bool,
+}
+
 /// Explicit Code Mode or compound-I/O orchestration contract discovered by the active harness tool
 /// profile and forwarded into `_meta.antigravity.systemPrompt.append` without name-based guessing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,10 +53,7 @@ pub enum McpOrchestratorContract<'a> {
     CodexExec {
         /// Sanitized MCP tool name mounted on `lg` (e.g. `"exec"` -> `mcp_lg_exec`).
         mcp_name: &'a str,
-        /// Whether top-level `apply_patch` (`mcp_lg_apply_patch`) is also declared on the session.
-        has_apply_patch: bool,
-        /// Whether `update_plan` (`tools.update_plan` inside `exec` and/or `mcp_lg_update_plan`) is enabled on the session.
-        has_update_plan: bool,
+        tools: CodexExecTools,
         /// The desktop host declares nested thread tools and the discovery API.
         has_thread_tools: bool,
         /// A tool documented inside exec, without a corresponding direct declaration.
@@ -100,15 +135,13 @@ impl McpOrchestratorContract<'_> {
         }
     }
 
-    /// `true` when the orchestrator script can reach the session's workspace tools (shell,
-    /// reads, searches), so batching inside one script must be the default instead of
-    /// parallel top-level calls (Codex `exec`, Claude Code `REPL`, OpenCode full Code Mode
-    /// `execute`, OMP `eval`).
+    /// Whether the orchestrator can batch workspace operations in one script.
+    /// Hybrid Codex also exposes independent top-level commands.
     #[must_use]
     pub const fn batches_workspace_calls(&self) -> bool {
         match self {
-            Self::CodexExec { .. }
-            | Self::ClaudeCodeRepl { .. }
+            Self::CodexExec { tools, .. } => tools.command.nested(),
+            Self::ClaudeCodeRepl { .. }
             | Self::OmpPolyglotEval { .. }
             | Self::PiCodemode { .. }
             | Self::DshRunCode { .. } => true,
@@ -200,6 +233,15 @@ pub fn is_codex_exec_orchestrator_tool(tool: &CanonicalToolSpec) -> bool {
         return false;
     }
     is_code_mode_custom_exec(tool) || is_code_mode_orchestrator_tool(tool)
+}
+
+/// A generic `wait` tool may wait for a job or an agent instead of a V8 cell.
+#[must_use]
+pub fn is_codex_wait_tool(tool: &CanonicalToolSpec) -> bool {
+    tool.name == "wait"
+        && matches!(&tool.kind, CanonicalToolKind::Function { parameters_json }
+            if serde_json::from_str::<serde_json::Value>(parameters_json)
+                .is_ok_and(|schema| schema.pointer("/properties/cell_id").is_some()))
 }
 
 /// Returns `true` when `tool` is OpenCode's `@opencode/codemode` (`v2`) or `@opencode-ai/codemode`
