@@ -662,10 +662,8 @@ pub async fn start_dialect_session_with_auth(
                     Value::String(initial_target_model.clone()),
                 );
             }
-            // Omit `toolConfig` so `grok-build` constructs its default toolset (which includes
-            // `search_tool` + `use_tool` for MCP dispatch), then restrict via `tools: ["mcp__lg__*"]`
-            // (`xai-grok-agent/src/tool_list.rs` keeps ONLY `search_tool` + `use_tool` and strips all
-            // local host filesystem/shell/media tools).
+            // Leave the host's MCP dispatcher available. Some clients still
+            // expose local reads despite the requested MCP-only profile.
             meta.insert(
                 "agentProfile".to_owned(),
                 json!({

@@ -58,36 +58,27 @@ impl OutputLayout {
         {
             return None;
         }
-        // Check every result against the original item boundaries, before
-        // clipping. A running command or an error leaves this batch alone.
-        for item in self.items(input) {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Finished {
-                exit_code: i32,
-                #[serde(rename = "original_token_count")]
-                _tokens: usize,
-            }
-            let header = item?.split_once('\n')?.0;
-            if header.len() > 128 || serde_json::from_str::<Finished>(header).ok()?.exit_code != 0 {
+        // A clipped preview no longer has the original offsets. Every
+        // command must be a successful listing before grouping its lines.
+        if input != preview {
+            if batch.mask != (1 << batch.count) - 1
+                || !self.items(input).all(|item| item.is_some_and(finished))
+            {
                 return None;
             }
-        }
-        if batch.mask == (1 << batch.count) - 1 {
             return compact_runs(preview);
-        }
-        // The offsets only describe the original. Never apply a search
-        // transform to a neighbouring cat, diff or diagnostic in a preview.
-        if input != preview {
-            return None;
         }
         let mut out = String::new();
         let mut consumed = 0;
+        // One search with no hits (exit 1) need not prevent grouping the
+        // successful results next to it. Keep all other items byte-for-byte.
         for (i, &[start, end]) in self.ends.array_windows().enumerate() {
             if batch.mask & (1 << i) != 0
-                && let Some(shorter) = compact_runs(input.get(start..end)?)
+                && let Some(item) = input.get(start..end)?.strip_prefix('\n')
+                && finished(item)
+                && let Some(shorter) = compact_runs(item)
             {
-                out.push_str(input.get(consumed..start)?);
+                out.push_str(input.get(consumed..=start)?);
                 out.push_str(&shorter);
                 consumed = end;
             }
@@ -98,6 +89,20 @@ impl OutputLayout {
         out.push_str(input.get(consumed..)?);
         Some(out)
     }
+}
+
+fn finished(item: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Finished {
+        exit_code: i32,
+        #[serde(rename = "original_token_count")]
+        _tokens: usize,
+    }
+    item.split_once('\n').is_some_and(|(header, _)| {
+        header.len() <= 128
+            && serde_json::from_str::<Finished>(header).is_ok_and(|v| v.exit_code == 0)
+    })
 }
 
 fn listing(command: &str) -> bool {

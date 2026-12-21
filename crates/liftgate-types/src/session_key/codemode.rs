@@ -135,10 +135,8 @@ impl McpOrchestratorContract<'_> {
         }
     }
 
-    /// `true` when the orchestrator script can reach the session's workspace tools (shell,
-    /// reads, searches), so batching inside one script must be the default instead of
-    /// parallel top-level calls (Codex `exec`, Claude Code `REPL`, OpenCode full Code Mode
-    /// `execute`, OMP `eval`).
+    /// Whether the orchestrator can batch workspace operations in one script.
+    /// Hybrid Codex also exposes independent top-level commands.
     #[must_use]
     pub const fn batches_workspace_calls(&self) -> bool {
         match self {

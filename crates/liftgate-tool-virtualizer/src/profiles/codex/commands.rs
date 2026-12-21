@@ -139,9 +139,9 @@ impl CommandBatch {
     // A lazy MCP host can show only the start of a tool description.
     pub(crate) const fn summary(self) -> &'static str {
         if self.patch {
-            "Parallel shell commands in `commands`, optionally after a successful V4A patch in `patch`. Results stay in order. Also accepts `patch` alone or JavaScript in `code`.\n"
+            "Apply a V4A patch and verify it in one call. Both `patch` and `commands` also work alone. Or send JavaScript in `code` alone.\n"
         } else {
-            "Parallel shell commands (`commands`) with ordered results, or JavaScript in `code`.\n"
+            "Parallel shell commands for searches, reads or checks in `commands`, or JavaScript in `code` alone.\n"
         }
     }
 
@@ -186,14 +186,14 @@ impl CommandBatch {
     pub(crate) fn schema(self) -> Value {
         let mut schema = code_mode_exec_input_schema();
         schema["properties"]["commands"] = json!({
-            "description":"Independent shell commands run in parallel in the caller's cwd. Results stay in order.",
+            "description":"Runs in parallel in the caller's cwd. Returns results in order. The caller's sandbox also covers temporary files used by here-documents.",
             "type":"array", "minItems":1, "maxItems":MAX_COMMANDS,
             "items":{"type":"string","minLength":1}
         });
         schema["properties"]["toolSummary"] = json!({"type":"string"});
         let batch = if self.patch {
             schema["properties"]["patch"] = json!({
-                "description":"Raw V4A patch. Optional commands run only after the patch succeeds.",
+                "description":"V4A (*** Begin Patch, *** Update File: path, @@, *** End Patch). Prefix every hunk line with + for new, - for removed or a space for unchanged. Commands run only on success.",
                 "type":"string","minLength":1
             });
             json!({"anyOf":[{"required":["commands"]},{"required":["patch"]}]})

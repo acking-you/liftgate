@@ -144,6 +144,11 @@ pub(super) enum CodexReply {
     Other,
 }
 
+// Keep a source file and its project instructions together. Avoid a
+// second read just to save a small fraction of a medium-sized result.
+const CELL_PREVIEW_BYTES: usize = 16 * 1024;
+const CELL_SPILL_THRESHOLD: usize = CELL_PREVIEW_BYTES + 4 * 1024;
+
 impl CodexReply {
     pub(super) fn from_input(mut args: Value) -> Self {
         if args.get("code").is_none()
@@ -518,7 +523,11 @@ where
                             let raw = o.output.as_str();
                             let failed = o.is_error
                                 || (parked.cell.is_some() && raw.starts_with("Script failed\n"));
-                            let compact = match &parked.cell {
+                            let layout = parked
+                                .cell
+                                .as_ref()
+                                .and_then(|_| req.codex_output(&o.call_id, &parked.tool_name));
+                            let mut compact = match &parked.cell {
                                 Some(CodexReply::Patch(patch)) => {
                                     crate::tool_calls::diagnose_cell_patch(
                                         raw,
@@ -527,12 +536,27 @@ where
                                     )
                                 }
                                 Some(CodexReply::Listings(listings)) if !failed => {
-                                    req.codex_output(&o.call_id, &parked.tool_name).and_then(
-                                        |layout| layout.compact_listings(raw, raw, *listings),
-                                    )
+                                    layout.and_then(|layout| {
+                                        layout.compact_listings(raw, raw, *listings)
+                                    })
                                 }
                                 _ => None,
                             };
+                            let mut spilled = false;
+                            // A complete rendering takes precedence. Always
+                            // budget the original so the reader's offsets match.
+                            if !failed
+                                && code_mode_enhancements
+                                && compact.as_deref().unwrap_or(raw).len() > CELL_SPILL_THRESHOLD
+                                && let (Some(layout), Some(history)) = (layout, history)
+                                && attached.handle.has_context_spill_reader()
+                                && let Some((preview, saved)) = history
+                                    .fit_codex_cell(raw, layout, CELL_PREVIEW_BYTES)
+                                    .await
+                            {
+                                compact = Some(preview);
+                                spilled = saved;
+                            }
                             // Attribute only the tool result to this call. A user
                             // follow-up appended below is separate conversation text.
                             if let Some(forwarded) = &compact {
@@ -541,7 +565,7 @@ where
                                     &parked.tool_name,
                                     raw,
                                     forwarded,
-                                    false,
+                                    spilled,
                                 );
                             }
                             (

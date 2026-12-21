@@ -196,7 +196,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     catalog.has_virtualized_dispatch,
                 );
                 if catalog.direct_name("collaboration.spawn_agent").is_some() {
-                    rules.push_str("\n<caller_tool_aliases>Codex owns collaboration. Look up lg collaboration through search_tool and use the exact returned names for spawn_agent, wait_agent and followup_task. Use the requested Codex model ID, including any @instance suffix, and reasoning_effort. The caller's list_agent_models describes that picker.</caller_tool_aliases>");
+                    rules.push_str("\n<caller_tool_aliases>Codex owns collaboration. Use the exact lg names for spawn_agent, wait_agent and followup_task. Use the requested Codex model ID, including any @instance suffix, and reasoning_effort. The caller's list_agent_models describes that picker.</caller_tool_aliases>");
                 }
                 rules
             };

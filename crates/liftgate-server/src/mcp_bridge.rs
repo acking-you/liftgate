@@ -59,8 +59,8 @@ pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools on server `l
 /// Keep instructions relative to the actual heading displayed by the ACP host.
 pub(crate) const AGY_MCP_INSTRUCTIONS: &str = "Liftgate caller workspace. Use the current server heading as ServerName and each Lazy tool name as ToolName in call_mcp_tool. Pass Arguments as an object. Invoke directly declared tools as listed.";
 
-/// Grok Build exposes server tools through search_tool and use_tool.
-pub(crate) const GROK_MCP_INSTRUCTIONS: &str = "These are the caller's tools. Search with search_tool and invoke the returned lg__ name with use_tool. Resolve Codex agents and desktop tools on this server. Never substitute a host agent or host workspace.";
+/// The dynamic dispatcher takes a separate namespace and bare MCP tool name.
+pub(crate) const GROK_MCP_INSTRUCTIONS: &str = "Caller workspace, agents and desktop. CallDynamicTool uses namespace lg and a bare toolName. Legacy use_tool takes lg__<name>. Do not substitute host tools.";
 
 /// CodeBuddy loads each tool directly and does not provide agy's lazy dispatcher.
 pub(crate) const CODEBUDDY_MCP_INSTRUCTIONS: &str = "Use the registered mcp__lg__ tools directly for the caller's workspace. Use mcp__lg__search_client_tools when listed to discover grouped actions. Only native MCP calls run. Never write a tool invocation into a message.";
@@ -273,32 +273,44 @@ impl McpSessionHandle {
         }
         let server = &self.server_config.name;
         let mut head = format!(
-            "<caller_workspace>Codex workspace tools are on MCP server {server}. Only {server}__* via use_tool reach the client."
+            "<caller_workspace>Codex files are accessible only via MCP namespace {server}. Host file tools are outside this workspace."
         );
-        if let Some(name) = exec {
-            let _ = write!(head, " {server}__{} accepts", self.wire_name(name));
-            if let Some((max, patch)) = self.command_batch(name) {
+        if let Some(mcp_name) = exec {
+            let name = self.wire_name(mcp_name);
+            let _ = write!(head, " CallDynamicTool toolName={name} arguments");
+            if let Some((max, patch)) = self.command_batch(mcp_name) {
+                if patch {
+                    head.push_str(" {\"patch\":\"...\",\"commands\":[\"...\"]} applies a V4A edit and runs checks on success. Either field can be used alone.");
+                } else {
+                    head.push_str(" {\"commands\":[\"...\"]}.");
+                }
                 let _ = write!(
                     head,
-                    " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent commands in parallel),"
+                    " `commands` runs 1–{max} independent shell commands in parallel and returns results in order."
                 );
-                if patch {
-                    head.push_str(" {\"patch\":\"...\"} (V4A, optional commands after success),");
-                }
-                head.push_str(" or");
             }
-            head.push_str(" {\"code\":\"...\"}.");
+            let _ = write!(
+                head,
+                " {{\"code\":\"...\"}} runs JavaScript. Legacy {server}__{name} takes the same input."
+            );
         }
         if let Some(name) = command {
-            let _ = write!(head, " {server}__{name} accepts {{\"cmd\":\"...\"}}.");
+            let _ = write!(
+                head,
+                " CallDynamicTool toolName={name} arguments {{\"cmd\":\"...\"}} runs a shell command."
+            );
         }
-        head.push_str(" Host Read, Bash and Edit operate outside the caller.</caller_workspace>\n");
+        head.push_str("</caller_workspace>\n");
         prompt.insert_str(0, &head);
     }
 
     #[must_use]
     pub const fn has_virtualized_dispatch(&self) -> bool {
         self.catalog.has_virtualized_dispatch
+    }
+
+    pub(crate) const fn has_context_spill_reader(&self) -> bool {
+        self.catalog.has_context_spill_reader
     }
 
     /// A lazy MCP host can omit its server heading. Bind this registration's

@@ -24,6 +24,7 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
     use liftgate_types::{
         canonical::{CanonicalToolKind, CanonicalToolSpec},
         harness_prompt::DetectedHarness,
+        provider::build_grok_acp_bridge_rules,
         session_key::{NoopSpillSink, build_session_system_append_for_mcp_with_spill_sink},
     };
     use serde_json::{Value, json};
@@ -131,11 +132,29 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
         &mut NoopSpillSink,
     );
     assert!(rules.contains("exec({patch?:string,commands:string[]}|{patch:string}|{code:string})"));
+    let acp_rules = |specs: &[CanonicalToolSpec]| {
+        let tools = partition_tools_for_harness(DetectedHarness::Codex, specs, &mut NoopSpillSink);
+        build_grok_acp_bridge_rules("lg", tools.orchestrator_contract(), &[], false)
+    };
+    assert!(!acp_rules(&active).contains("direct calls"));
+    let hybrid = [
+        active[0].clone(),
+        CanonicalToolSpec {
+            name: "exec_command".to_owned(),
+            description: None,
+            kind: CanonicalToolKind::Function {
+                parameters_json: r#"{"type":"object","properties":{"cmd":{"type":"string"}}}"#
+                    .to_owned(),
+            },
+        },
+    ];
+    let rules = acp_rules(&hybrid);
+    assert!(rules.contains("direct calls") && rules.contains("`exec` alone"));
     assert!(catalog.wire_tools.iter().any(|t| {
         t.name == "exec"
-            && t.description.as_deref().is_some_and(|d| {
-                d.starts_with("Parallel shell commands") && d.contains("V4A patch")
-            })
+            && t.description
+                .as_deref()
+                .is_some_and(|d| d.contains("commands") && d.contains("V4A patch"))
     }));
     let route = |name: &str, args: &Value, active: &[CanonicalToolSpec]| {
         catalog.routing_table.resolve_call(name, args, active)

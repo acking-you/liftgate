@@ -22,6 +22,7 @@ pub fn diagnose_after_edit(
     let (header, body) = failure.split_once('\n').unwrap_or((failure, ""));
     let header = header.trim();
     let patch_text = std::cell::LazyCell::new(|| patch_arguments.map(extract_patch_field));
+    let mut hint = "Re-read the target in the caller's workspace and use a small V4A hunk with exact unchanged context. V4A searches from the previous hunk's position.";
     let mut out = if header.starts_with("Failed to find context '") {
         format!(
             "apply_patch verification failed: {} (atomic: no files were modified).\n  A named `@@` must match at or after the previous hunk. Check whether an earlier hunk already consumed that line.\n",
@@ -39,19 +40,10 @@ pub fn diagnose_after_edit(
             return None;
         }
         let difference = previous.and_then(|old| previous_difference(old, path, expected, count));
-        let hunk_loc = patch_text
+        let hunk = patch_text
             .as_deref()
-            .and_then(|patch| locate_failed_hunk(patch, path, expected))
-            .map(|(file_hunk_idx, file_hunk_total, global_idx, global_total)| {
-                if global_total > file_hunk_total {
-                    format!(
-                        "; failed at hunk {file_hunk_idx}/{file_hunk_total} of target (hunk {global_idx}/{global_total} overall)"
-                    )
-                } else {
-                    format!("; failed at hunk {file_hunk_idx}/{file_hunk_total}")
-                }
-            })
-            .unwrap_or_default();
+            .and_then(|patch| locate_failed_hunk(patch, path, expected));
+        let hunk_loc = hunk.as_ref().map_or("", |h| h.location.as_str());
         let path = path.get(..path.floor_char_boundary(200))?;
         let mut out = format!(
             "apply_patch verification failed: Failed to find expected lines in {path} (atomic: no files were modified; expected hunk had {count} line(s){hunk_loc}).\n"
@@ -90,7 +82,19 @@ pub fn diagnose_after_edit(
                 out.push('\n');
             }
         }
-        if count >= 35 {
+        // Long context after an addition can be intentional. Report how
+        // the patch was parsed, without guessing which lines to change.
+        if count > 12
+            && let Some(tail @ 6..) = hunk.map(|h| h.context_after_addition)
+        {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                out,
+                "Expected lines {}–{count} after the last addition are parsed as unchanged context.",
+                count - tail + 1
+            );
+            hint = "If those lines are new, prefix each with `+`, including blank lines. A leading space means the line must already exist.";
+        } else if count >= 35 {
             out.push_str(
                 "Read the exact target slice before retrying a large hunk. Split distant edits and retain enough unchanged context to identify each location.\n",
             );
@@ -130,7 +134,9 @@ pub fn diagnose_after_edit(
             out.push_str(").\n");
         }
     }
-    out.push_str("[Hint: Re-read the target in the caller's workspace and use a small V4A hunk with exact unchanged context. V4A searches from the previous hunk's position.]");
+    out.push_str("[Hint: ");
+    out.push_str(hint);
+    out.push(']');
     Some(out)
 }
 
@@ -210,11 +216,12 @@ fn matches_target(reported: &str, target: &str) -> bool {
         .all(|p| reported_parts.next() == Some(p))
 }
 
-fn locate_failed_hunk(
-    patch: &str,
-    path: &str,
-    expected: &str,
-) -> Option<(usize, usize, usize, usize)> {
+struct FailedHunk {
+    location: String,
+    context_after_addition: usize,
+}
+
+fn locate_failed_hunk(patch: &str, path: &str, expected: &str) -> Option<FailedHunk> {
     let mut lines = patch.lines().peekable();
     let mut in_update = false;
     let mut target = false;
@@ -250,22 +257,41 @@ fn locate_failed_hunk(
         local += usize::from(target);
         let mut want = expected.lines();
         let mut matches = target;
+        let mut tail = None;
         while let Some(line) =
             lines.next_if(|l| *l != "@@" && !l.starts_with("@@ ") && !l.starts_with("*** "))
         {
-            if let Some(old) = line
+            if line.starts_with('+') {
+                tail = Some(0);
+            } else if let Some(old) = line
                 .strip_prefix([' ', '-'])
                 .or_else(|| line.is_empty().then_some(""))
             {
                 matches = matches && want.next() == Some(old);
+                if line.starts_with('-') {
+                    tail = None;
+                } else if let Some(count) = &mut tail {
+                    *count += 1;
+                }
+            } else {
+                matches = false;
             }
         }
         if matches && want.next().is_none() {
             if found.is_some() {
                 return None;
             }
-            found = Some((local, global));
+            found = Some((local, global, tail.unwrap_or(0)));
         }
     }
-    found.map(|(index, overall)| (index, local, overall, global))
+    let (index, overall, context_after_addition) = found?;
+    let location = if global > local {
+        format!("; failed at hunk {index}/{local} of target (hunk {overall}/{global} overall)")
+    } else {
+        format!("; failed at hunk {index}/{local}")
+    };
+    Some(FailedHunk {
+        location,
+        context_after_addition,
+    })
 }

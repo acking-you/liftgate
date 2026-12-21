@@ -371,7 +371,7 @@ impl crate::canonical::ToolCallConstraints {
             Some(GrokMcp(name)) if prompt_identifier(name) => {
                 let _ = write!(
                     text,
-                    "invoke use_tool with tool_name=lg__{name} and tool_input."
+                    "invoke MCP namespace lg, toolName={name} with arguments (legacy use_tool takes tool_name=lg__{name} and tool_input)."
                 );
             }
             Some(CodeBuddyMcp(name)) if prompt_identifier(name) => {

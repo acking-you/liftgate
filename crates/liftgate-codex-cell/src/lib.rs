@@ -3,6 +3,7 @@
 //! turn. Never interpret arbitrary JavaScript or use history to run a cell.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use serde_json::{Value, value::RawValue};
 
@@ -25,6 +26,20 @@ const WAIT: &str = ", yield_time_ms: 25000";
 const END_CALL: &str = "}))(),\n";
 const OUTPUT: &str = concat!("]);\n", include_str!("batch_output.js"));
 
+// Codex retains the entire script in its own conversation. Omit source
+// comments and indentation from this fixed renderer once, preserving line
+// breaks. Never process caller commands, patch text or arbitrary JS here.
+static WIRE_OUTPUT: LazyLock<String> = LazyLock::new(|| {
+    let mut out = String::with_capacity(OUTPUT.len());
+    for line in OUTPUT.lines().map(str::trim_start) {
+        if !line.is_empty() && !line.starts_with("//") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+});
+
 /// Emit a validated batch. Spell out each invocation so Codex and the
 /// tool ledger can identify the individual commands before the cell runs.
 #[must_use]
@@ -45,7 +60,7 @@ pub fn script(commands: &[Value], patch: Option<String>, wait_for_checks: bool) 
         for cmd in commands {
             let _ = write!(code, "{CALL}{cmd}{wait}{END_CALL}");
         }
-        code.push_str(OUTPUT);
+        code.push_str(&WIRE_OUTPUT);
     }
     if editing {
         code.push('}');
@@ -80,7 +95,11 @@ pub fn archive_summary(script: &str, limit: usize) -> Option<String> {
         write!(summary, "{{\"patch\":{}", literal(patch)?).ok()?;
     }
     if batch.is_some() {
-        let mut calls = body.strip_prefix(BATCH)?.strip_suffix(OUTPUT)?;
+        let batch = body.strip_prefix(BATCH)?;
+        // Cold continuations may contain cells generated before compaction.
+        let mut calls = batch
+            .strip_suffix(WIRE_OUTPUT.as_str())
+            .or_else(|| batch.strip_suffix(OUTPUT))?;
         summary.push_str(if editing {
             ",\"commands\":["
         } else {

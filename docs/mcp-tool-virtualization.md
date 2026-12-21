@@ -122,6 +122,18 @@ On a fresh or resumed Codex ACP registration, the first prompt identifies
 the current public server name for lazy calls and the available argument
 shapes. It stays out of the reusable system instructions. Named tool
 choices, passthrough and compaction skip this hint.
+
+Grok ACP can expose a host file reader alongside the caller's workspace.
+The bridge names the active MCP namespace and tool names in the first
+prompt. `CallDynamicTool` takes a bare `toolName` and `arguments` in namespace
+`lg`. Legacy `use_tool` takes `lg__<name>` and `tool_input`. The host profile
+requests a limited tool set. The gateway cannot enforce the host's tool list.
+
+When the client exposes both a direct shell tool and a nested command,
+providers that support parallel calls can run independent direct reads in
+one model turn. A Codex `exec` call runs alone and can batch work internally.
+Strict mode only advertises the nested route for these commands.
+
 Calling `exec` with a second JSON argument wrapper returns an
 error before dispatch so the caller can resubmit the JavaScript source.
 If a malformed standalone `await tools.apply_patch(...)` template needs
@@ -167,6 +179,9 @@ checks after the edit succeeds.
 The bridge rechecks the live declarations, validates the patch and sends
 a single JavaScript cell to Codex. Shell commands and patch contents are
 encoded as data. The tool record keeps the generated cell for inspection.
+The client receives a copy of the fixed output renderer without source
+comments or indentation. Cold replay recognizes both renderer versions.
+This transformation never touches commands, patch text or custom scripts.
 On a streaming Responses turn, the stateful bridge keeps the same
 commentary boundaries that Codex returns with the tool result. This lets
 it resume a pending call even when several progress messages preceded it.
@@ -198,6 +213,9 @@ same preflight checks still apply. When a direct edit misses a short hunk,
 the stateful bridge can show one differing line from the last successful
 patch to the same file. This comparison uses a unique run of added lines.
 It never reads the workspace or changes the submitted hunk.
+For a long failed hunk with an unambiguous match, the error identifies
+long runs of unchanged context after the last addition. This helps locate
+missing `+` prefixes without guessing which lines to insert.
 
 The commands share one inline preview. They run concurrently and return
 results in input order. For checks after a patch, the bridge requests a
@@ -221,7 +239,7 @@ line is quoted separately as a JSON string. The generated cell requests
 results intact and divides the remaining space among large ones. Each
 shortened item has a notice, its beginning and its end. A gateway spill
 preserves what the client returned. Use a narrower command to recover
-text omitted by the client or the cell. The inline gateway limit is unchanged.
+text omitted by the client or the cell.
 
 Use `{"code":"..."}` alone for custom V8 logic. Native HTTP tools and
 other harnesses keep their existing contracts.
@@ -237,6 +255,14 @@ explicitly enabled. App Server can add a tool catalog update to the last
 reply. A recognized cell reserves space for that update, leaving at least
 1 KiB for its own status and spill reference. Smaller results follow the
 ordinary path.
+
+On a stateful loopback MCP session, the bridge first tries the complete
+result with repeated search paths grouped. If that still exceeds 20 KiB,
+a recognized multi-item cell can use a 16 KiB preview. This requires the
+active Code Mode binding, history storage and a registered
+`read_context_spill` tool. A shortened preview points into the original
+client reply in that session, before filename grouping or any follow-up
+message. A failed save falls back to the ordinary reply policy.
 
 1. If rendering a recognized command envelope as status fields and unescaped
    output fits the whole result, forward it inline. Keep exit codes, running
@@ -292,6 +318,8 @@ row count. Line numbers and source indentation stay visible. Groups
 restart after each gap so the tail retains its own filename. The gateway
 keeps the original reply for the spill reader. In a mixed batch, the
 gateway uses intact item boundaries to format only eligible commands.
+An unsuccessful search, including a search with no matches, keeps its
+original output and leaves successful searches eligible for grouping.
 Context rows from `rg -n -C` retain their dash. Other items keep their text.
 This pass skips arbitrary JavaScript, patches, clipped mixed batches,
 running sessions and error results.
@@ -306,11 +334,12 @@ to follow a configuration file to its active profile, compare that profile
 with a policy file and report the violations. If the task needs a plan,
 check the plan in the client as well.
 
-In the dashboard, compare the answer and client state first. Then compare
-elapsed time, Responses requests, reported token counts, spilled outputs
-and subsequent `read_context_spill` calls. A cell can perform several
-operations, so its call count alone cannot show how much work it saved.
-A single command may use the direct route in both sessions.
+Compare the answer, client state, build and behavior checks first. Then
+measure elapsed time, Responses requests, spills and subsequent
+`read_context_spill` calls. Where available, record the provider's model
+calls and total tokens with and without cache reads. Multiple direct calls
+can share a model turn. A hybrid session may use only direct tools, so
+count actual `exec` calls separately.
 
 For a repeatable output check, run the same cell in a Codex session with
 Code Mode enhancements and an active spill reader. This produces two long

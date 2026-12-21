@@ -106,6 +106,13 @@ for raw in sys.stdin:
             with direct.open(req, timeout=10) as resp:
                 mcp_res = json.loads(resp.read().decode("utf-8"))
             tool_out = mcp_res["result"]["content"][0]["text"]
+            if "Large batch" in txt:
+                assert "hidden row" not in tool_out and "short reply" in tool_out
+                ref = tool_out.split("with path `")[1].split("`")[0]
+                lookup = {{"name":"read_context_spill","arguments":{{"path":ref,"query":"hidden row"}}}}
+                payload = json.dumps({{"jsonrpc":"2.0","id":12,"method":"tools/call","params":lookup}}).encode()
+                with direct.open(urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json"}}), timeout=10) as resp:
+                    tool_out = json.load(resp)["result"]["content"][0]["text"]
             if params["name"] == "wait_agent":
                 tool_out = str(os.getpid()) + " " + tool_out
             chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok MCP resumed: " + tool_out}}}}}}}}
@@ -330,7 +337,7 @@ for raw in sys.stdin:
         config: GatewayRuntimeConfig {
             resources: None,
             title_model_file: None,
-            spill_dir: None,
+            spill_dir: Some(tmp_dir.join("spills")),
             settings_path: None,
             default_model: ModelId::fallback_primary().into(),
             acp_mode: AcpModeId::try_new("agent").unwrap(),
@@ -502,7 +509,7 @@ for raw in sys.stdin:
             let rows = raw.replace(":19:workspace", "-19-workspace");
             json!({"type":"custom_tool_call_output","call_id":call_id,"output":[
                 {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
-                {"type":"input_text","text":format!("{{\"exit_code\":0,\"original_token_count\":175}}\n{raw}")},
+                {"type":"input_text","text":format!("{{\"exit_code\":1,\"original_token_count\":175}}\n{raw}")},
                 {"type":"input_text","text":format!("{{\"exit_code\":0,\"original_token_count\":175}}\n{rows}")}
             ]})
         } else {
@@ -564,6 +571,7 @@ for raw in sys.stdin:
             assert!(sent.contains(expected_resume_prefix) && sent.contains("20:workspace = true"));
             assert!(sent.contains("-19-workspace = true"));
             assert!(sent.contains("crates/cli/Cargo.toml:19:workspace = true"));
+            assert!(sent.contains("\"exit_code\":1"));
             assert_eq!(sent.matches(expected_resume_prefix).count(), 1);
             assert!(!detail.record.output_spilled);
         }
@@ -661,6 +669,7 @@ for raw in sys.stdin:
     // Only the cold prompt identifies the caller's actual MCP tools. A
     // nested command does not grant direct shell or edit capabilities.
     assert_eq!(grok_turn_log.matches("<caller_workspace>").count(), 1);
+    assert!(grok_turn_log.contains("CallDynamicTool toolName=exec "));
     assert!(grok_turn_log.contains("lg__exec ") && grok_turn_log.contains("commands"));
     assert!(!grok_turn_log.contains("lg__exec_command") && !grok_turn_log.contains("V4A"));
     assert!(grok_turn_log.contains("PROMPT_2:\"Summarize workspace\""));
@@ -714,6 +723,49 @@ for raw in sys.stdin:
         !std::fs::read_to_string(&omp_turns)
             .unwrap()
             .contains("Still there?")
+    );
+
+    // The live ACP reader must reach the original batch via the reference
+    // in the preview, without a second round trip to Codex.
+    let uri = "/p/grok-acp/v1/responses";
+    let batch = |input: Value, previous: Option<&Value>| {
+        json!({"model":"grok-4.20","stream":false,"tools":grok_tools,
+               "instructions":"Large batch", "previous_response_id":previous, "input":input})
+    };
+    let (_, _, first) = api_with(
+        &router,
+        "POST",
+        uri,
+        &[],
+        Some(batch(json!("Large batch"), None)),
+    )
+    .await;
+    let id = first["output"][0]["call_id"].as_str().unwrap();
+    let large = format!(
+        "{}hidden row\n{}",
+        "line\n".repeat(4_000),
+        "more\n".repeat(4_000)
+    );
+    let reply = json!([{"type":"custom_tool_call_output","call_id":id,"output":[
+        {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
+        {"type":"input_text","text":large},
+        {"type":"input_text","text":"short reply"}
+    ]}]);
+    let (_, _, second) = api_with(
+        &router,
+        "POST",
+        uri,
+        &[],
+        Some(batch(reply, Some(&first["id"]))),
+    )
+    .await;
+    assert!(second.to_string().contains("hidden row"), "{second}");
+    assert!(
+        telemetry
+            .tool_call_detail(id)
+            .unwrap()
+            .record
+            .output_spilled
     );
 
     // With a mailbox wake, the desktop can omit both wait_agent items.

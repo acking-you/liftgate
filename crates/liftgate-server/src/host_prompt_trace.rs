@@ -206,11 +206,13 @@ pub(crate) struct GrokTurn {
     pub(crate) has_session_prompt: bool,
 }
 
-/// `grok` has its default host prompt replaced by the session prompt and its tools restricted by
-/// `_meta.agentProfile`.
+/// Describe the profile sent to the CLI. Actual built-ins vary by host version.
 pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
     let overridden = turn.native && turn.has_session_prompt;
-    let mut host_components = vec!["ACP MCP dispatch tools: search_tool, use_tool".to_owned()];
+    let mut host_components = vec![
+        "ACP MCP dispatch via GetDynamicTools / CallDynamicTool or search_tool / use_tool"
+            .to_owned(),
+    ];
     if turn.loopback_mcp {
         host_components.push(
             "Loopback MCP server `lg` in `session/new.mcpServers` with its `initialize` instructions"
@@ -227,12 +229,10 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
                 .to_owned(),
         );
     }
-    suppressed_or_neutralized.push(
-        "`_meta.agentProfile` workspace discovery off: discoverSkills=false, agentsMd=false"
-            .to_owned(),
-    );
+    suppressed_or_neutralized
+        .push("`_meta.agentProfile` requests discoverSkills=false, agentsMd=false".to_owned());
     suppressed_or_neutralized.push(format!(
-        "`_meta.agentProfile` allows only {}; disallows {}",
+        "`_meta.agentProfile` requested allowlist {} and exclusions {}",
         grok_allowed_tools(turn.native_web_search).join(", "),
         grok_disallowed_tools(turn.native_web_search).join(", ")
     ));
