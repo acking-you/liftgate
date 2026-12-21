@@ -148,6 +148,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 && can_satisfy_pending_mcp_calls(
                     &susp_checkout.entry().pending_calls,
                     &req.messages,
+                    &optimization,
                 )
             {
                 let outbound_harness =
@@ -354,6 +355,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             || can_satisfy_pending_mcp_calls(
                                 &checkout.entry().pending_calls,
                                 delta_slice,
+                                &optimization,
                             ))
                     {
                         let outbound_harness =

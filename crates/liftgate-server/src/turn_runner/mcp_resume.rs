@@ -2,16 +2,14 @@ use super::*;
 use crate::host_prompt_trace::{AgyBridgeRules, AgyTurn, agy_trace};
 use crate::mcp_bridge::AGY_MCP_INSTRUCTIONS;
 
-/// Inline byte ceiling for a single MCP `tools/call` text result when `SpillStore` is active.
-///
-/// Empirically calibrated on `agy acp 1.5.18`: MCP `CallToolResult` payloads where
-/// `raw_text_bytes + 78B_envelope > 10,240 B` (`raw >= 10,163 B`) trigger middle-truncation inside
-/// `agy acp` (retaining `9,894 B` and dumping the middle into an unreadable host-private brain file).
-/// Capping inline output at `9,600 B` leaves `640 B` of JSON/UTF-8 margin while persisting 100% of
-/// the lossless output in `~/.liftgate/spills` for 0-RTT retrieval via `mcp_lg_read_context_spill`.
-pub(super) const MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES: usize = 9_600;
-
-pub(super) const MAX_SINGLE_MCP_TOOL_RESULT_BYTES: usize = 96 * 1024;
+pub(super) const fn mcp_reply_limit(policy: &OptimizationPolicy) -> Option<usize> {
+    use liftgate_types::provider::{ProviderCapabilities, ProviderDriverKind};
+    match ProviderCapabilities::for_driver(ProviderDriverKind::AgyAcp).effective_spill_limit(policy)
+    {
+        Some(bytes) => Some(bytes.get()),
+        None => None,
+    }
+}
 
 pub(super) type UnpinnedPromptFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<PromptTurnResult, AcpError>> + Send>>;
@@ -19,6 +17,7 @@ pub(super) type UnpinnedPromptFuture =
 pub(super) fn can_satisfy_pending_mcp_calls(
     pending_calls: &[PendingMcpCallInfo],
     delta_messages: &[CanonicalMessage],
+    optimization: &OptimizationPolicy,
 ) -> bool {
     if pending_calls.is_empty() {
         return false;
@@ -29,6 +28,7 @@ pub(super) fn can_satisfy_pending_mcp_calls(
     {
         return false;
     }
+    let mut followup_bytes = 0usize;
     let mut provided_suffixes: HashSet<&str> = HashSet::with_capacity(pending_calls.len());
     for msg in delta_messages {
         for part in &msg.parts {
@@ -38,6 +38,14 @@ pub(super) fn can_satisfy_pending_mcp_calls(
                     if !norm.is_empty() {
                         provided_suffixes.insert(norm);
                     }
+                    if !pending_calls.iter().any(|p| p.nonce_suffix == norm) {
+                        // XML siblings share the last MCP response with their own
+                        // wrapper and must each have room for a lossless reference.
+                        followup_bytes = followup_bytes.saturating_add(call_id.len() + 512);
+                    }
+                }
+                CanonicalPart::Text(text) if !is_developer_instructions_block(text) => {
+                    followup_bytes = followup_bytes.saturating_add(text.len() + 2);
                 }
                 // agy can turn MCP image results into private host file paths.
                 // Unwind this step and deliver Codex screenshots as actual ACP
@@ -61,9 +69,12 @@ pub(super) fn can_satisfy_pending_mcp_calls(
             }
         }
     }
-    pending_calls
-        .iter()
-        .all(|p| provided_suffixes.contains(p.nonce_suffix.as_str()))
+    // Leave space for the tools update (two 2 KB lists), framing, and a
+    // recoverable result. Larger user follow-ups travel in an ACP prompt.
+    mcp_reply_limit(optimization).is_none_or(|limit| followup_bytes <= limit / 3)
+        && pending_calls
+            .iter()
+            .all(|p| provided_suffixes.contains(p.nonce_suffix.as_str()))
 }
 
 pub(super) fn abort_suspended_checkout<B: AcpBackend>(

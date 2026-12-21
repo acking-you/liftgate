@@ -29,7 +29,10 @@ const zh = {
     orchestrated: "编排器 / Shell 聚合调用",
     callsOf: (a: string, b: string) => `${a} / ${b} 次调用`,
     inline: "输出未超内联上限",
-    spills: (n: string) => `${n} 次 Spill`,
+    spills: (n: string) => `${n} 次 MCP 结果截短`,
+    files: (total: string, bytes: string) => `新建落盘文件 ${total} 个 · ${bytes}`,
+    fileKinds: (live: string, history: string, other: string) =>
+      `实时工具结果 ${live} · 历史归档 ${history} · 其他 ${other}`,
     openSpillsHint: "查看所有已 Spill 工具调用的前后差异对照",
     zeroRtt: "0-RTT 本地闭环",
     zeroRttParts: (search: number, spill: number, preflight: number) =>
@@ -223,7 +226,10 @@ const en: OverviewMessages = {
     orchestrated: "Orchestrator / shell batched calls",
     callsOf: (a, b) => `${a} of ${b} calls`,
     inline: "Outputs within the inline limit",
-    spills: (n) => `${n} spilled`,
+    spills: (n) => `${n} MCP results shortened`,
+    files: (total, bytes) => `${total} new spill files · ${bytes}`,
+    fileKinds: (live, history, other) =>
+      `Live tool results ${live} · History ${history} · Other ${other}`,
     openSpillsHint: "Inspect before/after diffs of all spilled tool calls",
     zeroRtt: "0-RTT local replies",
     zeroRttParts: (search, spill, preflight) =>

@@ -290,6 +290,7 @@ impl SpillStore {
             "archival-turn-",
             "archival-message-text-",
             "archival-tool-call-arguments-",
+            "archival-tool-output-",
             "archival-conversation-history-",
             "omitted-archival-turns-",
         ]

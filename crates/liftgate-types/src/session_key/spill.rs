@@ -21,7 +21,7 @@ pub trait TruncationSpillSink {
         self.spill_truncated_content(kind, text)
     }
 
-    /// Stages the excerpt that replaced a persisted tool result; a later budget pass that rewrites
+    /// Stages the excerpt that replaced a tool result on the wire; a later budget pass that rewrites
     /// the excerpt again discards it.
     fn record_spilled_tool_result(&mut self, _call_id: &str, _forwarded: &str) {}
 
@@ -452,6 +452,13 @@ fn classify_diagnostic_context_lines(line: &str) -> Option<usize> {
         return None;
     }
     let trimmed = line.trim();
+    if trimmed.starts_with("STOP stage=")
+        || trimmed.starts_with("receipt:")
+        || trimmed.starts_with("violation:")
+        || trimmed.starts_with("violation ")
+    {
+        return Some(3);
+    }
     const ROOT_CAUSE_MARKERS: &[&str] = &[
         "caused by:",
         "panicked at",
@@ -514,56 +521,43 @@ fn extract_omitted_diagnostic_excerpt(
     if max_excerpt_bytes < 160 {
         return None;
     }
-    let lines: Vec<&str> = omitted_slice.lines().collect();
-    if lines.is_empty() {
-        return None;
-    }
-
-    let mut keep = vec![false; lines.len()];
-    let mut matched_any = false;
-    for (idx, &line) in lines.iter().enumerate() {
-        if let Some(after) = classify_diagnostic_context_lines(line) {
-            matched_any = true;
-            let from = idx.saturating_sub(1);
-            let to = (idx + after).min(lines.len().saturating_sub(1));
-            for slot in keep.get_mut(from..=to).into_iter().flatten() {
-                *slot = true;
-            }
-        }
-    }
-    if !matched_any {
-        return None;
-    }
-
+    // Keep a single line of look-behind, not the entire log and a bitmap.
+    // A diagnostic at the end of a large omitted range must remain cheap.
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(max_excerpt_bytes.min(1_024));
-    let mut prev_idx: Option<usize> = None;
-    for (idx, (&is_kept, &raw_line)) in keep.iter().zip(lines.iter()).enumerate() {
-        if !is_kept || is_diagnostic_noise_line(raw_line) {
-            continue;
+    let mut previous = None;
+    let mut last_written = None;
+    let mut through = None;
+    for (idx, line) in omitted_slice.lines().enumerate() {
+        let context = classify_diagnostic_context_lines(line);
+        if let Some(after) = context {
+            through = Some(through.unwrap_or(0).max(idx.saturating_add(after)));
         }
-        if let Some(prev) = prev_idx
-            && idx > prev + 1
-        {
-            let gap = "  ...\n";
-            if out.len() + gap.len() > max_excerpt_bytes {
-                break;
+        if through.is_some_and(|end| idx <= end) {
+            let before = previous.filter(|_| context.is_some());
+            for (n, raw) in before.into_iter().chain([(idx, line)]) {
+                if last_written == Some(n) || is_diagnostic_noise_line(raw) {
+                    continue;
+                }
+                let checkpoint = out.len();
+                if last_written.is_some_and(|prev| n > prev + 1) {
+                    out.push_str("  ...\n");
+                }
+                let text = raw.trim_end();
+                let (shown, suffix) = if text.len() > 260 {
+                    (&text[..text.floor_char_boundary(257)], "...")
+                } else {
+                    (text, "")
+                };
+                let _ = writeln!(out, "  L{}: {shown}{suffix}", first_omitted_line + n);
+                if out.len() > max_excerpt_bytes {
+                    out.truncate(checkpoint);
+                    return (!out.is_empty()).then_some(out);
+                }
+                last_written = Some(n);
             }
-            out.push_str(gap);
         }
-        let line_no = first_omitted_line + idx;
-        let trimmed = raw_line.trim_end();
-        let clamped = if trimmed.len() > 260 {
-            let cut = floor_utf8_boundary(trimmed, 257);
-            format!("{}...", trimmed.get(..cut).unwrap_or(""))
-        } else {
-            trimmed.to_owned()
-        };
-        let formatted = format!("  L{line_no}: {clamped}\n");
-        if out.len() + formatted.len() > max_excerpt_bytes {
-            break;
-        }
-        out.push_str(&formatted);
-        prev_idx = Some(idx);
+        previous = Some((idx, line));
     }
 
     if out.is_empty() { None } else { Some(out) }
@@ -605,7 +599,7 @@ fn slice_head_tail_on_lines(input: &str, usable: usize) -> (&str, &str, &str) {
     (head, omitted_slice, tail)
 }
 
-pub(super) fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
+pub fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
     input: &str,
     full_source_for_spill: &str,
     pre_spilled_path: Option<&str>,
@@ -644,20 +638,15 @@ pub(super) fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
         && usable >= 2_400
         && omitted_slice.contains('\n')
     {
-        let probe_first_line = if head.is_empty() {
-            1
-        } else {
-            head.bytes().filter(|&b| b == b'\n').count() + 2
-        };
         let diag_cap = (usable / 5).min(4_096);
-        if extract_omitted_diagnostic_excerpt(omitted_slice, probe_first_line, diag_cap).is_some() {
+        if omitted_slice
+            .lines()
+            .any(|line| classify_diagnostic_context_lines(line).is_some())
+        {
             let shrunk_usable = usable.saturating_sub(diag_cap.saturating_add(96));
             let (h2, om2, t2) = slice_head_tail_on_lines(input, shrunk_usable);
-            let first_line_2 = if h2.is_empty() {
-                1
-            } else {
-                h2.bytes().filter(|&b| b == b'\n').count() + 2
-            };
+            // The omitted slice still contains the newline after the head.
+            let first_line_2 = h2.bytes().filter(|&b| b == b'\n').count() + 1;
             if let Some(excerpt) = extract_omitted_diagnostic_excerpt(om2, first_line_2, diag_cap) {
                 head = h2;
                 omitted_slice = om2;
@@ -774,8 +763,11 @@ pub(super) fn truncate_middle_utf8_bytes_pre_spilled(
         }
     }
 
+    if max_bytes < 3 {
+        return ".".repeat(max_bytes);
+    }
     if max_bytes <= 80 {
-        let head_end = floor_utf8_boundary(input, max_bytes.saturating_sub(3));
+        let head_end = floor_utf8_boundary(input, max_bytes - 3);
         let head = input.get(..head_end).unwrap_or("");
         return format!("{head}...");
     }

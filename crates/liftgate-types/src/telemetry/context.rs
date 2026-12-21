@@ -490,6 +490,7 @@ impl SpillEvent {
                 | "omitted archival turns"
                 | "archival message text"
                 | "archival tool call arguments"
+                | "archival tool output"
         ) {
             (SpillKind::History, SpillReason::ArchiveBudget)
         } else if label == "client tools catalog" {

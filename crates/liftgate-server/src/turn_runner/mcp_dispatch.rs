@@ -26,14 +26,15 @@ impl McpRejections {
             match handle.resolve_incoming_call(incoming, tools) {
                 ResolvedMcpIncoming::ImmediateLocalReply {
                     reply_tx,
-                    reply,
+                    mut reply,
                     kind,
                 } => {
                     record_local_mcp_reply(
                         task,
                         wire_tool_name,
                         wire_arguments,
-                        &reply,
+                        &mut reply,
+                        spill_store,
                         kind,
                         started_ms,
                     );

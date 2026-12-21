@@ -24,7 +24,9 @@ use crate::telemetry::TaskProtocol;
 /// Maximum length in ASCII bytes of a validated [`ProviderId`].
 pub const MAX_PROVIDER_ID_BYTES: usize = 64;
 
-/// Default single tool-result spill threshold (`9.6 KB`) calibrated for `agy acp` `~10 KiB` truncation wall.
+/// In agy 1.6.1 a synthetic MCP text reply retained head/middle/tail
+/// sentinels at 10,240 bytes but lost all three at 10,241. Keep margin
+/// for older versions, framing and short bridge directives.
 pub const AGY_ACP_TOOL_RESULT_SPILL_BYTES: usize = 9_600;
 
 /// Single tool-result spill threshold (`16 KiB`) of a stateless HTTP API whose policy turns

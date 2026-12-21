@@ -61,12 +61,18 @@ pub struct ElasticIoTelemetry {
     /// Total MCP client tool results sanitized by the gateway.
     #[serde(default)]
     pub mcp_tool_results_total: u64,
-    /// MCP client tool results that exceeded `9,600 B` (`MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES`) and spilled.
+    /// Live MCP results shortened to fit the reply, including shared reply budgets.
     #[serde(default)]
     pub mcp_tool_results_spilled: u64,
     /// Cumulative lossless spill files persisted to `~/.liftgate/spills` (prompts, tool results, schemas).
     #[serde(default)]
     pub context_spills_created: u64,
+    /// Newly created files for live results (not repeat reads or file reuse).
+    #[serde(default)]
+    pub tool_result_spills_created: u64,
+    /// Newly created history files, including archived tool outputs.
+    #[serde(default)]
+    pub history_spills_created: u64,
     /// Cumulative UTF-8 bytes persisted across lossless spill files.
     #[serde(default)]
     pub context_spills_bytes: u64,

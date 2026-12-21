@@ -950,6 +950,8 @@ export interface ElasticIoTelemetry {
   mcp_tool_results_total: number;
   mcp_tool_results_spilled: number;
   context_spills_created: number;
+  tool_result_spills_created?: number;
+  history_spills_created?: number;
   context_spills_bytes: number;
 }
 

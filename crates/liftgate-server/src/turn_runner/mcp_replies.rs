@@ -56,24 +56,24 @@ pub(super) fn replace_delta_images_with_vision_text(
     }
 }
 
-fn is_developer_instructions_block(text: &str) -> bool {
+pub(super) fn is_developer_instructions_block(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed.starts_with("<developer_instructions>")
         && trimmed.ends_with("</developer_instructions>")
 }
 
-pub(super) fn sanitize_mcp_tool_result_text_with_policy(
+fn sanitize_mcp_tool_result_text_with_policy(
     raw_output: &str,
     client_tool_name: &str,
     spill_store: &mut Option<SpillStore>,
     optimization: &OptimizationPolicy,
     patch_arguments: Option<&str>,
+    limit: usize,
 ) -> (String, bool) {
-    let agy_caps = liftgate_types::provider::ProviderCapabilities::for_driver(
-        liftgate_types::provider::ProviderDriverKind::AgyAcp,
-    );
-    let allow_spill = agy_caps.effective_spill_limit(optimization).is_some();
-    if !optimization.strip_billing_noise && !allow_spill && !optimization.code_mode_enhancements {
+    if !optimization.strip_billing_noise
+        && limit == usize::MAX
+        && !optimization.code_mode_enhancements
+    {
         return (raw_output.to_owned(), false);
     }
     let term_clean: std::borrow::Cow<'_, str> = if optimization.strip_billing_noise {
@@ -84,37 +84,14 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     };
     let is_patch_tool = client_tool_name.eq_ignore_ascii_case("apply_patch")
         || client_tool_name.eq_ignore_ascii_case("patch");
-    if is_patch_tool {
-        if optimization.code_mode_enhancements
-            && let Some(diag) =
-                crate::tool_calls::diagnose_apply_patch_failure(&term_clean, patch_arguments)
-        {
-            return (diag, false);
-        }
-        if !crate::tool_calls::reports_apply_patch_failure(&term_clean) {
-            return (term_clean.into_owned(), false);
-        }
-    }
-    let mut spilled = false;
-    let mut sanitized = if allow_spill
-        && spill_store.is_some()
-        && term_clean.len() > MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
-    {
-        spilled = true;
-        let label = format!("tool_result:{client_tool_name}");
-        truncate_head_tail_lines_with_spill(
+    let spilled = term_clean.len() > limit;
+    let mut sanitized = if spilled {
+        liftgate_types::session_key::truncate_head_tail_lines_from_source(
             &term_clean,
-            MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES,
-            &label,
-            spill_store,
-        )
-    } else if allow_spill && term_clean.len() > MAX_SINGLE_MCP_TOOL_RESULT_BYTES {
-        spilled = true;
-        let label = format!("tool_result:{client_tool_name}");
-        truncate_head_tail_lines_with_spill(
-            &term_clean,
-            MAX_SINGLE_MCP_TOOL_RESULT_BYTES,
-            &label,
+            raw_output,
+            None,
+            limit,
+            &format!("tool_result:{client_tool_name}"),
             spill_store,
         )
     } else {
@@ -123,6 +100,15 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     if !optimization.code_mode_enhancements {
         return (sanitized, spilled);
     }
+    if is_patch_tool
+        && !spilled
+        && let Some(diag) =
+            crate::tool_calls::diagnose_apply_patch_failure(&sanitized, patch_arguments)
+        && diag.len() <= limit
+    {
+        return (diag, false);
+    }
+    let content_len = sanitized.len();
     if is_patch_tool && crate::tool_calls::reports_apply_patch_failure(&sanitized) {
         sanitized.push_str(PATCH_RECOVERY);
     } else if is_edit_replacement_tool(client_tool_name) && sanitized.contains("unseen_lines") {
@@ -183,6 +169,10 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         sanitized.push_str(
             "\n[Hint: Double-quoted shell arguments (including `JSON.stringify(...)`) expand Markdown backticks (`` `...` ``) and `$var` as subcommands in `sh`/`zsh`/`bash` and keep literal `\\n`; pass multi-line or backtick-bearing commit/PR/Markdown text via single-quoted heredocs (`git commit -F - <<'EOF'`, `gh pr create --body-file - <<'EOF'`).]",
         );
+    }
+    // An optional recovery hint must never push the reply over the limit.
+    if sanitized.len() > limit {
+        sanitized.truncate(content_len);
     }
     (sanitized, spilled)
 }
@@ -294,7 +284,8 @@ pub(super) fn remind_codex_progress(next: &mut McpResumedStepInput, last_progres
     let [McpContentItem::Text { text }] = reply.content.as_slice() else {
         return;
     };
-    if text.contains("Process running with session ID")
+    if text.len() + REMINDER.len() > liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES
+        || text.contains("Process running with session ID")
         || text.contains("Script running with cell ID")
     {
         return;
@@ -381,6 +372,13 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         }
     }
 
+    let followup = (!followup_texts.is_empty()).then(|| {
+        format!(
+            "<user_followup_message>\n{}\n</user_followup_message>",
+            followup_texts.join("\n\n")
+        )
+    });
+    let limit = mcp_reply_limit(optimization).unwrap_or(usize::MAX);
     let total_pending = pending_calls.len();
     let mut replies = Vec::with_capacity(total_pending);
     let mut diag_summary = String::new();
@@ -391,6 +389,26 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         let (raw_out, is_error) = matched_results
             .remove(&pending.nonce_suffix)
             .unwrap_or_else(|| (String::new(), false));
+        // agy limits the sum of text blocks in a single tools/call reply.
+        // The final reply can carry a tools update, follow-up and XML siblings.
+        let mut cap = limit;
+        if idx + 1 == total_pending && limit != usize::MAX {
+            let mut available = limit
+                .saturating_sub(tools_delta_xml.map_or(0, str::len))
+                .saturating_sub(followup.as_ref().map_or(0, String::len));
+            for (id, _, _) in &extra_xml_results {
+                available = available.saturating_sub(id.len() + 96);
+            }
+            cap = if extra_xml_results.is_empty() {
+                available
+            } else {
+                let mut lengths = std::iter::once(raw_out.len())
+                    .chain(extra_xml_results.iter().map(|(_, text, _)| text.len()))
+                    .collect::<Vec<_>>();
+                liftgate_types::session_key::compute_waterfill_cap(&mut lengths, available)
+                    .min(available)
+            };
+        }
         let is_patch_tool = pending.client_name.eq_ignore_ascii_case("apply_patch")
             || pending.client_name.eq_ignore_ascii_case("patch");
         let patch_args = if is_patch_tool {
@@ -411,6 +429,11 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             spill_store,
             optimization,
             patch_args.as_deref(),
+            if cap != usize::MAX && !extra_xml_results.is_empty() && idx + 1 == total_pending {
+                cap.min(raw_out.len())
+            } else {
+                cap
+            },
         );
         if sanitized != raw_out {
             task_guard.record_tool_result_rewrite(
@@ -454,7 +477,30 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                     spill_store,
                     optimization,
                     None,
+                    if cap == usize::MAX {
+                        cap
+                    } else {
+                        cap.min(xml_out.len())
+                    },
                 );
+                if clean_xml != *xml_out {
+                    task_guard.record_tool_result_rewrite(
+                        xml_id,
+                        strip_call_prefix(xml_id),
+                        "xml_tool",
+                        xml_out,
+                        &clean_xml,
+                        xml_spilled,
+                    );
+                    task_guard.finish_client_tool_call(
+                        xml_id,
+                        xml_out,
+                        &clean_xml,
+                        *xml_err,
+                        xml_spilled,
+                        Vec::new(),
+                    );
+                }
                 total_results = total_results.saturating_add(1);
                 if xml_spilled {
                     spilled_results = spilled_results.saturating_add(1);
@@ -472,11 +518,8 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                     text: td_xml.to_owned(),
                 });
             }
-            if !followup_texts.is_empty() {
-                let joined = followup_texts.join("\n\n");
-                content.push(McpContentItem::Text {
-                    text: format!("<user_followup_message>\n{joined}\n</user_followup_message>"),
-                });
+            if let Some(text) = &followup {
+                content.push(McpContentItem::Text { text: text.clone() });
             }
             for (mime_type, data) in &followup_images {
                 content.push(McpContentItem::Image {
@@ -658,15 +701,30 @@ pub(super) fn record_local_mcp_reply(
     task_guard: &ActiveTaskGuard,
     wire_tool_name: String,
     wire_arguments: String,
-    reply: &McpToolCallReply,
+    reply: &mut McpToolCallReply,
+    spill_store: Option<&SpillStore>,
     kind: LocalReplyKind,
     started_ms: u64,
 ) {
     let (route, status, error_kind) =
         crate::tool_calls::local_reply_classification(kind, reply.is_error);
+    let mut outcome = ToolCallOutcome::local(mcp_reply_text(reply), status, error_kind);
+    // Schema discovery can itself exceed agy's reply ceiling.
+    let limit = liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES;
+    if outcome.text.len() > limit {
+        let excerpt = truncate_head_tail_lines_with_spill(
+            &outcome.text,
+            limit,
+            "tool schema",
+            &mut spill_store.cloned(),
+        );
+        outcome.spilled = true;
+        outcome.forwarded_output = Some(excerpt.clone());
+        reply.content = vec![McpContentItem::Text { text: excerpt }];
+    }
     task_guard.record_local_tool_call(
         local_tool_start(route, wire_tool_name, wire_arguments),
-        ToolCallOutcome::local(mcp_reply_text(reply), status, error_kind),
+        outcome,
         started_ms,
     );
 }

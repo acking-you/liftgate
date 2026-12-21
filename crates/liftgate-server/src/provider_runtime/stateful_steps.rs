@@ -390,6 +390,7 @@ fn extract_resumed_tool_outputs(
 )]
 pub(super) async fn drive_stateful_session_step<F, Fut>(
     checkout: StatefulCheckout,
+    task_guard: &crate::telemetry::ActiveTaskGuard,
     spawn_cfg: &StdioSpawnConfig,
     dialect: StatefulDialect,
     provider_id: &str,
@@ -446,6 +447,26 @@ where
             let replies = liftgate_spill::fit_replies(history, delta_slice, delta_start)
                 .await
                 .map_err(history_error)?;
+            // A batch can share one history file while only some results
+            // lost text. Attribute only those slots, never the whole batch.
+            if let std::borrow::Cow::Owned(shortened) = &replies {
+                let parts = delta_slice.iter().flat_map(|m| &m.parts);
+                for (before, after) in parts.zip(shortened.iter().flat_map(|m| &m.parts)) {
+                    if let (
+                        CanonicalPart::ToolResult {
+                            call_id,
+                            output: raw,
+                            ..
+                        },
+                        CanonicalPart::ToolResult { output: sent, .. },
+                    ) = (before, after)
+                        && sent.len() < raw.len()
+                    {
+                        let name = find_tool_name_for_call_id(conv_msgs, call_id).unwrap_or("tool");
+                        task_guard.record_observed_tool_result_spill(call_id, name, raw, sent);
+                    }
+                }
+            }
             let (tool_outputs, mut trailing_note) = extract_resumed_tool_outputs(&replies);
 
             if let Some(attached) = session

@@ -554,15 +554,33 @@ impl TelemetryHub {
     }
 
     /// Records creation of a new lossless context spill file in `~/.liftgate/spills`.
-    pub fn record_context_spill(&self, bytes: u64) {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.elastic_io.context_spills_created =
-            guard.elastic_io.context_spills_created.saturating_add(1);
-        guard.elastic_io.context_spills_bytes =
-            guard.elastic_io.context_spills_bytes.saturating_add(bytes);
+    pub(super) fn record_context_spill(&self, event: &liftgate_types::telemetry::SpillEvent) {
+        use liftgate_types::telemetry::{HistoryScope, SpillKind, SpillStorage};
+        if event.storage != SpillStorage::Created {
+            return;
+        }
+        let mut guard = self.lock_inner();
+        let io = &mut guard.elastic_io;
+        io.context_spills_created = io.context_spills_created.saturating_add(1);
+        io.context_spills_bytes = io
+            .context_spills_bytes
+            .saturating_add(u64::try_from(event.original_bytes).unwrap_or(u64::MAX));
+        let reply = event
+            .history
+            .as_ref()
+            .is_some_and(|h| h.scope == HistoryScope::ToolReply);
+        match event.kind {
+            SpillKind::History if !reply => {
+                io.history_spills_created = io.history_spills_created.saturating_add(1);
+            }
+            SpillKind::ToolResult | SpillKind::History => {
+                io.tool_result_spills_created = io.tool_result_spills_created.saturating_add(1);
+            }
+            SpillKind::ToolCatalog
+            | SpillKind::Instructions
+            | SpillKind::Context
+            | SpillKind::Unknown => {}
+        }
     }
 
     // ---- per-call tool I/O -------------------------------------------------------------

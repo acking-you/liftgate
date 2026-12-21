@@ -2451,6 +2451,8 @@ export function createDemoClient(): GatewayClient {
         mcp_tool_results_total: all.length,
         mcp_tool_results_spilled: all.filter((d) => d.output_spilled).length,
         context_spills_created: all.filter((d) => d.output_spilled).length,
+        tool_result_spills_created: all.filter((d) => d.output_spilled).length,
+        history_spills_created: 0,
         context_spills_bytes: all.filter((d) => d.output_spilled).reduce((sum, d) => sum + d.output_bytes, 0),
       },
       tool_call_telemetry: { ...toolSummary },

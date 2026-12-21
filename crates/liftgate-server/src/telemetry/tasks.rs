@@ -12,11 +12,7 @@ impl ActiveTaskGuard {
         let provider = provider.to_owned();
         liftgate_spill::SpillStore::new(dir).with_observer(Arc::new(move |event| {
             if let Some(hub) = hub.upgrade() {
-                if event.storage == liftgate_types::telemetry::SpillStorage::Created {
-                    hub.record_context_spill(
-                        u64::try_from(event.original_bytes).unwrap_or(u64::MAX),
-                    );
-                }
+                hub.record_context_spill(&event);
                 hub.provider_registry()
                     .routing()
                     .record_spill(&task, &provider, event);

@@ -160,6 +160,19 @@ and embeds the exact local file path and omitted line range in the notice,
 while leaving smaller sibling tool results untouched and keeping the canonical
 `SessionPool` prefix hash intact for subsequent warm turns.
 
+The MCP reply limit is separate. With spill enabled, all text blocks in one
+AGY `tools/call` reply share 9,600 bytes, including tool updates and follow-up
+text. A macOS probe against the official `agy acp` 1.6.1 CLI recovered three
+random markers at the start, middle and end of a 10,240-byte result. At
+10,241 bytes it recovered none. Splitting 11,500 bytes across two blocks also
+lost the markers. These measurements concern the text exposed to the model
+on that build, not the size of a serialized JSON envelope on every platform.
+
+`output_spilled` tracks individual tool outputs shortened on the wire. File
+counters count only newly created files. A single batch file can account for
+multiple shortened replies, a reused file adds zero, and re-archiving old
+tool output counts as history without changing the original live call.
+
 Grok Bot, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi can also
 receive a large replay on a cold connection or an unusually large delta on
 a warm one. With spill enabled and a local reader available, the gateway

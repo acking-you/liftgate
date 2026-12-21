@@ -552,7 +552,14 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                     pre_text_templates: vec![],
                     mcp_name: "Read".to_owned(),
                     arguments: json!({ "file_path": "README.md", "ranges":[{"unit":"line","note":"源码"}] }),
-                    expect_reply_substrings: vec!["# Liftgate"],
+                    expect_reply_substrings: vec![
+                        "# Liftgate",
+                        "STOP stage=validation",
+                        "receipt: R-42",
+                        "    violation: unknown field",
+                        "read_context_spill",
+                        "end of file",
+                    ],
                 },
                 McpMockStep::FinalReply {
                     usage_used: 8_900,
@@ -565,7 +572,9 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         },
     ]));
 
-    let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let spills = TestDir::new().unwrap();
+    state.config.spill_dir = Some(spills.0.clone());
     let app = build_router(state.clone());
 
     let role = format!(
@@ -842,6 +851,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         .unwrap();
     let s1_call_id = s1_fc["call_id"].as_str().unwrap();
 
+    let source = format!(
+        "# Liftgate\n{0}STOP stage=validation\nreceipt: R-42\n    violation: unknown field\n{0}end of file",
+        "42\tlet a = b;\n".repeat(610)
+    );
     let s2 = app
         .oneshot(
             Request::builder()
@@ -866,7 +879,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                             {
                                 "type": "function_call_output",
                                 "call_id": s1_call_id,
-                                "output": "# Liftgate\nFast ACP gateway.\n"
+                                "output": source
                             }
                         ]
                     })
@@ -918,6 +931,19 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         3
     );
     assert_eq!(records.len(), 9);
+    let read = records.iter().find(|r| r.call_id == s1_call_id).unwrap();
+    assert!(read.output_spilled);
+    assert!(read.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
+    assert_eq!(records.iter().filter(|r| r.output_spilled).count(), 1);
+    let io = state.telemetry.elastic_io_snapshot();
+    assert_eq!(io.tool_result_spills_created, 1);
+    assert_eq!(io.history_spills_created, 0);
+    assert!(
+        std::fs::read_dir(&spills.0)
+            .unwrap()
+            .flatten()
+            .any(|e| { std::fs::read_to_string(e.path()).is_ok_and(|saved| saved == source) })
+    );
     assert_eq!(
         records
             .iter()

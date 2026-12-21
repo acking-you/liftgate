@@ -18,6 +18,7 @@ export function ElasticCard({
   const { m } = useI18n();
   const t = m.overview.elastic;
   const s = elasticStats(io);
+  const { tool_result_spills_created: live, history_spills_created: history } = io;
   const peakWire = sessions.reduce((max, sess) => Math.max(max, sess.mcp?.wire_bytes ?? 0), 0);
   const wireRatio = peakWire / WIRE_BUDGET_BYTES;
   return (
@@ -63,6 +64,14 @@ export function ElasticCard({
           </div>
         </div>
       </div>
+      {s.spillsCreated > 0 && (
+        <div className="mt-4 flex flex-wrap justify-between gap-2 border-t border-line pt-3 text-[12px] text-fg-3">
+          <span>{t.files(formatNumber(s.spillsCreated), formatBytes(s.spillsBytes))}</span>
+          {live != null && history != null && (
+            <span>{t.fileKinds(formatNumber(live), formatNumber(history), formatNumber(Math.max(0, s.spillsCreated - live - history)))}</span>
+          )}
+        </div>
+      )}
     </Card>
   );
 }
