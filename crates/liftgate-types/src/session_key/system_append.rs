@@ -143,16 +143,16 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- Codex `{prefix}{mcp_name}` accepts raw JS in `code` (fresh V8, no imports, Node or filesystem). Tools are async. `text(value)` emits output."
+                    "- Codex `{prefix}{mcp_name}` accepts raw JavaScript in `code`. Nested tools are async. `text(value)` emits output."
                 );
                 if tools.command.nested() {
-                    out.push_str("\n- `await tools.exec_command({cmd})` runs in the caller's cwd and returns {output,exit_code?,session_id?}.");
+                    out.push_str("\n- `tools.exec_command(...)` runs in the caller's workspace.");
                 }
                 if tools.storage {
                     out.push_str(" Cell storage uses store(key,data) and load(key).");
                 }
                 if tools.plan.nested() {
-                    out.push_str(" `tools.update_plan({plan})` accepts {step,status} entries with at most one in_progress.");
+                    out.push_str(" `tools.update_plan(...)` updates the plan.");
                 }
                 if tools.wait {
                     let _ = write!(out, " `{prefix}wait` resumes a cell by cell_id.");
@@ -163,7 +163,7 @@ impl McpOrchestratorContract<'_> {
                     );
                 }
                 if tools.patch.nested() {
-                    out.push_str(" `await tools.apply_patch(patch)` takes a raw patch string.");
+                    out.push_str(" `tools.apply_patch(...)` applies an edit.");
                 }
                 if tools.image && tools.view_image.nested() {
                     out.push_str(
@@ -177,7 +177,7 @@ impl McpOrchestratorContract<'_> {
                     );
                 }
                 if has_thread_tools {
-                    out.push_str(" For Codex App chats, inspect `text(ALL_TOOLS.filter(t => t.name.startsWith('mcp__codex_app__') && t.name.includes('thread')))` in this cell, then use only the declared `tools` methods. ");
+                    out.push_str(" `ALL_TOOLS` lists available Codex App thread methods. ");
                     out.push_str(CODEX_THREAD_RULES);
                 }
                 out.push('\n');
@@ -205,7 +205,7 @@ impl McpOrchestratorContract<'_> {
             Self::ClaudeCodeRepl { mcp_name } => {
                 let _ = write!(
                     out,
-                    "- Claude Code `{prefix}{mcp_name}` runs JavaScript. Only invoke helpers and nested tools explicitly allowed in its declaration. Return a short result."
+                    "- Claude Code `{prefix}{mcp_name}` runs JavaScript. Its declaration specifies the permitted helpers and nested tools."
                 );
             }
             Self::OpenCodeExecute {
@@ -214,7 +214,7 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- OpenCode `{prefix}{mcp_name}` takes JavaScript in `code`. Await declared `tools.<name>(args)` calls and return a small result. "
+                    "- OpenCode `{prefix}{mcp_name}` takes JavaScript in `code`. Nested calls use `await tools.<name>(args)`. "
                 );
                 if full_code_mode {
                     out.push_str(
@@ -230,7 +230,7 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- Oh My Pi `{prefix}{mcp_name}` takes `language` (one of its enum values) and `code`. Use direct workspace tools when available. Inside eval call `await tool.<name>(args)` with singular `tool` and display results with `print(...)`. Keep exact line anchors from the latest read. Respect separate approval requirements."
+                    "- Oh My Pi `{prefix}{mcp_name}` takes `language` (one of its enum values) and `code`.Nested calls use `await tool.<name>(args)` with singular `tool`. Output uses `print(...)`. Separate approvals apply."
                 );
                 if elided_subordinate_tools {
                     out.push_str(" Folded helpers are available inside eval only.");
@@ -242,7 +242,7 @@ impl McpOrchestratorContract<'_> {
             } => {
                 let _ = write!(
                     out,
-                    "- Pi `{prefix}{mcp_name}` takes JavaScript in `code`. Await `tools.<name>(args)` in QuickJS and return a concise result. No Node globals."
+                    "- Pi `{prefix}{mcp_name}` takes JavaScript in `code`. QuickJS supports `await tools.<name>(args)` and returns the script result."
                 );
                 if only_mode {
                     out.push_str(" Workspace tools are nested only.");
@@ -251,12 +251,10 @@ impl McpOrchestratorContract<'_> {
             Self::DshRunCode { mcp_name, repl } => {
                 let _ = write!(
                     out,
-                    "- DeepSeek Harness `{prefix}{mcp_name}` requires `code` and a short `description`. Use erasable TypeScript and `await tools.<name>(args)` from the caller's SDK. "
+                    "- DeepSeek Harness `{prefix}{mcp_name}` requires `code` and a short `description`. The SDK supports erasable TypeScript and `await tools.<name>(args)`."
                 );
                 if repl {
-                    out.push_str("Write REPL statements. Display selected results with `inspect(...)`. No top-level return or console.");
-                } else {
-                    out.push_str("Use the declared output mechanism and keep results small.");
+                    out.push_str(" The REPL uses `inspect(...)` for output and has no top-level return or console.");
                 }
             }
         }

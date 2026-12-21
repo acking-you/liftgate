@@ -8,34 +8,83 @@ pub use liftgate_types::parser::{
 };
 use liftgate_types::{
     canonical::{CanonicalToolKind, CanonicalToolSpec},
-    parser::CodeModeJsOptions,
+    parser::{
+        CodeModeJsOptions, normalize_code_mode_exec_js_with_bindings,
+        normalize_dsh_run_code_ts_with_bindings,
+    },
+    session_key::{
+        is_codex_exec_orchestrator_tool, is_dsh_run_code_orchestrator_tool,
+        is_opencode_execute_orchestrator_tool, is_pi_codemode_orchestrator_tool,
+    },
 };
 use serde_json::{Value, json};
 
 use crate::profile::V4aPatchContract;
 
-/// Most scripts have no toolSummary field. Skip the catalog scan and shim
-/// pass entirely when the source cannot refer to it.
+/// Check the live catalog only for scripts that need a compatibility repair.
+/// A binding can be declared on a standalone tool or inside a cell runtime.
 #[must_use]
-pub fn code_mode_js_options_for_script(
+pub fn normalize_code_mode_script<'a>(
+    spec: &CanonicalToolSpec,
     active_tools: &[CanonicalToolSpec],
-    code: &str,
-) -> CodeModeJsOptions {
-    if !code.contains("toolSummary") {
-        return CodeModeJsOptions {
-            strip_undeclared_tool_summary: false,
-        };
+    code: &'a str,
+) -> Cow<'a, str> {
+    if is_dsh_run_code_orchestrator_tool(spec) {
+        return normalize_dsh_run_code_ts_with_bindings(code, client_bindings(active_tools));
     }
-    code_mode_js_options_for_tools(active_tools)
+    if !(is_codex_exec_orchestrator_tool(spec)
+        || is_opencode_execute_orchestrator_tool(spec)
+        || is_pi_codemode_orchestrator_tool(spec))
+    {
+        return Cow::Borrowed(code);
+    }
+    let options = if code.contains("toolSummary") {
+        code_mode_js_options_for_tools(active_tools)
+    } else {
+        CodeModeJsOptions {
+            strip_undeclared_tool_summary: false,
+        }
+    };
+    normalize_code_mode_exec_js_with_bindings(code, options, client_bindings(active_tools))
 }
 
-/// Preserve summaries when the active catalog uses the field, including
-/// schemas with nested alternatives.
+// Only an ambiguous gateway prefix reaches this lookup. Index once even
+// when a script calls several tools or repeats the same call in a loop.
+fn client_bindings(tools: &[CanonicalToolSpec]) -> impl Fn(&str) -> bool + '_ {
+    let names = std::cell::OnceCell::new();
+    move |name| {
+        names
+            .get_or_init(|| {
+                let mut names = HashSet::new();
+                for tool in tools {
+                    if tool.name.starts_with("mcp_lg_") {
+                        names.insert(tool.name.as_str());
+                    }
+                    if let Some(doc) = &tool.description
+                        && doc.contains("mcp_lg_")
+                    {
+                        names.extend(
+                            doc.split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '$'))
+                                .filter(|word| word.starts_with("mcp_lg_")),
+                        );
+                    }
+                }
+                names
+            })
+            .contains(name)
+    }
+}
+
+/// A nested declaration may be the client's only record of a parameter.
 #[must_use]
 pub fn code_mode_js_options_for_tools(active_tools: &[CanonicalToolSpec]) -> CodeModeJsOptions {
     let declared = active_tools.iter().any(|tool| {
         matches!(&tool.kind, CanonicalToolKind::Function { parameters_json }
             if parameters_json.contains("\"toolSummary\""))
+            || tool
+                .description
+                .as_deref()
+                .is_some_and(|doc| doc.contains("toolSummary"))
     });
     CodeModeJsOptions {
         strip_undeclared_tool_summary: !declared,
@@ -89,7 +138,7 @@ pub fn code_mode_exec_input_schema() -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "Raw JavaScript for a fresh V8 isolate. Await declared tools and emit bounded output with text() or image(). No Node globals or Markdown fences."
+                "description": "Raw JavaScript source for the client's declared runtime."
             }
         },
         "required": ["code"]

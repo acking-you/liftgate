@@ -99,7 +99,18 @@ pub fn normalize_code_mode_exec_js_with_options(
     raw: &str,
     options: CodeModeJsOptions,
 ) -> Cow<'_, str> {
-    let mut current = normalize_code_mode_common(raw, true);
+    normalize_code_mode_exec_js_with_bindings(raw, options, |_| false)
+}
+
+/// A client can own an identifier that also looks like a gateway alias.
+/// Resolve only ambiguous names against its live catalog.
+#[must_use]
+pub fn normalize_code_mode_exec_js_with_bindings(
+    raw: &str,
+    options: CodeModeJsOptions,
+    declared: impl Fn(&str) -> bool,
+) -> Cow<'_, str> {
+    let mut current = normalize_code_mode_common(raw, true, declared);
 
     if options.strip_undeclared_tool_summary && script_mentions_tool_summary(&current) {
         current = Cow::Owned(prepend_shim_preserving_pragma(
@@ -123,10 +134,23 @@ pub fn normalize_code_mode_exec_js_with_options(
 /// rewrites accidental `tools.mcp_lg_<name>` nested prefixes without injecting JS global shims.
 #[must_use]
 pub fn normalize_dsh_run_code_ts(raw: &str) -> Cow<'_, str> {
-    normalize_code_mode_common(raw, false)
+    normalize_dsh_run_code_ts_with_bindings(raw, |_| false)
 }
 
-fn normalize_code_mode_common(raw: &str, heal_general_js_templates: bool) -> Cow<'_, str> {
+/// Preserve names declared by the client when normalizing TypeScript.
+#[must_use]
+pub fn normalize_dsh_run_code_ts_with_bindings(
+    raw: &str,
+    declared: impl Fn(&str) -> bool,
+) -> Cow<'_, str> {
+    normalize_code_mode_common(raw, false, declared)
+}
+
+fn normalize_code_mode_common(
+    raw: &str,
+    heal_general_js_templates: bool,
+    declared: impl Fn(&str) -> bool,
+) -> Cow<'_, str> {
     let trimmed = raw.trim();
     let mut current: Cow<'_, str> =
         if trimmed.starts_with("```") && trimmed.ends_with("```") && trimmed.len() >= 6 {
@@ -155,9 +179,7 @@ fn normalize_code_mode_common(raw: &str, heal_general_js_templates: bool) -> Cow
         current = Cow::Owned(healed_general);
     }
 
-    if current.contains("mcp_lg_")
-        && let Cow::Owned(rewritten) = rewrite_prefixed_nested_tool_calls(&current)
-    {
+    if let Cow::Owned(rewritten) = rewrite_prefixed_nested_tool_calls(&current, declared) {
         current = Cow::Owned(rewritten);
     }
 

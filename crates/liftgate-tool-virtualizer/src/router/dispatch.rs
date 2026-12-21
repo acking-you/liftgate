@@ -65,25 +65,37 @@ pub(super) fn preflight_error_decision(message: String) -> VirtualizedCallDecisi
 #[derive(Clone, Copy)]
 pub(super) struct CodeModeTools<'a> {
     tools: &'a [CanonicalToolSpec],
-    codex: bool,
+    routing: &'a McpRoutingTable,
 }
 
 impl McpRoutingTable {
     pub(super) fn code_mode_tools<'a>(
-        &self,
+        &'a self,
         tools: &'a [CanonicalToolSpec],
     ) -> Option<CodeModeTools<'a>> {
         self.code_mode_enhancements.then_some(CodeModeTools {
             tools,
-            codex: self.target_mode.is_loopback()
-                && self.profile_id == crate::profiles::CodexToolProfile::ID,
+            routing: self,
+        })
+    }
+
+    // The profile already classified the catalog. Recheck live bindings
+    // without scanning every unrelated description on each tool call.
+    pub(super) fn has_active_orchestrator(&self, tools: &[CanonicalToolSpec]) -> bool {
+        self.all_indexed_tools.iter().any(|entry| {
+            entry.placement == PlacementTier::Orchestrator
+                && tools.iter().any(|tool| {
+                    tool.name == entry.client_name && is_code_mode_orchestrator_tool(tool)
+                })
         })
     }
 }
 
 impl CodeModeTools<'_> {
     fn is_codex_exec(self, name: &str) -> bool {
-        self.codex && (name == "exec" || name.ends_with(".exec"))
+        self.routing.target_mode.is_loopback()
+            && self.routing.profile_id == crate::profiles::CodexToolProfile::ID
+            && (name == "exec" || name.ends_with(".exec"))
     }
     pub(super) fn batch(self, name: &str) -> Option<crate::profiles::CommandBatch> {
         if !self.is_codex_exec(name) {
@@ -91,6 +103,17 @@ impl CodeModeTools<'_> {
         }
         let spec = self.tools.iter().find(|t| t.name == name)?;
         crate::profiles::CommandBatch::detect(spec, self.tools)
+    }
+
+    // A direct call and a call through a gateway dispatcher must use the
+    // same client runtime. A field called "code" alone says nothing about it.
+    fn normalize_code(self, spec: &CanonicalToolSpec, code: &mut String) -> bool {
+        let Cow::Owned(healed) = normalize_code_mode_script(spec, self.tools, code) else {
+            return false;
+        };
+        let had_v4a = code.contains("*** Begin Patch");
+        *code = healed;
+        had_v4a
     }
 
     // Check a single live schema, never a cached copy from a previous turn.
@@ -101,11 +124,8 @@ impl CodeModeTools<'_> {
         fields: &serde_json::Map<String, Value>,
         max_bytes: usize,
     ) -> Option<String> {
-        if !self.codex
-            || !self
-                .tools
-                .iter()
-                .any(liftgate_types::session_key::is_codex_exec_orchestrator_tool)
+        if !self.routing.target_mode.is_loopback()
+            || !self.routing.has_active_orchestrator(self.tools)
         {
             return None;
         }
@@ -164,11 +184,12 @@ pub(super) fn resolve_custom_tool_call(
     }
     if let Some(context) = js_tools
         && unwrap_custom_key == Some("code")
+        && let Some(spec) = context.tools.iter().find(|tool| tool.name == client_name)
     {
         // A quoted JSON key followed by a colon cannot begin a statement
         // in a JS module. Ask for a new call instead of guessing at a broken
         // string or executing a second layer of encoded tool arguments.
-        if (client_name == "exec" || client_name.ends_with(".exec"))
+        if context.is_codex_exec(client_name)
             && extracted
                 .trim_start()
                 .strip_prefix('{')
@@ -179,8 +200,7 @@ pub(super) fn resolve_custom_tool_call(
                 "Cell did not run. Pass an Arguments object with one code field containing raw JavaScript. Remove the extra JSON wrapper.".to_owned(),
             );
         }
-        let js_opts = code_mode_js_options_for_script(context.tools, &extracted);
-        let mut normalized = normalize_code_mode_exec_js_with_options(&extracted, js_opts);
+        let mut normalized = normalize_code_mode_script(spec, context.tools, &extracted);
         let repaired = normalized.as_ref() != extracted && extracted.contains("*** Begin Patch");
         if repaired
             && normalized.contains("\n@@ -")
@@ -411,22 +431,9 @@ pub(super) fn format_direct_tool_arguments(
             let _ = coerce_stringified_container_fields(map, params_json);
         }
         if let Some(context) = js_tools
-            && (liftgate_types::session_key::is_codex_exec_orchestrator_tool(active_spec)
-                || liftgate_types::session_key::is_opencode_execute_orchestrator_tool(active_spec)
-                || liftgate_types::session_key::is_pi_codemode_orchestrator_tool(active_spec))
             && let Some(Value::String(raw_code)) = map.get_mut("code")
         {
-            patch_repaired |= apply_healed_orchestrator_code(raw_code, |s| {
-                normalize_code_mode_exec_js_with_options(
-                    s,
-                    code_mode_js_options_for_script(context.tools, s),
-                )
-            });
-        } else if js_tools.is_some()
-            && liftgate_types::session_key::is_dsh_run_code_orchestrator_tool(active_spec)
-            && let Some(Value::String(raw_code)) = map.get_mut("code")
-        {
-            patch_repaired |= apply_healed_orchestrator_code(raw_code, normalize_dsh_run_code_ts);
+            patch_repaired = context.normalize_code(active_spec, raw_code);
         }
         patch_repaired |= heal_and_validate_json_patch_field(bridged.v4a_patch, map)
             .map_err(|err| err.to_string())?;
@@ -547,14 +554,14 @@ pub(super) fn finalize_indexed_tool_call(
     if let Some(ref params_json) = indexed.parameters_json {
         let _ = coerce_stringified_container_fields(&mut map, params_json);
     }
-    let mut code_patch_repaired = false;
-    if js_tools.is_some()
-        && indexed.client_name == "run_code"
-        && indexed.required_fields.iter().any(|r| r == "code")
+    let code_patch_repaired = if let Some(context) = js_tools
         && let Some(Value::String(raw_code)) = map.get_mut("code")
+        && let Some(spec) = context.tools.iter().find(|t| t.name == indexed.client_name)
     {
-        code_patch_repaired = apply_healed_orchestrator_code(raw_code, normalize_dsh_run_code_ts);
-    }
+        context.normalize_code(spec, raw_code)
+    } else {
+        false
+    };
     let patch_repaired = match heal_and_validate_json_patch_field(indexed.v4a_patch, &mut map) {
         Ok(repaired) => repaired || code_patch_repaired,
         Err(preflight_err) => return preflight_error_decision(preflight_err.to_string()),
@@ -585,23 +592,6 @@ pub(super) fn finalize_indexed_tool_call(
         arguments,
         is_custom: false,
         patch_repaired,
-    }
-}
-
-fn apply_healed_orchestrator_code(
-    raw_code: &mut String,
-    normalize: impl for<'a> FnOnce(&'a str) -> Cow<'a, str>,
-) -> bool {
-    let healed_opt = match normalize(raw_code) {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(healed) => Some(healed),
-    };
-    if let Some(healed_code) = healed_opt {
-        let had_v4a = raw_code.contains("*** Begin Patch");
-        *raw_code = healed_code;
-        had_v4a
-    } else {
-        false
     }
 }
 

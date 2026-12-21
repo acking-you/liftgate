@@ -346,9 +346,7 @@ impl McpRoutingTable {
 
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let total_matches = scored.len();
-        let has_code_mode_exec = active_tools
-            .iter()
-            .any(|t| is_code_mode_custom_exec(t) || is_code_mode_orchestrator_tool(t));
+        let has_code_mode_exec = self.has_active_orchestrator(active_tools);
 
         if scored.is_empty() {
             let mut ns_counts: HashMap<&str, usize> = HashMap::new();

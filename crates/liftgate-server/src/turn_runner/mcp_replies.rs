@@ -64,7 +64,7 @@ fn is_developer_instructions_block(text: &str) -> bool {
 
 fn sanitize_mcp_tool_result_text_with_policy(
     raw_output: &str,
-    client_tool_name: &str,
+    pending: Option<&PendingMcpCallInfo>,
     spill_store: &mut Option<SpillStore>,
     optimization: &OptimizationPolicy,
     patch_arguments: Option<&str>,
@@ -73,6 +73,7 @@ fn sanitize_mcp_tool_result_text_with_policy(
 ) -> (String, bool) {
     use liftgate_types::session_key::{TruncationSpillSink, fit_codex_tool_result};
 
+    let client_tool_name = pending.map_or("xml_tool", |call| call.client_name.as_str());
     let agy_caps = liftgate_types::provider::ProviderCapabilities::for_driver(
         liftgate_types::provider::ProviderDriverKind::AgyAcp,
     );
@@ -173,54 +174,22 @@ fn sanitize_mcp_tool_result_text_with_policy(
         sanitized.push_str(
             "\n[Hint: Re-read the file's exact target line range first (or call `read_context_spill` if prior output was truncated) and include 2-4 unique surrounding context lines in `old_string` / `oldText`.]",
         );
-    } else if is_codemode_orchestrator_name(client_tool_name)
+    } else if pending.is_some_and(|call| call.is_script)
         && (crate::tool_calls::reports_script_failure(&sanitized)
             || crate::tool_calls::looks_like_exception(&sanitized))
     {
         if crate::tool_calls::reports_wire_prefixed_nested_call(&sanitized) {
             sanitized.push_str(
-                "\n[Hint: Inside Code Mode scripts (`exec`, `execute`, `codemode`, `eval`, `REPL`, `run_code`), call nested tools by their unprefixed client names (e.g. `tools.read(...)` / `tool.read(...)`), without an MCP server prefix.]",
-            );
-        } else if sanitized.contains("SyntaxError:") && sanitized.contains("JSON.parse") {
-            sanitized.push_str(
-                "\n[Check that the requested output is complete JSON. Shell output can include diagnostics and truncation markers. Parse only the complete data.]",
+                "\n[The MCP wire name can differ from the nested name in the client declaration.]",
             );
         } else if sanitized.contains("apply_patch verification failed:") {
             sanitized.push_str(PATCH_RECOVERY);
-        } else if client_tool_name == "run_code" && sanitized.contains("SyntaxError") {
-            sanitized.push_str(
-                "\n[Use erasable TypeScript without Markdown fences. In the REPL display results with `inspect(...)` and omit top-level return.]",
-            );
-        } else if sanitized.contains("SyntaxError:") {
-            sanitized.push_str(
-                "\n[Check quoting, backticks and template interpolation. Send raw source in the language required by this tool.]",
-            );
-        } else if sanitized.contains("unknown field `toolSummary`") {
-            sanitized.push_str(
-                "\n[Hint: `toolSummary` is usually a top-level MCP wire parameter; nested `tools.*(...)` methods inside Code Mode `exec` take only the target tool's declared schema fields.]",
-            );
-        } else if sanitized.contains("ReferenceError:") {
-            if references_host_js_global(&sanitized) {
-                sanitized.push_str(
-                    "\n[Hint: Code Mode sandboxes (`exec` V8 isolate / Pi QuickJS `codemode`) run without Node/DOM globals (`Buffer`, `require`, `fs`, `process`, `console`); use `text(...)` for output, `btoa(...)`/`atob(...)` or `Uint8Array` for base64/binary data, and `tools.exec_command(...)` / `tools.bash(...)` for shell or file operations.]",
-                );
-            } else {
-                sanitized.push_str(
-                    "\n[Hint: Unbound identifier in Code Mode script — if a shell/awk/Python `${var}` expansion was placed inside a JS backtick template literal, escape it as `\\${var}` or pass a JSON-quoted command string.]",
-                );
-            }
         }
     }
     if crate::tool_calls::reports_command_launch_or_rejection(&sanitized)
         == Some(ToolCallErrorKind::SandboxRejected)
     {
         sanitized.push_str("\n[Hint: The caller denied this command. Respect the denial and its permission policy.]");
-    } else if is_shell_or_codemode_tool_name(client_tool_name)
-        && reports_shell_backtick_expansion(&sanitized)
-    {
-        sanitized.push_str(
-            "\n[Hint: Double-quoted shell arguments (including `JSON.stringify(...)`) expand Markdown backticks (`` `...` ``) and `$var` as subcommands in `sh`/`zsh`/`bash` and keep literal `\\n`; pass multi-line or backtick-bearing commit/PR/Markdown text via single-quoted heredocs (`git commit -F - <<'EOF'`, `gh pr create --body-file - <<'EOF'`).]",
-        );
     }
     // Optional recovery advice must not push a complete preview (including
     // its reader reference) past the host's inline limit.
@@ -228,28 +197,6 @@ fn sanitize_mcp_tool_result_text_with_policy(
         sanitized.truncate(result_bytes);
     }
     (sanitized, spilled)
-}
-
-fn is_codemode_orchestrator_name(name: &str) -> bool {
-    matches!(
-        name,
-        "exec" | "execute" | "codemode" | "eval" | "REPL" | "run_code"
-    )
-}
-
-fn is_shell_or_codemode_tool_name(name: &str) -> bool {
-    is_codemode_orchestrator_name(name)
-        || matches!(
-            name,
-            "exec_command"
-                | "shell"
-                | "shell_command"
-                | "__codex_local_shell"
-                | "Bash"
-                | "bash"
-                | "PowerShell"
-                | "pwsh"
-        )
 }
 
 fn is_edit_replacement_tool(name: &str) -> bool {
@@ -268,42 +215,6 @@ fn reports_edit_target_mismatch_or_ambiguity(text: &str) -> bool {
     ]
     .iter()
     .any(|needle| text.contains(needle))
-}
-
-fn reports_shell_backtick_expansion(text: &str) -> bool {
-    let hits = text
-        .lines()
-        .filter(|line| {
-            let trimmed = line.trim_start();
-            (trimmed.starts_with("zsh:")
-                || trimmed.starts_with("bash:")
-                || trimmed.starts_with("sh:")
-                || trimmed.starts_with("/bin/sh:")
-                || trimmed.starts_with("/bin/zsh:")
-                || trimmed.starts_with("/bin/bash:"))
-                && trimmed.contains("command not found")
-        })
-        .take(2)
-        .count();
-    hits >= 2
-}
-
-fn references_host_js_global(text: &str) -> bool {
-    const HOST_GLOBALS: &[&str] = &[
-        "Buffer is not defined",
-        "require is not defined",
-        "process is not defined",
-        "console is not defined",
-        "__dirname is not defined",
-        "__filename is not defined",
-        "fs is not defined",
-        "path is not defined",
-        "os is not defined",
-        "fetch is not defined",
-        "window is not defined",
-        "document is not defined",
-    ];
-    HOST_GLOBALS.iter().any(|needle| text.contains(needle))
 }
 
 pub(super) struct BuiltMcpToolReplies {
@@ -472,15 +383,14 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         let effective_is_error = is_error
             || (is_patch_tool && crate::tool_calls::reports_apply_patch_failure(&raw_out))
             || crate::tool_calls::reports_command_launch_or_rejection(&raw_out).is_some()
-            || (is_codemode_orchestrator_name(pending.client_name.as_str())
-                && crate::tool_calls::reports_script_failure(&raw_out));
+            || (pending.is_script && crate::tool_calls::reports_script_failure(&raw_out));
         // Only the last MCP reply carries the tool update. Account for
         // the newline between content blocks without clipping the update.
         let update = tools_delta_xml.filter(|s| idx + 1 == total_pending && !s.trim().is_empty());
         let layout = req.codex_output(result_id, &pending.client_name);
         let (mut sanitized, did_spill) = sanitize_mcp_tool_result_text_with_policy(
             &raw_out,
-            &pending.client_name,
+            Some(pending),
             spill_store,
             optimization,
             patch_args.as_deref(),
@@ -534,7 +444,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             for (xml_id, xml_out, xml_err) in &extra_xml_results {
                 let (clean_xml, xml_spilled) = sanitize_mcp_tool_result_text_with_policy(
                     xml_out,
-                    "xml_tool",
+                    None,
                     spill_store,
                     optimization,
                     None,
@@ -845,6 +755,8 @@ pub(super) fn record_forwarded_mcp_call(
         nonce_suffix,
         call_id: call_id.clone(),
         client_name: client_name.clone(),
+        is_script: is_orchestrator
+            || spec.is_some_and(liftgate_types::session_key::is_codex_wait_tool),
         listings: if is_custom && is_orchestrator {
             listings
         } else {

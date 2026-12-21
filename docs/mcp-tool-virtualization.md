@@ -147,14 +147,22 @@ from otherwise bare V4A hunk headers. It checks that the file operations,
 context and changed lines are identical. This extra repair excludes
 interpolation, other statements and unmodified JavaScript.
 
-With Code Mode enhancements and a live Codex `exec` binding, the loopback
-bridge also checks function arguments against the current tool schema.
+#### Shared Code Mode behavior
+
+Direct MCP calls and calls through a dispatcher use the same live tool
+declaration to identify the runtime. The JavaScript and TypeScript adapters
+preserve a client's own `mcp_lg_*` names. A nested declaration of
+`toolSummary` also keeps that field in JavaScript calls. An ordinary
+function with a `code` argument keeps its original data.
+
+With Code Mode enhancements and a live orchestrator, the loopback
+bridge checks function arguments against the current tool schema.
 It can report the offending path, such as `arguments.plan[1].status`,
 before forwarding a call. Checks cover explicit types, required object
 keys, closed objects, array elements, item counts, string lengths and
 small string enums. The client handles references, schema alternatives
 and schemas larger than the configured preview budget. Checks apply to
-MCP arguments. JavaScript running inside Codex retains its own validation.
+MCP arguments. Nested calls retain the client's own validation.
 When `search_client_tools` is unavailable because virtualization is off,
 optional names use the remaining space in the 1,200-byte signature index.
 
@@ -165,9 +173,10 @@ alternate argument shape for the Codex freeform `exec` tool. The nested
 `exec_command` method must take a single flat object with `cmd: string` as
 its only required field. When both the orchestrator and a standalone tool
 declare the method, only their common arguments are available through
-this shortcut. The tool index lists the input forms supported
-by this client. A model can submit one to twelve independent shell commands
-in the caller's working directory.
+this shortcut. The tool index lists the input forms supported by this
+client. The one-to-twelve command limit applies only to `commands`.
+The `code` form retains the client's own API, including new methods and
+parameters the shortcut cannot represent.
 
 ```json
 {"commands":["rg -n -C 12 'fn parse' src","rg -n 'parse\\(' tests"]}

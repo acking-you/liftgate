@@ -89,6 +89,46 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
             VirtualizedCallDecision::LocalReply { is_error: true, .. }
         ));
     }
+    // Both MCP routes must preserve real client names and parameters,
+    // even when they look like gateway metadata. A plain function called
+    // run_code is not enough to infer a script runtime.
+    for (harness, name, runtime) in [
+        (DetectedHarness::OpenCode, "execute", "Code Mode catalog"),
+        (DetectedHarness::Pi, "codemode", "QuickJS"),
+        (DetectedHarness::Dsh, "run_code", "erasable TypeScript"),
+        (DetectedHarness::Generic, "run_code", ""),
+    ] {
+        let live = [CanonicalToolSpec {
+            name: name.into(),
+            description: (!runtime.is_empty()).then(|| format!(
+                "{runtime}\ndeclare const tools: {{ mcp_lg_publish(args: {{ toolSummary: string }}): Promise<void>; }};"
+            )),
+            kind: CanonicalToolKind::Function {
+                parameters_json: r#"{"type":"object","required":["code"],"properties":{"code":{"type":"string"}}}"#.into(),
+            },
+        }];
+        let catalog = partition_tools_for_harness(harness, &live, &mut NoopSpillSink);
+        let script = "await tools.mcp_lg_publish({toolSummary:'ok'})";
+        let args = json!({"code":script});
+        for (wire, input) in [
+            (name, args.clone()),
+            (
+                CALL_CLIENT_TOOL_MCP_NAME,
+                json!({"name":name,"arguments":args}),
+            ),
+        ] {
+            let VirtualizedCallDecision::ForwardToClient { arguments, .. } =
+                catalog.routing_table.resolve_call(wire, &input, &live)
+            else {
+                return Err(format!("{harness:?} failed to route {wire}").into());
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&arguments)?,
+                args,
+                "{harness:?} {wire}"
+            );
+        }
+    }
     let tools = [CanonicalToolSpec {
         name: "exec".to_owned(),
         description: None,

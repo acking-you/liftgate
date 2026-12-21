@@ -153,11 +153,7 @@ pub fn build_native_api_bridge_rules(
         capabilities.tool_dispatch,
         ToolDispatchStyle::NativeParallel
     ) {
-        push_parallel_rules(
-            &mut out,
-            orchestrator,
-            "- Native parallel tool calls are supported: emit independent read, search, or check tool calls in parallel in the same turn whenever safe.\n",
-        );
+        push_parallel_rules(&mut out, orchestrator);
     }
     push_native_api_contract_rules(
         &mut out,
@@ -171,11 +167,7 @@ pub fn build_native_api_bridge_rules(
 
 // Parallel direct calls can share a single model turn. Only hybrid Codex
 // exposes both routes. A cell must always run alone, including in hybrid mode.
-fn push_parallel_rules(
-    out: &mut String,
-    orchestrator: Option<McpOrchestratorContract<'_>>,
-    direct: &str,
-) {
+fn push_parallel_rules(out: &mut String, orchestrator: Option<McpOrchestratorContract<'_>>) {
     use std::fmt::Write as _;
 
     match orchestrator {
@@ -184,11 +176,11 @@ fn push_parallel_rules(
         }) if tools.command.direct() && tools.command.nested() => {
             let _ = writeln!(
                 out,
-                "- Run `{mcp_name}` alone. It can filter output and combine dependent steps. Independent direct calls can share one turn when permitted."
+                "- The client runs `{mcp_name}` alone. Independent direct calls can share a turn when permitted."
             );
         }
         Some(contract) if contract.batches_workspace_calls() => {}
-        _ => out.push_str(direct),
+        _ => out.push_str("- Independent tool calls can run in parallel when permitted.\n"),
     }
 }
 
@@ -214,7 +206,7 @@ fn push_native_api_contract_rules(
             ));
         }
         out.push_str(
-            "- Virtualized tool discovery & dispatch: call `search_client_tools` first (0-RTT gateway-resolved) to inspect exact action names and JSON `inputSchema`s, then invoke grouped actions via `ns__<namespace>` (`{\"action\": \"<action>\", \"args\": {{ ... }}}}`) or long-tail tools via `call_client_tool` (`{\"name\": \"<exact_tool_name>\", \"arguments\": {{ ... }}}}`).\n",
+            "- `search_client_tools` returns names and schemas. `ns__<namespace>` accepts `action` and `args`. `call_client_tool` accepts `name` and `arguments`.\n",
         );
     }
 }
@@ -290,11 +282,7 @@ pub fn build_codex_app_server_bridge_rules(
         capabilities.tool_dispatch,
         ToolDispatchStyle::NativeParallel
     ) {
-        push_parallel_rules(
-            &mut out,
-            orchestrator,
-            "- Emit independent read, search, and verification tool calls in parallel in the same turn whenever safe.\n",
-        );
+        push_parallel_rules(&mut out, orchestrator);
     }
     push_native_api_contract_rules(
         &mut out,
@@ -319,11 +307,7 @@ pub fn build_grok_acp_bridge_rules(
     out.push_str(&format!(
         "- Only MCP namespace `{mcp_server_name}` reaches the caller. Use CallDynamicTool with namespace=`{mcp_server_name}`, bare toolName and arguments. GetDynamicTools with that namespace and toolName loads a missing schema. On hosts with use_tool instead, use tool_name=`{mcp_server_name}__<tool>` and tool_input. Never substitute host tools or `x.ai/*` operations.\n"
     ));
-    push_parallel_rules(
-        &mut out,
-        orchestrator,
-        "- Issue independent client calls in parallel when safe.\n",
-    );
+    push_parallel_rules(&mut out, orchestrator);
     if let Some(contract) = orchestrator {
         contract.append_rules(&mut out, "");
     }
@@ -343,7 +327,7 @@ pub fn build_grok_acp_bridge_rules(
             ));
         }
         out.push_str(
-            "- For unlisted client tools, use `search_client_tools` then the matching hub or `call_client_tool`.\n",
+            "- `search_client_tools` lists client tools available through hubs or `call_client_tool`.\n",
         );
     }
     out.push_str("</api_gateway_bridge_rules>");

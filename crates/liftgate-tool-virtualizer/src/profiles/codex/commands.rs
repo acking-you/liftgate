@@ -139,9 +139,9 @@ impl CommandBatch {
     // A lazy MCP host can show only the start of a tool description.
     pub(crate) const fn summary(self) -> &'static str {
         if self.patch {
-            "Apply a V4A patch and verify it in one call. Both `patch` and `commands` also work alone. Or send JavaScript in `code` alone.\n"
+            "JavaScript in `code`, a shell batch in `commands`, or a V4A patch in `patch` with optional checks.\n"
         } else {
-            "Parallel shell commands for searches, reads or checks in `commands`, or JavaScript in `code` alone.\n"
+            "JavaScript in `code` or a shell batch in `commands`.\n"
         }
     }
 
@@ -186,7 +186,7 @@ impl CommandBatch {
     pub(crate) fn schema(self) -> Value {
         let mut schema = code_mode_exec_input_schema();
         schema["properties"]["commands"] = json!({
-            "description":format!("Runs in the caller's cwd with up to {MAX_IN_FLIGHT} calls in flight. Returns results in order. The caller's sandbox also covers temporary files used by here-documents."),
+            "description":format!("Runs in the caller's cwd with up to {MAX_IN_FLIGHT} calls in flight. Returns results in order."),
             "type":"array", "minItems":1, "maxItems":MAX_COMMANDS,
             "items":{"type":"string","minLength":1}
         });

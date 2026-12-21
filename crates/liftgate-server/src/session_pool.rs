@@ -103,6 +103,8 @@ pub struct PendingMcpCallInfo {
     pub call_id: String,
     /// Caller-declared tool name (e.g. `"exec"`, `"wait"`, `"Bash"`).
     pub client_name: String,
+    /// Capture the runtime at dispatch. A resumed call may see different tools.
+    pub is_script: bool,
     /// Present only for structured batches with a search or numbered read.
     pub listings: Option<liftgate_types::canonical::CodexListings>,
 }
