@@ -818,6 +818,11 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                     expect_reply_substrings: vec!["pub mod mcp_bridge;"],
                 },
                 // Step 3: LLM sees both files (`usage_used = 10_900`) and runs `Bash`
+                local(
+                    "call_client_tool",
+                    json!({"name":"Lookup","arguments":{"id":42}}),
+                    vec!["Missing required parameter", "project"],
+                ),
                 McpMockStep::CallTool {
                     usage_used: 10_900,
                     thoughts: vec!["Running unit tests now.".to_owned()],
@@ -839,6 +844,11 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         // Session 2: Stateless `store: false` full-input replay non-streaming cascade
         MockScript::McpInteractive {
             steps: vec![
+                local(
+                    "Lookup",
+                    json!({"project":null}),
+                    vec!["requires one of", "path", "id"],
+                ),
                 local(
                     "Read",
                     json!({"file_path":"README.md","sources":[{"locator":"a"}]}),
@@ -937,6 +947,16 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 "type": "object",
                 "properties": { "command": { "type": "string" } },
                 "required": ["command"]
+            }
+        },
+        {
+            "type":"function", "name":"Lookup",
+            "parameters":{
+                "type":"object", "required":["project"],
+                "properties":{
+                    "project":{"type":"string","nullable":true}, "path":{"type":"string"}, "id":{"type":"integer"}
+                },
+                "oneOf":[{"required":["path"]},{"required":["id"]}]
             }
         }
     ]);
@@ -1269,9 +1289,9 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             .iter()
             .filter(|r| r.status == ToolCallStatus::PreflightRejected)
             .count(),
-        10
+        12
     );
-    assert_eq!(records.len(), 16);
+    assert_eq!(records.len(), 18);
     let read = records.iter().find(|r| r.call_id == s1_call_id).unwrap();
     assert!(read.output_spilled);
     assert!(read.forwarded_output_bytes.is_some_and(|n| n <= 9_600));

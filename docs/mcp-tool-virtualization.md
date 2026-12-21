@@ -420,7 +420,7 @@ When resolving `ns__<namespace>` or `call_client_tool`:
 - Accepts flexible argument layouts (`{"action": "...", "args": {...}}`, `"arguments"` / `"params"` aliases, stringified JSON objects, or flattened top-level fields) and both short `action` names (`_fetch_pr` / `fetch_pr`) and full canonical tool names.
 - **Unknown action self-healing**: Returns `is_error: true` locally inside `'substep_loop` with the closest available action names in that namespace instead of forwarding an invalid call to the client.
 - **Argument checks** apply the existing top-level container conversion and required-key checks. On optimized agy sessions, nested fields get the same bounded checks as direct calls. The bridge leaves nested strings intact. A local error identifies the failing field so the model can retry in the same turn. `MAX_CONSECUTIVE_PREFLIGHT_MCP_REJECTIONS` limits repeated failures.
-- **Schema alternatives** retain common constraints declared alongside `anyOf` and `oneOf`, including property types, string lengths and closed objects. The client resolves references and selects the applicable branch.
+- **Schema alternatives** retain common required fields, property types, string lengths and closed objects at the root and on nested objects. When each `anyOf` or `oneOf` branch requires one key and all those keys are missing, the bridge lists the alternatives. The client resolves references and selects the applicable branch.
 
 ### 4.5 Warm Session Dynamic Tool Sync (`RwLock` Routing Table)
 

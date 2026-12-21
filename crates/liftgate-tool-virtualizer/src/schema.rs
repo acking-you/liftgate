@@ -326,7 +326,12 @@ fn schema_property_allows_null(prop_schema: &Value) -> bool {
     match prop_schema {
         Value::Bool(allow_all) => *allow_all,
         Value::Object(obj) => {
-            if obj.contains_key("$ref") || obj.contains_key("$dynamicRef") {
+            // Match nested preflight. OpenAPI nullable permits a null value
+            // while a required key still needs to be present.
+            if obj.get("nullable") == Some(&Value::Bool(true))
+                || obj.contains_key("$ref")
+                || obj.contains_key("$dynamicRef")
+            {
                 return true;
             }
             if let Some(not_schema) = obj.get("not")

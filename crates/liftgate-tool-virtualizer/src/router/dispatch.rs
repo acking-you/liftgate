@@ -306,6 +306,12 @@ fn resolve_summary_candidate<'a>(
         })
 }
 
+// Optimized ACP validates the common root fields even with alternatives.
+// Keep the original combinator policy on transports without schema preflight.
+fn check_root_required(schema: Option<&Value>, has_combinator: bool) -> bool {
+    !schema.map_or(has_combinator, liftgate_tool_input::has_reference)
+}
+
 fn check_missing_non_nullable_required(
     map: &serde_json::Map<String, Value>,
     non_nullable_required_fields: &[String],
@@ -471,7 +477,7 @@ pub(super) fn format_direct_tool_arguments(
         }
         patch_repaired |= heal_and_validate_json_patch_field(bridged.v4a_patch, map)
             .map_err(|err| err.to_string())?;
-        if !bridged.has_root_combinator {
+        if check_root_required(schema, bridged.has_root_combinator) {
             check_missing_non_nullable_required(
                 map,
                 &bridged.non_nullable_required_fields,
@@ -611,7 +617,7 @@ pub(super) fn finalize_indexed_tool_call(
         Err(preflight_err) => return preflight_error_decision(preflight_err.to_string()),
     };
 
-    if !indexed.has_root_combinator
+    if check_root_required(schema, indexed.has_root_combinator)
         && let Err(msg) = check_missing_non_nullable_required(
             &map,
             &indexed.non_nullable_required_fields,

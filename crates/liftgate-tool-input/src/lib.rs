@@ -88,9 +88,10 @@ impl fmt::Display for InvalidField<'_> {
     }
 }
 
-// Some schema dialects ignore siblings of a reference. Leave those
-// schemas, including reference resolution, to the client.
-fn has_reference(schema: &Value) -> bool {
+/// Some schema dialects ignore siblings of a reference. Leave those
+/// schemas, including reference resolution, to the client.
+#[must_use]
+pub fn has_reference(schema: &Value) -> bool {
     schema.get("$ref").is_some() || schema.get("$dynamicRef").is_some()
 }
 
@@ -128,6 +129,18 @@ fn check_object<'a>(
     depth: usize,
     visits: &mut usize,
 ) -> Result<(), InvalidField<'a>> {
+    // A root argument object and a nested object can both be missing
+    // every alternative. Leave branch selection to the client.
+    for keyword in ["anyOf", "oneOf"] {
+        if let Some(Value::Array(branches)) = schema.get(keyword)
+            && (1..=6).contains(&branches.len())
+            && branches
+                .iter()
+                .all(|branch| single_required_key(branch).is_some_and(|key| !map.contains_key(key)))
+        {
+            return Err(InvalidField::new(Expected::MissingAlternatives(branches)));
+        }
+    }
     // Properties alongside anyOf/oneOf apply to every branch. Never
     // select a branch or treat a branch's fields as common constraints.
     let props = schema.get("properties").and_then(Value::as_object);
@@ -202,16 +215,6 @@ fn check<'a>(
     };
     match value {
         Value::Object(map) => {
-            // Reject alternatives only when every branch requires a missing key.
-            if let Some(Value::Array(branches)) =
-                schema.get("anyOf").or_else(|| schema.get("oneOf"))
-                && (1..=6).contains(&branches.len())
-                && branches.iter().all(|branch| {
-                    single_required_key(branch).is_some_and(|key| !map.contains_key(key))
-                })
-            {
-                return Err(InvalidField::new(Expected::MissingAlternatives(branches)));
-            }
             if let Some(Value::Array(keys)) = schema.get("required") {
                 for name in keys.iter().filter_map(Value::as_str) {
                     if !map.contains_key(name) {
