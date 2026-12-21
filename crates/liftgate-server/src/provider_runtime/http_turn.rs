@@ -159,6 +159,7 @@ pub(super) async fn execute_stateless_http_turn(
                 },
                 target_mode: VirtualizationTargetMode::NativeApiTools,
                 budget_override: Some(VirtualizerBudget::NATIVE_PLATFORM_API),
+                enable_lazy_schemas: false,
                 disable_virtualization: !resolved.optimization.tool_virtualization,
                 disable_code_mode_enhancements: !resolved.optimization.code_mode_enhancements,
             },

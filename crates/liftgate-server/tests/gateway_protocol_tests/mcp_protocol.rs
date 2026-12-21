@@ -466,6 +466,15 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         total_tokens: 16_700,
     };
 
+    let local = |name: &str, arguments, expected| McpMockStep::CallTool {
+        usage_used: 0,
+        thoughts: vec![],
+        pre_text_templates: vec![],
+        mcp_name: name.to_owned(),
+        arguments,
+        expect_reply_substrings: expected,
+    };
+
     let backend = Arc::new(MockAcpBackend::new(vec![
         // Session 1: Stateful `previous_response_id` streaming SSE cascade with 2 parallel sibling
         // pops (`U_2 == 0` on second sibling!) + 1 follow-up tool + final reply inside ONE `start_prompt`!
@@ -517,12 +526,32 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         // Session 2: Stateless `store: false` full-input replay non-streaming cascade
         MockScript::McpInteractive {
             steps: vec![
+                local(
+                    "search_client_tools",
+                    json!({"names":["Read"]}),
+                    vec!["ranges", "maxLength"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","ranges":[null]}),
+                    vec!["ranges[0]", "object"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","ranges":[{"unit":"char"}]}),
+                    vec!["ranges[0].unit", "line"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","ranges":[{"note":"abc"}]}),
+                    vec!["ranges[0].note", "maxLength 2"],
+                ),
                 McpMockStep::CallTool {
                     usage_used: 8_200,
                     thoughts: vec![],
                     pre_text_templates: vec![],
                     mcp_name: "Read".to_owned(),
-                    arguments: json!({ "file_path": "README.md" }),
+                    arguments: json!({ "file_path": "README.md", "ranges":[{"unit":"line","note":"源码"}] }),
                     expect_reply_substrings: vec!["# Liftgate"],
                 },
                 McpMockStep::FinalReply {
@@ -550,7 +579,12 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             "description": "Read file contents",
             "parameters": {
                 "type": "object",
-                "properties": { "file_path": { "type": "string" } },
+                "properties": {
+                    "file_path": { "type": "string" },
+                    "ranges": {"type":"array","items":{"type":"object","properties":{
+                        "unit":{"enum":["line","byte"]},"note":{"type":"string","maxLength":2}
+                    }}}
+                },
                 "required": ["file_path"]
             }
         },
@@ -767,6 +801,14 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     assert_eq!(metrics_a.total_thought_tokens, auth_sum_1.thought_tokens);
 
     // --- Part B: Stateless (`store: false`, no `previous_response_id`) full-input replay ---
+    state
+        .telemetry
+        .provider_registry()
+        .set_optimization_policy(liftgate_types::provider::OptimizationPolicy {
+            tool_virtualization: false,
+            ..Default::default()
+        })
+        .unwrap();
     let s1 = app
         .clone()
         .oneshot(
@@ -861,7 +903,21 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             .all(|task| task.tool_transport == ClientToolTransport::Mcp
                 && task.xml_fallback.is_none())
     );
-    assert_eq!(records.len(), 5);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.route == ToolCallRoute::ZeroRttSearch)
+            .count(),
+        1
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.status == ToolCallStatus::PreflightRejected)
+            .count(),
+        3
+    );
+    assert_eq!(records.len(), 9);
     assert_eq!(
         records
             .iter()
@@ -870,6 +926,12 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         1
     );
     for record in &records {
+        if matches!(
+            record.route,
+            ToolCallRoute::ZeroRttPreflight | ToolCallRoute::ZeroRttSearch
+        ) {
+            continue;
+        }
         assert_eq!(record.status, ToolCallStatus::Ok);
         if record.route == ToolCallRoute::ProviderHosted {
             assert_eq!(record.wire_tool_name, "call_mcp_tool");
@@ -888,6 +950,8 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         );
     }
     let appends = backend.recorded_system_appends.lock().unwrap();
+    let rules = appends.last().unwrap();
+    assert!(rules.contains("search_client_tools") && !rules.contains("call_client_tool"));
     assert!(appends.iter().any(|append| {
         append.contains("Read(file_path)")
             && append.contains("Bash(command)")

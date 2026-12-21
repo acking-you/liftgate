@@ -33,6 +33,7 @@ impl AgyMcpRegistration {
                 },
                 target_mode: liftgate_tool_virtualizer::VirtualizationTargetMode::AgyAcp,
                 budget_override: None,
+                enable_lazy_schemas: !config.passthrough,
                 disable_virtualization: !config.tool_virtualization,
                 disable_code_mode_enhancements: !config.code_mode_enhancements,
             },

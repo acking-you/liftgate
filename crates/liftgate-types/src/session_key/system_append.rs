@@ -416,7 +416,7 @@ fn append_codex_ui_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) {
     out.push_str(" Check results with the same binding. Inspect returned screenshots directly. Respect access limits, takeover and completion instructions.\n");
 }
 
-fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
+fn append_signatures(out: &mut String, tools: &[McpWireTool], has_lookup: bool) {
     const MAX_INDEX_BYTES: usize = 1_200;
     let start = out.len();
     for tool in tools {
@@ -437,7 +437,11 @@ fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
         }
         let before = out.len();
         if before == start {
-            out.push_str("- Caller tools (required keys only, pass an object, check schemas for optional fields): ");
+            out.push_str(if has_lookup {
+                "- Caller tools (required keys only, pass an object, check schemas for optional fields): "
+            } else {
+                "- Caller tools (pass an object, ? marks optional keys, list may be partial): "
+            });
         } else {
             out.push_str(", ");
         }
@@ -452,6 +456,24 @@ fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
                 out.push(',');
             }
             out.push_str(field);
+        }
+        if !has_lookup
+            && let Some(properties) = tool
+                .input_schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+        {
+            for key in properties
+                .keys()
+                .filter(|k| prompt_identifier(k) && !fields.iter().any(|v| v.as_str() == Some(k)))
+                .take(8)
+            {
+                if !out.ends_with('(') {
+                    out.push(',');
+                }
+                out.push_str(key);
+                out.push('?');
+            }
         }
         out.push(')');
         if out.len() - start > MAX_INDEX_BYTES {
@@ -502,7 +524,11 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
          - Batch independent reads when supported. Order dependencies and edits. Check the result before retrying a side effect. Report only the current assistant turn. Never simulate tool results or emit transcript markers.\n",
     );
 
-    append_signatures(&mut header_rules, mcp_spec.wire_tools);
+    let has_lookup = mcp_spec
+        .wire_tools
+        .iter()
+        .any(|tool| tool.name == "search_client_tools");
+    append_signatures(&mut header_rules, mcp_spec.wire_tools, has_lookup);
     if let Some((_, wire)) = mcp_spec.bridged_tools.iter().find(|(client, wire)| {
         crate::canonical::is_liftgate_image_tool(client) && prompt_identifier(wire)
     }) {
@@ -563,10 +589,11 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     {
         header_rules.push_str("- Claude `ToolSearch` loads deferred caller tools. Use their returned schemas once available.\n");
     }
+    if has_lookup {
+        header_rules.push_str("- Before guessing optional keys, nested fields, enums or bounds, inspect the tool with `search_client_tools` using `{\"names\":[\"exact_name\"]}` or `{\"query\":\"...\"}`.\n");
+    }
     if mcp_spec.has_virtualized_dispatch {
-        header_rules.push_str(
-            "- Inspect unfamiliar or newly added tools with `search_client_tools` using `{\"query\":\"...\"}` or `{\"names\":[\"exact_name\"]}`. Use `call_client_tool` with `{\"name\":\"exact_name\",\"arguments\":{...}}` for a discovered client tool.",
-        );
+        header_rules.push_str("- Use `call_client_tool` with `{\"name\":\"exact_name\",\"arguments\":{...}}` for a discovered client tool.");
         if !mcp_spec.virtualized_hubs.is_empty() {
             header_rules.push_str(
                 " For a listed `ns__*` hub use `{\"action\":\"exact_action\",\"args\":{...}}`.",

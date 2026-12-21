@@ -86,6 +86,20 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     };
     let is_ephemeral_aux = req.auxiliary_task.is_some();
     let mcp_enabled = cfg.mcp_tool_bridge.load(Ordering::Relaxed);
+    // A warm registration must advertise the same local helpers as a fresh
+    // one. In particular, direct tools with schema lookup and raw passthrough
+    // both have virtualization off, but do not share a bridge contract.
+    let bridge_compatible = |config: ResumableSessionConfig| {
+        config.is_compatible_with(
+            mcp_enabled && cfg.mcp_server.is_some(),
+            matches!(
+                optimization.mode(),
+                liftgate_types::provider::OptimizationMode::Passthrough
+            ),
+            optimization.tool_virtualization,
+            optimization.code_mode_enhancements,
+        )
+    };
     let vision_offload_enabled = cfg.vision_offload.load(Ordering::Relaxed);
     let cap = cfg.limits.channel_capacity().get();
     let agy_caps = liftgate_types::provider::ProviderCapabilities::for_driver(
@@ -130,9 +144,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         {
             if mcp_enabled
                 && susp_checkout.entry().model_id == resolved_model
-                && (req.client_tools.is_empty()
-                    || susp_checkout.entry().mcp_handle.has_virtualized_dispatch()
-                        == optimization.tool_virtualization)
+                && bridge_compatible(susp_checkout.entry().resumable_config)
                 && can_satisfy_pending_mcp_calls(
                     &susp_checkout.entry().pending_calls,
                     &req.messages,
@@ -336,9 +348,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     if mcp_enabled
                         && !susp_is_compaction
                         && checkout.entry().model_id == resolved_model
-                        && (req.client_tools.is_empty()
-                            || checkout.entry().mcp_handle.has_virtualized_dispatch()
-                                == optimization.tool_virtualization)
+                        && bridge_compatible(checkout.entry().resumable_config)
                         && let Some(delta_slice) = req.messages.get(delta_start..)
                         && (mail_reply.is_some()
                             || can_satisfy_pending_mcp_calls(
@@ -470,16 +480,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     })
             });
             if let Some(checkout) = resp_checkout_opt {
-                let mcp_mode_mismatch = (!mcp_enabled && checkout.entry().mcp_handle.is_some())
-                    || (mcp_enabled
-                        && cfg.mcp_server.is_some()
-                        && checkout.entry().mcp_handle.is_none())
-                    || (mcp_enabled
-                        && !req.client_tools.is_empty()
-                        && checkout.entry().mcp_handle.as_ref().is_some_and(|h| {
-                            h.has_virtualized_dispatch() != optimization.tool_virtualization
-                        }));
-                if mcp_mode_mismatch {
+                if !bridge_compatible(checkout.entry().resumable_config) {
                     let prior_harness = detect_harness_by_tools(&checkout.entry().declared_tools);
                     let (retired_lease, saved_history, saved_slots) = checkout.into_lease_guard(0);
                     retired_lease.finish_ephemeral();
@@ -673,11 +674,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
             });
 
             if let Some((checkout, prefix_hash, delta_start)) = matched_prefix_checkout {
-                let mcp_mode_mismatch = (!mcp_enabled && checkout.entry().mcp_handle.is_some())
-                    || (mcp_enabled
-                        && cfg.mcp_server.is_some()
-                        && checkout.entry().mcp_handle.is_none());
-                if mcp_mode_mismatch {
+                if !bridge_compatible(checkout.entry().resumable_config) {
                     let (retired_lease, _, _) = checkout.into_lease_guard(0);
                     retired_lease.finish_ephemeral();
                 } else if req.messages.get(delta_start..).is_some() {

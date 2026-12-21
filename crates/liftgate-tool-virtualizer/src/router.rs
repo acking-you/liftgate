@@ -99,6 +99,7 @@ pub(crate) struct IndexedClientTool {
     pub(crate) prose_description: String,
     pub(crate) ts_declaration: Option<String>,
     pub(crate) parameters_json: Option<String>,
+    parsed_schema: std::sync::OnceLock<std::sync::Arc<Value>>,
     pub(crate) required_fields: Vec<String>,
     pub(crate) non_nullable_required_fields: Vec<String>,
     pub(crate) present_required_fields: Vec<String>,
@@ -161,6 +162,8 @@ pub struct McpRoutingTable {
     hubs_by_mcp: HashMap<String, HubNamespaceTable>,
     all_indexed_tools: Vec<IndexedClientTool>,
     has_virtualized_dispatch: bool,
+    pub(crate) has_schema_lookup: bool,
+    pub(crate) schema_preflight: bool,
     has_context_spill_reader: bool,
     code_mode_enhancements: bool,
     target_mode: VirtualizationTargetMode,
@@ -178,6 +181,8 @@ impl Default for McpRoutingTable {
             hubs_by_mcp: HashMap::new(),
             all_indexed_tools: Vec::new(),
             has_virtualized_dispatch: false,
+            has_schema_lookup: false,
+            schema_preflight: false,
             has_context_spill_reader: false,
             code_mode_enhancements: true,
             target_mode: VirtualizationTargetMode::AcpLoopbackMcp,
@@ -388,7 +393,10 @@ impl McpRoutingTable {
                     direct_mut.is_custom = is_custom_eligible;
                     direct_mut.unwrap_custom_key = custom_unwrap_key;
                     direct_mut.v4a_patch = profile_v4a_patch;
-                    direct_mut.parameters_json.clone_from(&params_json);
+                    if direct_mut.parameters_json != params_json {
+                        direct_mut.parsed_schema.take();
+                        direct_mut.parameters_json.clone_from(&params_json);
+                    }
                     direct_mut
                         .non_nullable_required_fields
                         .clone_from(&schema_meta.non_nullable_required_fields);
@@ -468,6 +476,7 @@ impl McpRoutingTable {
                 prose_description: prose.to_owned(),
                 ts_declaration: ts_decl.map(str::to_owned),
                 parameters_json: params_json,
+                parsed_schema: Default::default(),
                 required_fields: schema_meta.required_fields,
                 non_nullable_required_fields: schema_meta.non_nullable_required_fields,
                 present_required_fields: schema_meta.present_required_fields,
@@ -494,6 +503,8 @@ impl McpRoutingTable {
             all_indexed_tools,
             has_virtualized_dispatch,
             has_context_spill_reader,
+            has_schema_lookup: has_virtualized_dispatch,
+            schema_preflight: target_mode.is_loopback() && has_virtualized_dispatch,
             code_mode_enhancements: true,
             target_mode,
             rebuild_fn: build_routing_table_for_profile::<P>,
@@ -548,6 +559,8 @@ impl McpRoutingTable {
             self.budget,
         );
         rebuilt.code_mode_enhancements = self.code_mode_enhancements;
+        rebuilt.has_schema_lookup = self.has_schema_lookup;
+        rebuilt.schema_preflight = self.schema_preflight;
         Some(rebuilt)
     }
 

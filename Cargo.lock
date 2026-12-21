@@ -2267,9 +2267,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-tool-schema"
+version = "0.3.55"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-tool-virtualizer"
 version = "0.3.55"
 dependencies = [
+ "liftgate-tool-schema",
  "liftgate-types",
  "serde",
  "serde_json",

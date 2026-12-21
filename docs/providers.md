@@ -561,6 +561,16 @@ switches:
 | Media retention | on | forwards only the 10 most recent images (and other media) of a conversation; older ones become a one-line note |
 | Spill | per provider | writes oversized tool output to `~/.liftgate/spills/` and keeps head and tail in context; automatic only where the provider has a per-turn limit (`agy`) |
 
+On agy ACP, a custom policy with tool virtualization off keeps direct tool
+names. Liftgate also offers read-only `search_client_tools` while a slot is
+available. Use `{"names":["edit"]}` to inspect an active tool's input schema
+without reading host files. At the slot limit, the prompt lists optional
+keys where space permits. The universal dispatcher stays off. Before
+forwarding calls, the bridge rejects definite schema violations such as
+invalid array items, enum values and string lengths, with the field path.
+The client remains authoritative for unsupported constraints. Raw
+passthrough adds neither the lookup nor the extra validation.
+
 `passthrough` turns everything off and forwards the harness context verbatim
 while still recording telemetry, which makes it easy to compare a harness's
 raw behaviour with the optimized one. Any other combination shows as `custom`.

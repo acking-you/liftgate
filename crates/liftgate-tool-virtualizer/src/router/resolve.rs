@@ -63,7 +63,7 @@ impl McpRoutingTable {
             };
         }
 
-        if self.has_virtualized_dispatch && mcp_name == SEARCH_CLIENT_TOOLS_MCP_NAME {
+        if self.has_schema_lookup && mcp_name == SEARCH_CLIENT_TOOLS_MCP_NAME {
             let text = self.execute_search(arguments, active_tools);
             return VirtualizedCallDecision::LocalReply {
                 text,
@@ -92,6 +92,7 @@ impl McpRoutingTable {
                 arguments,
                 &live_bridged,
                 active_spec,
+                self.schema_preflight,
                 self.budget.max_single_schema_in_search_bytes,
                 code_mode_js,
             ) {
@@ -124,7 +125,7 @@ impl McpRoutingTable {
                 indexed,
                 arguments,
                 None,
-                true,
+                self.schema_preflight,
                 self.budget.max_single_schema_in_search_bytes,
                 self.code_mode_js_options(active_tools),
             );
@@ -200,7 +201,7 @@ impl McpRoutingTable {
             indexed,
             &inner_args,
             outer_summary,
-            true,
+            self.schema_preflight,
             self.budget.max_single_schema_in_search_bytes,
             self.code_mode_js_options(active_tools),
         )
@@ -276,7 +277,7 @@ impl McpRoutingTable {
             indexed,
             &inner_args,
             outer_summary,
-            true,
+            self.schema_preflight,
             self.budget.max_single_schema_in_search_bytes,
             self.code_mode_js_options(active_tools),
         )
@@ -326,9 +327,14 @@ impl McpRoutingTable {
             .filter(|t| !t.is_empty())
             .collect();
 
+        let visible = |item: &IndexedClientTool| {
+            (self.has_virtualized_dispatch
+                || self.direct_by_mcp.contains_key(&item.invoke_via_mcp_name))
+                && is_tool_active(&item.client_name, active_tools)
+        };
         let mut scored: Vec<(u32, usize, &IndexedClientTool)> = Vec::new();
         for (idx, item) in self.all_indexed_tools.iter().enumerate() {
-            if !is_tool_active(&item.client_name, active_tools) {
+            if !visible(item) {
                 continue;
             }
             if let Some(ref ns_req) = ns_filter {
@@ -337,7 +343,15 @@ impl McpRoutingTable {
                     continue;
                 }
             }
-            let score = score_indexed_tool(item, &exact_names, &tokens);
+            let score = if self.direct_by_mcp.contains_key(&item.invoke_via_mcp_name)
+                && exact_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&item.invoke_via_mcp_name))
+            {
+                1_000
+            } else {
+                score_indexed_tool(item, &exact_names, &tokens)
+            };
             if (!exact_names.is_empty() || !tokens.is_empty()) && score == 0 {
                 continue;
             }
@@ -353,7 +367,7 @@ impl McpRoutingTable {
         if scored.is_empty() {
             let mut ns_counts: HashMap<&str, usize> = HashMap::new();
             for item in &self.all_indexed_tools {
-                if is_tool_active(&item.client_name, active_tools) {
+                if visible(item) {
                     let label = item.namespace.as_deref().unwrap_or("standalone");
                     *ns_counts.entry(label).or_insert(0) += 1;
                 }

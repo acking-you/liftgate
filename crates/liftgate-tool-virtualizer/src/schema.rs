@@ -44,6 +44,7 @@ pub struct McpBridgedTool {
     pub requires_string_intent_i: bool,
     pub requires_string_description: bool,
     pub has_root_combinator: bool,
+    pub(crate) parsed_schema: std::sync::OnceLock<std::sync::Arc<Value>>,
 }
 
 /// Measures serialized JSON wire size of `(name, description, schema)` without allocating a `String`.
@@ -567,6 +568,13 @@ pub fn coerce_stringified_container_fields(
     let Ok(schema) = serde_json::from_str::<Value>(parameters_json) else {
         return false;
     };
+    coerce_container_fields(map, &schema)
+}
+
+pub(crate) fn coerce_container_fields(
+    map: &mut serde_json::Map<String, Value>,
+    schema: &Value,
+) -> bool {
     let Some(props) = schema.get("properties").and_then(Value::as_object) else {
         return false;
     };
