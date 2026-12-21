@@ -15,12 +15,16 @@ impl LiveAcpClient {
             .map_err(spawn_error)?;
         // Run --help in the reserved worker slot. Contention never populates
         // the capability cache or needs a second slot on a small host.
-        if let Some(probe) = &self.workspace_probe
-            && !*probe
-                .get_or_try_init(|| self.supports_main_agent())
-                .await
-                .map_err(spawn_error)?
-        {
+        let enabled = *self.workspace_enabled();
+        let supported = match enabled {
+            Some(value) => value,
+            None => {
+                let value = self.supports_main_agent().await.map_err(spawn_error)?;
+                *self.workspace_enabled() = Some(value);
+                value
+            }
+        };
+        if !supported {
             return Err(spawn_error(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "this agy CLI does not support --agent",

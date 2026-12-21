@@ -601,8 +601,9 @@ pub struct LiveAcpClient {
     cfg: LiveAcpConfig,
     /// Both main agents must release the same executable for an idle update.
     workspace_peer: Option<Arc<Self>>,
-    /// Only the automatic peer probes. Reserve a real slot before checking.
-    workspace_probe: Option<tokio::sync::OnceCell<bool>>,
+    /// Explicit profiles are always enabled. Only the automatic peer starts
+    /// unchecked and caches its answer until the executable is replaced.
+    workspace_enabled: Mutex<Option<bool>>,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     generation: std::sync::RwLock<WorkerState>,

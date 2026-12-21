@@ -37,10 +37,16 @@ impl LiveAcpClient {
             ..self.cfg.clone()
         };
         let mut peer = Self::new(cfg, WorkerState::Standby);
-        peer.workspace_probe = Some(tokio::sync::OnceCell::new());
+        peer.workspace_enabled = Mutex::new(None);
         let peer = Arc::new(peer);
         self.workspace_peer = Some(Arc::clone(&peer));
         peer
+    }
+
+    pub(super) fn workspace_enabled(&self) -> std::sync::MutexGuard<'_, Option<bool>> {
+        self.workspace_enabled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn new(cfg: LiveAcpConfig, initial_gen: WorkerState) -> Self {
@@ -50,7 +56,7 @@ impl LiveAcpClient {
         Self {
             cfg,
             workspace_peer: None,
-            workspace_probe: None,
+            workspace_enabled: Mutex::new(Some(true)),
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(initial_gen),
@@ -159,11 +165,20 @@ impl LiveAcpClient {
         CheckIdle: Fn() -> bool,
         SwapFn: FnOnce(&Path) -> std::io::Result<BinarySwapGuard>,
     {
-        let _guard = self.respawn_lock.lock().await;
-        let _peer_guard = match &self.workspace_peer {
-            Some(peer) => Some(peer.respawn_lock.lock().await),
-            None => None,
+        // Catalog probes acquire the catalog lock before the respawn lock.
+        // Defer a swap if either worker is already refreshing its models.
+        let Ok(mut catalog) = self.catalog_probe.try_lock() else {
+            return Ok(None);
         };
+        let mut peer_state = if let Some(peer) = &self.workspace_peer {
+            let Ok(retry) = peer.catalog_probe.try_lock() else {
+                return Ok(None);
+            };
+            Some((peer, retry, peer.respawn_lock.lock().await))
+        } else {
+            None
+        };
+        let _guard = self.respawn_lock.lock().await;
         let busy = || {
             !is_still_idle()
                 || self.active_activity_counts() != (0, 0)
@@ -214,6 +229,13 @@ impl LiveAcpClient {
         match self.spawn_and_handshake(new_id, None).await {
             Ok(fresh_raw) => {
                 swap_guard.commit();
+                *catalog = None;
+                self.models_tx.send_replace(Arc::from([]));
+                if let Some((peer, retry, _)) = &mut peer_state {
+                    **retry = None;
+                    peer.models_tx.send_replace(Arc::from([]));
+                    *peer.workspace_enabled() = None;
+                }
                 let fresh = Arc::new(fresh_raw);
                 if !liftgate_resource_budget::limits().lazy_workers
                     && let Ok(probe) = fresh.create_session_once("", &[], &self.models_tx).await
@@ -503,10 +525,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
     }
 
     fn workspace_supported(&self) -> bool {
-        self.workspace_probe
-            .as_ref()
-            .and_then(tokio::sync::OnceCell::get)
-            != Some(&false)
+        *self.workspace_enabled() != Some(false)
     }
 
     fn needs_worker(&self) -> bool {
