@@ -1,0 +1,64 @@
+[
+  {
+    "id": "codex",
+    "name": "Codex",
+    "command": "cx",
+    "enabled": "exec 与 wait",
+    "detail": "CLI 与桌面版 App Server 可分别测量。混合模式保留直连工具，严格模式将工作区调用交给 exec。",
+    "modes": [
+      "codex_exec"
+    ]
+  },
+  {
+    "id": "claude",
+    "name": "Claude Code",
+    "command": "cc",
+    "enabled": "实验性 Code Mode",
+    "detail": "Liftgate 启动时切换 Claude Code 的实验开关。以实际客户端支持为准。",
+    "modes": [
+      "claude_repl"
+    ]
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode",
+    "command": "oc",
+    "enabled": "execute",
+    "detail": "v2 默认覆盖内置工具，1.x 只封装 MCP。比较时请固定客户端版本。",
+    "modes": [
+      "opencode_execute",
+      "opencode_execute_full"
+    ]
+  },
+  {
+    "id": "pi",
+    "name": "Pi",
+    "command": "pi",
+    "enabled": "QuickJS codemode",
+    "detail": "通过 Pi 的工具注册表切换 QuickJS 编排。",
+    "modes": [
+      "pi_codemode",
+      "pi_codemode_only"
+    ]
+  },
+  {
+    "id": "omp",
+    "name": "Oh My Pi",
+    "command": "omp",
+    "enabled": "eval",
+    "detail": "使用客户端默认的 Python 与 JavaScript 编排。关闭时走直连工具。",
+    "modes": [
+      "omp_eval"
+    ]
+  },
+  {
+    "id": "dsh",
+    "name": "DeepSeek Harness",
+    "command": "dsh",
+    "enabled": "PTC run_code",
+    "detail": "在 headless 入口对照 TypeScript REPL 与客户端的原生工具注册表。",
+    "modes": [
+      "dsh_run_code"
+    ]
+  }
+]

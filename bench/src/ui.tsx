@@ -1,0 +1,277 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Copy, Download, X } from "lucide-react";
+import { BRAND_SVG, ID_SUFFIX, type Brand } from "../../web/src/lib/brands";
+import { base, modelName, schema, type Arm, type Cohort, type Pair } from "./data";
+import { diff, fmt, percent, score, signed, type Values } from "./stats";
+
+const brandNames: Record<string, Brand> = {
+  claude: "claudecode",
+  opencode: "opencode",
+  codex: "codex",
+  pi: "pi",
+  omp: "omp",
+  dsh: "liftgate",
+};
+export function Mark({ id, size = 18 }: { id: string; size?: number }) {
+  const key = useId().replace(/[^a-z0-9]/gi, "");
+  const brand: Brand = id.startsWith("grok")
+    ? "grok"
+    : id.startsWith("gemini")
+      ? "gemini"
+      : id.startsWith("claude-")
+        ? "anthropic"
+        : Object.hasOwn(brandNames, id)
+          ? brandNames[id]!
+          : "liftgate";
+  return (
+    <span
+      className={"mark " + brand}
+      aria-hidden
+      style={{ width: size, height: size }}
+      dangerouslySetInnerHTML={{ __html: BRAND_SVG[brand].replaceAll(ID_SUFFIX, key) }}
+    />
+  );
+}
+export function Model({ id }: { id: string }) {
+  return (
+    <span className="model" title={id}>
+      <Mark id={id} />
+      {modelName(id)}
+    </span>
+  );
+}
+export function Pill({ children, tone = "" }: { children: ReactNode; tone?: string }) {
+  return <span className={"pill " + tone}>{children}</span>;
+}
+export function Change({ v, points = false }: { v: Values | null; points?: boolean }) {
+  const n = points ? diff(v) : percent(v);
+  const good = (n ?? 0) * (points ? 1 : -1);
+  return (
+    <span
+      className={Math.abs(good) < 0.005 ? "muted" : good > 0 ? "better" : "worse"}
+      title={v ? fmt(v[0], 2) + " → " + fmt(v[1], 2) : "缺少可比数据"}
+    >
+      {signed(n, points ? "" : "%", points ? 2 : 1)}
+    </span>
+  );
+}
+export type Options = [string, string][];
+export function Select({
+  label,
+  value,
+  options,
+  change,
+}: {
+  label: string;
+  value: string;
+  options: Options;
+  change: (v: string) => void;
+}) {
+  return (
+    <label className="select">
+      <select aria-label={label} value={value} onChange={(e) => change(e.target.value)}>
+        {options.map(([key, name]) => (
+          <option key={key} value={key}>
+            {name}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={14} />
+    </label>
+  );
+}
+export function Segments<T extends string>({
+  value,
+  labels,
+  change,
+  label,
+}: {
+  value: T;
+  labels: Record<T, string>;
+  change: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div className="segments" role="group" aria-label={label}>
+      {(Object.keys(labels) as T[]).map((k) => (
+        <button key={k} aria-pressed={value === k} onClick={() => change(k)}>
+          {labels[k]}
+        </button>
+      ))}
+    </div>
+  );
+}
+export function CopyButton({ text, label = "复制" }: { text: string; label?: string }) {
+  const [state, set] = useState("");
+  useEffect(() => {
+    if (state) {
+      const t = setTimeout(() => set(""), 1600);
+      return () => clearTimeout(t);
+    }
+  }, [state]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      set("已复制");
+    } catch {
+      set("请手动复制");
+    }
+  }
+  return (
+    <button className="btn small" onClick={copy}>
+      {state === "已复制" ? <Check /> : <Copy />}
+      {state || label}
+    </button>
+  );
+}
+export function Sheet({
+  title,
+  close,
+  children,
+}: {
+  title: ReactNode;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="sheet-title"
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === ref.current) close();
+      }}
+    >
+      <section className="sheet">
+        <header>
+          <h2 id="sheet-title">{title}</h2>
+          <button className="icon" aria-label="关闭" onClick={close}>
+            <X />
+          </button>
+        </header>
+        <div className="sheet-body stack">{children}</div>
+      </section>
+    </dialog>
+  );
+}
+export function Mask({ checks }: { checks: string }) {
+  return (
+    <span className="mask" role="img" aria-label={checks} title={"首项为主行为 · " + checks}>
+      {[...checks].map((b, i) => (
+        <i key={i} data-pass={b === "1"} />
+      ))}
+    </span>
+  );
+}
+export function Stat({
+  label,
+  children,
+  foot,
+}: {
+  label: ReactNode;
+  children: ReactNode;
+  foot: ReactNode;
+}) {
+  return (
+    <div className="card stat">
+      <div className="row muted">{label}</div>
+      <strong>{children}</strong>
+      <div className="stat-foot">{foot}</div>
+    </div>
+  );
+}
+export function Empty({ children }: { children: ReactNode }) {
+  return <div className="empty">{children}</div>;
+}
+export const uniq = (a: string[]) => Array.from(new Set(a));
+export function download(filename: string, body: string, type: string) {
+  const url = URL.createObjectURL(new Blob([body], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+export function exportReport(c: Cohort) {
+  download(c.id + ".json", JSON.stringify({ schema, base, cohorts: [c] }, null, 2), "application/json");
+}
+function csvCell(n: unknown) {
+  let s = String(n ?? "");
+  if (typeof n === "string" && /^\s*[=+@-]/.test(s)) s = "'" + s;
+  return '"' + s.replaceAll('"', '""') + '"';
+}
+export function Export({ groups }: { groups: { c: Cohort; pairs: Pair[] }[] }) {
+  function save() {
+    const columns: (keyof Arm)[] = [
+      "status",
+      "checks",
+      "seconds",
+      "tokens",
+      "net",
+      "requests",
+      "tools",
+      "execs",
+      "rounds",
+      "resolved",
+      "observed",
+      "provider",
+      "issue",
+    ];
+    const rows: unknown[][] = [
+      [
+        "batch",
+        "build",
+        "source",
+        "model",
+        "effort",
+        "harness",
+        "client",
+        "task",
+        "first",
+        "mode",
+        ...columns,
+        "score",
+      ],
+    ];
+    for (const { c, pairs } of groups)
+      for (const p of pairs)
+        for (const side of ["off", "on"] as const) {
+          const a = p[side];
+          if (a)
+            rows.push([
+              c.id,
+              c.build,
+              base,
+              p.model,
+              p.effort,
+              p.harness,
+              p.client,
+              p.task,
+              p.first,
+              side === "off" ? "direct" : c.mode,
+              ...columns.map((k) => a[k]),
+              score(p, side)?.toFixed(4),
+            ]);
+        }
+    download(
+      "liftgate-bench.csv",
+      "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"),
+      "text/csv",
+    );
+  }
+  return (
+    <button className="btn" disabled={!groups.length} onClick={save}>
+      <Download />
+      导出 CSV
+    </button>
+  );
+}
+export const pairKey = (p: Pair) => JSON.stringify([p.task, p.model, p.harness, p.client, p.effort]);
+export const runLink = (c: Cohort) => "#/runs/" + c.id;
+export const repeatLink = (task: string, harness = "codex") => "#/new/" + harness + "/" + task;

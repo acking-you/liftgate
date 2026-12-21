@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- [Liftgate Bench](bench/README.md) adds a standalone `lg-bench` binary for paired direct and CodeMode runs. The dashboard, CLI and REST API share a searchable task catalog, scoring and local or ClickHouse storage. Trace collection is opt-in.
+
 ## [0.3.56] - 2026-12-21
 
 ### Added

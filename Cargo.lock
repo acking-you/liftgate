@@ -1334,6 +1334,120 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-bench"
+version = "0.3.56"
+dependencies = [
+ "clap",
+ "liftgate-bench-api",
+ "liftgate-bench-core",
+ "liftgate-bench-runner",
+ "liftgate-bench-search",
+ "liftgate-bench-store",
+ "liftgate-bench-tasks",
+ "liftgate-process-group",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-bench-api"
+version = "0.3.56"
+dependencies = [
+ "axum",
+ "liftgate-bench-core",
+ "liftgate-bench-runner",
+ "liftgate-bench-search",
+ "liftgate-bench-store",
+ "liftgate-bench-tasks",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-bench-core"
+version = "0.3.56"
+dependencies = [
+ "fastrand",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-bench-runner"
+version = "0.3.56"
+dependencies = [
+ "liftgate-bench-core",
+ "liftgate-bench-store",
+ "liftgate-bench-tasks",
+ "liftgate-executable-path",
+ "liftgate-http-transport",
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-bench-search"
+version = "0.3.56"
+dependencies = [
+ "liftgate-bench-core",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-bench-store"
+version = "0.3.56"
+dependencies = [
+ "liftgate-bench-core",
+ "liftgate-bench-search",
+ "liftgate-http-transport",
+ "liftgate-state-file",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-bench-tasks"
+version = "0.3.56"
+dependencies = [
+ "liftgate-bench-core",
+ "liftgate-executable-path",
+ "liftgate-process-group",
+ "liftgate-state-file",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "liftgate-chat-completions"
 version = "0.3.56"
 dependencies = [

@@ -2,6 +2,13 @@
 resolver = "3"
 exclude = ["deps/better_mimalloc_rs"]
 members = [
+    "crates/liftgate-bench-core",
+    "crates/liftgate-bench-search",
+    "crates/liftgate-bench-store",
+    "crates/liftgate-bench-tasks",
+    "crates/liftgate-bench-runner",
+    "crates/liftgate-bench-api",
+    "crates/liftgate-bench",
     "crates/liftgate-assistant",
     "crates/liftgate-assistant-sessions",
     "crates/liftgate-assistant-workspace",
@@ -110,6 +117,13 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
+liftgate-bench-core = { path = "crates/liftgate-bench-core" }
+liftgate-bench-search = { path = "crates/liftgate-bench-search" }
+liftgate-bench-store = { path = "crates/liftgate-bench-store" }
+liftgate-bench-tasks = { path = "crates/liftgate-bench-tasks" }
+liftgate-bench-runner = { path = "crates/liftgate-bench-runner" }
+liftgate-bench-api = { path = "crates/liftgate-bench-api" }
+fastrand = { version = "2.5.0", default-features = false, features = ["std"] }
 better_mimalloc_sys = { path = "deps/better_mimalloc_rs/libmimalloc-sys", default-features = false, features = ["extended"] }
 better_mimalloc_rs = { path = "deps/better_mimalloc_rs", default-features = false, features = ["config"] }
 liftgate-remotes = { path = "crates/liftgate-remotes" }

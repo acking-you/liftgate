@@ -1,0 +1,22 @@
+[package]
+name = "liftgate-bench-api"
+description = "Loopback REST API and supervised jobs for Liftgate Bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["query"] }
+liftgate-bench-core.workspace = true
+liftgate-bench-search.workspace = true
+liftgate-bench-runner.workspace = true
+liftgate-bench-store.workspace = true
+liftgate-bench-tasks.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync"] }
+tokio-util = { workspace = true, features = ["rt"] }
+uuid.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "liftgate-bench-store"
+description = "Local and ClickHouse persistence for Liftgate Bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-bench-core.workspace = true
+liftgate-bench-search.workspace = true
+liftgate-http-transport.workspace = true
+liftgate-state-file.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "rt"] }
+url.workspace = true
+uuid.workspace = true

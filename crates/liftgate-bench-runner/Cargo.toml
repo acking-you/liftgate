@@ -1,0 +1,25 @@
+[package]
+name = "liftgate-bench-runner"
+description = "Paired lg client execution and opt-in gateway trace collection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-bench-core.workspace = true
+liftgate-bench-store.workspace = true
+liftgate-bench-tasks.workspace = true
+liftgate-executable-path.workspace = true
+liftgate-http-transport.workspace = true
+liftgate-state-file.workspace = true
+liftgate-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+uuid.workspace = true
