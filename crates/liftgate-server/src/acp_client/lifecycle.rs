@@ -608,11 +608,12 @@ impl AcpBackend for Arc<LiveAcpClient> {
         let Some(active) = self.active_gen() else {
             return false;
         };
-        active
-            .inner
-            .abort_tx
-            .try_send(AbortCommand::CancelOnly(session_id.clone()))
-            .is_ok()
+        // Dropping the parked MCP reply can finish the old prompt immediately.
+        // Order its cancellation on the same queue as the next prompt. The
+        // abort worker may still be waiting for an unrelated session/close.
+        let inner = &active.inner;
+        !inner.closed.is_cancelled()
+            && cancel_frame(session_id).is_some_and(|frame| inner.stdin_tx.try_send(frame).is_ok())
     }
 
     fn abort_session_nonblocking(&self, session_id: &SessionId) {
