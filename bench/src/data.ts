@@ -94,7 +94,7 @@ export const statusText = labels({
 });
 export const issues = labels({
   "no-request": "网关未收到主请求。请确认客户端已安装、模型 ID 和端口正确。",
-  routing: "主请求无法归属到单一模型和提供方。",
+  routing: "主请求未命中指定模型或实例，或运行中发生了切换。",
   mode: "网关观察到的编排工具与请求的开关状态不符。",
 });
 export const sides = ["off", "on"] as const;

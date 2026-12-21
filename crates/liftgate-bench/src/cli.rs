@@ -189,7 +189,7 @@ pub struct Compare {
     /// Select the direct (off) or CodeMode (on) arm.
     #[arg(long, default_value = "on")]
     side: liftgate_bench_core::Side,
-    /// Comma-separated IDs. By default all models in the cohort must match.
+    /// Comma-separated IDs. Defaults to all models matching the filters.
     #[arg(long)]
     models: Option<String>,
     #[arg(long)]

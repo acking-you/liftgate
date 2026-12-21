@@ -185,7 +185,7 @@ pub fn trace(id: Uuid, trace: &Trace) -> Document {
     }
     for tool in &trace.tools {
         doc.add(&tool.tool);
-        doc.add(&tool.status);
+        doc.add(tool.status.as_str());
     }
     doc
 }

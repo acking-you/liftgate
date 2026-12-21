@@ -216,7 +216,7 @@ impl Job {
             let trace = window.trace(&self.gateway, entry, side, ordinal).await;
             if !trace.partial {
                 arm.errors =
-                    Some(trace.tools.iter().filter(|t| t.status == "error").count() as u64);
+                    Some(trace.tools.iter().filter(|t| t.status.is_error()).count() as u64);
                 if entry.harness == "codex" {
                     arm.execs =
                         Some(trace.tools.iter().filter(|t| t.tool == "exec").count() as u64);

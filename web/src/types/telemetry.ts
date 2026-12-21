@@ -631,6 +631,8 @@ export interface TaskSnapshot {
   route?: "path" | "header" | "session_pin" | "overlay" | "session" | "harness" | "default" | "unknown";
   /** The route graph the turn was routed with (`instance:<id>` for an explicit instance). */
   route_graph?: string | null;
+  /** Name the caller used before a graph mapping or instance selection. */
+  route_model?: string | null;
   /** The route trace of the turn. */
   route_trace?: string | null;
   /** The routing session (`ses_…`) the turn belongs to. */

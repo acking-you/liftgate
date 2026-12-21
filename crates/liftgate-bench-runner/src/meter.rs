@@ -5,7 +5,12 @@ use liftgate_bench_core::{
     Usage, Usd, harness,
 };
 use liftgate_http_transport::{DefaultHttpTransport, HttpRequestSpec};
-use liftgate_types::{acp::AcpUsage, pricing::UsageTokens, telemetry::LaunchSnapshot};
+use liftgate_types::{
+    acp::AcpUsage,
+    model::strip_model_effort_and_window_tags,
+    pricing::UsageTokens,
+    telemetry::{LaunchSnapshot, ToolCallStatus},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
 use std::{collections::HashSet, num::NonZeroU16, time::Duration};
 use tokio::time::{Instant, sleep};
@@ -37,6 +42,10 @@ struct ToolTotals {
 #[derive(Deserialize)]
 struct Request {
     task_id: String,
+    #[serde(default)]
+    route_model: Option<String>,
+    #[serde(default)]
+    requested_model: Option<String>,
     resolved_model: String,
     provider_id: String,
     phase: String,
@@ -49,6 +58,32 @@ struct Request {
     route_trace: Option<String>,
     usage: Option<AcpUsage>,
     cost_usd: Option<f64>,
+}
+
+impl Request {
+    // The graph can rewrite an alias before the provider resolves effort variants.
+    // Verify both steps so an unknown ID falling back to the default cannot score.
+    fn matches_model(&self, expected: &str) -> bool {
+        fn family<'a>(model: &'a str, provider: &str) -> Option<std::borrow::Cow<'a, str>> {
+            let name = match model.rsplit_once('@') {
+                Some((name, instance)) if instance == provider => name,
+                Some(_) => return None,
+                None => model,
+            };
+            Some(strip_model_effort_and_window_tags(name).0)
+        }
+        let same = |a, b| {
+            family(a, &self.provider_id)
+                .zip(family(b, &self.provider_id))
+                .is_some_and(|(x, y)| x.eq_ignore_ascii_case(&y))
+        };
+        let requested = self
+            .requested_model
+            .as_deref()
+            .unwrap_or(&self.resolved_model);
+        same(expected, self.route_model.as_deref().unwrap_or(requested))
+            && same(requested, &self.resolved_model)
+    }
 }
 
 // The gateway prices each request with its own resolved model and price period.
@@ -93,7 +128,7 @@ struct Call {
     task_id: String,
     wire_tool_name: String,
     client_tool_name: Option<String>,
-    status: String,
+    status: ToolCallStatus,
     duration_ms: Option<u64>,
     input_bytes: u64,
     output_bytes: u64,
@@ -214,26 +249,22 @@ impl Window {
         started: u64,
     ) -> Result<Arm> {
         let expected = harness(&entry.harness)?;
-        let primary: Vec<_> = self
-            .tasks
-            .iter()
-            .filter(|t| t.auxiliary_task.is_none())
-            .collect();
-        let first = primary.first();
+        let mut primary = self.tasks.iter().filter(|t| t.auxiliary_task.is_none());
+        let first = primary.clone().next();
         let profile = if entry.harness == "claude" {
             "claude-code"
         } else {
             &entry.harness
         };
-        let routing = first.is_some_and(|head| {
-            primary.iter().all(|t| {
+        let stable = first.is_some_and(|head| {
+            primary.clone().all(|t| {
                 !t.resolved_model.is_empty()
                     && t.resolved_model == head.resolved_model
                     && !t.provider_id.is_empty()
                     && t.provider_id == head.provider_id
             })
         });
-        let mode_matches = |t: &&Request| {
+        let mode_matches = |t: &Request| {
             let mode = t.orchestrator_mode.as_deref().unwrap_or("direct");
             let active = expected.modes.iter().any(|v| v == mode);
             t.harness_profile.as_deref() == Some(profile)
@@ -242,11 +273,11 @@ impl Window {
                     Side::Off => mode == "direct" || mode == "claude_bash_first",
                 }
         };
-        let issue = if primary.is_empty() {
+        let issue = if first.is_none() {
             Some(Issue::NoRequest)
-        } else if !routing {
+        } else if !stable || !primary.clone().all(|t| t.matches_model(&entry.model)) {
             Some(Issue::Routing)
-        } else if !primary.iter().all(mode_matches) {
+        } else if !primary.all(mode_matches) {
             Some(Issue::Mode)
         } else {
             None
@@ -269,8 +300,8 @@ impl Window {
                     .clone()
                     .unwrap_or_else(|| "direct".into())
             }),
-            resolved: first.filter(|_| routing).map(|t| t.resolved_model.clone()),
-            provider: first.filter(|_| routing).map(|t| t.provider_id.clone()),
+            resolved: first.filter(|_| stable).map(|t| t.resolved_model.clone()),
+            provider: first.filter(|_| stable).map(|t| t.provider_id.clone()),
             requests: Some(self.tasks.len() as u64),
             tools: Some(self.tools_count),
             execs: None,
@@ -348,4 +379,46 @@ impl Window {
         }
         trace
     }
+}
+
+#[test]
+fn both_arms_must_reach_the_requested_route() -> Result<()> {
+    for (model, mapped, accepted) in [
+        ("typo", None, false),
+        ("atlas@west", None, false),
+        ("atlas@east", None, true),
+        ("team@east", Some("atlas"), true),
+    ] {
+        let entry = Entry {
+            task: "r71".into(),
+            model: model.into(),
+            harness: "codex".into(),
+            client: "cli".into(),
+            effort: "high".into(),
+        };
+        for (side, mode) in [(Side::Off, "direct"), (Side::On, "codex_exec")] {
+            let request = serde_json::from_value(serde_json::json!({
+                "task_id":"t", "provider_id":"east", "route_model":mapped.map(|_| model),
+                "requested_model":mapped.unwrap_or(model), "resolved_model":"atlas-high",
+                "phase":"completed", "harness_profile":"codex", "orchestrator_mode":mode,
+                "elapsed_ms":1, "started_at_unix_ms":0
+            }))?;
+            let window = Window {
+                tasks: vec![request],
+                tools: ToolTotals {
+                    store_id: String::new(),
+                    revision: 0,
+                    total_recorded: 0,
+                },
+                old_revision: 0,
+                tools_count: 0,
+                usage: None,
+                cost: None,
+            };
+            let arm = window.measure(&entry, side, Status::Valid, 1.0, 0)?;
+            assert_eq!(arm.status == Status::Valid, accepted, "{model}");
+            assert_eq!(matches!(arm.issue, Some(Issue::Routing)), !accepted);
+        }
+    }
+    Ok(())
 }

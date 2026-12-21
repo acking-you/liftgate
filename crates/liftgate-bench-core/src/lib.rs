@@ -238,7 +238,7 @@ pub struct Step {
 pub struct ToolTrace {
     pub task_id: String,
     pub tool: String,
-    pub status: String,
+    pub status: liftgate_types::telemetry::ToolCallStatus,
     pub duration_ms: Option<u64>,
     pub input_bytes: u64,
     pub output_bytes: u64,

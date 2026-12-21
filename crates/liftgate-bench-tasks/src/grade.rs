@@ -60,6 +60,16 @@ pub fn sandbox(policy: &str) -> Result<Command> {
     Ok(cmd)
 }
 
+// A non-terminating candidate fails its checks. Build and infrastructure
+// errors still invalidate the trial.
+async fn acceptance(cmd: &mut Command) -> Result<Vec<u8>> {
+    match execute(cmd, DEFAULT_TIMEOUT).await {
+        Ok(out) if out.status.success() => Ok(out.stdout),
+        Ok(_) | Err(Error::Timeout) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
 struct Judge<'a> {
     tree: &'a Path,
     home: &'a Path,
@@ -98,19 +108,9 @@ impl Judge<'_> {
             return Err(Error::Environment);
         }
         fs::write(cwd.join("bench-case.ts"), source).await?;
-        let out = execute(
-            self.command(&bun, true)?.current_dir(cwd).args(["-e", WEB]),
-            DEFAULT_TIMEOUT,
-        )
-        .await?;
-        Ok((
-            build,
-            if out.status.success() {
-                out.stdout
-            } else {
-                vec![]
-            },
-        ))
+        let result =
+            acceptance(self.command(&bun, true)?.current_dir(cwd).args(["-e", WEB])).await?;
+        Ok((build, result))
     }
     async fn rust(&self, scope: &str, source: &str) -> Result<(bool, Vec<u8>)> {
         #[derive(Deserialize)]
@@ -204,15 +204,8 @@ impl Judge<'_> {
             )
             .await?;
         }
-        let out = execute(&mut self.command("./acceptance", true)?, DEFAULT_TIMEOUT).await?;
-        Ok((
-            true,
-            if out.status.success() {
-                out.stdout
-            } else {
-                vec![]
-            },
-        ))
+        let result = acceptance(&mut self.command("./acceptance", true)?).await?;
+        Ok((true, result))
     }
 }
 impl Source {

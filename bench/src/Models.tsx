@@ -327,16 +327,22 @@ export function Models({ data, id, params }: { data: Cohort[]; id?: string; para
   const extra = compatible(group, groups);
   const other = extra.find((g) => g.key === params.get("with"));
   const entries = group.entries.concat(other?.entries ?? []);
-  const all = group.models.concat(other?.models ?? []).sort();
-  const selected = all.filter((k) => params.getAll("model").includes(k));
-  const models = selected.length ? selected : all;
   const side: Side = params.get("side") === "off" ? "off" : "on";
   const clients = uniq(entries.map((e) => e.p.client));
   const categories = uniq(entries.map((e) => byId.get(e.p.task)!.category));
   const client = params.get("client") ?? "",
     category = params.get("category") ?? "",
     tier = params.get("tier") ?? "";
-  const { matched, candidates, rows } = compare(entries, models, side, client, category, tier);
+  const eligible = entries.filter(({ p }) => matchesTask(p, client, category, tier));
+  const available = new Set(eligible.map(({ p }) => p.model));
+  const requested = params.getAll("model");
+  const all = group.models
+    .concat(other?.models ?? [])
+    .filter((m) => available.has(m) || requested.includes(m))
+    .sort();
+  const selected = all.filter((m) => requested.includes(m));
+  const models = selected.length ? selected : all;
+  const { matched, candidates, rows } = compare(eligible, models, side, !!other && !selected.length);
   function change(key: string, value: string | string[]) {
     const q = new URLSearchParams(params);
     q.delete(key);
@@ -356,7 +362,7 @@ export function Models({ data, id, params }: { data: Cohort[]; id?: string; para
     if (owner) search.set("run", owner.id);
     location.hash = "#/models/" + next.c.id + "?" + search;
   }
-  const samples = rows[0]?.samples ?? entries.filter(({ p }) => matchesTask(p, client, category, tier));
+  const samples = rows[0]?.samples ?? eligible;
   const ids = uniq(samples.map(({ p }) => p.task));
   const next =
     repeatLink(ids.join(","), group.harness) +

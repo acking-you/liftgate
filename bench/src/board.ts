@@ -126,18 +126,11 @@ export function matchesTask(p: Pair, client: string, category: string, tier: str
 
 // The offline HTML and lg-bench compare use the same intersection. Determine
 // the model set before filtering unavailable arms to prevent silent dropouts.
-export function compare(
-  entries: Entry[],
-  models: string[],
-  side: Side,
-  client = "",
-  category = "",
-  tier = "",
-) {
+export function compare(entries: Entry[], models: string[], side: Side, bothBatches = false) {
   const cells = new Map<string, Map<string, Sample>>();
   for (const e of entries) {
     const p = e.p;
-    if (!models.includes(p.model) || !matchesTask(p, client, category, tier)) continue;
+    if (!models.includes(p.model)) continue;
     const key = keyOf(p);
     const cell = cells.get(key) ?? new Map<string, Sample>();
     cells.set(key, cell);
@@ -154,7 +147,11 @@ export function compare(
     if (arm && grade) cell.set(p.model, { ...e, arm, grade });
   }
   const shared = [...cells.entries()]
-    .filter(([, cell]) => cell.size === models.length)
+    .filter(
+      ([, cell]) =>
+        cell.size === models.length &&
+        (!bothBatches || new Set([...cell.values()].map((s) => s.c)).size === 2),
+    )
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const rows = shared.length
     ? models

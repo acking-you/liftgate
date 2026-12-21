@@ -23,8 +23,8 @@ const shared = {
   主行为失败: "Core check failed",
   "网关未收到主请求。请确认客户端已安装、模型 ID 和端口正确。":
     "The gateway saw no primary request. Check the client installation, model ID and port.",
-  "主请求无法归属到单一模型和提供方。":
-    "The primary requests could not be linked to a single model and provider.",
+  "主请求未命中指定模型或实例，或运行中发生了切换。":
+    "The primary requests missed the selected model or instance, or switched routes during the trial.",
   "网关观察到的编排工具与请求的开关状态不符。":
     "The tools seen by the gateway do not match the selected mode.",
   题库: "Tasks",

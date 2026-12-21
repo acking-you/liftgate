@@ -17,7 +17,9 @@ lg-bench plan --lang en --tasks quick --model example --client both
 lg-bench serve
 ```
 
-Open [Tasks](http://127.0.0.1:5176/#/tasks) to filter by category and tier. Difficulty is an editorial estimate of scope, logic, data and state, and compatibility. Each dimension has a 0–5 rating. Multiply their sum by five for the 100-point scale. The ten tiers run from Iron through Challenger. Six independent checks determine model credit. Time, tokens, cost and task difficulty do not change that credit.
+Open [Tasks](http://127.0.0.1:5176/#/tasks) to filter by category and tier. Difficulty is an editorial estimate of scope, logic, data and state, and compatibility. Each dimension has a 0–5 rating. Multiply their sum by five for the 100-point scale. The ten tiers run from Iron through Challenger. Six independent checks determine model credit. If the candidate times out during acceptance, it receives zero points and the run continues. Time, tokens, cost and task difficulty do not change that credit.
+
+Bench verifies the requested model and any pinned `@instance` against the gateway’s routing decision. Unverified fallbacks receive no score. Use a matching gateway release for model group aliases.
 
 Use [Runs & storage](http://127.0.0.1:5176/#/jobs) to test or switch from the default local directory to ClickHouse. Trace capture is opt-in for both. Bench checks for verified updates after 45 seconds, then every 30 minutes. Installation waits for idle time and restarts on the same port. Use `serve --no-auto-update` to opt out or `upgrade --check` for a manual check.
 
@@ -104,7 +106,7 @@ curl -fsS "$api/history/compare?cohort=grok-v7&tier=platinum"
 
 以上开关由运行器传给 `lg`。在 `lg-bench` 中用 `--strict` 选择严格模式。App Server 与 CLI 是入口，high 等是推理档位。点击页面中的“模式说明”即可就地查看区别。
 
-能力分按[六项行为](data/README.md#评分与解释)给分，满分 100。开关综合分沿用旧的成对计分规则。新运行读取网关逐请求的模型价格，覆盖主请求与辅助请求。未配置价格的模型可在 Liftgate 的[定价接口](../docs/api.md)配置后再测。已保存的费用保留运行时的值。每次评测的用量和价格来源可在详情与 CSV 中核对。
+能力分按[六项行为](data/README.md#评分与解释)给分，满分 100。候选程序在验收时超出 180 秒，该侧记 0 分，后续评测继续。开关综合分沿用旧的成对计分规则。新运行读取网关逐请求的模型价格，覆盖主请求与辅助请求。未配置价格的模型可在 Liftgate 的[定价接口](../docs/api.md)配置后再测。已保存的费用保留运行时的值。每次评测的用量和价格来源可在详情与 CSV 中核对。
 
 ## 通过 lg 运行
 
@@ -142,7 +144,7 @@ lg-bench run --tasks w72 --harness codex --model gemini-helium@agy \
 - 直连侧统一使用 `--no-code-mode`。客户端使用新会话、用户目录和独立工作区，保留正常审批策略。两侧统一设置 `LIFTGATE_IMAGES=off`，排除与编程无关的图片服务。客户端需在非交互模式下具备必要的工作区权限。
 - Codex 的 `--client` 可取 `cli`、`app`、`both` 或 `split`。后两项分别表示每题跑两个入口和按语言在两个入口间分题。App 使用桌面版内置 CLI 的 App Server 标准输入输出，不操作 GUI。非默认安装位置用 `BENCH_APP_CLI` 指定。`--effort` 默认 high，仅作用于 Codex。
 - 每侧执行前后读取 `/api/telemetry/snapshot` 核对网关、主请求、模式和计量差值。用量包含辅助请求。若逐请求的四类 Token 合计无法与网关账本核对，保留交付成绩，省略用量和费用。账本回退、存在并行请求或近期请求记录被覆盖时，拒绝按错误的快照计量。缺失用量的配对不计算综合分。
-- 注册了编排工具而模型没有选用，仍计入有效对照。没有主请求、模型或提供方不一致、实测编排方式不符时保留诊断，跳过该配置的剩余任务，其他配置继续。接入适配器不代表客户端的当前版本一定能启用对应模式。
+- 注册了编排工具而模型没有选用，仍计入有效对照。评测会核对模型、路由图映射和指定的 `@实例`。使用模型组或别名时建议同步升级网关。没有主请求、回退到意外的默认模型、模型或提供方不一致、实测编排方式不符时保留诊断，跳过该配置的剩余任务，其他配置继续。接入适配器不代表客户端的当前版本一定能启用对应模式。
 
 ## 结果与 Agent 接口
 
@@ -282,7 +284,7 @@ lg-bench trace "$ID" 1 --capture-traces
 lg-bench history --traces --capture-traces
 ```
 
-`traceOrdinal` 是运行内从 1 开始的序号。`GET /runs/{id}/traces/{ordinal}` 返回该侧的请求、路由步骤、工具名、状态、耗时与字节数。部分明细不可用时标记 `partial`。历史脱敏索引由 `GET /history/traces` 单独提供。普通报告和搜索不会附带工具参数、输出正文或路由元数据原文。模型 ID、提供方、实例名、报告备注和自定义题面仍可能包含内部信息，对外分享前请确认内容。
+`traceOrdinal` 是运行内从 1 开始的序号。`GET /runs/{id}/traces/{ordinal}` 返回该侧的请求、路由步骤、工具名、状态、耗时与字节数。工具错误数包含执行失败和网关预检拒绝。部分明细不可用时标记 `partial`，不计算工具错误数。历史脱敏索引由 `GET /history/traces` 单独提供。普通报告和搜索不会附带工具参数、输出正文或路由元数据原文。模型 ID、提供方、实例名、报告备注和自定义题面仍可能包含内部信息，对外分享前请确认内容。
 
 ## 检索
 

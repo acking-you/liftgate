@@ -196,6 +196,13 @@ impl Filter {
                 {
                     continue;
                 }
+                let t = task(&e.task)?;
+                if self.client.as_ref().is_some_and(|v| *v != e.client)
+                    || category.is_some_and(|v| v != t.category)
+                    || tier.is_some_and(|v| v != t.difficulty.tier)
+                {
+                    continue;
+                }
                 let pool = pools
                     .entry((
                         e.harness.as_str(),
@@ -204,13 +211,6 @@ impl Filter {
                     ))
                     .or_insert_with(Pool::default);
                 pool.models.insert(model);
-                let t = task(&e.task)?;
-                if self.client.as_ref().is_some_and(|v| *v != e.client)
-                    || category.is_some_and(|v| v != t.category)
-                    || tier.is_some_and(|v| v != t.difficulty.tier)
-                {
-                    continue;
-                }
                 let key = (
                     t.id.as_str(),
                     e.client.as_str(),

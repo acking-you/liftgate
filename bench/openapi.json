@@ -2891,7 +2891,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "Comma-separated model IDs, default all models in the condition group."
+        "description": "Comma-separated model IDs. Defaults to all models matching the filters."
       },
       "Effort": {
         "name": "effort",

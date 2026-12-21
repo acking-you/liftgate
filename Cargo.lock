@@ -1394,6 +1394,7 @@ name = "liftgate-bench-core"
 version = "0.3.57"
 dependencies = [
  "fastrand",
+ "liftgate-types",
  "serde",
  "serde_json",
  "thiserror",
