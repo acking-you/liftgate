@@ -10,6 +10,7 @@ use super::OutputLayout;
 pub struct ListingBatch {
     count: usize,
     mask: u64,
+    paths: u64,
 }
 
 impl OutputLayout {
@@ -29,14 +30,21 @@ impl OutputLayout {
             return None;
         }
         let mut mask = 0;
+        let mut paths = 0;
         for (i, cmd) in commands.iter().enumerate() {
-            if listing(cmd.as_str()?) {
+            let cmd = cmd.as_str()?;
+            let files = file_list(cmd);
+            if listing(cmd, files) {
                 mask |= 1 << i;
+                if files {
+                    paths |= 1 << i;
+                }
             }
         }
         (mask != 0).then_some(ListingBatch {
             count: commands.len(),
             mask,
+            paths,
         })
     }
 
@@ -54,6 +62,7 @@ impl OutputLayout {
             || preview.len() < Self::MIN_LISTING_BYTES
             || preview.contains(['\r', '\x1b'])
             || preview.contains("[matches in ")
+            || preview.contains("[files in ")
             || preview.contains("[numbered rows ")
         {
             return None;
@@ -61,12 +70,13 @@ impl OutputLayout {
         // A clipped preview no longer has the original offsets. Every
         // command must be a successful listing before grouping its lines.
         if input != preview {
-            if batch.mask != (1 << batch.count) - 1
+            if batch.paths != 0
+                || batch.mask != (1 << batch.count) - 1
                 || !self.items(input).all(|item| item.is_some_and(finished))
             {
                 return None;
             }
-            return compact_runs(preview);
+            return compact_runs(preview, false);
         }
         let mut out = String::new();
         let mut consumed = 0;
@@ -76,7 +86,7 @@ impl OutputLayout {
             if batch.mask & (1 << i) != 0
                 && let Some(item) = input.get(start..end)?.strip_prefix('\n')
                 && finished(item)
-                && let Some(shorter) = compact_runs(item)
+                && let Some(shorter) = compact_runs(item, batch.paths & (1 << i) != 0)
             {
                 out.push_str(input.get(consumed..=start)?);
                 out.push_str(&shorter);
@@ -105,27 +115,39 @@ fn finished(item: &str) -> bool {
     })
 }
 
-fn listing(command: &str) -> bool {
+fn file_list(command: &str) -> bool {
+    let mut words = command.split_ascii_whitespace();
+    match words.next() {
+        Some("find") => !words.any(|arg| {
+            arg.starts_with("-exec") || arg.starts_with("-ok") || arg.starts_with("-printf")
+        }),
+        Some("rg") => matches!(
+            words.next(),
+            Some("-l" | "--files" | "--files-with-matches")
+        ),
+        Some("git") => words.next() == Some("ls-files"),
+        _ => false,
+    }
+}
+
+fn listing(command: &str, files: bool) -> bool {
     if command.contains(['\r', '\n', ';', '&', '>', '<', '`', '$']) {
         return false;
     }
     let command = command.trim();
-    if let Some(query) = command
-        .strip_prefix("rg -n ")
-        .or_else(|| command.strip_prefix("rg --line-number "))
-    {
+    if files || command.starts_with("rg -n ") || command.starts_with("rg --line-number ") {
         // Allow quoted alternations and a final numeric head limit, as in
         // rg -n -C 3 'foo|bar' src | head -80. No other pipeline stages.
-        if query.contains("--pre") || query.contains("\\'") || query.contains("\\\"") {
+        if command.contains("--pre") || command.contains("\\'") || command.contains("\\\"") {
             return false;
         }
         let mut quote = None;
-        for (i, c) in query.char_indices() {
+        for (i, c) in command.char_indices() {
             match (quote, c) {
                 (Some(q), _) if q == c => quote = None,
                 (None, '\'' | '"') => quote = Some(c),
                 (None, '|') => {
-                    return query
+                    return command
                         .get(i + 1..)
                         .map(str::trim_start)
                         .and_then(|s| s.strip_prefix("head -"))
@@ -206,14 +228,32 @@ fn filename(row: &str) -> Option<&str> {
     None
 }
 
-fn compact_runs(preview: &str) -> Option<String> {
+fn directory(row: &str) -> Option<&str> {
+    let path = row.trim_end_matches('\n');
+    let end = path.rfind('/')? + 1;
+    path.get(..end).filter(|_| end < path.len())
+}
+
+fn compact_runs(preview: &str, files: bool) -> Option<String> {
+    // Never infer a directory from source text, a partial filename or a
+    // diagnostic. A file list must be a complete, plain, one-path-per-line item.
+    if files
+        && !preview
+            .split_once('\n')?
+            .1
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"./_-@\n".contains(&c))
+    {
+        return None;
+    }
+    let prefix = if files { directory } else { filename };
     let mut rest = preview;
     let mut out = String::new();
     let mut consumed = 0;
     while !rest.is_empty() {
         let mut lines = rest.split_inclusive('\n');
         let first = lines.next()?;
-        let name = filename(first);
+        let name = prefix(first);
         let number = numbered(first);
         let mut len = first.len();
         let mut count = 1;
@@ -221,7 +261,7 @@ fn compact_runs(preview: &str) -> Option<String> {
             for row in lines {
                 let same = match number {
                     Some(n) => numbered(row) == Some(n + count),
-                    None => filename(row) == name,
+                    None => prefix(row) == name,
                 };
                 if !same {
                     break;
@@ -238,9 +278,10 @@ fn compact_runs(preview: &str) -> Option<String> {
         let removed = if let Some(path) = name {
             // A filename can itself contain "-123-". Require a hit with
             // the same path before grouping any surrounding context.
-            if !block
-                .lines()
-                .any(|row| row.as_bytes().get(path.len()) == Some(&b':'))
+            if !files
+                && !block
+                    .lines()
+                    .any(|row| row.as_bytes().get(path.len()) == Some(&b':'))
             {
                 continue;
             }
@@ -257,7 +298,8 @@ fn compact_runs(preview: &str) -> Option<String> {
         let start = preview.len() - rest.len() - block.len();
         out.push_str(preview.get(consumed..start)?);
         if let Some(path) = name {
-            writeln!(out, "[matches in {path} | {count} rows]").ok()?;
+            let kind = if files { "files" } else { "matches" };
+            writeln!(out, "[{kind} in {path} | {count} rows]").ok()?;
             for row in block.split_inclusive('\n') {
                 out.push_str(row.get(path.len()..)?.trim_start_matches(':'));
             }

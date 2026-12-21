@@ -235,7 +235,7 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                         pre_text_templates: vec![],
                         mcp_name: "exec".to_owned(),
                         arguments: if store {
-                            json!({"commands":["rg -n 'ready|open' src", "nl -ba src/tab.rs"]})
+                            json!({"commands":["rg -n 'ready|open' src", "nl -ba src/tab.rs", "rg --files src"]})
                         } else {
                             json!({"code":"text('search')"})
                         },
@@ -244,9 +244,15 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                                 "[matches in src/tab.rs | 40 rows]",
                                 "[numbered rows 40 | width 6]",
                                 "40:\tready",
+                                "[files in src/panels/ | 20 rows]\ntab1.rs\ntab2.rs",
+                                "tab20.rs\nsrc/other/tab.rs",
                             ]
                         } else {
-                            vec!["src/tab.rs:40:\tready", "    40\t  open"]
+                            vec![
+                                "src/tab.rs:40:\tready",
+                                "    40\t  open",
+                                "src/panels/tab20.rs",
+                            ]
                         },
                     },
                     McpMockStep::CallTool {
@@ -383,10 +389,14 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         let numbered = (1..=40)
             .map(|i| format!("{i:6}\t  open\n"))
             .collect::<String>();
+        let files = (1..=20)
+            .map(|i| format!("src/panels/tab{i}.rs\n"))
+            .collect::<String>();
         let listings = json!({"type":"custom_tool_call_output","call_id":search["call_id"],"output":[
             {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
             {"type":"input_text","text":format!("{meta}{matches}")},
-            {"type":"input_text","text":format!("{meta}{numbered}")}
+            {"type":"input_text","text":format!("{meta}{numbered}")},
+            {"type":"input_text","text":format!("{meta}{files}src/other/tab.rs\n")}
         ]});
         if store {
             body["previous_response_id"] = checked["id"].clone();

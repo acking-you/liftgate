@@ -326,6 +326,10 @@ gateway uses intact item boundaries to format only eligible commands.
 An unsuccessful search, including a search with no matches, keeps its
 original output and leaves successful searches eligible for grouping.
 Context rows from `rg -n -C` retain their dash. Other items keep their text.
+For complete plain path lists from `find`, `rg --files`, `rg -l` and
+`git ls-files`, consecutive files can share a directory heading with a
+row count. Prepend that directory to each of those rows to recover the
+exact paths in their original order. A change of directory ends the group.
 This pass skips arbitrary JavaScript, patches, clipped mixed batches,
 running sessions and error results.
 
