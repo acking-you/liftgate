@@ -181,8 +181,14 @@ impl Replay {
 
     #[must_use]
     pub fn follows(&self, prior: &Self) -> bool {
-        self.marker.branch == prior.marker.branch
-            && prior.marker.step.checked_add(1) == Some(self.marker.step)
+        prior.precedes(&self.marker)
+    }
+
+    /// Identify a possible owner before the gateway pins an ACP worker.
+    /// Full transcript and configuration checks still run at checkout.
+    #[must_use]
+    pub fn precedes(&self, next: &PiReplayMarker) -> bool {
+        self.marker.branch == next.branch && self.marker.step.checked_add(1) == Some(next.step)
     }
 
     /// Compare the previous completed transcript with this request's prefix.

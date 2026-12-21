@@ -15,7 +15,7 @@ use liftgate_types::{
     canonical::CanonicalToolSpec,
     config::{ModelId, SessionId},
     provider::ProviderId,
-    session_key::{ConversationHash, format_conversation_hash_hex},
+    session_key::{ConversationHash, SessionRoutingPlan, format_conversation_hash_hex},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -466,6 +466,43 @@ impl ResumableSessionLedger {
         self.take_where(|rec| {
             rec.provider_id == provider_id && rec.post_turn_hash_hex == target_hex && can_take(rec)
         })
+    }
+
+    /// Select the owning main agent before a turn acquires a worker. The actual
+    /// resume still checks every compatibility flag before removing a record.
+    #[must_use]
+    pub fn client_workspace_for(&self, provider: &str, plan: &SessionRoutingPlan) -> Option<bool> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let records = || {
+            self.entries
+                .iter()
+                .rev()
+                .map(|e| &e.record)
+                .filter(|r| r.provider_id == provider)
+        };
+        let post = |hash: &str| records().find(|r| r.post_turn_hash_hex == hash);
+        let prefix = plan
+            .prefix_lookup
+            .map(|(h, _)| format_conversation_hash_hex(&h));
+        prefix
+            .as_deref()
+            .and_then(post)
+            .or_else(|| {
+                post(&format_conversation_hash_hex(
+                    &plan.cancelled_turn_lookup?.0,
+                ))
+            })
+            .or_else(|| {
+                let hash = prefix.as_deref()?;
+                records().find(|r| r.alt_post_turn_hash_hex.as_deref() == Some(hash))
+            })
+            .or_else(|| {
+                let hash = format_conversation_hash_hex(&plan.compaction_lookup?.0);
+                records().find(|r| r.post_turn_dialogue_hash_hex == hash)
+            })
+            .map(|r| r.config.client_workspace)
     }
 
     /// Pops the newest persisted record for `provider_id` matching secondary `alt_post_turn_hash`

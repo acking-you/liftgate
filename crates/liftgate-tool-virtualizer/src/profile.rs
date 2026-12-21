@@ -10,7 +10,8 @@ pub use liftgate_types::harness_prompt::{
 use liftgate_types::{
     canonical::{CanonicalToolKind, CanonicalToolSpec},
     session_key::{
-        McpOrchestratorContract, is_code_mode_custom_exec, split_code_mode_ts_declaration,
+        INTERNAL_CODEX_LOCAL_SHELL_TOOL, McpOrchestratorContract, is_code_mode_custom_exec,
+        is_code_mode_orchestrator_tool, split_code_mode_ts_declaration,
     },
 };
 
@@ -147,6 +148,110 @@ pub fn default_apply_patch_v4a_contract(spec: &CanonicalToolSpec) -> Option<V4aP
             }
         }
     }
+}
+
+/// A shell covers reads and checks. Also require an explicit editing route.
+/// Inspect the selected catalog before MCP renaming or virtualization.
+#[must_use]
+pub fn provides_workspace(tools: &[CanonicalToolSpec]) -> bool {
+    const COMMAND: &[&str] = &["command", "cmd", "script"];
+    const PATH: &[&str] = &["path", "file_path", "filePath"];
+    const CONTENT: &[&str] = &[
+        "content",
+        "text",
+        "new_string",
+        "newString",
+        "newText",
+        "edits",
+    ];
+    let is_shell = |name: &str| {
+        matches!(
+            name,
+            "bash" | "shell" | "shell_command" | "exec_command" | "run_command" | "terminal_open"
+        )
+    };
+    let is_editor = |name: &str| {
+        matches!(
+            name,
+            "edit" | "write" | "edit_file" | "write_file" | "multiedit"
+        )
+    };
+
+    let (mut shell, mut edit) = (false, false);
+    for tool in tools {
+        let name = ascii_lowercase_cow(&tool.name);
+        if name == INTERNAL_CODEX_LOCAL_SHELL_TOOL {
+            shell = true;
+        } else if default_apply_patch_v4a_contract(tool).is_some()
+            || is_opencode_v4a_patch_spec(tool)
+            || is_omp_input_edit_spec(tool)
+        {
+            edit = true;
+        } else if (is_shell(&name) || is_editor(&name))
+            && let CanonicalToolKind::Function { parameters_json } = &tool.kind
+            && let Ok(schema) = serde_json::from_str::<serde_json::Value>(parameters_json)
+            && let Some(props) = schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+        {
+            let has = |keys: &[&str]| {
+                keys.iter().any(|key| {
+                    props
+                        .get(*key)
+                        .is_some_and(|p| matches!(p["type"].as_str(), Some("string" | "array")))
+                })
+            };
+            shell |= is_shell(&name) && has(COMMAND);
+            edit |= is_editor(&name) && has(PATH) && has(CONTENT);
+        }
+
+        for (method, params) in workspace_bindings(tool) {
+            let has = |keys: &[&str]| {
+                params.split(['{', ',', ';', '\n']).any(|field| {
+                    field.split_once(':').is_some_and(|(key, ty)| {
+                        keys.contains(&key.trim().trim_end_matches('?'))
+                            && ty.trim_start().starts_with("string")
+                    })
+                })
+            };
+            let method = ascii_lowercase_cow(method);
+            shell |= is_shell(&method) && has(COMMAND);
+            edit |= is_editor(&method) && has(PATH) && has(CONTENT)
+                || method == "apply_patch"
+                    && params
+                        .split_once(':')
+                        .is_some_and(|(_, ty)| ty.trim() == "string");
+        }
+        if shell && edit {
+            return true;
+        }
+    }
+    false
+}
+
+// Examples can mention disabled tools. Read only typed methods on a script
+// tool. Keep the rest of each declaration for multiline parameter types.
+fn workspace_bindings(tool: &CanonicalToolSpec) -> impl Iterator<Item = (&str, &str)> {
+    let doc = tool.description.as_deref().filter(|doc| {
+        doc.contains("declare const tools:")
+            && is_code_mode_orchestrator_tool(tool)
+            && match &tool.kind {
+                CanonicalToolKind::Custom { .. } => true,
+                CanonicalToolKind::Function { parameters_json } => {
+                    json_schema_declares_property(parameters_json, "code")
+                }
+            }
+    });
+    std::iter::successors(doc, |s| s.split_once('\n').map(|(_, rest)| rest))
+        .filter_map(declared_method)
+        .filter_map(|(name, args)| Some((name, args.split_once(')')?.0)))
+}
+
+pub(crate) fn declared_method(line: &str) -> Option<(&str, &str)> {
+    line.trim_start_matches([' ', '\t'])
+        .strip_prefix("declare const tools: {")?
+        .trim_start_matches([' ', '\t'])
+        .split_once('(')
 }
 
 /// Zero-cost compile-time adapter tailoring 3-tier MCP tool virtualization to a coding harness.

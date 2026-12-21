@@ -3,7 +3,7 @@
 use super::*;
 use liftgate_pi_replay::Replay;
 use liftgate_types::{
-    canonical::CanonicalPart,
+    canonical::{CanonicalPart, PiReplayMarker},
     telemetry::{CacheMissDetails, CacheMissReason, PriorSessionState},
 };
 use std::collections::HashSet;
@@ -13,9 +13,78 @@ pub(crate) enum PiCheckout<B: AcpBackend> {
     Suspended(SuspendedCheckoutGuard<B>),
 }
 
+struct Predecessor<'a> {
+    index: usize,
+    proof: &'a Replay,
+    model: &'a ModelId,
+    config: ResumableSessionConfig,
+    pending: Option<&'a [PendingMcpCallInfo]>,
+}
+
+fn missing() -> CacheMissDetails {
+    CacheMissDetails {
+        prior_session_state: PriorSessionState::Missing,
+        ..Default::default()
+    }
+}
+
+impl PoolInner {
+    pub(super) fn pi_workspace_for(&self, provider: &str, marker: &PiReplayMarker) -> Option<bool> {
+        self.pi_predecessor(provider, |prior| prior.precedes(marker))
+            .ok()
+            .map(|entry| entry.config.client_workspace)
+    }
+
+    fn pi_predecessor(
+        &self,
+        provider: &str,
+        matches: impl Fn(&Replay) -> bool,
+    ) -> Result<Predecessor<'_>, CacheMissDetails> {
+        let idle = self
+            .idle_sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, e)| {
+                let proof = e.pi_replay.as_ref()?;
+                (e.provider_id == provider && matches(proof)).then_some(Predecessor {
+                    index,
+                    proof,
+                    model: &e.model_id,
+                    config: e.resumable_config,
+                    pending: None,
+                })
+            });
+        let suspended =
+            self.suspended_sessions
+                .iter()
+                .enumerate()
+                .filter_map(|(index, e)| {
+                    let proof = e.pi_replay.as_ref()?;
+                    (e.provider_id == provider && !e.cmd_tx.is_closed() && matches(proof))
+                        .then_some(Predecessor {
+                            index,
+                            proof,
+                            model: &e.model_id,
+                            config: e.resumable_config,
+                            pending: Some(&e.pending_calls),
+                        })
+                });
+        let mut candidates = idle.chain(suspended);
+        let entry = candidates.next().ok_or_else(missing)?;
+        if candidates.next().is_some() {
+            return Err(CacheMissDetails {
+                prior_session_state: PriorSessionState::Ambiguous,
+                close_reason: CacheMissReason::Ambiguous,
+                ..Default::default()
+            });
+        }
+        Ok(entry)
+    }
+}
+
 impl SessionPool {
     /// Check and remove the unique predecessor under one lock. A rejected
-    /// continuation also consumes it so a stale response cannot claim it later.
+    /// transcript also consumes it so a stale response cannot claim it later.
     pub(crate) fn checkout_pi<B: AcpBackend>(
         self: &Arc<Self>,
         backend: Arc<B>,
@@ -49,59 +118,34 @@ impl SessionPool {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pool.purge_closed_suspended();
-        let mut candidates = pool
-            .idle_sessions
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, e)| {
-                let proof = e.pi_replay.as_ref()?;
-                (e.provider_id == provider && current.follows(proof)).then_some((
-                    idx,
-                    proof,
-                    &e.model_id,
-                    e.resumable_config,
-                    None,
-                ))
-            })
-            .chain(
-                pool.suspended_sessions
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, e)| {
-                        let proof = e.pi_replay.as_ref()?;
-                        (e.provider_id == provider && current.follows(proof)).then_some((
-                            idx,
-                            proof,
-                            &e.model_id,
-                            e.resumable_config,
-                            Some(e.pending_calls.as_slice()),
-                        ))
-                    }),
-            );
-        let missing = CacheMissDetails {
-            prior_session_state: PriorSessionState::Missing,
-            ..Default::default()
-        };
-        let (idx, prior, model, config, pending) = candidates.next().ok_or(missing)?;
-        if candidates.next().is_some() {
-            return Err(CacheMissDetails {
-                prior_session_state: PriorSessionState::Ambiguous,
-                close_reason: CacheMissReason::Ambiguous,
-                ..Default::default()
-            });
-        }
+        let Predecessor {
+            index,
+            proof,
+            model,
+            config,
+            pending,
+        } = pool.pi_predecessor(provider, |prior| current.follows(prior))?;
         let state = if pending.is_some() {
             PriorSessionState::Suspended
         } else {
             PriorSessionState::Idle
         };
+        // A worker upgrade or eviction can race the owner lookup. Never
+        // remove or abort an ACP session through another worker.
+        if config.client_workspace != backend.uses_client_workspace() {
+            return Err(CacheMissDetails {
+                prior_session_state: state,
+                close_reason: CacheMissReason::ConfigurationChanged,
+                ..Default::default()
+            });
+        }
         let pending_match = matched
             && pending.is_none_or(|calls| {
                 calls.len() == ids.len() && calls.iter().all(|c| ids.remove(c.call_id.as_str()))
             });
-        let comparison = current.check(prior, state, compatible(model, config), pending_match);
+        let comparison = current.check(proof, state, compatible(model, config), pending_match);
         let (checkout, bytes) = if pending.is_some() {
-            let entry = pool.suspended_sessions.remove(idx).ok_or(missing)?;
+            let entry = pool.suspended_sessions.remove(index).ok_or_else(missing)?;
             let bytes = entry.retained_bytes;
             (
                 PiCheckout::Suspended(SuspendedCheckoutGuard::new(
@@ -112,7 +156,7 @@ impl SessionPool {
                 bytes,
             )
         } else {
-            let entry = pool.idle_sessions.remove(idx).ok_or(missing)?;
+            let entry = pool.idle_sessions.remove(index).ok_or_else(missing)?;
             let bytes = entry.retained_bytes;
             if comparison.is_ok() {
                 pool.total_sessions_reused += 1;

@@ -47,21 +47,90 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         req.auxiliary_task,
         &req.messages,
     );
+    let web_cfg = WebToolBridgeConfig {
+        enable_native_web_search: req.enable_native_web_search,
+        force_native_web_search: req.force_native_web_search,
+        enable_native_web_fetch: req.enable_native_web_fetch,
+        force_native_web_fetch: req.force_native_web_fetch,
+    };
+    let is_ephemeral_aux = req.auxiliary_task.is_some();
+    // The first marked turn may extend an ordinary, exact prefix. Once
+    // that notice is in the ACP session, only the next scoped step can own it.
+    let scoped_pi = req.pi_replay.is_some_and(|marker| marker.step > 1);
+    let scoped_summary = scoped_pi
+        && liftgate_types::session_key::is_compaction_summarization_turn(
+            req.system_instructions.as_deref(),
+            &req.messages,
+            &req.client_tools,
+        );
+    let routing_plan = |turn: &NormalizedTurnRequest, model: &ModelId| {
+        let mut plan = compute_routing_plan(
+            turn.system_instructions.as_deref(),
+            &turn.client_tools,
+            web_cfg,
+            model,
+            &turn.messages,
+        );
+        if scoped_pi {
+            plan.prefix_lookup = None;
+            plan.cancelled_turn_lookup = None;
+            plan.compaction_lookup = None;
+        }
+        plan
+    };
+    // History keys are model independent. Reuse the plan for both suspended
+    // and idle checkouts, unless a response ID supplies more history below.
+    let initial_routing = (!is_ephemeral_aux && req.previous_response_id.is_none())
+        .then(|| routing_plan(&req, &cfg.default_model.get()));
+    let peer = agy_backends
+        .as_ref()
+        .filter(|_| !is_ephemeral_aux)
+        .and_then(|p| p.client_workspace_for(&backend))
+        .filter(|client| client.workspace_supported());
+    if !scoped_pi && let Some(plan) = &initial_routing {
+        pool.wait_for_routing(plan).await;
+    }
+    let owner =
+        peer.and_then(|_| pool.client_workspace_for(&provider_id, &req, initial_routing.as_ref()));
+    let selected = peer
+        .filter(|_| {
+            owner.unwrap_or_else(|| {
+                liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
+            })
+        })
+        .unwrap_or(&backend);
     if ProviderRuntimeRegistry::single_cli()
-        && (backend.needs_worker() || ProviderRuntimeRegistry::cli_under_pressure())
+        && (selected.needs_worker() || ProviderRuntimeRegistry::cli_under_pressure())
     {
         telemetry.provider_registry().release_idle_cli().await;
     }
-    task_guard.agy_turn = Some(
-        pool.prepare_worker(&backend, agy_backends.as_deref(), permit)
-            .await,
-    );
     task_guard.set_provider_and_optimization(&provider_id, route, optimization.mode());
 
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
 
-    let available = backend.refresh_models_if_empty().await;
+    let mut worker = pool
+        .prepare_worker(selected, agy_backends.as_deref(), permit)
+        .await;
+    // Only fall back during the empty catalog probe, before any prompt.
+    // A downgraded CLI can no longer restore a persisted client session.
+    let (backend, available) = match selected.live_catalog().await {
+        Err(liftgate_route_graph::ErrorClass::Connection)
+            if !Arc::ptr_eq(selected, &backend)
+                && (owner.is_none() || !selected.workspace_supported()) =>
+        {
+            tracing::warn!(
+                "could not start the optional agy client agent, using the default agent"
+            );
+            worker = pool
+                .prepare_worker(&backend, agy_backends.as_deref(), worker.into_permit())
+                .await;
+            let models = backend.refresh_models_if_empty().await;
+            (backend, models)
+        }
+        models => (Arc::clone(selected), models.unwrap_or_default()),
+    };
+    task_guard.agy_turn = Some(worker);
     let resolved_model = match req.auxiliary_task {
         Some(AuxiliaryTaskKind::SessionTitleOrTopic) => {
             crate::title_model::title_model(cfg.title_model_file.as_deref()).await
@@ -78,13 +147,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         tracing::debug!(auxiliary_task = ?kind, %resolved_model, "routing harness auxiliary request");
     }
 
-    let web_cfg = WebToolBridgeConfig {
-        enable_native_web_search: req.enable_native_web_search,
-        force_native_web_search: req.force_native_web_search,
-        enable_native_web_fetch: req.enable_native_web_fetch,
-        force_native_web_fetch: req.force_native_web_fetch,
-    };
-    let is_ephemeral_aux = req.auxiliary_task.is_some();
     let mcp_enabled = cfg.mcp_tool_bridge.load(Ordering::Relaxed);
     // A warm registration must advertise the same local helpers as a fresh
     // one. In particular, direct tools with schema lookup and raw passthrough
@@ -132,30 +194,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         usize,
     )> = None;
 
-    // The first marked turn may extend an ordinary, exact prefix. Once
-    // that notice is in the ACP session, only the next scoped step can own it.
-    let scoped_pi = req.pi_replay.is_some_and(|marker| marker.step > 1);
-    let scoped_summary = scoped_pi
-        && liftgate_types::session_key::is_compaction_summarization_turn(
-            req.system_instructions.as_deref(),
-            &req.messages,
-            &req.client_tools,
-        );
-    let routing_plan = |turn: &NormalizedTurnRequest| {
-        let mut plan = compute_routing_plan(
-            turn.system_instructions.as_deref(),
-            &turn.client_tools,
-            web_cfg,
-            &resolved_model,
-            &turn.messages,
-        );
-        if scoped_pi {
-            plan.prefix_lookup = None;
-            plan.cancelled_turn_lookup = None;
-            plan.compaction_lookup = None;
-        }
-        plan
-    };
     if !is_ephemeral_aux {
         if let Some(prev_resp_id) = req.previous_response_id.as_deref()
             && let Some(susp_checkout) = pool
@@ -241,8 +279,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     req.detected_harness = prior_harness;
                 }
             }
-        } else if req.previous_response_id.is_none() {
-            let susp_routing = routing_plan(&req);
+        } else if let Some(susp_routing) = &initial_routing {
             let susp_is_compaction = susp_routing.compaction_lookup.is_some();
 
             enum SuspHashMatch<B: AcpBackend> {
@@ -651,23 +688,11 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 task_guard.refresh_live_history(&[], &req.messages);
             }
 
-            let routing = routing_plan(&req);
+            let routing = initial_routing.unwrap_or_else(|| routing_plan(&req, &resolved_model));
             is_compaction_turn = scoped_summary || routing.compaction_lookup.is_some();
 
-            if pre_unwound_prefix_checkout.is_none() && pre_unwound_compaction_checkout.is_none() {
-                let mut wait_candidates = Vec::with_capacity(4);
-                if let Some((h, _)) = routing.prefix_lookup {
-                    wait_candidates.push(h);
-                }
-                if let Some((h, _)) = routing.cancelled_turn_lookup {
-                    wait_candidates.push(h);
-                }
-                if let Some((h, _)) = routing.compaction_lookup {
-                    wait_candidates.push(h);
-                }
-                wait_candidates.push(routing.base_state_hash_before_reply);
-                pool.wait_for_pending_checkin(&wait_candidates, Duration::from_secs(2))
-                    .await;
+            if req.previous_response_id.is_some() {
+                pool.wait_for_routing(&routing).await;
             }
 
             let matched_prefix_checkout = pre_unwound_prefix_checkout.take().or_else(|| {

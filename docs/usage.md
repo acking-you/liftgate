@@ -651,19 +651,28 @@ evicts large coding tools (`exec`, `exec_command`, `Bash`):
 
 ### Keep workspace operations in the client
 
-When a client such as Codex already provides its own shell, patches and image
-viewer, `lg start --agy-client-workspace` or `lg serve --agy-client-workspace`
-can omit the built-in Antigravity agent's file and shell tools. This requires
-an official CLI with [custom main agents](https://antigravity.google/docs/subagents/).
-It affects all clients using the built-in `agy` instance. Other provider
-instances keep their launch settings. Code Mode can be on or off.
+The built-in `agy` instance defaults to `--agy-client-workspace auto`. For a
+new conversation, Liftgate looks for both a shell and a file editor or patch
+tool in the client's declarations. It can use direct tools or explicit Code
+Mode bindings. If it finds both, a [custom main agent](https://antigravity.google/docs/subagents/)
+leaves file and shell operations to the client. The client enforces its
+permissions. Partial toolsets and older CLIs keep the usual agent.
 
-The temporary agent lives in a new child directory under the ACP working
-directory. It leaves project and global agent files untouched. The caller
-still enforces its own permissions. Use `lg restart --agy-client-workspace true`
-to enable this on a running daemon. An ordinary restart retains the choice.
-Use `lg restart --agy-client-workspace false` to restore the default. Switching
-profiles starts fresh ACP sessions.
+The two profiles can serve different clients on one gateway. A continuation
+keeps its original profile even when it omits the tools. Other `agy` instances
+keep their launch settings. Code Mode remains an independent choice.
+
+| `lg start`, `lg serve` or `lg restart` option | Built-in instance |
+| --- | --- |
+| `--agy-client-workspace auto` | Choose from the tools for each new session. |
+| `--agy-client-workspace true` or the bare flag | Require the client profile for all sessions. |
+| `--agy-client-workspace false` | Always use the default Antigravity agent. |
+
+An ordinary restart retains the saved choice, including older boolean settings.
+Run `lg restart --agy-client-workspace auto` to restore automatic selection.
+Switching to an incompatible profile starts a fresh ACP session. The temporary
+agent lives under the ACP working directory and leaves project and global agent
+files untouched.
 
 ## Configure local or global client files (`liftgate config`)
 
@@ -1099,7 +1108,7 @@ UI port with `--ui-listen <addr>` or override assets on disk with `--ui-dir <dir
 | `--default-model` (used for unknown or generic model names) | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode` (`auto`, `accept-edits`, `default`, `plan`) | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | an isolated empty directory under the system temp dir |
-| `--agy-client-workspace` | — | off, opt in to the caller's workspace tools for built-in `agy` |
+| `--agy-client-workspace` | — | `auto` selects from declared tools, `true` forces client tools, `false` keeps the default agent |
 | `--api-key` (required as `Authorization: Bearer` or `x-api-key`) | `AGY_GATEWAY_API_KEY` | optional on loopback, required on other listeners |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | disabled by default. Use an HTTPS origin with a [TLS proxy](remote.md) |
 | `--ui-dir` | `AGY_UI_DIR` | embedded `web/dist` bundle |

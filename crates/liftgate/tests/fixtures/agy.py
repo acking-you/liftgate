@@ -11,6 +11,9 @@ if "--version" in sys.argv:
     sys.exit(0)
 if sys.argv[1:2] != ["acp"]:
     sys.exit(1)
+if "--help" in sys.argv:
+    print("  --agent   Agent for the ACP session")
+    sys.exit(0)
 
 
 def send(**message):
@@ -71,9 +74,11 @@ for line in sys.stdin:
         if client_workspace:
             check_permissions(request["params"]["sessionId"])
             reply = "client-pong"
+        if "/compact" in text:
+            reply += " " + text
         update = {
             "sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": reply + " " + text},
+            "content": {"type": "text", "text": reply},
         }
         send(method="session/update", params={
             "sessionId": request["params"]["sessionId"], "update": update

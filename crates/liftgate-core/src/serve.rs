@@ -26,7 +26,7 @@ use liftgate_types::config::{AcpModeId, ModelId};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
-use crate::cli::{ServeArgs, normalize_optional_api_key};
+use crate::cli::{AgyWorkspace, ServeArgs, normalize_optional_api_key};
 use crate::daemon::{
     registration::{INITIALIZATION_TIMEOUT, ManagedLaunch},
     serve_args_from_daemon_state,
@@ -261,27 +261,31 @@ async fn serve_inner(
     let (_, isolated_session_cwd) = prepare_isolated_session_cwd(args.acp_cwd)?;
     // The service owns the directory. Recycled workers and outstanding
     // references to the backend must not determine the profile lifetime.
-    let client_workspace = if args.agy_client_workspace && maybe_binary_path.is_some() {
-        let parent = isolated_session_cwd.clone();
-        Some(
-            tokio::task::spawn_blocking(move || AgyClientWorkspace::create_in(&parent))
+    let forced = args.agy_client_workspace == AgyWorkspace::Client;
+    let client_workspace =
+        if maybe_binary_path.is_some() && args.agy_client_workspace != AgyWorkspace::Builtin {
+            let parent = isolated_session_cwd.clone();
+            match tokio::task::spawn_blocking(move || AgyClientWorkspace::create_in(&parent))
                 .await
                 .map_err(std::io::Error::other)
                 .and_then(std::convert::identity)
-                .map_err(
-                    |source| liftgate_server::platform::SessionCwdError::CreateDir {
-                        path: isolated_session_cwd.clone(),
+            {
+                Ok(workspace) => Some(workspace),
+                Err(source) if forced => {
+                    return Err(liftgate_server::platform::SessionCwdError::CreateDir {
+                        path: isolated_session_cwd,
                         source,
-                    },
-                )?,
-        )
-    } else {
-        None
-    };
-    let session_cwd = client_workspace
-        .as_ref()
-        .map_or(isolated_session_cwd.as_path(), AgyClientWorkspace::path)
-        .to_owned();
+                    }
+                    .into());
+                }
+                Err(source) => {
+                    tracing::warn!(%source, "could not prepare the optional agy client workspace");
+                    None
+                }
+            }
+        } else {
+            None
+        };
     let spill_dir = state_paths.ensure_spill_dir()?;
 
     // Bind TCP listeners BEFORE spawning `agy acp` so port conflicts fail instantaneously
@@ -318,8 +322,8 @@ async fn serve_inner(
             .as_deref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "none (non-agy provider mode)".to_owned()),
-        session_cwd = %session_cwd.display(),
-        agy_client_workspace = args.agy_client_workspace,
+        session_cwd = %isolated_session_cwd.display(),
+        agy_client_workspace = ?args.agy_client_workspace,
         default_model = %default_model,
         acp_mode = %acp_mode,
         agy_proxy = agy_proxy
@@ -340,21 +344,32 @@ async fn serve_inner(
         "starting liftgate"
     );
 
-    let live_client: Option<Arc<LiveAcpClient>> = match &maybe_binary_path {
-        Some(binary_path) => Some(Arc::new(
-            LiveAcpClient::spawn_and_init(LiveAcpConfig {
+    let mut workspace_backend = None;
+    let live_client = match &maybe_binary_path {
+        Some(binary_path) => {
+            let mut client = LiveAcpClient::spawn_and_init(LiveAcpConfig {
                 binary_path: binary_path.clone(),
                 extra_args: Vec::new(),
-                client_workspace: args.agy_client_workspace,
-                session_cwd,
+                client_workspace: forced,
+                session_cwd: client_workspace
+                    .as_ref()
+                    .filter(|_| forced)
+                    .map_or(isolated_session_cwd.as_path(), AgyClientWorkspace::path)
+                    .to_owned(),
                 spill_dir: Some(spill_dir.clone()),
                 limits,
                 agy_proxy: builtin_agy_proxy.clone(),
                 auto_update_enabled,
                 home: None,
             })
-            .await?,
-        )),
+            .await?;
+            if !forced && let Some(workspace) = &client_workspace {
+                workspace_backend = Some(Arc::new(Some(
+                    client.add_workspace_peer(workspace.path().to_owned()),
+                )));
+            }
+            Some(Arc::new(client))
+        }
         None => None,
     };
 
@@ -494,6 +509,7 @@ async fn serve_inner(
         });
     let agy_backends = Arc::new(
         AgyBackendPool::with_factory(Arc::clone(&backend), live_factory)
+            .with_client_workspace(workspace_backend)
             .with_default_proxy(builtin_agy_proxy),
     );
 

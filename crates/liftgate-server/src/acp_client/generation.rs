@@ -1,20 +1,59 @@
 use super::*;
 
-impl LiveAcpGeneration {
+impl LiveAcpClient {
     pub(super) async fn spawn_and_handshake(
+        &self,
         id: u64,
-        cfg: &LiveAcpConfig,
         gate: Option<&WorkerGate>,
-    ) -> Result<Self, AcpError> {
+    ) -> Result<LiveAcpGeneration, AcpError> {
+        let spawn_error = |source| AcpError::SpawnProcess {
+            path: self.cfg.binary_path.clone(),
+            source,
+        };
         let slot = gate
             .map_or_else(WorkerPermit::acquire, WorkerGate::take_slot)
-            .map_err(|source| AcpError::SpawnProcess {
-                path: cfg.binary_path.clone(),
-                source,
-            })?;
-        Self::start(id, cfg, slot).await
+            .map_err(spawn_error)?;
+        // Run --help in the reserved worker slot. Contention never populates
+        // the capability cache or needs a second slot on a small host.
+        let enabled = *self.workspace_enabled();
+        let supported = match enabled {
+            Some(value) => value,
+            None => {
+                let value = self.supports_main_agent().await.map_err(spawn_error)?;
+                *self.workspace_enabled() = Some(value);
+                value
+            }
+        };
+        if !supported {
+            return Err(spawn_error(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this agy CLI does not support --agent",
+            )));
+        }
+        LiveAcpGeneration::start(id, &self.cfg, slot).await
     }
 
+    async fn supports_main_agent(&self) -> std::io::Result<bool> {
+        let mut cmd = Command::new(&self.cfg.binary_path);
+        cmd.args(["acp", "--help"])
+            .current_dir(&self.cfg.session_cwd)
+            .stdin(Stdio::null());
+        configure_acp_child_env(&mut cmd, self.cfg.agy_proxy.as_ref());
+        configure_command_group(&mut cmd);
+        let output =
+            tokio::time::timeout(std::time::Duration::from_secs(2), cmd.output()).await??;
+        if !output.status.success() {
+            return Err(std::io::Error::other("agy acp --help failed"));
+        }
+        Ok([output.stdout, output.stderr].iter().any(|bytes| {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("--agent"))
+        }))
+    }
+}
+
+impl LiveAcpGeneration {
     pub(super) async fn start(
         id: u64,
         cfg: &LiveAcpConfig,

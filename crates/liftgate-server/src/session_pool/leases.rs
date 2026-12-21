@@ -174,6 +174,7 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
             &entry.session_id,
             ActiveLeaseMeta {
                 provider_id: entry.provider_id.clone(),
+                client_workspace: entry.resumable_config.client_workspace,
                 model_id: entry.model_id.clone(),
                 in_flight_hashes: Vec::new(),
                 turn_count: next_turn,
@@ -320,6 +321,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             &session_id,
             ActiveLeaseMeta {
                 provider_id: provider_id.clone(),
+                client_workspace: backend.uses_client_workspace(),
                 model_id: model_id.clone(),
                 in_flight_hashes: Vec::new(),
                 turn_count: 1,
@@ -406,6 +408,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             &record.session_id,
             ActiveLeaseMeta {
                 provider_id: record.provider_id.clone(),
+                client_workspace: record.config.client_workspace,
                 model_id: model_id.clone(),
                 in_flight_hashes: Vec::new(),
                 turn_count: next_turn,
@@ -468,6 +471,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             &cached.session_id,
             ActiveLeaseMeta {
                 provider_id: cached.provider_id.clone(),
+                client_workspace: cached.resumable_config.client_workspace,
                 model_id: cached.model_id.clone(),
                 in_flight_hashes: Vec::new(),
                 turn_count: next_turn,

@@ -21,27 +21,54 @@ impl LiveAcpClient {
             None => WorkerState::Standby,
         };
         let started = matches!(initial_gen, WorkerState::Running(_));
+        let client = Self::new(cfg, initial_gen);
+        if started {
+            let _ = client.probe_catalog().await;
+        }
+        Ok(client)
+    }
+
+    /// Register a second profile without starting a process or reserving a worker.
+    #[must_use]
+    pub fn add_workspace_peer(&mut self, session_cwd: PathBuf) -> Arc<Self> {
+        let cfg = LiveAcpConfig {
+            client_workspace: true,
+            session_cwd,
+            ..self.cfg.clone()
+        };
+        let mut peer = Self::new(cfg, WorkerState::Standby);
+        peer.workspace_enabled = Mutex::new(None);
+        let peer = Arc::new(peer);
+        self.workspace_peer = Some(Arc::clone(&peer));
+        peer
+    }
+
+    pub(super) fn workspace_enabled(&self) -> std::sync::MutexGuard<'_, Option<bool>> {
+        self.workspace_enabled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn new(cfg: LiveAcpConfig, initial_gen: WorkerState) -> Self {
         let (models_tx, models_rx) = watch::channel::<Arc<[AvailableModel]>>(Arc::from([]));
         let initial_auto_update = cfg.auto_update_enabled;
 
-        let client = Self {
+        Self {
             cfg,
+            workspace_peer: None,
+            workspace_enabled: Mutex::new(Some(true)),
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(initial_gen),
-            worker_gate: (limits.max_workers != 0).then(Default::default),
+            worker_gate: (liftgate_resource_budget::limits().max_workers != 0)
+                .then(Default::default),
             respawn_lock: tokio::sync::Mutex::new(()),
             catalog_probe: tokio::sync::Mutex::new(None),
             stopped: std::sync::atomic::AtomicBool::new(false),
             models_tx,
             models_rx,
             auto_update_state: Mutex::new(AutoUpdateTelemetryState::default()),
-        };
-
-        if started {
-            let _ = client.probe_catalog().await;
         }
-        Ok(client)
     }
 
     #[must_use]
@@ -138,31 +165,57 @@ impl LiveAcpClient {
         CheckIdle: Fn() -> bool,
         SwapFn: FnOnce(&Path) -> std::io::Result<BinarySwapGuard>,
     {
+        // Catalog probes acquire the catalog lock before the respawn lock.
+        // Defer a swap if either worker is already refreshing its models.
+        let Ok(mut catalog) = self.catalog_probe.try_lock() else {
+            return Ok(None);
+        };
+        let mut peer_state = if let Some(peer) = &self.workspace_peer {
+            let Ok(retry) = peer.catalog_probe.try_lock() else {
+                return Ok(None);
+            };
+            Some((peer, retry, peer.respawn_lock.lock().await))
+        } else {
+            None
+        };
         let _guard = self.respawn_lock.lock().await;
-        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
-        {
+        let busy = || {
+            !is_still_idle()
+                || self.active_activity_counts() != (0, 0)
+                || self
+                    .workspace_peer
+                    .as_ref()
+                    .is_some_and(|p| p.active_activity_counts() != (0, 0))
+                || pool.has_in_use_sessions()
+        };
+        if busy() {
             return Ok(None);
         }
 
         let idle_entries = pool.take_all_idle_sessions();
         for entry in &idle_entries {
-            let _ = self.close_session_inner(&entry.session_id).await;
+            let owner = self
+                .workspace_peer
+                .as_deref()
+                .filter(|_| entry.resumable_config.client_workspace)
+                .unwrap_or(self);
+            let _ = owner.close_session_inner(&entry.session_id).await;
         }
 
-        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
-        {
+        if busy() {
             return Ok(None);
         }
 
+        if let Some(peer) = &self.workspace_peer {
+            peer.stop_generation().await;
+        }
         self.stop_generation().await;
 
         let swap_guard = match swap_binary(&self.cfg.binary_path) {
             Ok(g) => g,
             Err(source) => {
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-                if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
-                {
+                if let Ok(recovered) = self.spawn_and_handshake(recovery_id, None).await {
                     self.install(Arc::new(recovered));
                 }
                 return Err(AcpError::SpawnProcess {
@@ -173,9 +226,16 @@ impl LiveAcpClient {
         };
 
         let new_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-        match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, None).await {
+        match self.spawn_and_handshake(new_id, None).await {
             Ok(fresh_raw) => {
                 swap_guard.commit();
+                *catalog = None;
+                self.models_tx.send_replace(Arc::from([]));
+                if let Some((peer, retry, _)) = &mut peer_state {
+                    **retry = None;
+                    peer.models_tx.send_replace(Arc::from([]));
+                    *peer.workspace_enabled() = None;
+                }
                 let fresh = Arc::new(fresh_raw);
                 if !liftgate_resource_budget::limits().lazy_workers
                     && let Ok(probe) = fresh.create_session_once("", &[], &self.models_tx).await
@@ -202,9 +262,7 @@ impl LiveAcpClient {
             Err(spawn_err) => {
                 drop(swap_guard);
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-                if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
-                {
+                if let Ok(recovered) = self.spawn_and_handshake(recovery_id, None).await {
                     self.install(Arc::new(recovered));
                 }
                 Err(spawn_err)
@@ -276,7 +334,7 @@ impl LiveAcpClient {
             "starting supervised Antigravity process"
         );
         let gate = self.worker_gate.as_ref();
-        let fresh = match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, gate).await {
+        let fresh = match self.spawn_and_handshake(new_id, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
                 if liftgate_resource_budget::limits().lazy_workers
@@ -464,6 +522,10 @@ impl AcpBackend for Arc<LiveAcpClient> {
         _permit: &liftgate_resource_budget::Permit,
     ) -> Result<QuotaSnapshot, QuotaFailure> {
         self.quota_session().await
+    }
+
+    fn workspace_supported(&self) -> bool {
+        *self.workspace_enabled() != Some(false)
     }
 
     fn needs_worker(&self) -> bool {

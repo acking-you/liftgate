@@ -388,7 +388,7 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
 }
 
 #[cfg(unix)]
-fn start_two_slot_gateway() -> Gateway {
+fn start_cold_gateway(args: &[&str]) -> Gateway {
     use std::os::unix::fs::PermissionsExt;
 
     let gateway = Gateway::new();
@@ -412,8 +412,14 @@ fn start_two_slot_gateway() -> Gateway {
     for id in ["second", "third"] {
         run("provider", &["fork", "agy", id]);
     }
-    run("start", &["--agy-client-workspace"]);
-    let catalog = run("agy", &["models"]);
+    run("start", args);
+    gateway
+}
+
+#[cfg(unix)]
+fn start_two_slot_gateway(args: &[&str]) -> Gateway {
+    let gateway = start_cold_gateway(args);
+    let catalog = success(gateway.command("agy").arg("models").output().unwrap());
     assert!(String::from_utf8_lossy(&catalog.stdout).contains("gemini-4-carbon-high"));
 
     gateway
@@ -421,11 +427,25 @@ fn start_two_slot_gateway() -> Gateway {
 
 #[cfg(unix)]
 fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
+    check_workspace(gateway, id, &[], id == "agy", starts);
+}
+
+#[cfg(unix)]
+fn check_workspace(gateway: &Gateway, id: &str, extra: &[Value], client: bool, starts: usize) {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::time::Duration;
 
-    let body = r#"{"model":"gemini-4-carbon-high","messages":[{"role":"user","content":"ping /compact twice /compact keep /compact/a and `/compact`"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]}"#;
+    let mut tools = vec![
+        serde_json::json!({"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}),
+    ];
+    tools.extend_from_slice(extra);
+    let body = serde_json::json!({
+        "model":"gemini-4-carbon-high",
+        "messages":[{"role":"user","content":"ping /compact twice /compact keep /compact/a and `/compact`"}],
+        "tools":tools
+    })
+    .to_string();
     let mut stream = TcpStream::connect(gateway.addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -436,7 +456,7 @@ fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
         ).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
-    let expected = if id == "agy" {
+    let expected = if client {
         "client-pong"
     } else {
         "gateway-pong"
@@ -458,7 +478,28 @@ fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
 #[cfg(unix)]
 #[test]
 fn switching_accounts_reclaims_one_idle_worker_under_local_and_shared_limits() {
-    let gateway = start_two_slot_gateway();
+    use serde_json::json;
+
+    let gateway = start_two_slot_gateway(&[]);
+    let workspace = [
+        json!({"type":"function","function":{"name":"Bash","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}),
+        json!({"type":"function","function":{"name":"Write","parameters":{"type":"object","properties":{"file_path":{"type":"string"},"content":{"type":"string"}}}}}),
+    ];
+    // The model picker starts the ordinary worker. A complete toolset can
+    // start its peer, and a partial toolset can still reuse the first worker.
+    check_workspace(&gateway, "agy", &workspace[..1], false, 1);
+    check_workspace(&gateway, "agy", &workspace, true, 2);
+    check_workspace(&gateway, "agy", &[], false, 2);
+    let nested = json!({"type":"function","function":{
+        "name":"workspace_script",
+        "parameters":{"type":"object","properties":{"code":{"type":"string"}}},
+        "description":"declare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };\ndeclare const tools: { apply_patch(input: string): Promise<unknown>; };"
+    }});
+    check_workspace(&gateway, "agy", &[nested], true, 2);
+    check_workspace(&gateway, "second", &workspace, false, 3);
+    drop(gateway);
+
+    let gateway = start_two_slot_gateway(&["--agy-client-workspace"]);
     // The other warm instance survives, and only the victim needs a restart.
     for (id, starts) in [
         ("agy", 1),
@@ -475,11 +516,16 @@ fn switching_accounts_reclaims_one_idle_worker_under_local_and_shared_limits() {
         drop(gateway);
         // Another daemon owns one per-user slot. The local semaphore has
         // room for two, but only one local process can be alive at a time.
-        let other = start_two_slot_gateway();
-        let local = start_two_slot_gateway();
+        let other = start_two_slot_gateway(&["--agy-client-workspace"]);
+        let local = start_two_slot_gateway(&["--agy-client-workspace"]);
         check_turn(&local, "agy", 1);
         check_turn(&local, "second", 2);
         check_turn(&local, "agy", 3);
+        // Both shared slots are occupied at startup. The first eligible
+        // turn can probe and start the client agent in the one freed slot.
+        let auto = start_cold_gateway(&[]);
+        drop(local);
+        check_workspace(&auto, "agy", &workspace, true, 1);
         check_turn(&other, "agy", 1);
     }
 }
