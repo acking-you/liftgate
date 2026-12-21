@@ -330,6 +330,7 @@ pub(super) fn push_bounded(buf: &mut String, delta: &str, cap: usize) -> bool {
 
 /// RAII tracker for an in-flight gateway turn.
 pub struct ActiveTaskGuard {
+    pub(crate) cache_miss: liftgate_types::telemetry::CacheMissDetails,
     // The task outlives a disconnected HTTP stream while its ACP turn drains.
     pub(crate) agy_turn: Option<liftgate_resource_budget::WorkerTurn>,
     pub(super) hub: Arc<TelemetryHub>,

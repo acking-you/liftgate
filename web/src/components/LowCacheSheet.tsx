@@ -74,10 +74,29 @@ export function ContinuityFacts({ record }: { record: LowCacheHitRecord }): Reac
       />
     );
   }
+  const miss = record.cache_miss;
+  const evidence: Array<readonly [string, React.ReactNode]> = [];
+  if (miss && miss.prior_session_state !== "unknown") {
+    evidence.push([t.predecessor, t.prior[miss.prior_session_state] ?? t.prior.unknown]);
+    if (miss.has_pending_calls != null) {
+      evidence.push([t.outstanding, miss.has_pending_calls ? t.pendingYes : t.no]);
+    }
+    if (miss.first_diff_index != null) {
+      const role = t.roles[miss.first_diff_role ?? "unknown"] ?? t.roles.unknown;
+      evidence.push([t.difference, t.position(miss.first_diff_index + 1, role)]);
+    }
+    if (miss.ephemeral_notice_delta !== "none") {
+      evidence.push([t.notice, t.changes[miss.ephemeral_notice_delta] ?? t.changes.unknown]);
+    }
+    if (miss.close_reason !== "unknown") {
+      evidence.push([t.rejected, t.reasons[miss.close_reason] ?? t.reasons.unknown]);
+    }
+  }
   return (
     <KV
       items={[
         [t.routingMode, routingLabel(m.routing_strategy)],
+        ...evidence,
         [t.sessionTurn, t.turnOf(m.session_turn_index, record.session_reused)],
         [t.idleBefore, m.session_idle_ms != null ? formatDurationMs(m.session_idle_ms) : t.newSession],
         [t.previousContext, `${formatNumber(m.previous_session_context_tokens)} tokens`],

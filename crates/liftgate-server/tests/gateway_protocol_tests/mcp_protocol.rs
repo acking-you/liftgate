@@ -1034,3 +1034,227 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 .any(|prompt| kept(&prompt.text_joined))
     );
 }
+
+/// Same stateless Responses transcript on either side of a Pi context hook,
+/// with a plain reply, a live MCP suspension or a completed XML tool prompt.
+#[tokio::test]
+async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
+-> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_types::telemetry::{
+        CacheMissReason, LowCacheDiagnosticCause, NoticeDelta, PriorSessionState,
+    };
+
+    for mode in ["text", "mcp", "xml"] {
+        let suspended = mode == "mcp";
+        let tool_call = mode != "text";
+        for case in [
+            "absent",
+            "kept",
+            "dropped",
+            "changed",
+            "literal",
+            "branch",
+            "session",
+            "unmarked",
+            "edited",
+            "stale",
+            "duplicate",
+            "missing",
+        ] {
+            if !tool_call && matches!(case, "stale" | "duplicate" | "missing") {
+                continue;
+            }
+            let plain = || MockScript::Immediate {
+                thoughts: vec![],
+                chunks_template: vec!["ack".into()],
+            };
+            let first = if suspended {
+                MockScript::McpInteractive {
+                    steps: vec![
+                        McpMockStep::CallTool {
+                            usage_used: 4000,
+                            thoughts: vec![],
+                            pre_text_templates: vec![],
+                            mcp_name: "Read".into(),
+                            arguments: json!({"path":"a"}),
+                            expect_reply_substrings: vec!["answer"],
+                        },
+                        McpMockStep::FinalReply {
+                            usage_used: 5000,
+                            thoughts: vec![],
+                            chunks_template: vec!["ack".into()],
+                            final_usage: mock_acp_usage(5000, 32, 0),
+                        },
+                    ],
+                    cancelled_usage: AcpUsage::default(),
+                }
+            } else if tool_call {
+                MockScript::Immediate {
+                    thoughts: vec![],
+                    chunks_template: vec![r#"<agy_tool_call_{NONCE}>{"name":"Read","arguments":{"path":"a"}}</agy_tool_call_{NONCE}>"#.into()],
+                }
+            } else {
+                plain()
+            };
+            let mut mock = MockAcpBackend::new(vec![first, plain(), plain()]);
+            mock.immediate_result.usage = mock_acp_usage(5000, 32, 0);
+            let backend = Arc::new(mock);
+            let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+            if mode == "xml" {
+                state.config.mcp_tool_bridge.store(false, Ordering::Relaxed);
+            }
+            let app = build_router(state.clone());
+            let send = async |input: &[Value],
+                              marker: Option<&str>|
+                   -> Result<Value, Box<dyn std::error::Error>> {
+                let mut body = json!({
+                    "model":"gemini-4-carbon-high", "store":false, "stream":false,
+                    "input": input, "prompt_cache_key": "session-a",
+                    "tools":[{"type":"function", "name":"Read", "parameters":{"type":"object","properties":{"path":{"type":"string"}}}}]
+                });
+                if let Some(tag) = marker {
+                    body["metadata"] = json!({"liftgate_pi_replay":tag});
+                    if case == "session" && tag.ends_with(".2.0") {
+                        body["prompt_cache_key"] = json!("session-b");
+                    }
+                }
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::post("/v1/responses")
+                            .header("content-type", "application/json")
+                            .header("x-liftgate-launch", "pi/test")
+                            .body(Body::from(body.to_string()))?,
+                    )
+                    .await?;
+                let status = response.status();
+                let bytes = response.into_body().collect().await?.to_bytes();
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{case} {}",
+                    String::from_utf8_lossy(&bytes)
+                );
+                let result: Value = serde_json::from_slice(&bytes)?;
+                assert!(result["metadata"].get("liftgate_pi_replay").is_none());
+                Ok(result)
+            };
+            let marker = !matches!(case, "absent" | "literal");
+            let mut input = vec![json!({"role":"user","content":"open a"})];
+            if case != "absent" {
+                input.push(json!({"role":"user","content":[{"type":"input_text","text":"[mem-cue] one turn"}]}));
+            }
+            let output = send(
+                &input,
+                marker.then_some("v1.00112233445566778899aabbccddeeff.1.1"),
+            )
+            .await?;
+            if !suspended {
+                let hits = state.telemetry.low_cache_hits();
+                assert_eq!(
+                    hits.records.first().map(|r| r.diagnostic_cause),
+                    Some(LowCacheDiagnosticCause::FirstTurnColdStart),
+                    "{mode} {case}"
+                );
+            }
+            if case == "changed" {
+                input[1]["content"][0]["text"] = json!("other");
+            } else if !matches!(case, "kept" | "absent" | "unmarked") {
+                input.pop();
+            }
+            if case == "edited" {
+                input[0]["content"] = json!("open a ");
+            }
+            if tool_call {
+                let call = output["output"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|i| i["type"] == "function_call"))
+                    .ok_or("missing call")?;
+                let id = if case == "stale" {
+                    "call_stale"
+                } else {
+                    call["call_id"].as_str().ok_or("missing ID")?
+                };
+                input.push(call.clone());
+                let reply = json!({"type":"function_call_output","call_id":id,"output":"answer"});
+                if case == "missing" {
+                    input.push(json!({"role":"user", "content":"continue"}));
+                } else {
+                    input.push(reply.clone());
+                    if case == "duplicate" {
+                        input.push(reply);
+                    }
+                }
+            } else {
+                input.push(json!({"role":"assistant","content":"ack"}));
+                input.push(json!({"role":"user","content":"continue"}));
+            }
+            let next = if case == "branch" {
+                "v1.00112233445566778899aabbccddeefa.2.0"
+            } else {
+                "v1.00112233445566778899aabbccddeeff.2.0"
+            };
+            send(&input, (marker && case != "unmarked").then_some(next)).await?;
+            let warm = matches!(case, "absent" | "kept" | "dropped");
+            assert_eq!(
+                state.pool.snapshot().mcp_continuations,
+                u64::from(warm && suspended),
+                "{mode} {case}"
+            );
+            {
+                let prompts = backend.recorded_prompts.lock().unwrap();
+                assert_eq!(
+                    prompts.len(),
+                    if warm && suspended { 1 } else { 2 },
+                    "{mode} {case}"
+                );
+                assert_eq!(
+                    prompts.first().map(|p| &p.session_id) == prompts.last().map(|p| &p.session_id),
+                    warm,
+                    "{mode} {case}"
+                );
+                if warm && !suspended {
+                    assert!(!prompts[1].text_joined.contains("one turn"));
+                }
+            }
+            if !warm {
+                let hits = state.telemetry.low_cache_hits();
+                let record = hits.records.first().ok_or("missing cache record")?;
+                assert_eq!(
+                    record.diagnostic_cause,
+                    LowCacheDiagnosticCause::MidConversationColdRebuild
+                );
+                let miss = record.cache_miss.ok_or("missing structural diagnostic")?;
+                if case == "changed" {
+                    assert_eq!(miss.first_diff_index, Some(1));
+                    assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Changed);
+                    assert_eq!(miss.has_pending_calls, Some(tool_call));
+                }
+                if matches!(case, "branch" | "session") {
+                    assert_eq!(miss.prior_session_state, PriorSessionState::Missing);
+                }
+                if matches!(case, "stale" | "duplicate" | "missing") {
+                    assert_eq!(miss.close_reason, CacheMissReason::PendingCallsMismatch);
+                    assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Dropped);
+                }
+            }
+            if case == "dropped" {
+                send(&input, Some(next)).await?;
+                assert_eq!(
+                    state.pool.snapshot().mcp_continuations,
+                    u64::from(suspended)
+                );
+                assert_ne!(
+                    backend
+                        .recorded_prompts
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .map(|p| p.session_id.as_str()),
+                    Some("sess_1")
+                );
+            }
+        }
+    }
+    Ok(())
+}

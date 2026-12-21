@@ -146,6 +146,23 @@ tools changed, or `session/set_model` if effort/model changed). Local `/compact`
 summarization turns match the warm coding session via a dialogue hash and retire
 it cleanly afterward.
 
+Pi converts a hidden `custom` item into ordinary user text. The managed
+extension observes the typed context and checks the final Responses input
+before marking a single non-persisted text item. After the first such item
+the AGY session is private to that Pi process, session and tree branch.
+The pool checks the immediate predecessor under its lock. The provider,
+model, client session keys, settings, remaining canonical messages and
+pending call IDs must agree. Only the previously marked item can disappear.
+A changed notice, replayed step, ambiguous match or missing proof starts
+cold. Branch metadata stays out of model input and the restart ledger.
+The gateway keeps bounded per-message digests in memory for this check.
+
+A low-cache cold start needs a prior assistant message to qualify as a
+mid-conversation rebuild. Its optional `cache_miss` object reports the
+prior session state, pending-call flag, zero-based first differing message
+and role, notice change and reason for declining reuse. Unknown evidence
+stays unknown. These fields contain no text or identifiers.
+
 Liftgate sends exactly one ACP prompt per client step, with a `176,000`-byte
 text budget below Antigravity's `191,579`-byte single-turn `session/prompt`
 truncation boundary and zero synthetic replay turns. Whenever any payload
@@ -165,8 +182,8 @@ AGY `tools/call` reply share 9,600 bytes, including tool updates and follow-up
 text. A macOS probe against the official `agy acp` 1.6.1 CLI recovered three
 random markers at the start, middle and end of a 10,240-byte result. At
 10,241 bytes it recovered none. Splitting 11,500 bytes across two blocks also
-lost the markers. These measurements concern the text exposed to the model
-on that build, not the size of a serialized JSON envelope on every platform.
+lost the markers. These measurements describe the model-visible text on
+that macOS build. Other platforms and CLI versions need their own probe.
 
 `output_spilled` tracks individual tool outputs shortened on the wire. File
 counters count only newly created files. A single batch file can account for
@@ -374,6 +391,8 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-xml-tools` | shared XML instructions, call validation, delivery and recovery policy, and per-turn counters |
 | `crates/liftgate-tool-parser` | streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer |
 | `crates/liftgate-types` | protocol, wire, provider and config types (`ProviderCapabilities`, `OptimizationPolicy`, route specs): no async runtime, HTTP or I/O |
+| `crates/liftgate-pi-replay` | branch-scoped recognition and exact replay checks for Pi context notices |
+| `crates/liftgate-tool-schema` | bounded, read-only preflight for nested client-tool arguments |
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (session-scoped names for agy) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-failures` | tool-output failure classification, stable diagnostic categories, and bounded owner-only `tool-failures.jsonl` ledger |
 | `crates/liftgate-usage-ledger` | per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`) |

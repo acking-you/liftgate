@@ -478,6 +478,21 @@ impl HostedWebPolicy {
     }
 }
 
+/// A per-branch capability from the managed Pi extension. Keep it out of
+/// prompt text, diagnostics, upstream requests and persisted session records.
+#[derive(Clone, Copy)]
+pub struct PiReplayMarker {
+    pub branch: [u8; 32],
+    pub step: u64,
+    pub hidden_tail: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for PiReplayMarker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PiReplayMarker").finish_non_exhaustive()
+    }
+}
+
 /// Protocol-agnostic normalized turn request ready for ACP session routing.
 #[derive(Clone, Debug)]
 #[expect(
@@ -490,6 +505,7 @@ pub struct NormalizedTurnRequest {
     pub hosted_image_tool: bool,
     /// Codex's own thread, excluding aliases shared by a parent and its children.
     pub codex_thread: Option<std::sync::Arc<str>>,
+    pub pi_replay: Option<PiReplayMarker>,
     /// Consecutive typed agent_message items at the end of the Responses input.
     pub trailing_agent_messages: usize,
     pub requested_model: Option<String>,

@@ -1813,6 +1813,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-pi-replay"
+version = "0.3.55"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "liftgate-pi-setup"
 version = "0.3.55"
 dependencies = [
@@ -2155,6 +2165,7 @@ dependencies = [
  "liftgate-media-retention",
  "liftgate-omp-catalog",
  "liftgate-pi-catalog",
+ "liftgate-pi-replay",
  "liftgate-pi-setup",
  "liftgate-provider-activity",
  "liftgate-provider-agy-images",

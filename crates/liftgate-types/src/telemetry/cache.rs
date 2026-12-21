@@ -33,9 +33,9 @@ impl LowCacheHitReason {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LowCacheDiagnosticCause {
-    /// First turn of a brand-new conversation (`!session_reused`, single conversational turn).
+    /// Cold request with no prior assistant reply, even with multiple input messages.
     FirstTurnColdStart,
-    /// Multi-turn conversation (`conversational_message_count > 1`) that missed the warm session
+    /// Conversation with an assistant reply that missed the warm session
     /// pool (e.g. prior session retired after post-tool short-circuit, compaction, or LRU eviction).
     MidConversationColdRebuild,
     /// Reused warm session within `< 5m` idle window on the same model, yet upstream returned
@@ -58,12 +58,12 @@ impl LowCacheDiagnosticCause {
         session_reused: bool,
         cached_read_tokens: u64,
         previous_session_context_tokens: u64,
-        conversational_message_count: usize,
+        assistant_message_count: usize,
         session_idle_ms: Option<u64>,
         model_switched: bool,
     ) -> Self {
         if !session_reused {
-            if conversational_message_count > 1 {
+            if assistant_message_count > 0 {
                 Self::MidConversationColdRebuild
             } else {
                 Self::FirstTurnColdStart
@@ -85,6 +85,65 @@ impl LowCacheDiagnosticCause {
             Self::WarmLargeDeltaDilution
         }
     }
+}
+
+/// Structural evidence only. Never place message text or identifiers here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CacheMissDetails {
+    pub prior_session_state: PriorSessionState,
+    pub has_pending_calls: Option<bool>,
+    /// Zero-based position in the prior canonical transcript.
+    pub first_diff_index: Option<usize>,
+    pub first_diff_role: Option<DiffRole>,
+    pub ephemeral_notice_delta: NoticeDelta,
+    pub close_reason: CacheMissReason,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriorSessionState {
+    Idle,
+    Suspended,
+    Missing,
+    Ambiguous,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffRole {
+    User,
+    Assistant,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeDelta {
+    #[default]
+    None,
+    Added,
+    Dropped,
+    Changed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A concrete reason for declining reuse, or unknown when no evidence survived.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheMissReason {
+    PrefixMismatch,
+    PendingCallsMismatch,
+    ConfigurationChanged,
+    Ambiguous,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 /// How `turn_runner` matched (or created) the ACP session for a turn.
@@ -379,6 +438,8 @@ pub struct LowCacheHitRecord {
     pub reason: LowCacheHitReason,
     #[serde(default)]
     pub diagnostic_cause: LowCacheDiagnosticCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_miss: Option<CacheMissDetails>,
     pub cache_hit_rate_bps: u16,
     pub input_uncached_tokens: u64,
     pub cached_read_tokens: u64,

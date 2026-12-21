@@ -395,7 +395,7 @@ impl SessionPool {
         let pos = guard
             .suspended_sessions
             .iter()
-            .rposition(|e| !e.cmd_tx.is_closed() && predicate(e))?;
+            .rposition(|e| e.pi_replay.is_none() && !e.cmd_tx.is_closed() && predicate(e))?;
         guard.last_activity_unix_ms = unix_timestamp_ms();
         let entry = guard.suspended_sessions.remove(pos)?;
         guard.retained_idle_bytes = guard
@@ -450,7 +450,8 @@ impl SessionPool {
             Err(poisoned) => poisoned.into_inner(),
         };
         let pos = guard.idle_sessions.iter().rposition(|e| {
-            e.provider_id == provider_id
+            e.pi_replay.is_none()
+                && e.provider_id == provider_id
                 && !e.accumulated_messages.is_empty()
                 && e.last_response_id.as_deref() == Some(response_id)
         })?;
@@ -477,10 +478,9 @@ impl SessionPool {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let pos = guard
-            .idle_sessions
-            .iter()
-            .rposition(|e| e.provider_id == provider_id && &e.post_turn_hash == hash)?;
+        let pos = guard.idle_sessions.iter().rposition(|e| {
+            e.pi_replay.is_none() && e.provider_id == provider_id && &e.post_turn_hash == hash
+        })?;
         guard.total_sessions_reused += 1;
         guard.last_activity_unix_ms = unix_timestamp_ms();
         let entry = guard.idle_sessions.remove(pos)?;
@@ -506,7 +506,9 @@ impl SessionPool {
             Err(poisoned) => poisoned.into_inner(),
         };
         let pos = guard.idle_sessions.iter().rposition(|e| {
-            e.provider_id == provider_id && e.alt_post_turn_hash.as_ref() == Some(hash)
+            e.pi_replay.is_none()
+                && e.provider_id == provider_id
+                && e.alt_post_turn_hash.as_ref() == Some(hash)
         })?;
         guard.total_sessions_reused += 1;
         guard.last_activity_unix_ms = unix_timestamp_ms();
@@ -616,10 +618,11 @@ impl SessionPool {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let pos = guard
-            .idle_sessions
-            .iter()
-            .rposition(|e| e.provider_id == provider_id && &e.post_turn_dialogue_hash == hash)?;
+        let pos = guard.idle_sessions.iter().rposition(|e| {
+            e.pi_replay.is_none()
+                && e.provider_id == provider_id
+                && &e.post_turn_dialogue_hash == hash
+        })?;
         guard.total_sessions_reused += 1;
         guard.last_activity_unix_ms = unix_timestamp_ms();
         let entry = guard.idle_sessions.remove(pos)?;
@@ -1305,8 +1308,9 @@ impl SessionPool {
         }
         entry.retained_bytes = entry_bytes;
 
-        let resumable_record = self
-            .resumable_enabled
+        // A notice belongs to a single in-memory branch. Do not export
+        // that session into the general restart/prefix index.
+        let resumable_record = (self.resumable_enabled && entry.pi_replay.is_none())
             .then(|| resumable::record_from_idle_entry(&entry));
 
         if entry_bytes > self.max_idle_retained_bytes {

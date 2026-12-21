@@ -131,6 +131,30 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         usize,
     )> = None;
 
+    // The first marked turn may extend an ordinary, exact prefix. Once
+    // that notice is in the ACP session, only the next scoped step can own it.
+    let scoped_pi = req.pi_replay.is_some_and(|marker| marker.step > 1);
+    let scoped_summary = scoped_pi
+        && liftgate_types::session_key::is_compaction_summarization_turn(
+            req.system_instructions.as_deref(),
+            &req.messages,
+            &req.client_tools,
+        );
+    let routing_plan = |turn: &NormalizedTurnRequest| {
+        let mut plan = compute_routing_plan(
+            turn.system_instructions.as_deref(),
+            &turn.client_tools,
+            web_cfg,
+            &resolved_model,
+            &turn.messages,
+        );
+        if scoped_pi {
+            plan.prefix_lookup = None;
+            plan.cancelled_turn_lookup = None;
+            plan.compaction_lookup = None;
+        }
+        plan
+    };
     if !is_ephemeral_aux {
         if let Some(prev_resp_id) = req.previous_response_id.as_deref()
             && let Some(susp_checkout) = pool
@@ -220,13 +244,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 }
             }
         } else if req.previous_response_id.is_none() {
-            let susp_routing = compute_routing_plan(
-                req.system_instructions.as_deref(),
-                &req.client_tools,
-                web_cfg,
-                &resolved_model,
-                &req.messages,
-            );
+            let susp_routing = routing_plan(&req);
             let susp_is_compaction = susp_routing.compaction_lookup.is_some();
 
             enum SuspHashMatch<B: AcpBackend> {
@@ -248,8 +266,52 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 },
             }
 
-            let delivery =
-                liftgate_types::session_key::CodexWait::delivery(&req, resolved_model.as_str());
+            let mut pi_match = None;
+            if scoped_pi
+                && !scoped_summary
+                && let Some(idx) = req
+                    .messages
+                    .iter()
+                    .rposition(|m| m.role == CanonicalRole::Assistant)
+                && let Some((prefix, delta)) = req.messages.split_at_checked(idx + 1)
+                && let Some(assistant) = prefix.last()
+                && !delta.is_empty()
+                && let Some(current) = liftgate_pi_replay::Replay::capture(&req, prefix)
+            {
+                use crate::session_pool::PiCheckout;
+                match pool.checkout_pi(
+                    Arc::clone(&backend),
+                    &provider_id,
+                    &current,
+                    assistant,
+                    delta,
+                    |model, config| model == &resolved_model && bridge_compatible(config),
+                ) {
+                    Ok(PiCheckout::Idle(guard)) => {
+                        let hash = guard.entry().post_turn_hash;
+                        pre_unwound_prefix_checkout = Some((
+                            guard.with_agy_backends(agy_backends.clone()),
+                            hash,
+                            prefix.len(),
+                        ));
+                    }
+                    Ok(PiCheckout::Suspended(guard)) => {
+                        pi_match = Some(SuspHashMatch::PostTurn {
+                            mail_reply: None,
+                            hash: guard.entry().post_turn_hash,
+                            delta_start: prefix.len(),
+                            checkout: guard.with_agy_backends(agy_backends.clone()),
+                        });
+                    }
+                    Err(miss) => task_guard.cache_miss = miss,
+                }
+            }
+
+            let delivery = (!scoped_pi)
+                .then(|| {
+                    liftgate_types::session_key::CodexWait::delivery(&req, resolved_model.as_str())
+                })
+                .flatten();
             let matched_susp = delivery
                 .and_then(|mail| {
                     let checkout = pool.checkout_suspended_by_mail(
@@ -337,7 +399,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             delta_start,
                         })
                     })
-                });
+                })
+                .or(pi_match);
 
             match matched_susp {
                 Some(SuspHashMatch::PostTurn {
@@ -599,14 +662,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 task_guard.refresh_live_history(&[], &req.messages);
             }
 
-            let routing = compute_routing_plan(
-                req.system_instructions.as_deref(),
-                &req.client_tools,
-                web_cfg,
-                &resolved_model,
-                &req.messages,
-            );
-            is_compaction_turn = routing.compaction_lookup.is_some();
+            let routing = routing_plan(&req);
+            is_compaction_turn = scoped_summary || routing.compaction_lookup.is_some();
 
             if pre_unwound_prefix_checkout.is_none() && pre_unwound_compaction_checkout.is_none() {
                 let mut wait_candidates = Vec::with_capacity(4);
@@ -853,7 +910,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 ));
             }
 
-            if pool.has_resumable_store()
+            if !scoped_pi
+                && pool.has_resumable_store()
                 && let Some(resumed) = try_resume_persisted_session(
                     &provider_id,
                     &backend,

@@ -2,6 +2,7 @@ use super::*;
 
 /// Post-turn session state committed back to `SessionPool` when an interactive turn completes.
 pub struct CommittedSessionTurn {
+    pub(crate) pi_replay: Option<liftgate_pi_replay::Replay>,
     pub post_turn_hash: ConversationHash,
     pub alt_post_turn_hash: Option<ConversationHash>,
     pub post_turn_dialogue_hash: ConversationHash,
@@ -644,6 +645,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         self.armed = false;
         let now_ms = unix_timestamp_ms();
         let entry = SuspendedMcpEntry {
+            pi_replay: suspended.pi_replay,
             session_id: self.session_id.clone(),
             provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),
@@ -687,6 +689,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         self.armed = false;
         let now_ms = unix_timestamp_ms();
         let entry = IdleSessionEntry {
+            pi_replay: committed.pi_replay,
             session_id: self.session_id.clone(),
             provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),

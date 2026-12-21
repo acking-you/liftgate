@@ -503,6 +503,7 @@ impl TelemetryHub {
         self.notify_change();
 
         ActiveTaskGuard {
+            cache_miss: Default::default(),
             agy_turn: None,
             hub: Arc::clone(self),
             tool_ctx: Mutex::new(ToolCallTaskContext {

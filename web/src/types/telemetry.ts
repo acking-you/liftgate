@@ -877,6 +877,14 @@ export interface LowCacheHitRecord {
   session_reused: boolean;
   reason: LowCacheHitReason;
   diagnostic_cause?: LowCacheDiagnosticCause;
+  cache_miss?: {
+    prior_session_state: "idle" | "suspended" | "missing" | "ambiguous" | "unknown";
+    has_pending_calls: boolean | null;
+    first_diff_index: number | null;
+    first_diff_role: "user" | "assistant" | "unknown" | null;
+    ephemeral_notice_delta: "none" | "added" | "dropped" | "changed" | "unknown";
+    close_reason: "prefix_mismatch" | "pending_calls_mismatch" | "configuration_changed" | "ambiguous" | "unknown";
+  };
   cache_hit_rate_bps: number;
   input_uncached_tokens: number;
   cached_read_tokens: number;
