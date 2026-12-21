@@ -9,8 +9,8 @@ use axum::{
 };
 use liftgate_bench_compare::Filter;
 use liftgate_bench_core::{
-    CATALOG, HISTORY, Language, MAX_REPORT_BYTES, Plan, PlanRequest, Report, Run, Score, Summary,
-    Task, Trace,
+    CATALOG, HISTORY, HISTORY_JSON, Language, MAX_REPORT_BYTES, Plan, PlanRequest, Report, Run,
+    Score, Summary, Task, Trace,
 };
 use liftgate_bench_settings::{Change, MAX_SETTINGS_BYTES, Revision, View};
 use serde::Deserialize;
@@ -267,14 +267,15 @@ async fn scores(State(app): App, Path(id): Path<Uuid>) -> Result<Json<Vec<Score>
     Ok(Json(read(&app, id).await?.scores))
 }
 async fn history_scores() -> Result<Json<Vec<Score>>> {
-    Ok(Json(super::history()?.scores()))
+    Ok(Json(HISTORY.scores()))
 }
 async fn history_compare(State(app): App, Query(q): Query<Filter>) -> Result<Response> {
-    let mut history = super::history()?;
-    if q.with_run.is_some() {
-        super::include_cohort(app.store().await?.as_ref(), &mut history, &q).await?;
-    }
-    Ok(Json(q.compare(&history)?).into_response())
+    let extra = if q.with_run.is_some() {
+        super::additional_cohort(app.store().await?.as_ref(), &HISTORY, &q).await?
+    } else {
+        None
+    };
+    Ok(Json(q.compare(&HISTORY, extra.as_ref())?).into_response())
 }
 async fn compare(
     State(app): App,
@@ -282,9 +283,9 @@ async fn compare(
     Query(q): Query<Filter>,
 ) -> Result<Response> {
     let store = app.store().await?;
-    let mut report = store.get(id).await?.ok_or(Error::Missing)?.report;
-    super::include_cohort(&store, &mut report, &q).await?;
-    Ok(Json(q.compare(&report)?).into_response())
+    let report = store.get(id).await?.ok_or(Error::Missing)?.report;
+    let extra = super::additional_cohort(&store, &report, &q).await?;
+    Ok(Json(q.compare(&report, extra.as_ref())?).into_response())
 }
 async fn trace(State(app): App, Path((id, n)): Path<(Uuid, u32)>) -> Result<Json<Trace>> {
     Ok(Json(
@@ -358,7 +359,7 @@ pub(super) fn router(server: Arc<Server>) -> Router {
         )
         .route("/models", get(models))
         .route("/search", get(search))
-        .route("/history", get(async || raw(HISTORY)))
+        .route("/history", get(async || raw(HISTORY_JSON)))
         .route("/history/scores", get(history_scores))
         .route("/history/compare", get(history_compare))
         .route("/history/traces", get(archived))

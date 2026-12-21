@@ -14,7 +14,15 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub const SCHEMA: &str = "liftgate.bench/1";
-pub const HISTORY: &str = include_str!("../../../bench/data/history.json");
+pub const HISTORY_JSON: &str = include_str!("../../../bench/data/history.json");
+pub static HISTORY: LazyLock<Report> = LazyLock::new(|| {
+    let report: Report =
+        serde_json::from_str(HISTORY_JSON).expect("bundled history matches the report schema");
+    report
+        .validate()
+        .expect("bundled history matches the catalog");
+    report
+});
 pub const MODES: &str = include_str!("../../../bench/data/modes.json");
 pub const MAX_REPORT_BYTES: usize = 8_000_000;
 

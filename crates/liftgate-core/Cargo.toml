@@ -11,7 +11,7 @@ repository.workspace = true
 default = []
 
 [build-dependencies]
-liftgate-executable-path.workspace = true
+liftgate-web-build.workspace = true
 
 [dependencies]
 liftgate-codex-models.workspace = true

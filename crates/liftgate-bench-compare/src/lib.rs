@@ -127,11 +127,16 @@ struct Pool<'a> {
 }
 
 impl Filter {
-    pub fn compare<'a>(&self, report: &'a Report) -> Result<Vec<Board<'a>>, Invalid> {
+    pub fn compare<'a>(
+        &self,
+        report: &'a Report,
+        extra: Option<&'a Cohort>,
+    ) -> Result<Vec<Board<'a>>, Invalid> {
         let find = |id: &String| {
             report
                 .cohorts
                 .iter()
+                .chain(extra)
                 .find(|c| c.id == *id)
                 .ok_or(Invalid("Unknown cohort"))
         };

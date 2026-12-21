@@ -10,5 +10,4 @@ repository.workspace = true
 [dependencies]
 liftgate-bench-core.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 uuid.workspace = true

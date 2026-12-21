@@ -108,7 +108,7 @@ jobs:
 
           {
             printf '%s\n' \
-              'Every archive ships the CLI executables with the production Web Dashboard compiled in:' \
+              'The `liftgate-<target>` archives include the gateway dashboard and both CLI names.' \
               '- `lg` — short daily-driver CLI alias (interactive cockpit, `lg top` TUI, `lg cx`, `lg cc`, `lg m -i`)' \
               '- `liftgate` — full canonical binary name' \
               '' \
@@ -139,7 +139,7 @@ jobs:
               '| **Linux (glibc)** | x86_64 / ARM64 / ARMv7hf / RISC-V 64 / ppc64le / s390x | `liftgate-*-unknown-linux-gnu*.tar.gz` |' \
               '| **FreeBSD** | x86_64 | `liftgate-x86_64-unknown-freebsd.tar.gz` |' \
               '' \
-              'Liftgate Bench is distributed separately as `lg-bench-<target>` with the same extensions. Run `lg-bench upgrade` to update it.' \
+              'For Liftgate Bench, download the separate `lg-bench-<target>` archive with the same platform and extension. Run `lg-bench serve` and visit http://127.0.0.1:5176/. Use `lg-bench upgrade` to update it.' \
               '' \
               '> Verify integrity against `SHA256SUMS` (`sha256sum -c SHA256SUMS --ignore-missing`). Also installable via `cargo binstall liftgate`.'
           } > release_notes.md

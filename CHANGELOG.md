@@ -4,11 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.57] - 2026-12-22
+
 ### Added
 
-- [Liftgate Bench](bench/README.md) adds a standalone `lg-bench` binary for paired direct and CodeMode runs. The dashboard, CLI and REST API share a searchable task catalog, scoring and local or ClickHouse storage. Trace collection is opt-in.
-- Bench supports Chinese and English prompts, a bilingual dashboard and ten task difficulty tiers. It ships separately and reuses the gateway’s verified release installer for manual and idle updates.
-- Bench now compares models on matching tasks and reports per-check credit, time, token usage and USD cost. The Web UI, REST and CLI can test and switch storage without restarting the server.
+- Run paired direct-tool and CodeMode evaluations with [Liftgate Bench](https://github.com/acking-you/liftgate/tree/v0.3.57/bench). The separate `lg-bench` binary includes a bilingual dashboard, a JSON CLI and a loopback REST API.
+- Choose from 114 coding tasks with Chinese and English prompts, six scoring checks per task and ten difficulty tiers. Compare models on matched tasks by partial credit, time, tokens and USD cost.
+- Store results locally or connect ClickHouse from the dashboard, CLI or REST API. Both support indexed search. Trace collection is opt-in.
+
+### Changed
+
+- Liftgate and Bench share release verification and installation. Bench updates independently while idle and restarts on the same port. Use `lg-bench serve --no-auto-update` to disable automatic checks.
 
 ## [0.3.56] - 2026-12-21
 

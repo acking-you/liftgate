@@ -1,7 +1,7 @@
 //! Loopback-only, versioned Bench API. All launches use the operator's fixed local gateway.
 mod routes;
 
-use liftgate_bench_core::{HISTORY, Invalid, PlanRequest, Report, Run, Summary};
+use liftgate_bench_core::{Cohort, Invalid, PlanRequest, Report, Run, Summary};
 use liftgate_bench_runner::Job;
 use liftgate_bench_settings::Manager;
 use liftgate_bench_store::Store;
@@ -66,41 +66,33 @@ pub async fn import(store: &Store, mut report: Report) -> Result<Summary> {
     store.save(&run).await?;
     Ok(run.summary)
 }
-pub fn history() -> Result<Report> {
-    let report: Report = serde_json::from_str(HISTORY).map_err(|_| Error::Body)?;
-    report.validate()?;
-    Ok(report)
-}
 
-/// Only the explicitly selected additional cohort participates. A missing ID
-/// cannot fall through to a different run with a similar title.
-pub async fn include_cohort(
+/// Resolve only the named cohort, leaving the primary report immutable.
+pub async fn additional_cohort(
     store: &Store,
-    report: &mut Report,
+    report: &Report,
     filter: &liftgate_bench_compare::Filter,
-) -> Result<()> {
-    if let Some(id) = filter.with_run {
-        let name = filter
-            .with
-            .as_deref()
-            .ok_or(Invalid("Specify the additional cohort"))?;
-        if report.cohorts.iter().any(|c| c.id == name) {
-            return Err(Invalid("Additional cohort already exists in the primary report").into());
-        }
-        let extra = store.get(id).await?.ok_or(Error::Missing)?;
-        if extra.report.base != report.base {
-            return Err(Invalid("Source revisions differ").into());
-        }
-        report.cohorts.push(
-            extra
-                .report
-                .cohorts
-                .into_iter()
-                .find(|c| c.id == name)
-                .ok_or(Error::Missing)?,
-        );
+) -> Result<Option<Cohort>> {
+    let Some(id) = filter.with_run else {
+        return Ok(None);
+    };
+    let name = filter
+        .with
+        .as_deref()
+        .ok_or(Invalid("Specify the additional cohort"))?;
+    if report.cohorts.iter().any(|c| c.id == name) {
+        return Err(Invalid("Additional cohort already exists in the primary report").into());
     }
-    Ok(())
+    let extra = store.get(id).await?.ok_or(Error::Missing)?.report;
+    if extra.base != report.base {
+        return Err(Invalid("Source revisions differ").into());
+    }
+    let cohort = extra
+        .cohorts
+        .into_iter()
+        .find(|c| c.id == name)
+        .ok_or(Error::Missing)?;
+    Ok(Some(cohort))
 }
 
 pub struct Options {

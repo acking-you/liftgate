@@ -5,7 +5,7 @@ mod index;
 
 pub use documents::{Document, Hit, localized, pairs, trace};
 pub use index::Index;
-use liftgate_bench_core::{CATALOG, HISTORY, Invalid, Language, Report};
+use liftgate_bench_core::{CATALOG, HISTORY, Invalid, Language};
 use serde::Deserialize;
 use std::{str::FromStr, sync::LazyLock};
 use uuid::Uuid;
@@ -153,11 +153,7 @@ impl Query {
     pub fn builtin(&self) -> Option<Vec<Hit>> {
         static TASKS: LazyLock<Index> =
             LazyLock::new(|| CATALOG.tasks.iter().map(documents::task).collect());
-        static HISTORY_INDEX: LazyLock<Index> = LazyLock::new(|| {
-            let report: Report =
-                serde_json::from_str(HISTORY).expect("bundled history matches the report schema");
-            pairs(None, &report).collect()
-        });
+        static HISTORY_INDEX: LazyLock<Index> = LazyLock::new(|| pairs(None, &HISTORY).collect());
         let index = match self.scope() {
             Scope::Tasks => &*TASKS,
             Scope::History => &*HISTORY_INDEX,

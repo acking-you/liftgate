@@ -4,7 +4,7 @@ mod management;
 use clap::Parser;
 use cli::{Action, Cli};
 use liftgate_bench_api as api;
-use liftgate_bench_core::{CATALOG, Invalid, MAX_REPORT_BYTES, Report, State, now_ms};
+use liftgate_bench_core::{CATALOG, HISTORY, Invalid, MAX_REPORT_BYTES, Report, State, now_ms};
 use liftgate_bench_runner::{Job, bridge};
 use liftgate_bench_settings::Manager;
 use liftgate_bench_tasks::{Settings, Source, pack, write_results};
@@ -158,7 +158,7 @@ async fn start(cli: Cli) -> Result<bool> {
         Action::Modes => return emit_bundled(pretty, lang.modes()),
         Action::Rubric => return emit(pretty, &lang.catalog().rubric),
         Action::Compare(args) if args.run_id.is_none() && args.with_run.is_none() => {
-            return emit(pretty, &args.filter().compare(&api::history()?)?);
+            return emit(pretty, &args.filter().compare(&HISTORY, None)?);
         }
         Action::Search(args) => {
             if let Some(hits) = args.query(lang)?.builtin() {
@@ -169,11 +169,10 @@ async fn start(cli: Cli) -> Result<bool> {
             scores,
             traces: false,
         } => {
-            let report = api::history()?;
             return if *scores {
-                emit(pretty, &report.scores())
+                emit(pretty, &HISTORY.scores())
             } else {
-                emit(pretty, &report)
+                emit(pretty, &*HISTORY)
             };
         }
         Action::Pack { tasks, directory } => {
@@ -369,13 +368,17 @@ async fn start(cli: Cli) -> Result<bool> {
         }
         Action::Runs { limit, offset } => emit(pretty, &store.list(limit, offset).await?),
         Action::Compare(args) => {
-            let mut report = match args.run_id {
-                Some(id) => store.get(id).await?.ok_or(api::Error::Missing)?.report,
-                None => api::history()?,
+            let saved;
+            let report = match args.run_id {
+                Some(id) => {
+                    saved = store.get(id).await?.ok_or(api::Error::Missing)?.report;
+                    &saved
+                }
+                None => &HISTORY,
             };
             let filter = args.filter();
-            api::include_cohort(&store, &mut report, &filter).await?;
-            emit(pretty, &filter.compare(&report)?)
+            let extra = api::additional_cohort(&store, report, &filter).await?;
+            emit(pretty, &filter.compare(report, extra.as_ref())?)
         }
         Action::Search(args) => emit(pretty, &store.search(args.query(lang)?).await?),
         Action::Show { id } => emit(pretty, &store.get(id).await?.ok_or(api::Error::Missing)?),

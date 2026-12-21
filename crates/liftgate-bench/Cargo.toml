@@ -12,7 +12,7 @@ name = "lg-bench"
 path = "src/main.rs"
 
 [build-dependencies]
-liftgate-executable-path.workspace = true
+liftgate-web-build.workspace = true
 
 [dependencies]
 liftgate-bench-api.workspace = true

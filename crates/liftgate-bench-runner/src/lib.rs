@@ -83,12 +83,7 @@ async fn digest(lg: &Path) -> Result<String> {
         }
         hash.update(&buf[..n]);
     }
-    use std::fmt::Write as _;
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(hex, "{byte:02x}").expect("writing into String cannot fail");
-    }
-    Ok(hex)
+    Ok(liftgate_upgrade::hex_lower(&hash.finalize()))
 }
 
 fn lock(root: &Path, name: &str, shared: bool) -> Result<File> {
