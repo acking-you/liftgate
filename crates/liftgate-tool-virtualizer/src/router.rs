@@ -504,7 +504,8 @@ impl McpRoutingTable {
             has_virtualized_dispatch,
             has_context_spill_reader,
             has_schema_lookup: has_virtualized_dispatch,
-            schema_preflight: target_mode.is_loopback() && has_virtualized_dispatch,
+            schema_preflight: target_mode == VirtualizationTargetMode::AgyAcp
+                && has_virtualized_dispatch,
             code_mode_enhancements: true,
             target_mode,
             rebuild_fn: build_routing_table_for_profile::<P>,

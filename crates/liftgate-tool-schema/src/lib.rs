@@ -94,7 +94,9 @@ impl Display for Violation<'_> {
             Expected::Alternatives(branches) => {
                 f.write_str(": expected one of the declared alternatives")?;
                 for branch in branches.iter().take(6) {
-                    if let Some(required) = branch.get("required") {
+                    if let Some(literal) = branch.get("const") {
+                        write!(f, " ({literal})")?;
+                    } else if let Some(required) = branch.get("required") {
                         write!(f, " (requires {required})")?;
                     } else if let Some(ty) = branch.get("type") {
                         write!(f, " ({ty})")?;
@@ -159,10 +161,16 @@ fn check<'a>(
             return Err(Violation::new(Expected::Type(ty)));
         }
     }
+    let matches = |v: &Value| v == value || (v.is_number() && v.as_f64() == value.as_f64());
+    if let Some(literal) = rules.get("const")
+        && !matches(literal)
+    {
+        return Err(Violation::new(Expected::Choice(std::slice::from_ref(
+            literal,
+        ))));
+    }
     if let Some(choices) = rules.get("enum").and_then(Value::as_array)
-        && !choices
-            .iter()
-            .any(|v| v == value || (v.is_number() && v.as_f64() == value.as_f64()))
+        && !choices.iter().any(matches)
     {
         return Err(Violation::new(Expected::Choice(choices)));
     }

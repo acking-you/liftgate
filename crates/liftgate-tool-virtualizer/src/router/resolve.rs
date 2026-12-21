@@ -432,16 +432,27 @@ impl McpRoutingTable {
             };
 
             let desc_short = truncate_utf8_prefix(&item.prose_description, 520);
-            let schema_short = item
-                .parameters_json
-                .as_deref()
-                .map(|s| truncate_utf8_prefix(s, self.budget.max_single_schema_in_search_bytes))
-                .unwrap_or(Cow::Borrowed("{}"));
+            // An exact lookup can use the gateway's lossless spill reader.
+            // Clipping here would permanently discard the end of the schema
+            // before the MCP reply budget gets a chance to save it.
+            let schema = item.parameters_json.as_deref().unwrap_or("{}");
+            let exact = self.target_mode == VirtualizationTargetMode::AgyAcp
+                && self.has_context_spill_reader
+                && total_matches == 1
+                && matches!(exact_names.as_slice(), [name] if name.eq_ignore_ascii_case(&item.client_name)
+                    || name.eq_ignore_ascii_case(&item.invoke_via_mcp_name));
+            let shown = if exact {
+                Cow::Borrowed(schema)
+            } else {
+                truncate_utf8_prefix(schema, self.budget.max_single_schema_in_search_bytes)
+            };
 
             out.push_str(&format!(
-                "\n- tool: `{}`\n  invoke_via: {invoke_hint}\n  description: {desc_short}\n  inputSchema: {schema_short}\n",
+                "\n- tool: `{}`\n  invoke_via: {invoke_hint}\n  description: {desc_short}\n  inputSchema: ",
                 item.client_name
             ));
+            out.push_str(&shown);
+            out.push('\n');
             if has_code_mode_exec && let Some(ref ts) = item.ts_declaration {
                 let ts_short = truncate_utf8_prefix(ts, 1200);
                 out.push_str(&format!("  codeModeTs: {ts_short}\n"));

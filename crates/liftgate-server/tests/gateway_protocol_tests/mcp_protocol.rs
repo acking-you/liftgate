@@ -529,7 +529,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 local(
                     "search_client_tools",
                     json!({"names":["Read"]}),
-                    vec!["ranges", "maxLength"],
+                    vec!["ranges", "maxLength", "read_context_spill", "last_key"],
                 ),
                 local(
                     "Read",
@@ -818,6 +818,11 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             ..Default::default()
         })
         .unwrap();
+    let mut tools_json = tools_json;
+    let schema_notes = "extended documentation ".repeat(720);
+    tools_json[0]["parameters"]["properties"]["extra"] =
+        json!({"type":"string","description":schema_notes});
+    tools_json[0]["parameters"]["properties"]["last_key"] = json!({"type":"string"});
     let s1 = app
         .clone()
         .oneshot(
@@ -934,7 +939,17 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     let read = records.iter().find(|r| r.call_id == s1_call_id).unwrap();
     assert!(read.output_spilled);
     assert!(read.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
-    assert_eq!(records.iter().filter(|r| r.output_spilled).count(), 1);
+    let search = records
+        .iter()
+        .find(|r| r.route == ToolCallRoute::ZeroRttSearch)
+        .unwrap();
+    assert!(search.output_spilled);
+    assert!(search.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
+    assert_eq!(records.iter().filter(|r| r.output_spilled).count(), 2);
+    assert!(std::fs::read_dir(&spills.0).unwrap().flatten().any(|e| {
+        std::fs::read_to_string(e.path())
+            .is_ok_and(|s| s.contains(&schema_notes) && s.contains("last_key"))
+    }));
     let io = state.telemetry.elastic_io_snapshot();
     assert_eq!(io.tool_result_spills_created, 1);
     assert_eq!(io.history_spills_created, 0);
