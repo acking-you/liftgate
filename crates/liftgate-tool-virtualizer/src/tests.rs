@@ -215,6 +215,29 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
         VirtualizedCallDecision::ForwardToClient { arguments, .. }
             if !arguments.contains("yield_time_ms")
     ));
+    // Keep the live limit, the queue and the exact history decoder in sync.
+    let limit = catalog
+        .wire_tools
+        .iter()
+        .find(|t| t.name == "exec")
+        .and_then(|t| t.input_schema.pointer("/properties/commands/maxItems"))
+        .and_then(Value::as_u64)
+        .ok_or("missing batch capacity")?;
+    assert_eq!(limit, 12);
+    for request in [
+        json!({"commands":[cmd, "echo A", "pwd", "echo B", "ls", "echo C", "exit 19"]}),
+        json!({"patch":patch,"commands":vec![cmd;12]}),
+    ] {
+        let VirtualizedCallDecision::ForwardToClient { arguments, .. } =
+            route("exec", &request, &timed)
+        else {
+            return Err("queued batch did not reach the client".into());
+        };
+        let restored =
+            liftgate_codex_cell::archive_summary(&arguments, 4096).ok_or("missing queued batch")?;
+        assert_eq!(serde_json::from_str::<Value>(&restored)?, request);
+        assert!(liftgate_codex_cell::archive_summary(&(arguments + "text(1)"), 4096).is_none());
+    }
     assert!(matches!(
         route(CALL_CLIENT_TOOL_MCP_NAME, &json!({"name":"exec","arguments":args}), &active),
         VirtualizedCallDecision::ForwardToClient {arguments: other, ..} if other == arguments
@@ -304,6 +327,7 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
         (json!({"patch":patch}), &no_patch),
         (json!({"patch":patch, "code":"text(1)"}), &active),
         (json!({"patch":patch, "commands":[]}), &active),
+        (json!({"patch":patch, "commands":vec![cmd;13]}), &active),
         (json!({"patch":patch, "commands":null}), &active),
         (json!({"patch":"invalid"}), &active),
         (json!({"patch":framed.trim_end_matches(" ***\n")}), &active),

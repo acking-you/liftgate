@@ -18,6 +18,18 @@ impl OutputLayout {
     /// complete reply fits comfortably inside an inline preview.
     pub const MIN_LISTING_BYTES: usize = 256;
 
+    /// Match each requested command to a bounded, successful text item.
+    /// Use the client's item boundaries, never separators in shell output.
+    #[must_use]
+    pub fn complete_commands(&self, input: &str, count: usize, item_limit: usize) -> bool {
+        let mut items = self.items(input);
+        items.len() == count
+            && self
+                .header(input)
+                .is_some_and(|h| h.starts_with("Script completed\n"))
+            && items.all(|item| item.is_some_and(|s| s.len() <= item_limit && finished(s)))
+    }
+
     /// A display hint only, never used to authorize or change a command.
     #[must_use]
     pub fn listings(input: &serde_json::Value) -> Option<ListingBatch> {

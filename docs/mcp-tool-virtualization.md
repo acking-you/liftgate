@@ -166,7 +166,7 @@ alternate argument shape for the Codex freeform `exec` tool. The nested
 its only required field. When both the orchestrator and a standalone tool
 declare the method, only their common arguments are available through
 this shortcut. The tool index lists the input forms supported
-by this client. A model can submit one to six shell commands
+by this client. A model can submit one to twelve independent shell commands
 in the caller's working directory.
 
 ```json
@@ -222,10 +222,11 @@ For a long failed hunk with an unambiguous match, the error identifies
 long runs of unchanged context after the last addition. This helps locate
 missing `+` prefixes without guessing which lines to insert.
 
-The commands share one inline preview. They run concurrently and return
-results in input order. For checks after a patch, the bridge requests a
-25-second wait if the client declares
-the optional `yield_time_ms` argument. Other commands keep the client
+The commands share one inline preview. At most six run at once. When a
+call returns, the next queued command can start. Results stay in input
+order. For checks after a patch, the bridge requests a 25-second wait
+per call, or 12.5 seconds for batches of seven to twelve, if the client
+declares the optional `yield_time_ms` argument. Other commands keep the client
 default. A session ID means the command is still running. Poll it with
 `write_stdin` and empty `chars` until you get an exit code. Use a single
 command for dependent steps or separate calls when the next step needs a
@@ -263,7 +264,10 @@ ordinary path.
 
 On a stateful loopback MCP session, the bridge first tries the complete
 result with repeated search paths grouped. If that still exceeds 20 KiB,
-a recognized multi-item cell can use a 16 KiB preview. This requires the
+a recognized multi-item cell can use a 16 KiB preview. For a queued
+commands-only batch of seven to twelve, the bridge keeps up to 32 KiB
+inline when every command returned one successful item of at most 16 KiB.
+Larger replies retain the usual 16 KiB preview. Previewing requires the
 active Code Mode binding, history storage and a registered
 `read_context_spill` tool. A shortened preview points into the original
 client reply in that session, before filename grouping or any follow-up

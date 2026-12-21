@@ -311,7 +311,7 @@ impl McpSessionHandle {
                 }
                 let _ = write!(
                     head,
-                    " `commands` runs 1–{max} independent shell commands in parallel and returns results in order."
+                    " `commands` accepts 1–{max} independent shell commands and returns results in order."
                 );
             }
             let _ = write!(
@@ -379,7 +379,7 @@ impl McpSessionHandle {
             if let Some((max, patch)) = self.command_batch(mcp_name) {
                 let _ = write!(
                     text,
-                    " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent shell commands in parallel, one ordered reply)."
+                    " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent shell commands, one ordered reply)."
                 );
                 if patch {
                     text.push_str(" {\"patch\":\"...\",\"commands\":[\"...\"]} (V4A, optional checks only on success).");

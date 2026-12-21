@@ -7,7 +7,10 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, value::RawValue};
 
-pub const MAX_COMMANDS: usize = 6;
+/// A single model request can queue more work than the client should
+/// start at once. Keep the original fan-out even for a full queue.
+pub const MAX_IN_FLIGHT: usize = 6;
+pub const MAX_COMMANDS: usize = 2 * MAX_IN_FLIGHT;
 
 const PRAGMA: &str = "// @exec: {\"max_output_tokens\":24000}\n";
 const PATCH: &str = "const p=await tools.apply_patch(";
@@ -21,10 +24,29 @@ if (!p || typeof p !== 'object' || Object.getPrototypeOf(p) !== Object.prototype
     text('Patch applied.');
 "#;
 const BATCH: &str = "const results = await Promise.allSettled([\n";
+const QUEUE: &str = "const jobs = [\n";
 const CALL: &str = "  (async () => tools.exec_command({cmd: ";
 const WAIT: &str = ", yield_time_ms: 25000";
+const QUEUED_WAIT: &str = ", yield_time_ms: 12500";
 const END_CALL: &str = "}))(),\n";
-const OUTPUT: &str = concat!("]);\n", include_str!("batch_output.js"));
+const QUEUED_CALL: &str = "})),\n";
+const END_BATCH: &str = "]);\n";
+const OUTPUT: &str = include_str!("batch_output.js");
+
+// Each worker reserves its index before awaiting the caller. Slow tools
+// don't block the next free slot, and a rejection affects only that item.
+static END_QUEUE: LazyLock<String> = LazyLock::new(|| {
+    const RUN: &str = r#"const results=[];
+let next=0;
+await Promise.all(Array.from({length:workers},async()=>{
+while(next<jobs.length){
+const i=next++;
+[results[i]]=await Promise.allSettled([jobs[i]()]);
+}
+}));
+"#;
+    format!("];\nconst workers={MAX_IN_FLIGHT};\n{RUN}")
+});
 
 // Codex retains the entire script in its own conversation. Omit source
 // comments and indentation from this fixed renderer once, preserving line
@@ -53,13 +75,20 @@ pub fn script(commands: &[Value], patch: Option<String>, wait_for_checks: bool) 
         let _ = write!(code, "{PATCH}{}{CHECK_PATCH}", Value::String(patch));
     }
     if !commands.is_empty() {
-        // Leave time for the edit inside a 30s cell. Standalone reads
-        // keep the client's own default.
-        let wait = if editing && wait_for_checks { WAIT } else { "" };
-        code.push_str(BATCH);
+        // Share the 25s check window between up to two calls per slot.
+        // Standalone reads keep the client's own default.
+        let queued = commands.len() > MAX_IN_FLIGHT;
+        let wait = match (editing && wait_for_checks, queued) {
+            (false, _) => "",
+            (true, false) => WAIT,
+            (true, true) => QUEUED_WAIT,
+        };
+        let end = if queued { QUEUED_CALL } else { END_CALL };
+        code.push_str(if queued { QUEUE } else { BATCH });
         for cmd in commands {
-            let _ = write!(code, "{CALL}{cmd}{wait}{END_CALL}");
+            let _ = write!(code, "{CALL}{cmd}{wait}{end}");
         }
+        code.push_str(if queued { &END_QUEUE } else { END_BATCH });
         code.push_str(&WIRE_OUTPUT);
     }
     if editing {
@@ -95,25 +124,39 @@ pub fn archive_summary(script: &str, limit: usize) -> Option<String> {
         write!(summary, "{{\"patch\":{}", literal(patch)?).ok()?;
     }
     if batch.is_some() {
-        let batch = body.strip_prefix(BATCH)?;
-        // Cold continuations may contain cells generated before compaction.
-        let mut calls = batch
-            .strip_suffix(WIRE_OUTPUT.as_str())
-            .or_else(|| batch.strip_suffix(OUTPUT))?;
+        let (mut calls, end, wait_arg, count) = if let Some(batch) = body.strip_prefix(BATCH) {
+            // Cold continuations can precede renderer compaction.
+            let calls = batch
+                .strip_suffix(WIRE_OUTPUT.as_str())
+                .or_else(|| batch.strip_suffix(OUTPUT))?
+                .strip_suffix(END_BATCH)?;
+            (calls, END_CALL, WAIT, 1..=MAX_IN_FLIGHT)
+        } else {
+            let calls = body
+                .strip_prefix(QUEUE)?
+                .strip_suffix(WIRE_OUTPUT.as_str())?
+                .strip_suffix(END_QUEUE.as_str())?;
+            (
+                calls,
+                QUEUED_CALL,
+                QUEUED_WAIT,
+                MAX_IN_FLIGHT + 1..=MAX_COMMANDS,
+            )
+        };
         summary.push_str(if editing {
             ",\"commands\":["
         } else {
             "{\"commands\":["
         });
         let mut timed = None;
-        for n in 1..=MAX_COMMANDS {
-            let (arg, rest) = calls.strip_prefix(CALL)?.split_once(END_CALL)?;
-            let wait = arg.ends_with(WAIT);
+        for n in 1..=*count.end() {
+            let (arg, rest) = calls.strip_prefix(CALL)?.split_once(end)?;
+            let wait = arg.ends_with(wait_arg);
             if (wait && !editing) || timed.is_some_and(|t| t != wait) {
                 return None;
             }
             timed = Some(wait);
-            let cmd = arg.strip_suffix(WAIT).unwrap_or(arg);
+            let cmd = arg.strip_suffix(wait_arg).unwrap_or(arg);
             if summary.len() + cmd.len() > limit {
                 return None;
             }
@@ -123,6 +166,9 @@ pub fn archive_summary(script: &str, limit: usize) -> Option<String> {
             summary.push_str(literal(cmd)?);
             calls = rest;
             if calls.is_empty() {
+                if !count.contains(&n) {
+                    return None;
+                }
                 break;
             }
         }

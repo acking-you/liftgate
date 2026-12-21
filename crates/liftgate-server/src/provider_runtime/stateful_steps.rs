@@ -1,6 +1,7 @@
 use super::*;
 
 use liftgate_provider_activity::{Activity, Phase, bounded};
+use liftgate_types::canonical::{CodexListings, CodexOutputLayout};
 
 /// Mirror a provider operation once, even if it arrives first as a tool announcement,
 /// then as a sparse result, then again in the completed response. Only pending calls
@@ -140,7 +141,10 @@ pub(super) struct ParkedMcpCall {
 /// JavaScript to guess whether the caller submitted an isolated edit.
 pub(super) enum CodexReply {
     Patch(String),
-    Listings(liftgate_types::canonical::CodexListings),
+    Commands {
+        count: usize,
+        listings: Option<CodexListings>,
+    },
     Other,
 }
 
@@ -151,14 +155,37 @@ const CELL_SPILL_THRESHOLD: usize = CELL_PREVIEW_BYTES + 4 * 1024;
 
 impl CodexReply {
     pub(super) fn from_input(mut args: Value) -> Self {
-        if args.get("code").is_none()
-            && let Some(Value::String(patch)) = args.get_mut("patch").map(Value::take)
-            && patch.len() <= crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES
-        {
-            return Self::Patch(patch);
+        if args.get("code").is_some() {
+            return Self::Other;
         }
-        liftgate_types::canonical::CodexOutputLayout::listings(&args)
-            .map_or(Self::Other, Self::Listings)
+        if let Some(patch) = args.get_mut("patch") {
+            return match patch.take() {
+                Value::String(s)
+                    if s.len() <= crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES =>
+                {
+                    Self::Patch(s)
+                }
+                _ => Self::Other,
+            };
+        }
+        let Some(commands) = args.get("commands").and_then(Value::as_array) else {
+            return Self::Other;
+        };
+        Self::Commands {
+            count: commands.len(),
+            listings: CodexOutputLayout::listings(&args),
+        }
+    }
+
+    // A queued batch replaces up to two ordinary calls. Keep it whole
+    // within their combined preview budget if every item fits on its own.
+    fn fits_queue(&self, layout: &CodexOutputLayout, raw: &str) -> bool {
+        let Self::Commands { count, .. } = *self else {
+            return false;
+        };
+        count > liftgate_codex_cell::MAX_IN_FLIGHT
+            && raw.len() <= 2 * CELL_PREVIEW_BYTES
+            && layout.complete_commands(raw, count, CELL_PREVIEW_BYTES)
     }
 }
 
@@ -535,11 +562,12 @@ where
                                         crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES,
                                     )
                                 }
-                                Some(CodexReply::Listings(listings)) if !failed => {
-                                    layout.and_then(|layout| {
-                                        layout.compact_listings(raw, raw, *listings)
-                                    })
-                                }
+                                Some(CodexReply::Commands {
+                                    listings: Some(listings),
+                                    ..
+                                }) if !failed => layout.and_then(|layout| {
+                                    layout.compact_listings(raw, raw, *listings)
+                                }),
                                 _ => None,
                             };
                             let mut spilled = false;
@@ -549,6 +577,10 @@ where
                                 && code_mode_enhancements
                                 && compact.as_deref().unwrap_or(raw).len() > CELL_SPILL_THRESHOLD
                                 && let (Some(layout), Some(history)) = (layout, history)
+                                && !parked
+                                    .cell
+                                    .as_ref()
+                                    .is_some_and(|cell| cell.fits_queue(layout, raw))
                                 && attached.handle.has_context_spill_reader()
                                 && let Some((preview, saved)) = history
                                     .fit_codex_cell(raw, layout, CELL_PREVIEW_BYTES)

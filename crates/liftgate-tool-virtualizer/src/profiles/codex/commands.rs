@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use liftgate_codex_cell::MAX_COMMANDS;
+use liftgate_codex_cell::{MAX_COMMANDS, MAX_IN_FLIGHT};
 
 use liftgate_types::{
     canonical::CanonicalToolSpec,
@@ -186,7 +186,7 @@ impl CommandBatch {
     pub(crate) fn schema(self) -> Value {
         let mut schema = code_mode_exec_input_schema();
         schema["properties"]["commands"] = json!({
-            "description":"Runs in parallel in the caller's cwd. Returns results in order. The caller's sandbox also covers temporary files used by here-documents.",
+            "description":format!("Runs in the caller's cwd with up to {MAX_IN_FLIGHT} calls in flight. Returns results in order. The caller's sandbox also covers temporary files used by here-documents."),
             "type":"array", "minItems":1, "maxItems":MAX_COMMANDS,
             "items":{"type":"string","minLength":1}
         });

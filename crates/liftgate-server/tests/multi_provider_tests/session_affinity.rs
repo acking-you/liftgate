@@ -99,6 +99,8 @@ for raw in sys.stdin:
                     print(json.dumps({{"jsonrpc":"2.0","method":"session/update","params":{{"update":update}}}}), flush=True)
             params = ({{"name":"wait_agent","arguments":{{}}}} if "wait for a peer" in txt
                       else {{"name":"exec","arguments":{{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}}})
+            if "Queued batch" in txt:
+                params["arguments"]["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
             payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
             # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
@@ -106,6 +108,9 @@ for raw in sys.stdin:
             with direct.open(req, timeout=10) as resp:
                 mcp_res = json.loads(resp.read().decode("utf-8"))
             tool_out = mcp_res["result"]["content"][0]["text"]
+            if "Queued batch" in txt:
+                assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
+                tool_out = "complete batch"
             if "Large batch" in txt:
                 assert "hidden row" not in tool_out and "short reply" in tool_out
                 ref = tool_out.split("with path `")[1].split("`")[0]
@@ -737,48 +742,66 @@ for raw in sys.stdin:
             "parameters":{"type":"object","properties":{"code":{"type":"string"}}}
         }]
     }]);
-    let batch = |input: Value, previous: Option<&Value>| {
-        json!({"model":"grok-4.20","stream":false,"tools":desktop_tools,
-               "instructions":"Large batch", "previous_response_id":previous, "input":input})
-    };
-    let (_, _, first) = api_with(
-        &router,
-        "POST",
-        uri,
-        &[],
-        Some(batch(json!("Large batch"), None)),
-    )
-    .await;
-    let id = first["output"][0]["call_id"].as_str().unwrap();
     let large = format!(
         "{}hidden row\n{}",
         "line\n".repeat(4_000),
         "more\n".repeat(4_000)
     );
-    let reply = json!([{"type":"custom_tool_call_output","call_id":id,"output":[
-        {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
-        {"type":"input_text","text":large},
-        {"type":"input_text","text":"short reply"}
-    ]}]);
-    let (_, _, second) = api_with(
-        &router,
-        "POST",
-        uri,
-        &[],
-        Some(batch(reply, Some(&first["id"]))),
-    )
-    .await;
-    assert!(second.to_string().contains("hidden row"), "{second}");
+    // Seven moderate replies fit in two ordinary previews. Avoid clipping
+    // the middle of every file just because they arrived together.
+    let edge = "line\n".repeat(360);
+    let queued = (0..7)
+        .map(|i| {
+            format!(
+                "{{\"exit_code\":0,\"original_token_count\":900}}\n{edge}middle row {i}\n{edge}"
+            )
+        })
+        .collect();
+    for (label, replies, expected, spilled) in [
+        (
+            "Large batch",
+            vec![large, "short reply".to_owned()],
+            "hidden row",
+            true,
+        ),
+        ("Queued batch", queued, "complete batch", false),
+    ] {
+        let batch = |input: Value, previous: Option<&Value>| {
+            json!({"model":"grok-4.20","stream":false,"tools":desktop_tools,
+                   "instructions":label, "previous_response_id":previous, "input":input})
+        };
+        let (_, _, first) =
+            api_with(&router, "POST", uri, &[], Some(batch(json!(label), None))).await;
+        let id = first["output"][0]["call_id"].as_str().unwrap();
+        let header = "Script completed\nWall time 0.1 seconds\nOutput:\n";
+        let mut output = vec![json!({"type":"input_text","text":header})];
+        output.extend(
+            replies
+                .into_iter()
+                .map(|text| json!({"type":"input_text","text":text})),
+        );
+        let reply = json!([{"type":"custom_tool_call_output","call_id":id,"output":output}]);
+        let (_, _, second) = api_with(
+            &router,
+            "POST",
+            uri,
+            &[],
+            Some(batch(reply, Some(&first["id"]))),
+        )
+        .await;
+        assert!(second.to_string().contains(expected), "{second}");
+        assert_eq!(
+            telemetry
+                .tool_call_detail(id)
+                .unwrap()
+                .record
+                .output_spilled,
+            spilled
+        );
+    }
     let desktop_log = std::fs::read_to_string(&grok_turns).unwrap();
     assert!(desktop_log.contains("toolName=mcp_cua_repl_js "));
     assert_eq!(desktop_log.matches("tools.mcp__cua_repl__js").count(), 1);
-    assert!(
-        telemetry
-            .tool_call_detail(id)
-            .unwrap()
-            .record
-            .output_spilled
-    );
 
     // With a mailbox wake, the desktop can omit both wait_agent items.
     // Identical siblings must resume their own MCP calls, even out of LRU order.
