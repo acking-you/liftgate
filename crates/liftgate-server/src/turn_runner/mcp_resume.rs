@@ -14,38 +14,76 @@ pub(super) const fn mcp_reply_limit(policy: &OptimizationPolicy) -> Option<usize
 pub(super) type UnpinnedPromptFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<PromptTurnResult, AcpError>> + Send>>;
 
-pub(super) fn can_satisfy_pending_mcp_calls(
-    pending_calls: &[PendingMcpCallInfo],
-    delta_messages: &[CanonicalMessage],
+/// The final tools/call reply shares its byte limit with these blocks.
+/// Prepare them once so the routing decision and the wire use the same text.
+pub(super) struct McpReplyExtras {
+    pub(super) tools_delta: Option<String>,
+    pub(super) followup: Option<String>,
+    xml_framing: usize,
+}
+
+impl McpReplyExtras {
+    pub(super) fn bytes(&self) -> usize {
+        // agy joins adjacent text blocks with one newline.
+        self.xml_framing
+            + self.tools_delta.as_ref().map_or(0, |s| 1 + s.len())
+            + self.followup.as_ref().map_or(0, |s| 1 + s.len())
+    }
+}
+
+pub(super) fn prepare_mcp_continuation(
+    entry: &crate::session_pool::SuspendedMcpEntry,
+    req: &NormalizedTurnRequest,
+    delta_start: usize,
+    mail_reply: Option<CanonicalMessage>,
     optimization: &OptimizationPolicy,
-) -> bool {
-    if pending_calls.is_empty() {
-        return false;
-    }
-    if delta_messages
+    spill: &mut Option<SpillStore>,
+) -> Option<(Vec<CanonicalMessage>, McpReplyExtras)> {
+    use liftgate_types::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES;
+    let pending_calls = &entry.pending_calls;
+    let last = pending_calls.last()?;
+    let delta = if let Some(reply) = mail_reply {
+        std::borrow::Cow::Owned(vec![reply])
+    } else {
+        let messages = req.messages.get(delta_start..)?;
+        if messages.iter().any(|m| m.role == CanonicalRole::Assistant) {
+            return None;
+        }
+        let harness = detect_harness_by_tools(&entry.declared_tools).or(req.detected_harness);
+        req.render_messages_for_outbound(delta_start, harness)
+    };
+    // Without a reader we cannot substitute a preview for the full result.
+    let preview = if spill.is_some() && entry.mcp_handle.has_context_spill_reader() {
+        AGY_ACP_MIN_CELL_PREVIEW_BYTES
+    } else {
+        usize::MAX
+    };
+    let mut xml_framing = 0usize;
+    let mut last_bytes = 0usize;
+    let mut xml_bytes = 0usize;
+    let mut received: HashMap<_, _> = pending_calls
         .iter()
-        .any(|m| m.role == CanonicalRole::Assistant)
-    {
-        return false;
-    }
-    let mut followup_bytes = 0usize;
-    let mut provided_suffixes: HashSet<&str> = HashSet::with_capacity(pending_calls.len());
-    for msg in delta_messages {
+        .map(|call| (call.nonce_suffix.as_str(), false))
+        .collect();
+    for msg in delta.iter() {
         for part in &msg.parts {
             match part {
-                CanonicalPart::ToolResult { call_id, .. } => {
+                CanonicalPart::ToolResult {
+                    call_id,
+                    output,
+                    is_error,
+                } => {
                     let norm = strip_call_prefix(call_id);
-                    if !norm.is_empty() {
-                        provided_suffixes.insert(norm);
+                    if let Some(seen) = received.get_mut(norm) {
+                        *seen = !norm.is_empty();
+                        if norm == last.nonce_suffix && !output.is_empty() {
+                            last_bytes += output.len() + usize::from(last_bytes != 0);
+                        }
+                    } else {
+                        let wrapper = xml_result_parts(call_id, *is_error, "");
+                        xml_framing += 1 + wrapper.into_iter().map(str::len).sum::<usize>();
+                        xml_bytes += output.len().min(preview);
                     }
-                    if !pending_calls.iter().any(|p| p.nonce_suffix == norm) {
-                        // XML siblings share the last MCP response with their own
-                        // wrapper and must each have room for a lossless reference.
-                        followup_bytes = followup_bytes.saturating_add(call_id.len() + 512);
-                    }
-                }
-                CanonicalPart::Text(text) if !is_developer_instructions_block(text) => {
-                    followup_bytes = followup_bytes.saturating_add(text.len() + 2);
                 }
                 // agy can turn MCP image results into private host file paths.
                 // Unwind this step and deliver Codex screenshots as actual ACP
@@ -63,18 +101,33 @@ pub(super) fn can_satisfy_pending_mcp_calls(
                         )
                     }) =>
                 {
-                    return false;
+                    return None;
                 }
                 _ => {}
             }
         }
     }
-    // Leave space for the tools update (two 2 KB lists), framing, and a
-    // recoverable result. Larger user follow-ups travel in an ACP prompt.
-    mcp_reply_limit(optimization).is_none_or(|limit| followup_bytes <= limit / 3)
-        && pending_calls
-            .iter()
-            .all(|p| provided_suffixes.contains(p.nonce_suffix.as_str()))
+    if received.values().any(|&seen| !seen) {
+        return None;
+    }
+    let extras = McpReplyExtras {
+        followup: mcp_followup(&delta, optimization),
+        xml_framing,
+        tools_delta: build_mcp_tools_delta(
+            &entry.mcp_handle,
+            &entry.declared_tools,
+            req,
+            &entry.tool_nonce,
+            spill,
+        ),
+    };
+    // Short results only need their actual size. Leave each long result
+    // enough space for a useful preview and a reference to its full output.
+    let minimum = last_bytes.min(preview) + xml_bytes;
+    if mcp_reply_limit(optimization).is_some_and(|limit| extras.bytes() + minimum > limit) {
+        return None;
+    }
+    Some((delta.into_owned(), extras))
 }
 
 pub(super) fn abort_suspended_checkout<B: AcpBackend>(
@@ -188,6 +241,22 @@ pub(super) fn with_tool_choice(
     (!text.is_empty()).then_some(text)
 }
 
+fn build_mcp_tools_delta<S: liftgate_types::session_key::TruncationSpillSink>(
+    handle: &McpSessionHandle,
+    previous: &[liftgate_types::canonical::CanonicalToolSpec],
+    req: &NormalizedTurnRequest,
+    tool_nonce: &str,
+    spill: &mut S,
+) -> Option<String> {
+    let current = &req.client_tools;
+    let mut delta =
+        build_mcp_virtualized_tools_delta_xml_with_spill(previous, current, tool_nonce, spill);
+    if let Some(text) = &mut delta {
+        handle.append_codex_binding_changes(text, previous, current);
+    }
+    with_tool_choice(delta, Some(handle), req)
+}
+
 pub(super) fn sync_and_build_warm_tools_delta<
     S: liftgate_types::session_key::TruncationSpillSink,
 >(
@@ -197,20 +266,18 @@ pub(super) fn sync_and_build_warm_tools_delta<
     tool_nonce: &str,
     spill: &mut S,
 ) -> Option<String> {
-    let next_tools = &req.client_tools;
-    let directive = if let Some(handle) = mcp_handle {
-        handle.sync_client_tools(next_tools);
-        let mut delta = build_mcp_virtualized_tools_delta_xml_with_spill(
-            prev_tools, next_tools, tool_nonce, spill,
-        );
-        if let Some(text) = &mut delta {
-            handle.append_codex_binding_changes(text, prev_tools, next_tools);
-        }
-        delta
+    if let Some(handle) = mcp_handle {
+        handle.sync_client_tools(&req.client_tools);
+        build_mcp_tools_delta(handle, prev_tools, req, tool_nonce, spill)
     } else {
-        build_client_tools_delta_xml_with_spill(prev_tools, next_tools, tool_nonce, spill)
-    };
-    with_tool_choice(directive, mcp_handle.map(Arc::as_ref), req)
+        let delta = build_client_tools_delta_xml_with_spill(
+            prev_tools,
+            &req.client_tools,
+            tool_nonce,
+            spill,
+        );
+        with_tool_choice(delta, None, req)
+    }
 }
 
 /// Keeps what an `agy` turn (cold, warm or resumed) forwarded in its full-context capture: the
@@ -320,7 +387,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
     step_lease: SessionLeaseGuard<B>,
     vision_offload_enabled: bool,
     task_guard: ActiveTaskGuard,
-    mut delta_for_reply: Vec<CanonicalMessage>,
+    (mut delta_for_reply, mut extras): (Vec<CanonicalMessage>, McpReplyExtras),
     delta_start_index: usize,
     req: NormalizedTurnRequest,
     web_cfg: WebToolBridgeConfig,
@@ -335,13 +402,9 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
 ) -> ActiveTurnStream {
     let distill_harness =
         req.distillation_harness_with(detect_harness_by_tools(&promoted.declared_tools));
-    let tools_delta = sync_and_build_warm_tools_delta(
-        step_lease.mcp_handle(),
-        &promoted.declared_tools,
-        &req,
-        step_lease.tool_nonce(),
-        &mut spill_store,
-    );
+    if let Some(handle) = step_lease.mcp_handle() {
+        handle.sync_client_tools(&req.client_tools);
+    }
     step_lease.refresh_mcp_summary(req.client_tools.len());
     let full_messages = std::mem::take(&mut promoted.accumulated_messages);
     let base_state_hash = hash_conversation_state(
@@ -381,7 +444,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         prefix_hash_hex: Some(format_conversation_hash_hex(&promoted.post_turn_hash)),
         base_state_hash_hex: format_conversation_hash_hex(&base_state_hash),
         acp_system_append: None,
-        tools_delta_xml: tools_delta.clone(),
+        tools_delta_xml: extras.tools_delta.clone(),
         distill_harness,
     };
     record_agy_turn_context_trace(
@@ -434,6 +497,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
                     vision_offload_usage = usage;
                     task_guard.record_vision_offload(image_count);
                     replace_delta_images_with_vision_text(&mut delta_for_reply, &text_blocks);
+                    extras.followup = mcp_followup(&delta_for_reply, &optimization);
                 }
                 VisionOffloadOutcome::FallbackOriginal => {}
                 VisionOffloadOutcome::RateLimited(err) => {
@@ -459,7 +523,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
             &promoted.pending_calls,
             &delta_for_reply,
             &req,
-            tools_delta.as_deref(),
+            extras,
             &mut spill_store,
             &optimization,
             &task_guard,

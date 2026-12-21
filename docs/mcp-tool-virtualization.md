@@ -230,6 +230,11 @@ For a long failed hunk with an unambiguous match, the error identifies
 long runs of unchanged context after the last addition. This helps locate
 missing `+` prefixes without guessing which lines to insert.
 
+For a direct `apply_patch` verification failure, the agy bridge analyzes the
+complete error before shortening it. When the diagnosis fits, it reports
+the original hunk length and whether any edits took effect. Oversized
+errors stay available through the spill reader when storage is enabled.
+
 The commands share one inline preview. At most six run at once. When a
 call returns, the next queued command can start. Results stay in input
 order. For checks after a patch, the bridge requests a 25-second wait
@@ -264,9 +269,12 @@ Responses can carry a header followed by separate text items for `exec` and
 `wait`. Liftgate keeps their byte offsets outside the canonical history.
 For a single report, standalone `=== title ===` lines can supply boundaries.
 With spill enabled, all text blocks in one agy MCP reply share 9,600
-bytes. The bridge reserves space for catalog changes, follow-up text and
-any sibling XML results before fitting the cell. Large follow-ups travel
-in an ACP prompt. On macOS, the official agy 1.6.1 CLI retained test
+bytes. The bridge counts the rendered tool update, follow-up text,
+wrappers and separators. With a spill reader it reserves up to 1,024 bytes
+per result sharing the last reply, then distributes the remaining space.
+If the combined text and those previews fit, the current prompt continues.
+Otherwise the follow-up travels in a new ACP prompt on the warm session.
+On macOS, the official agy 1.6.1 CLI retained test
 markers at 10,240 bytes and lost them at 10,241 bytes. Splitting 11,500
 bytes across two blocks also lost the markers. For stateless HTTP the
 cell budget is 16 KiB with `spill_truncation` explicitly enabled.

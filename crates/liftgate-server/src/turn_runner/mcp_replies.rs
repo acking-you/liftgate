@@ -56,10 +56,51 @@ pub(super) fn replace_delta_images_with_vision_text(
     }
 }
 
-pub(super) fn is_developer_instructions_block(text: &str) -> bool {
-    let trimmed = text.trim();
-    trimmed.starts_with("<developer_instructions>")
-        && trimmed.ends_with("</developer_instructions>")
+pub(super) fn mcp_followup(
+    messages: &[CanonicalMessage],
+    optimization: &OptimizationPolicy,
+) -> Option<String> {
+    let mut followup = String::new();
+    for part in messages.iter().flat_map(|msg| &msg.parts) {
+        let CanonicalPart::Text(text) = part else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.starts_with("<developer_instructions>")
+            && trimmed.ends_with("</developer_instructions>")
+        {
+            continue;
+        }
+        let cleaned = optimization
+            .strip_billing_noise
+            .then(|| strip_billing_noise(text));
+        let text = cleaned.as_deref().unwrap_or(text).trim();
+        if !text.is_empty() {
+            followup.push_str(if followup.is_empty() {
+                "<user_followup_message>\n"
+            } else {
+                "\n\n"
+            });
+            followup.push_str(text);
+        }
+    }
+    (!followup.is_empty()).then(|| {
+        followup.push_str("\n</user_followup_message>");
+        followup
+    })
+}
+
+/// Measure the same wrapper we send, without copying an unbounded output.
+pub(super) fn xml_result_parts<'a>(id: &'a str, error: bool, text: &'a str) -> [&'a str; 7] {
+    [
+        "<client_tool_result tool_call_id=\"",
+        id,
+        "\" is_error=\"",
+        if error { "true" } else { "false" },
+        "\">\n",
+        text,
+        "\n</client_tool_result>",
+    ]
 }
 
 fn sanitize_mcp_tool_result_text_with_policy(
@@ -95,6 +136,30 @@ fn sanitize_mcp_tool_result_text_with_policy(
     let is_patch_tool = client_tool_name.eq_ignore_ascii_case("apply_patch")
         || client_tool_name.eq_ignore_ascii_case("patch");
     let layout = codex_output.filter(|_| optimization.code_mode_enhancements);
+    // Diagnose the complete hunk before an excerpt can change its line
+    // count or hide the context needed to identify the failed edit.
+    if is_patch_tool
+        && optimization.code_mode_enhancements
+        && let Some(mut diag) =
+            crate::tool_calls::diagnose_apply_patch_failure(&term_clean, patch_arguments)
+        && diag.len() <= limit
+    {
+        let oversized = term_clean.len() > limit;
+        if oversized
+            && let Some(path) = spill_store.spill_for_budget(
+                &format!("tool_result:{client_tool_name}"),
+                raw_output,
+                limit,
+            )
+        {
+            let reader = spill_store.spill_reader().as_str();
+            let hint = format!("\n[Full patch error: `{reader}` with path `{path}`.]");
+            if hint.len() <= limit - diag.len() {
+                diag.push_str(&hint);
+            }
+        }
+        return (diag, oversized);
+    }
     if !is_patch_tool
         && optimization.code_mode_enhancements
         && let Some(args) = patch_arguments
@@ -148,14 +213,6 @@ fn sanitize_mcp_tool_result_text_with_policy(
     };
     if !optimization.code_mode_enhancements {
         return (sanitized, spilled);
-    }
-    if is_patch_tool
-        && !spilled
-        && let Some(diag) =
-            crate::tool_calls::diagnose_apply_patch_failure(&sanitized, patch_arguments)
-        && diag.len() <= limit
-    {
-        return (diag, false);
     }
     let content_len = sanitized.len();
     if is_patch_tool && crate::tool_calls::reports_apply_patch_failure(&sanitized) {
@@ -261,7 +318,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
     pending_calls: &[PendingMcpCallInfo],
     delta_messages: &[CanonicalMessage],
     req: &NormalizedTurnRequest,
-    tools_delta_xml: Option<&str>,
+    mut extras: McpReplyExtras,
     spill_store: &mut Option<SpillStore>,
     optimization: &OptimizationPolicy,
     task_guard: &ActiveTaskGuard,
@@ -281,8 +338,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
     // Most replies consist of one output. Borrow it along with the client's
     // original ID (the pending ID may use a different call_ prefix).
     let mut matched_results = HashMap::with_capacity(pending_calls.len());
-    let mut extra_xml_results: Vec<(String, String, bool)> = Vec::new();
-    let mut followup_texts: Vec<String> = Vec::new();
+    let mut extra_xml_results = Vec::new();
     let mut followup_images: Vec<(String, String)> = Vec::new();
 
     for msg in delta_messages {
@@ -308,21 +364,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                         }
                         *error |= *is_error;
                     } else {
-                        extra_xml_results.push((call_id.clone(), output.clone(), *is_error));
-                    }
-                }
-                CanonicalPart::Text(text) => {
-                    if is_developer_instructions_block(text) {
-                        continue;
-                    }
-                    let cleaned: std::borrow::Cow<'_, str> = if optimization.strip_billing_noise {
-                        std::borrow::Cow::Owned(strip_billing_noise(text))
-                    } else {
-                        std::borrow::Cow::Borrowed(text)
-                    };
-                    let trimmed = cleaned.trim();
-                    if !trimmed.is_empty() {
-                        followup_texts.push(trimmed.to_owned());
+                        extra_xml_results.push((call_id.as_str(), output.as_str(), *is_error));
                     }
                 }
                 CanonicalPart::ImageBase64 {
@@ -330,7 +372,8 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                 } => {
                     followup_images.push((media_type.clone(), data.clone()));
                 }
-                CanonicalPart::Reasoning(_)
+                CanonicalPart::Text(_)
+                | CanonicalPart::Reasoning(_)
                 | CanonicalPart::SignedThinking { .. }
                 | CanonicalPart::RedactedThinking { .. }
                 | CanonicalPart::ToolCall { .. } => {}
@@ -338,12 +381,6 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         }
     }
 
-    let followup = (!followup_texts.is_empty()).then(|| {
-        format!(
-            "<user_followup_message>\n{}\n</user_followup_message>",
-            followup_texts.join("\n\n")
-        )
-    });
     let limit = mcp_reply_limit(optimization).unwrap_or(usize::MAX);
     let total_pending = pending_calls.len();
     let mut replies = Vec::with_capacity(total_pending);
@@ -355,17 +392,11 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         let (result_id, raw_out, is_error) = matched_results
             .remove(pending.nonce_suffix.as_str())
             .unwrap_or_default();
-        let update = tools_delta_xml.filter(|s| idx + 1 == total_pending && !s.trim().is_empty());
         // agy limits the sum of text blocks in a single tools/call reply.
         // The final reply can carry a tools update, follow-up and XML siblings.
         let mut cap = limit;
         if idx + 1 == total_pending && limit != usize::MAX {
-            let mut available = limit
-                .saturating_sub(update.map_or(0, |s| 1 + s.len()))
-                .saturating_sub(followup.as_ref().map_or(0, |s| 1 + s.len()));
-            for (id, _, _) in &extra_xml_results {
-                available = available.saturating_sub(id.len() + 96);
-            }
+            let available = limit.saturating_sub(extras.bytes());
             cap = if extra_xml_results.is_empty() {
                 available
             } else {
@@ -466,7 +497,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         let mut content = vec![McpContentItem::Text { text: sanitized }];
 
         if idx + 1 == total_pending {
-            for (xml_id, xml_out, xml_err) in &extra_xml_results {
+            for &(xml_id, xml_out, xml_err) in &extra_xml_results {
                 let (clean_xml, xml_spilled) = sanitize_mcp_tool_result_text_with_policy(
                     xml_out,
                     None,
@@ -480,7 +511,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                         cap.min(xml_out.len())
                     },
                 );
-                if clean_xml != *xml_out {
+                if clean_xml != xml_out {
                     task_guard.record_tool_result_rewrite(
                         xml_id,
                         strip_call_prefix(xml_id),
@@ -493,7 +524,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                         xml_id,
                         xml_out,
                         &clean_xml,
-                        *xml_err,
+                        xml_err,
                         xml_spilled,
                         Vec::new(),
                     );
@@ -503,18 +534,14 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                     spilled_results = spilled_results.saturating_add(1);
                 }
                 content.push(McpContentItem::Text {
-                    text: format!(
-                        "<client_tool_result tool_call_id=\"{xml_id}\" is_error=\"{xml_err}\">\n{clean_xml}\n</client_tool_result>"
-                    ),
+                    text: xml_result_parts(xml_id, xml_err, &clean_xml).concat(),
                 });
             }
-            if let Some(td_xml) = update {
-                content.push(McpContentItem::Text {
-                    text: td_xml.to_owned(),
-                });
+            if let Some(text) = extras.tools_delta.take() {
+                content.push(McpContentItem::Text { text });
             }
-            if let Some(text) = &followup {
-                content.push(McpContentItem::Text { text: text.clone() });
+            if let Some(text) = extras.followup.take() {
+                content.push(McpContentItem::Text { text });
             }
             for (mime_type, data) in &followup_images {
                 content.push(McpContentItem::Image {

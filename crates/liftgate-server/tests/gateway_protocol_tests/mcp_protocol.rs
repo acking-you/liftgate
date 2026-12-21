@@ -213,8 +213,10 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
     const CELL: &str = "const cmds = ['a','b',...Array(12).fill('c')]; const rs = await Promise.all(cmds.map(cmd => tools.exec_command({cmd}))); for (const r of rs) text(r.session_id ? r : r.output)";
     const AMBIGUOUS_HITS: &str = "deep/path/report:4:needle\ndeep/path/report-12-copy:7:needle\n";
+    const OLD_LINE: &str = "let original = tab.read_text().await?;\n";
     const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
+        let removed = format!("-{OLD_LINE}").repeat(300);
         let mut backend = MockAcpBackend::new(vec![
             MockScript::McpInteractive {
                 steps: vec![
@@ -256,6 +258,19 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                                 "src/panels/tab20.rs",
                             ]
                         },
+                    },
+                    McpMockStep::CallTool {
+                        usage_used: 950,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "apply_patch".to_owned(),
+                        arguments: json!({"patch":format!("*** Begin Patch\n*** Update File: src/tab.rs\n@@\n{removed}+new\n*** End Patch")}),
+                        expect_reply_substrings: vec![
+                            "atomic: no files were modified",
+                            "expected hunk had 300 line(s)",
+                            "read_context_spill",
+                            "Keep the current tab open.",
+                        ],
                     },
                     McpMockStep::CallTool {
                         usage_used: 970,
@@ -347,6 +362,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                  "parameters":{"type":"object","properties":{"plan":{"type":"array"}}}},
                 {"type":"function","name":"view_image","description":"Inspect a local image",
                  "parameters":{"type":"object","properties":{"path":{"type":"string"}}}},
+                {"type":"custom","name":"apply_patch","format":{"type":"text"},
+                 "description":"Use the apply_patch tool to edit files. This is a FREEFORM tool."},
                 {"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
                  "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
@@ -411,7 +428,41 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 .unwrap()
                 .extend([search.clone(), listings]);
         }
+        // A steering message can exceed a third of the reply budget. The
+        // full verification error cannot fit, but its diagnosis still can.
+        let editing = send(&body).await?;
+        let patch = &editing["output"][0];
+        assert_eq!(patch["name"], "apply_patch");
+        let error = format!(
+            "apply_patch verification failed: Failed to find expected lines in src/tab.rs:\n{}",
+            OLD_LINE.repeat(300)
+        );
+        let failure = json!({
+            "type":"custom_tool_call_output", "call_id":patch["call_id"], "output":error
+        });
+        let steer = json!({
+            "role":"user","content":format!("{}Keep the current tab open.", "说明".repeat(600))
+        });
+        if store {
+            body["previous_response_id"] = editing["id"].clone();
+            body["input"] = json!([failure, steer]);
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([patch.clone(), failure, steer]);
+        }
         let inspected = send(&body).await?;
+        let failed_edit = telemetry
+            .tool_call_detail(patch["call_id"].as_str().unwrap())
+            .unwrap();
+        let file = liftgate_types::session_key::format_content_addressed_spill_filename(
+            "tool_result:apply_patch",
+            &error,
+        );
+        assert!(failed_edit.record.output_spilled);
+        assert!(failed_edit.forwarded_output.unwrap().contains(&file));
+        assert_eq!(std::fs::read_to_string(spills.join(file))?, error);
         let cell = &inspected["output"][0];
         assert_eq!(cell["type"], "custom_tool_call");
         assert_eq!(cell["input"], CELL);

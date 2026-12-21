@@ -170,18 +170,15 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
             if mcp_enabled
                 && susp_checkout.entry().model_id == resolved_model
                 && bridge_compatible(susp_checkout.entry().resumable_config)
-                && can_satisfy_pending_mcp_calls(
-                    &susp_checkout.entry().pending_calls,
-                    &req.messages,
+                && let Some(continuation) = prepare_mcp_continuation(
+                    susp_checkout.entry(),
+                    &req,
+                    0,
+                    None,
                     &optimization,
+                    &mut spill_store,
                 )
             {
-                let outbound_harness =
-                    detect_harness_by_tools(&susp_checkout.entry().declared_tools)
-                        .or(req.detected_harness);
-                let delta_for_reply = req
-                    .render_messages_for_outbound(0, outbound_harness)
-                    .into_owned();
                 let delta_start_index = susp_checkout.entry().accumulated_messages.len();
                 task_guard.refresh_live_history(
                     &susp_checkout.entry().accumulated_messages,
@@ -204,7 +201,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     step_lease,
                     vision_offload_enabled,
                     task_guard,
-                    delta_for_reply,
+                    continuation,
                     delta_start_index,
                     req,
                     web_cfg,
@@ -414,24 +411,15 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         && !susp_is_compaction
                         && checkout.entry().model_id == resolved_model
                         && bridge_compatible(checkout.entry().resumable_config)
-                        && let Some(delta_slice) = req.messages.get(delta_start..)
-                        && (mail_reply.is_some()
-                            || can_satisfy_pending_mcp_calls(
-                                &checkout.entry().pending_calls,
-                                delta_slice,
-                                &optimization,
-                            ))
+                        && let Some(continuation) = prepare_mcp_continuation(
+                            checkout.entry(),
+                            &req,
+                            delta_start,
+                            mail_reply,
+                            &optimization,
+                            &mut spill_store,
+                        )
                     {
-                        let outbound_harness =
-                            detect_harness_by_tools(&checkout.entry().declared_tools)
-                                .or(req.detected_harness);
-                        let delta_for_reply = mail_reply.map_or_else(
-                            || {
-                                req.render_messages_for_outbound(delta_start, outbound_harness)
-                                    .into_owned()
-                            },
-                            |reply| vec![reply],
-                        );
                         let combined_len = req.messages.len();
                         let (mut promoted, step_lease) =
                             checkout.promote_for_mcp_continuation(combined_len);
@@ -443,7 +431,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             step_lease,
                             vision_offload_enabled,
                             task_guard,
-                            delta_for_reply,
+                            continuation,
                             delta_start,
                             req,
                             web_cfg,
