@@ -395,9 +395,11 @@ Non-core `Function` tools are grouped deterministically:
 With tool virtualization off, the optimized agy bridge can still add
 `search_client_tools` in a free slot. It keeps the client's direct tools
 and leaves `call_client_tool` disabled. At the slot limit the signature
-index includes optional keys where space permits. Exact-name lookups
-can point to the complete schema via `read_context_spill` when the
-reader is available. Raw passthrough leaves discovery unchanged.
+index includes optional keys where space permits. A single full client
+name or direct MCP name takes priority over suffix and short action
+matches. With a unique match, `read_context_spill` can return the entire
+schema even when a similarly named tool exists. Raw passthrough leaves
+discovery unchanged.
 
 - `search_client_tools` supports `query` (multi-token lexical ranking across canonical name, action, namespace, parameter names, and description), `namespace` filtering, `names` exact schema lookup, and `limit` (`1..=20`, default `8`).
 - Inside `run_mcp_session_driver`'s `'substep_loop`:
@@ -409,7 +411,8 @@ reader is available. Raw passthrough leaves discovery unchanged.
 When resolving `ns__<namespace>` or `call_client_tool`:
 - Accepts flexible argument layouts (`{"action": "...", "args": {...}}`, `"arguments"` / `"params"` aliases, stringified JSON objects, or flattened top-level fields) and both short `action` names (`_fetch_pr` / `fetch_pr`) and full canonical tool names.
 - **Unknown action self-healing**: Returns `is_error: true` locally inside `'substep_loop` with the closest available action names in that namespace instead of forwarding an invalid call to the client.
-- **Argument checks** apply the existing top-level container conversion and required-key checks. On optimized agy sessions, nested fields get the same bounded checks as direct calls. The bridge leaves nested strings intact. A local error identifies the failing field so the model can retry in the same turn. `MAX_CONSECUTIVE_PREFLIGHT_REJECTIONS` limits repeated failures.
+- **Argument checks** apply the existing top-level container conversion and required-key checks. On optimized agy sessions, nested fields get the same bounded checks as direct calls. The bridge leaves nested strings intact. A local error identifies the failing field so the model can retry in the same turn. `MAX_CONSECUTIVE_PREFLIGHT_MCP_REJECTIONS` limits repeated failures.
+- **Schema alternatives** retain common constraints declared alongside `anyOf` and `oneOf`, including property types, string lengths and closed objects. The client resolves references and selects the applicable branch.
 
 ### 4.5 Warm Session Dynamic Tool Sync (`RwLock` Routing Table)
 

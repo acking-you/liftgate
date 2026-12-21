@@ -358,6 +358,22 @@ impl McpRoutingTable {
             scored.push((score, idx, item));
         }
 
+        // A single full client or direct wire name wins over suffixes
+        // and short hub actions. Check uniqueness before applying limit.
+        let mut full_schema = false;
+        if self.target_mode == VirtualizationTargetMode::AgyAcp
+            && let [name] = exact_names.as_slice()
+        {
+            let named = |item: &IndexedClientTool| {
+                name.eq_ignore_ascii_case(&item.client_name)
+                    || (name.eq_ignore_ascii_case(&item.invoke_via_mcp_name)
+                        && self.direct_by_mcp.contains_key(&item.invoke_via_mcp_name))
+            };
+            if scored.iter().any(|(_, _, item)| named(item)) {
+                scored.retain(|(_, _, item)| named(item));
+                full_schema = self.has_context_spill_reader && scored.len() == 1;
+            }
+        }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let total_matches = scored.len();
         let has_code_mode_exec = self.has_active_orchestrator(active_tools);
@@ -441,12 +457,7 @@ impl McpRoutingTable {
                 .as_deref()
                 .or(item.parameters_json.as_deref())
                 .unwrap_or("{}");
-            let exact = self.target_mode == VirtualizationTargetMode::AgyAcp
-                && self.has_context_spill_reader
-                && total_matches == 1
-                && matches!(exact_names.as_slice(), [name] if name.eq_ignore_ascii_case(&item.client_name)
-                    || name.eq_ignore_ascii_case(&item.invoke_via_mcp_name));
-            let shown = if exact {
+            let shown = if full_schema {
                 Cow::Borrowed(schema)
             } else {
                 truncate_utf8_prefix(schema, self.budget.max_single_schema_in_search_bytes)

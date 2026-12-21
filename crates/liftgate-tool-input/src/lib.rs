@@ -88,28 +88,25 @@ impl fmt::Display for InvalidField<'_> {
     }
 }
 
-// The caller's schema parser limits nesting. Never follow a reference or
-// infer a branch from the supplied argument.
-fn simple(schema: &Value) -> bool {
-    schema.is_object()
-        && [
-            "$ref",
-            "$dynamicRef",
-            "oneOf",
-            "anyOf",
-            "allOf",
-            "if",
-            "not",
-        ]
-        .iter()
-        .all(|k| schema.get(k).is_none())
+// Some schema dialects ignore siblings of a reference. Leave those
+// schemas, including reference resolution, to the client.
+fn has_reference(schema: &Value) -> bool {
+    schema.get("$ref").is_some() || schema.get("$dynamicRef").is_some()
 }
 
 fn single_required_key(branch: &Value) -> Option<&str> {
     let [Value::String(key)] = branch.get("required")?.as_array()?.as_slice() else {
         return None;
     };
-    (simple(branch) && identifier(key)).then_some(key)
+    if !identifier(key)
+        || has_reference(branch)
+        || ["oneOf", "anyOf", "allOf", "if", "not"]
+            .iter()
+            .any(|k| branch.get(k).is_some())
+    {
+        return None;
+    }
+    Some(key)
 }
 
 /// Check the fields of a normalized argument object. The gateway handles
@@ -118,6 +115,9 @@ pub fn check_fields<'a>(
     map: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Result<(), InvalidField<'a>> {
+    if has_reference(schema) {
+        return Ok(());
+    }
     let mut visits = 16_384;
     check_object(map, schema, 0, &mut visits)
 }
@@ -128,9 +128,8 @@ fn check_object<'a>(
     depth: usize,
     visits: &mut usize,
 ) -> Result<(), InvalidField<'a>> {
-    if !simple(schema) {
-        return Ok(());
-    }
+    // Properties alongside anyOf/oneOf apply to every branch. Never
+    // select a branch or treat a branch's fields as common constraints.
     let props = schema.get("properties").and_then(Value::as_object);
     let closed = schema.get("additionalProperties") == Some(&Value::Bool(false))
         && schema.get("patternProperties").is_none();
@@ -157,8 +156,7 @@ fn check<'a>(
         return Ok(());
     }
     *visits -= 1;
-    let is_simple = simple(schema);
-    if (!is_simple && (schema.get("$ref").is_some() || schema.get("$dynamicRef").is_some()))
+    if has_reference(schema)
         || (value.is_null() && schema.get("nullable").and_then(Value::as_bool) == Some(true))
     {
         return Ok(());
@@ -179,21 +177,6 @@ fn check<'a>(
         if !valid {
             return Err(InvalidField::new(Expected::Type(kind)));
         }
-    }
-    if !is_simple {
-        // Report an impossible object only if every branch requires a
-        // missing key. Never select a branch or edit the supplied value.
-        if let Value::Object(fields) = value
-            && let Some(Value::Array(branches)) =
-                schema.get("anyOf").or_else(|| schema.get("oneOf"))
-            && (1..=6).contains(&branches.len())
-            && branches.iter().all(|branch| {
-                single_required_key(branch).is_some_and(|key| !fields.contains_key(key))
-            })
-        {
-            return Err(InvalidField::new(Expected::MissingAlternatives(branches)));
-        }
-        return Ok(());
     }
     if let Some(choices @ Value::Array(values)) = schema.get("enum")
         && !values.is_empty()
@@ -219,6 +202,16 @@ fn check<'a>(
     };
     match value {
         Value::Object(map) => {
+            // Reject alternatives only when every branch requires a missing key.
+            if let Some(Value::Array(branches)) =
+                schema.get("anyOf").or_else(|| schema.get("oneOf"))
+                && (1..=6).contains(&branches.len())
+                && branches.iter().all(|branch| {
+                    single_required_key(branch).is_some_and(|key| !map.contains_key(key))
+                })
+            {
+                return Err(InvalidField::new(Expected::MissingAlternatives(branches)));
+            }
             if let Some(Value::Array(keys)) = schema.get("required") {
                 for name in keys.iter().filter_map(Value::as_str) {
                     if !map.contains_key(name) {

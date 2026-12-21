@@ -735,8 +735,13 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 ),
                 local(
                     "call_client_tool",
-                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{"locator":"x"},null]}}),
+                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{"locator":"src"},null]}}),
                     vec!["sources[1]", "object"],
+                ),
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{"locator":null}]}}),
+                    vec!["sources[0].locator", "string"],
                 ),
                 McpMockStep::CallTool {
                     usage_used: 9_800,
@@ -784,8 +789,18 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         MockScript::McpInteractive {
             steps: vec![
                 local(
+                    "Read",
+                    json!({"file_path":"README.md","sources":[{"locator":"a"}]}),
+                    vec!["sources[0].locator", "minLength=3"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","sources":[{"recordId":"ok","wrong":1}]}),
+                    vec!["sources[0].wrong", "not a declared field"],
+                ),
+                local(
                     "search_client_tools",
-                    json!({"names":["Read"]}),
+                    json!({"names":["Read"],"limit":1}),
                     vec!["ranges", "maxLength", "read_context_spill", "last_key"],
                 ),
                 local(
@@ -813,7 +828,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                     thoughts: vec![],
                     pre_text_templates: vec![],
                     mcp_name: "Read".to_owned(),
-                    arguments: json!({ "file_path": "README.md", "ranges":[{"unit":"line","note":"源码"}] }),
+                    arguments: json!({ "file_path": "README.md", "ranges":[{"unit":"line","note":"源码"}], "sources":[{"recordId":"ok"}] }),
                     expect_reply_substrings: vec![
                         "# Liftgate",
                         "STOP stage=validation",
@@ -852,7 +867,8 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 "type": "object",
                 "properties": {
                     "file_path": { "type": "string" },
-                    "sources": {"type":"array","items":{"type":"object","anyOf":[
+                    "sources": {"type":"array","items":{"type":"object","additionalProperties":false,
+                    "properties":{"locator":{"type":"string","minLength":3},"recordId":{"type":"string"}},"anyOf":[
                         {"required":["locator"]},{"required":["recordId"]}
                     ]}},
                     "ranges": {"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
@@ -1088,6 +1104,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     tools_json[0]["parameters"]["properties"]["extra"] =
         json!({"type":"string","description":schema_notes});
     tools_json[0]["parameters"]["properties"]["last_key"] = json!({"type":"string"});
+    // A lower-ranked suffix match must not clip the exact schema before storage.
+    tools_json.as_array_mut().unwrap().push(json!({
+        "type":"function", "name":"MultiRead", "parameters":{"type":"object"}
+    }));
     let s1 = app
         .clone()
         .oneshot(
@@ -1198,9 +1218,9 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             .iter()
             .filter(|r| r.status == ToolCallStatus::PreflightRejected)
             .count(),
-        7
+        10
     );
-    assert_eq!(records.len(), 13);
+    assert_eq!(records.len(), 16);
     let read = records.iter().find(|r| r.call_id == s1_call_id).unwrap();
     assert!(read.output_spilled);
     assert!(read.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
