@@ -12,7 +12,7 @@ default = []
 
 [dependencies]
 dunce = { workspace = true }
-liftgate-provider-gemini-app = { workspace = true }
+liftgate-gemini-app-proto = { workspace = true }
 liftgate-provider-instances = { workspace = true }
 liftgate-proxy-registry = { workspace = true }
 liftgate-types = { workspace = true }

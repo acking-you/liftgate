@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-provider-gemini-app"
-description = "Gemini App runtime: turns over gemini.google.com's user-facing chat (StreamGenerate), one Google conversation per session, with client tools emulated through the conversation"
+description = "Gemini App runtime: turns over the visible chat of gemini.google.com, one Google conversation per session, with client tools emulated through the conversation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,24 +9,27 @@ repository.workspace = true
 
 [features]
 default = []
-test-support = ["tokio/net", "tokio/io-util"]
+# The loopback fake peer (`testing`), for dependents' tests. It is also the only way to send
+# requests anywhere but gemini.google.com, so no release build may enable it.
+test-support = ["dep:percent-encoding", "tokio/net", "tokio/io-util"]
 
 [dependencies]
 bytes.workspace = true
+liftgate-chat-tools.workspace = true
 liftgate-gemini-app-proto.workspace = true
 liftgate-http-transport.workspace = true
 liftgate-route-graph.workspace = true
+liftgate-spill.workspace = true
+liftgate-tool-virtualizer.workspace = true
 liftgate-types.workspace = true
 liftgate-xml-tools.workspace = true
+percent-encoding = { workspace = true, optional = true }
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
-
-# Needed only by tests: copy a normal batch like the service does, and let a
-# `Reply::Raw` feed a caller-written reply body.
+percent-encoding.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }

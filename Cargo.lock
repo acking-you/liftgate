@@ -2060,13 +2060,16 @@ name = "liftgate-provider-gemini-app"
 version = "0.3.57"
 dependencies = [
  "bytes",
+ "liftgate-chat-tools",
  "liftgate-gemini-app-proto",
  "liftgate-http-transport",
  "liftgate-route-graph",
+ "liftgate-spill",
+ "liftgate-tool-virtualizer",
  "liftgate-types",
  "liftgate-xml-tools",
+ "percent-encoding",
  "serde_json",
- "sha2",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -2145,7 +2148,7 @@ name = "liftgate-provider-registry"
 version = "0.3.57"
 dependencies = [
  "dunce",
- "liftgate-provider-gemini-app",
+ "liftgate-gemini-app-proto",
  "liftgate-provider-instances",
  "liftgate-proxy-registry",
  "liftgate-types",
@@ -2350,6 +2353,7 @@ dependencies = [
  "liftgate-api-catalog",
  "liftgate-assistant",
  "liftgate-chat-completions",
+ "liftgate-chat-tools",
  "liftgate-cli-install",
  "liftgate-codemode-js",
  "liftgate-codex-cell",

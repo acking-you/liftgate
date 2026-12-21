@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-gemini-app-proto"
-description = "Gemini App web protocol: StreamGenerate request bodies, streamed reply frames, and account/error codes"
+description = "Gemini App web chat protocol: the session cookie, StreamGenerate requests and streamed replies"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

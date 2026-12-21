@@ -1,290 +1,196 @@
-//! HTTP client for Gemini App's `/app` bootstrap, `batchexecute` user status,
-//! and `StreamGenerate` streaming endpoint.
+//! The two requests a chat takes: the `/app` page with its tokens, and `StreamGenerate`.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::borrow::Cow;
 use std::time::Duration;
 
 use bytes::Bytes;
-use liftgate_gemini_app_proto::error::AccountStatus;
-use liftgate_gemini_app_proto::request::{
-    BatchRequest, Bootstrap, GenerateRequest, generate_headers, parse_bootstrap,
+use liftgate_gemini_app_proto::{
+    BOOTSTRAP_PATH, Bootstrap, Conversation, GENERATE_PATH, GenerateRequest,
 };
-use liftgate_gemini_app_proto::stream::{FrameReader, parse_user_status};
-use liftgate_gemini_app_proto::{BATCH_EXEC_PATH, BOOTSTRAP_PATH, GENERATE_PATH};
 use liftgate_http_transport::transport::{DefaultHttpTransport, HttpByteStream, HttpRequestSpec};
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::config::GeminiAppInstanceConfig;
-use crate::error::GeminiAppRuntimeError;
+use crate::{config::GeminiAppInstanceConfig, error::GeminiAppRuntimeError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(30);
-const BOOTSTRAP_TTL: Duration = Duration::from_secs(30 * 60);
+const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a message may wait for the first line of its answer, connecting included.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the page's tokens are used before the page is read again.
+const PAGE_TTL: Duration = Duration::from_secs(30 * 60);
+/// The page is only served in full to a browser.
 const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
 
-pub(crate) struct GeminiAppClient {
-    transport: DefaultHttpTransport,
-    client_session_id: String,
-    bootstrap_cache: Mutex<HashMap<String, (Bootstrap, Instant)>>,
+pub(crate) struct Client {
+    cfg: GeminiAppInstanceConfig,
+    /// `gemini.google.com`, except for the loopback peer of tests.
+    origin: Cow<'static, str>,
+    client_id: String,
+    page: Mutex<Option<Page>>,
 }
 
-impl GeminiAppClient {
-    pub(crate) fn new() -> Self {
+/// The tokens of an `/app` page.
+#[derive(Clone)]
+struct Page {
+    bootstrap: Bootstrap,
+    read_at: Instant,
+}
+
+impl Client {
+    pub(crate) fn new(cfg: GeminiAppInstanceConfig, origin: Cow<'static, str>) -> Self {
         Self {
-            transport: DefaultHttpTransport,
-            client_session_id: Uuid::new_v4().to_string().to_uppercase(),
-            bootstrap_cache: Mutex::new(HashMap::new()),
+            cfg,
+            origin,
+            client_id: upper_uuid(),
+            page: Mutex::new(None),
         }
     }
 
-    pub(crate) async fn bootstrap(
-        &self,
-        cfg: &GeminiAppInstanceConfig,
-        cookie: &str,
-    ) -> Result<Bootstrap, GeminiAppRuntimeError> {
-        cfg.check_endpoint()?;
-        let cache_key = format!("{}|{}", cfg.endpoint, cfg.revision());
-        {
-            let guard = self
-                .bootstrap_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((boot, fetched_at)) = guard.get(&cache_key)
-                && fetched_at.elapsed() < BOOTSTRAP_TTL
-            {
-                return Ok(boot.clone());
-            }
-        }
-
-        let url = format!("{}{BOOTSTRAP_PATH}", cfg.endpoint);
-        let spec = HttpRequestSpec {
-            method: "GET",
-            url,
-            headers: vec![
-                ("Cookie".to_owned(), cookie.to_owned()),
-                (
-                    "Accept".to_owned(),
-                    "text/html,application/xhtml+xml".to_owned(),
-                ),
-                ("User-Agent".to_owned(), USER_AGENT.to_owned()),
-            ],
-            body: None,
-            proxy: cfg.proxy.clone(),
-            force_direct_proxy: cfg.force_direct_proxy,
-            connect_timeout: CONNECT_TIMEOUT,
-            total_timeout: BOOTSTRAP_TIMEOUT,
-        };
-
-        let resp = self
-            .transport
-            .send_bytes(spec)
-            .await
-            .map_err(|source| GeminiAppRuntimeError::Transport { source })?;
-
-        match resp.status {
-            200..=299 => {
-                let html = String::from_utf8_lossy(&resp.body);
-                let boot = parse_bootstrap(&html).ok_or_else(|| GeminiAppRuntimeError::Auth {
-                    detail: "bootstrap page has no access token".to_owned(),
-                })?;
-                let mut guard = self
-                    .bootstrap_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.insert(cache_key, (boot.clone(), Instant::now()));
-                Ok(boot)
-            }
-            401 | 403 => Err(GeminiAppRuntimeError::Auth {
-                detail: format!("bootstrap returned HTTP {}", resp.status),
-            }),
-            status => Err(GeminiAppRuntimeError::Http {
-                status,
-                retry_after_ms: resp.retry_after_ms,
-            }),
-        }
+    pub(crate) const fn cfg(&self) -> &GeminiAppInstanceConfig {
+        &self.cfg
     }
 
-    pub(crate) async fn user_status(
-        &self,
-        cfg: &GeminiAppInstanceConfig,
-        cookie: &str,
-        boot: &Bootstrap,
-    ) -> Result<AccountStatus, GeminiAppRuntimeError> {
-        cfg.check_endpoint()?;
-        let req_uuid = Uuid::new_v4().to_string().to_uppercase();
-        let batch = BatchRequest::user_status(&cfg.language, req_uuid);
-        let url = format!("{}{BATCH_EXEC_PATH}?{}", cfg.endpoint, batch.query(0, boot));
-        let spec = HttpRequestSpec {
-            method: "POST",
-            url,
-            headers: batch.headers(boot, cookie),
-            body: Some(Bytes::from(batch.form_body(&boot.access_token))),
-            proxy: cfg.proxy.clone(),
-            force_direct_proxy: cfg.force_direct_proxy,
-            connect_timeout: CONNECT_TIMEOUT,
-            total_timeout: BOOTSTRAP_TIMEOUT,
-        };
-
-        let resp = self
-            .transport
-            .send_bytes(spec)
-            .await
-            .map_err(|source| GeminiAppRuntimeError::Transport { source })?;
-
-        match resp.status {
-            200..=299 => {
-                let text = String::from_utf8_lossy(&resp.body);
-                let mut reader = FrameReader::new();
-                let mut parts = reader.feed(&text);
-                parts.extend(reader.finish());
-                parse_user_status(&parts).ok_or(GeminiAppRuntimeError::Incomplete {
-                    rpc: "GetUserStatus",
-                })
-            }
-            401 | 403 => Err(GeminiAppRuntimeError::Auth {
-                detail: format!("GetUserStatus returned HTTP {}", resp.status),
-            }),
-            status => Err(GeminiAppRuntimeError::Http {
-                status,
-                retry_after_ms: resp.retry_after_ms,
-            }),
-        }
+    /// Checks the sign-in by reading the page anew.
+    pub(crate) async fn check_sign_in(&self) -> Result<(), GeminiAppRuntimeError> {
+        let mut page = self.page.lock().await;
+        *page = None;
+        *page = Some(self.read_page().await?);
+        Ok(())
     }
 
-    pub(crate) async fn open_generate(
+    /// Drops the page's tokens, so that the next message reads it anew.
+    pub(crate) async fn forget_page(&self) {
+        *self.page.lock().await = None;
+    }
+
+    /// Sends `prompt` as the next message of `conversation` and opens its reply.
+    pub(crate) async fn generate(
         &self,
-        cfg: &GeminiAppInstanceConfig,
-        cookie: &str,
-        boot: &Bootstrap,
-        req: &GenerateRequest,
+        prompt: &str,
+        conversation: &Conversation,
         deadline: Instant,
-    ) -> Result<GenerateStream, GeminiAppRuntimeError> {
-        cfg.check_endpoint()?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let total_timeout = remaining.max(Duration::from_millis(1));
-        let url = format!(
-            "{}{GENERATE_PATH}?{}",
-            cfg.endpoint,
-            req.query(100_000, boot)
-        );
-        let headers = generate_headers(
-            req,
-            boot,
-            cookie,
-            cfg.model_selector.as_ref(),
-            &self.client_session_id,
-        );
-        let spec = HttpRequestSpec {
-            method: "POST",
-            url,
-            headers,
-            body: Some(Bytes::from(req.form_body(&boot.access_token))),
-            proxy: cfg.proxy.clone(),
-            force_direct_proxy: cfg.force_direct_proxy,
-            connect_timeout: CONNECT_TIMEOUT.min(total_timeout),
-            total_timeout,
-        };
+    ) -> Result<HttpByteStream, GeminiAppRuntimeError> {
+        let (bootstrap, cached) = self.bootstrap(None).await?;
+        match self.send(prompt, conversation, &bootstrap, deadline).await {
+            Err(err) if cached && err.may_be_stale_page() => {
+                let (renewed, _) = self.bootstrap(Some(&bootstrap)).await?;
+                self.send(prompt, conversation, &renewed, deadline).await
+            }
+            sent => sent,
+        }
+    }
 
-        let stream = self
-            .transport
-            .open_byte_stream(spec)
+    /// The page's tokens, other than the `stale` ones, and whether they were read earlier.
+    /// Turns that need the page at once share one read of it.
+    async fn bootstrap(
+        &self,
+        stale: Option<&Bootstrap>,
+    ) -> Result<(Bootstrap, bool), GeminiAppRuntimeError> {
+        let mut page = self.page.lock().await;
+        if let Some(page) = page.as_ref()
+            && page.read_at.elapsed() < PAGE_TTL
+            && stale != Some(&page.bootstrap)
+        {
+            return Ok((page.bootstrap.clone(), true));
+        }
+        *page = None;
+        let read = self.read_page().await?;
+        let bootstrap = read.bootstrap.clone();
+        *page = Some(read);
+        Ok((bootstrap, false))
+    }
+
+    async fn read_page(&self) -> Result<Page, GeminiAppRuntimeError> {
+        let page = DefaultHttpTransport
+            .send_bytes(HttpRequestSpec {
+                method: "GET",
+                url: format!("{}{BOOTSTRAP_PATH}", self.origin),
+                headers: vec![
+                    ("Cookie".to_owned(), self.cfg.cookie.header().to_owned()),
+                    (
+                        "Accept".to_owned(),
+                        "text/html,application/xhtml+xml".to_owned(),
+                    ),
+                    ("User-Agent".to_owned(), USER_AGENT.to_owned()),
+                ],
+                body: None,
+                proxy: self.cfg.proxy.clone(),
+                force_direct_proxy: self.cfg.force_direct_proxy,
+                connect_timeout: CONNECT_TIMEOUT,
+                total_timeout: PAGE_TIMEOUT,
+            })
             .await
             .map_err(|source| GeminiAppRuntimeError::Transport { source })?;
+        if !(200..300).contains(&page.status) {
+            return Err(GeminiAppRuntimeError::from_status(
+                page.status,
+                page.retry_after_ms,
+            ));
+        }
+        // The page is served signed out as well, without a token.
+        let bootstrap = Bootstrap::parse(&String::from_utf8_lossy(&page.body)).ok_or(
+            GeminiAppRuntimeError::SignedOut {
+                status: page.status,
+            },
+        )?;
+        Ok(Page {
+            bootstrap,
+            read_at: Instant::now(),
+        })
+    }
 
-        match stream.status {
-            200..=299 => Ok(GenerateStream { inner: stream }),
-            401 | 403 => Err(GeminiAppRuntimeError::Auth {
-                detail: format!("StreamGenerate returned HTTP {}", stream.status),
-            }),
-            status => Err(GeminiAppRuntimeError::Http {
-                status,
-                retry_after_ms: stream.retry_after_ms,
-            }),
+    async fn send(
+        &self,
+        prompt: &str,
+        conversation: &Conversation,
+        bootstrap: &Bootstrap,
+        deadline: Instant,
+    ) -> Result<HttpByteStream, GeminiAppRuntimeError> {
+        let request_id = upper_uuid();
+        let request = GenerateRequest {
+            prompt,
+            conversation,
+            language: &self.cfg.language,
+            request_id: &request_id,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let reply = DefaultHttpTransport
+            .open_byte_stream(HttpRequestSpec {
+                method: "POST",
+                url: format!(
+                    "{}{GENERATE_PATH}?{}",
+                    self.origin,
+                    request.query(bootstrap)
+                ),
+                headers: request.headers(
+                    &self.cfg.cookie,
+                    self.cfg.model.as_ref(),
+                    &self.client_id,
+                ),
+                body: Some(Bytes::from(request.form(bootstrap))),
+                proxy: self.cfg.proxy.clone(),
+                force_direct_proxy: self.cfg.force_direct_proxy,
+                connect_timeout: ANSWER_TIMEOUT.min(remaining),
+                total_timeout: remaining,
+            })
+            .await
+            .map_err(|source| GeminiAppRuntimeError::Transport { source })?;
+        if (200..300).contains(&reply.status) {
+            Ok(reply)
+        } else {
+            Err(GeminiAppRuntimeError::from_status(
+                reply.status,
+                reply.retry_after_ms,
+            ))
         }
     }
 }
 
-pub(crate) struct GenerateStream {
-    inner: HttpByteStream,
-}
-
-impl GenerateStream {
-    pub(crate) async fn next_text(
-        &mut self,
-        decoder: &mut Utf8Stream,
-    ) -> Result<Option<String>, GeminiAppRuntimeError> {
-        loop {
-            match self.inner.chunks_rx.recv().await {
-                Some(Ok(chunk)) => {
-                    let text = decoder.push(&chunk);
-                    if !text.is_empty() {
-                        return Ok(Some(text));
-                    }
-                }
-                Some(Err(source)) => {
-                    return Err(GeminiAppRuntimeError::Transport { source });
-                }
-                None => {
-                    let tail = decoder.finish();
-                    if !tail.is_empty() {
-                        return Ok(Some(tail));
-                    }
-                    return Ok(None);
-                }
-            }
-        }
-    }
-}
-
-/// Incremental UTF-8 decoder that carries incomplete multi-byte sequences across chunks.
-#[derive(Default)]
-pub(crate) struct Utf8Stream {
-    pending: Vec<u8>,
-}
-
-impl Utf8Stream {
-    pub(crate) fn push(&mut self, chunk: &[u8]) -> String {
-        self.pending.extend_from_slice(chunk);
-        let mut out = String::new();
-        loop {
-            match std::str::from_utf8(&self.pending) {
-                Ok(valid) => {
-                    out.push_str(valid);
-                    self.pending.clear();
-                    break;
-                }
-                Err(err) => {
-                    let valid_up_to = err.valid_up_to();
-                    if valid_up_to > 0 {
-                        // `valid_up_to` is guaranteed to be valid UTF-8.
-                        if let Ok(valid) = std::str::from_utf8(&self.pending[..valid_up_to]) {
-                            out.push_str(valid);
-                        }
-                    }
-                    match err.error_len() {
-                        Some(invalid_len) => {
-                            out.push(char::REPLACEMENT_CHARACTER);
-                            self.pending.drain(..valid_up_to + invalid_len);
-                        }
-                        None => {
-                            self.pending.drain(..valid_up_to);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    pub(crate) fn finish(&mut self) -> String {
-        if self.pending.is_empty() {
-            return String::new();
-        }
-        let out = String::from_utf8_lossy(&self.pending).into_owned();
-        self.pending.clear();
-        out
-    }
+fn upper_uuid() -> String {
+    Uuid::new_v4()
+        .hyphenated()
+        .encode_upper(&mut Uuid::encode_buffer())
+        .to_owned()
 }

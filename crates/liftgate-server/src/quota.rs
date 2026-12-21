@@ -268,9 +268,7 @@ pub(crate) fn plan_quota_probe<'a, B: AcpBackend>(
     if !profile.enabled {
         return None;
     }
-    if profile.driver != ProviderDriverKind::GrokBot
-        && profile.driver != ProviderDriverKind::GeminiApp
-    {
+    if profile.driver != ProviderDriverKind::GrokBot {
         let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;
         if let Some(state) = state
             && matches!(driver, QuotaDriver::Agy(_))

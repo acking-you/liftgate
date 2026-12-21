@@ -59,8 +59,9 @@ use liftgate_types::{
         ApiKeySource, OptimizationMode, OptimizationPolicy, PromptCacheSemantics,
         ProviderDriverKind, ProviderFamily, ProviderId, ProviderModelEntry, ProviderProfileConfig,
         ProviderRegistryConfig, build_codebuddy_acp_bridge_rules,
-        build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
-        build_grok_bot_bridge_rules, build_native_api_bridge_rules, context_limits_for_driver,
+        build_codex_app_server_bridge_rules, build_gemini_app_bridge_rules,
+        build_grok_acp_bridge_rules, build_grok_bot_bridge_rules, build_native_api_bridge_rules,
+        context_limits_for_driver,
     },
     session_key::{
         NoopSpillSink, WebToolBridgeConfig, format_conversation_hash_hex, hash_conversation_state,
@@ -296,8 +297,8 @@ pub enum ProviderProbeError {
 
 fn gemini_app_probe_error_kind(source: &GeminiAppRuntimeError) -> &'static str {
     match source {
-        GeminiAppRuntimeError::MissingCredentials { .. } => "missing_credentials",
-        GeminiAppRuntimeError::InvalidEndpoint { .. } => "invalid_endpoint",
+        GeminiAppRuntimeError::MissingCookie { .. } => "missing_credentials",
+        GeminiAppRuntimeError::UntrustedEndpoint { .. } => "invalid_endpoint",
         _ => match source.error_class() {
             ErrorClass::AuthFailed => "authentication_failed",
             ErrorClass::RateLimited => "rate_limited",
@@ -601,16 +602,6 @@ impl ProviderRuntimeRegistry {
         &self.gemini_app_pool
     }
 
-    /// A Gemini App profile's runtime configuration, from its resolved credential and proxy.
-    pub fn gemini_app_instance_config(
-        &self,
-        profile: &ProviderProfileConfig,
-        credential: Option<&str>,
-        proxy: Option<ProxyUrl>,
-    ) -> Result<GeminiAppInstanceConfig, GeminiAppRuntimeError> {
-        GeminiAppInstanceConfig::from_profile(profile, credential, proxy)
-    }
-
     /// Keeps the Gemini App runtimes of enabled instances whose configuration is unchanged; the
     /// rest finish their running turns and stop.
     pub fn retain_live_gemini_app_runtimes(
@@ -628,7 +619,7 @@ impl ProviderRuntimeRegistry {
                     .probe_target(&profile.id)
                     .ok()
                     .and_then(|(_, key, _)| key);
-                self.gemini_app_instance_config(profile, credential.as_deref(), proxy.clone())
+                GeminiAppInstanceConfig::from_profile(profile, credential.as_deref(), proxy.clone())
                     .ok()
             })
             .collect::<Vec<_>>();
@@ -770,7 +761,7 @@ impl ProviderRuntimeRegistry {
                 .await?;
             }
             ProviderDriverKind::GeminiApp => {
-                match self.gemini_app_instance_config(&profile, api_key.as_deref(), proxy) {
+                match GeminiAppInstanceConfig::from_profile(&profile, api_key.as_deref(), proxy) {
                     Ok(cfg) => self.gemini_app_pool.probe(&cfg).await,
                     Err(err) => Err(err),
                 }
@@ -1029,6 +1020,9 @@ mod acp;
 mod omp;
 mod pi;
 use stateful_steps::*;
+
+mod chat_turn;
+use chat_turn::*;
 
 mod grok_bot_turn;
 use grok_bot_turn::*;

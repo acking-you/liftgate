@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use liftgate_gemini_app_proto::{CookieError, ORIGIN as GEMINI_APP_ORIGIN};
 use liftgate_proxy_registry::ProxyRegistryError;
 use thiserror::Error;
 
@@ -32,6 +33,18 @@ pub enum ProviderRegistryError {
 
     #[error("provider `{provider_id}` is the active default and cannot be disabled")]
     ActiveProviderCannotBeDisabled { provider_id: String },
+
+    /// Its credential is a Google browser session, not a key issued for some endpoint.
+    #[error(
+        "provider `{provider_id}` signs in with a Google session cookie, which only {GEMINI_APP_ORIGIN} may receive"
+    )]
+    GeminiAppEndpoint { provider_id: String },
+
+    #[error("the session cookie for provider `{provider_id}` cannot be used")]
+    GeminiAppCookie {
+        provider_id: String,
+        source: CookieError,
+    },
 
     #[error(transparent)]
     Proxy(#[from] ProxyRegistryError),

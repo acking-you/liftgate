@@ -23,6 +23,7 @@ mod worker;
 
 use std::time::Duration;
 
+use liftgate_chat_tools::ClientToolCall;
 use liftgate_provider_stateful::adapters::HostedWebActivity;
 use liftgate_tool_virtualizer::{LocalReplyKind, McpSessionCatalog};
 use liftgate_types::canonical::{CanonicalMessage, CanonicalToolSpec};
@@ -90,13 +91,7 @@ pub enum GrokBotStreamEvent {
     Xml(liftgate_xml_tools::XmlEvent),
     TextDelta(String),
     /// A harness tool call, with the bot's id for it.
-    ToolCall {
-        id: String,
-        name: String,
-        arguments_json: String,
-        is_custom: bool,
-        patch_repaired: bool,
-    },
+    ToolCall(ClientToolCall),
     /// The bot's own web search or fetch.
     HostedWeb(HostedWebActivity, liftgate_provider_activity::Report),
     /// A tool call answered locally (tool search, a disabled tool).

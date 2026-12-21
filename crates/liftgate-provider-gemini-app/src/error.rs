@@ -1,20 +1,30 @@
-//! Typed runtime errors for the Gemini App provider, classified for route-graph failover
-//! and cooldowns from codes alone.
+//! Typed runtime errors, classified for route-graph failover and cooldowns from codes alone —
+//! never from upstream message text.
 
-use liftgate_gemini_app_proto::error::FrameError;
-use liftgate_gemini_app_proto::error::{AccountStatus, GeminiAppErrorCode};
+use liftgate_gemini_app_proto::{CookieError, ORIGIN, Refusal, ReplyError};
 use liftgate_http_transport::error::PlatformApiError;
 use liftgate_route_graph::ErrorClass;
+use liftgate_spill::HistoryError;
 
 /// Why a Gemini App call or turn failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GeminiAppRuntimeError {
-    #[error("Gemini App sign-in is missing or expired")]
-    Auth { detail: String },
-    #[error("Gemini App instance `{instance_id}` has no valid endpoint")]
-    InvalidEndpoint { instance_id: String },
-    #[error("Gemini App instance `{instance_id}` has no credential")]
-    MissingCredentials { instance_id: String },
+    #[error("Gemini App instance `{instance_id}` can only use {ORIGIN}")]
+    UntrustedEndpoint { instance_id: String },
+    #[error("Gemini App instance `{instance_id}` has no session cookie")]
+    MissingCookie { instance_id: String },
+    #[error("Gemini App instance `{instance_id}` has an unusable session cookie")]
+    InvalidCookie {
+        instance_id: String,
+        #[source]
+        source: CookieError,
+    },
+    #[error(
+        "Gemini App instance `{instance_id}` has an invalid `model`; expected `id`, `capacity_tail` and `model_number`"
+    )]
+    InvalidModel { instance_id: String },
+    #[error("Gemini App is signed out (HTTP {status}). Sign in again with a fresh cookie")]
+    SignedOut { status: u16 },
     #[error("Gemini App could not be reached")]
     Transport {
         #[source]
@@ -25,83 +35,108 @@ pub enum GeminiAppRuntimeError {
         status: u16,
         retry_after_ms: Option<u64>,
     },
-    #[error("Gemini App refused the request: {code:?}")]
-    Refused { code: GeminiAppErrorCode },
-    #[error("Gemini App stream is malformed")]
-    Frame(#[from] FrameError),
-    #[error("Gemini App reply ended without text or a tool call")]
+    #[error("Gemini App did not answer")]
+    Reply(#[from] ReplyError),
+    #[error("Gemini App's reply has no text and no tool call")]
     EmptyReply,
-    #[error("Gemini App {stage} timed out after {elapsed_ms} ms")]
-    Timeout {
-        stage: &'static str,
-        elapsed_ms: u64,
-    },
-    #[error("Gemini App returned an invalid tool batch: {reason}")]
+    #[error(
+        "Gemini App returned {reason} after a format correction. No client calls from the invalid batch ran"
+    )]
     InvalidToolBatch { reason: &'static str },
-    #[error("Gemini App account is not available: {status:?}")]
-    AccountUnavailable { status: AccountStatus },
-    #[error("Gemini App `{rpc}` reply was incomplete")]
-    Incomplete { rpc: &'static str },
-    #[error("Gemini App `{rpc}` stream ended without its end-of-stream frame")]
-    StreamTruncated { rpc: &'static str },
-    #[error("the client fell behind the Gemini App turn")]
-    Backpressure,
+    #[error("Gemini App kept calling local tools without a final answer or a client call")]
+    LocalToolLimit,
+    #[error("Gemini App could not prepare the history excerpt")]
+    History(#[from] HistoryError),
+    #[error("Gemini App turn timed out after {elapsed_ms} ms")]
+    Timeout { elapsed_ms: u64 },
 }
 
 impl GeminiAppRuntimeError {
-    /// Classify this error for route-graph failover and cooldowns.
-    #[must_use]
-    pub const fn error_class(&self) -> ErrorClass {
-        match self {
-            Self::Auth { .. }
-            | Self::MissingCredentials { .. }
-            | Self::AccountUnavailable { .. } => ErrorClass::AuthFailed,
-            Self::Refused { code } => match code {
-                GeminiAppErrorCode::UsageLimitExceeded => ErrorClass::QuotaExhausted,
-                GeminiAppErrorCode::IpBlocked => ErrorClass::RateLimited,
-                GeminiAppErrorCode::ModelInconsistent | GeminiAppErrorCode::ModelHeaderInvalid => {
-                    ErrorClass::ModelUnavailable
-                }
-                GeminiAppErrorCode::Temporary | GeminiAppErrorCode::Other(_) => {
-                    ErrorClass::UpstreamUnavailable
-                }
+    /// What an HTTP status other than 2xx means. A signed-out browser is redirected to sign in.
+    pub(crate) const fn from_status(status: u16, retry_after_ms: Option<u64>) -> Self {
+        match status {
+            300..=399 | 401 | 403 => Self::SignedOut { status },
+            _ => Self::Http {
+                status,
+                retry_after_ms,
             },
-            Self::Http { status, .. } => match *status {
-                429 => ErrorClass::RateLimited,
-                401 | 403 => ErrorClass::AuthFailed,
-                500..=599 => ErrorClass::UpstreamUnavailable,
-                _ => ErrorClass::InvalidRequest,
-            },
-            Self::Transport { .. } => ErrorClass::Connection,
-            Self::Timeout { .. } => ErrorClass::Timeout,
-            Self::Frame(_)
-            | Self::Incomplete { .. }
-            | Self::StreamTruncated { .. }
-            | Self::EmptyReply
-            | Self::InvalidToolBatch { .. } => ErrorClass::Protocol,
-            Self::InvalidEndpoint { .. } => ErrorClass::InvalidRequest,
-            Self::Backpressure => ErrorClass::UpstreamUnavailable,
         }
     }
 
-    /// Server-requested retry delay in milliseconds, if any.
+    /// The route-graph class: what failover and cooldowns act on.
+    #[must_use]
+    pub const fn error_class(&self) -> ErrorClass {
+        match self {
+            Self::MissingCookie { .. } | Self::InvalidCookie { .. } | Self::SignedOut { .. } => {
+                ErrorClass::AuthFailed
+            }
+            Self::UntrustedEndpoint { .. } | Self::InvalidModel { .. } => {
+                ErrorClass::InvalidRequest
+            }
+            Self::Transport { source } => match source {
+                PlatformApiError::Timeout { .. } => ErrorClass::Timeout,
+                PlatformApiError::Protocol { .. } => ErrorClass::Protocol,
+                _ => ErrorClass::Connection,
+            },
+            Self::Http { status, .. } => match *status {
+                429 => ErrorClass::RateLimited,
+                500..=599 => ErrorClass::UpstreamUnavailable,
+                _ => ErrorClass::InvalidRequest,
+            },
+            Self::Reply(ReplyError::Refused(refusal)) => match refusal {
+                Refusal::SignedOut => ErrorClass::AuthFailed,
+                Refusal::UsageLimit => ErrorClass::QuotaExhausted,
+                Refusal::AddressBlocked => ErrorClass::RateLimited,
+                Refusal::ModelChanged | Refusal::ModelUnavailable => ErrorClass::ModelUnavailable,
+                Refusal::Temporary | Refusal::Unknown(_) => ErrorClass::UpstreamUnavailable,
+            },
+            Self::History(HistoryError::NoRoom) => ErrorClass::ContextOverflow,
+            Self::Reply(ReplyError::Incomplete | ReplyError::Oversized)
+            | Self::EmptyReply
+            | Self::InvalidToolBatch { .. }
+            | Self::LocalToolLimit
+            | Self::History(_) => ErrorClass::Protocol,
+            Self::Timeout { .. } => ErrorClass::Timeout,
+        }
+    }
+
+    /// How long the service asked to wait, if it did.
     #[must_use]
     pub const fn retry_after_ms(&self) -> Option<u64> {
         match self {
             Self::Http { retry_after_ms, .. } => *retry_after_ms,
-            Self::Auth { .. }
-            | Self::InvalidEndpoint { .. }
-            | Self::MissingCredentials { .. }
+            _ => None,
+        }
+    }
+
+    /// Whether a cached page token may be to blame. The service turned the request away before
+    /// it answered, so sending it once more with a new token is safe.
+    pub(crate) const fn may_be_stale_page(&self) -> bool {
+        matches!(
+            self,
+            Self::SignedOut { .. } | Self::Http { status: 400, .. }
+        )
+    }
+
+    /// Whether continuing the same conversation could fail the same way, so that a retry is
+    /// better off replaying the history into a new one.
+    pub(crate) const fn blames_conversation(&self) -> bool {
+        match self {
+            Self::Http { status, .. } => matches!(*status, 400..=428 | 430..=499),
+            Self::Reply(ReplyError::Refused(refusal)) => matches!(
+                refusal,
+                Refusal::ModelChanged | Refusal::ModelUnavailable | Refusal::Unknown(_)
+            ),
+            Self::EmptyReply | Self::InvalidToolBatch { .. } | Self::LocalToolLimit => true,
+            Self::UntrustedEndpoint { .. }
+            | Self::MissingCookie { .. }
+            | Self::InvalidCookie { .. }
+            | Self::InvalidModel { .. }
+            | Self::SignedOut { .. }
             | Self::Transport { .. }
-            | Self::Refused { .. }
-            | Self::Frame(_)
-            | Self::EmptyReply
-            | Self::Timeout { .. }
-            | Self::InvalidToolBatch { .. }
-            | Self::AccountUnavailable { .. }
-            | Self::Incomplete { .. }
-            | Self::StreamTruncated { .. }
-            | Self::Backpressure => None,
+            | Self::Reply(ReplyError::Incomplete | ReplyError::Oversized)
+            | Self::History(_)
+            | Self::Timeout { .. } => false,
         }
     }
 }

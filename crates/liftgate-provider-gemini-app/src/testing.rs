@@ -1,73 +1,68 @@
-//! Loopback fake Gemini App HTTP/1.1 peer for end-to-end tests.
+//! A loopback stand-in for `gemini.google.com`, for end-to-end tests.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use liftgate_gemini_app_proto::{
-    BATCH_EXEC_PATH, BOOTSTRAP_PATH, GENERATE_PATH, RPC_GET_USER_STATUS,
-};
-use liftgate_types::provider::ProviderId;
+use liftgate_gemini_app_proto::{BOOTSTRAP_PATH, GENERATE_PATH};
+use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-use crate::GeminiAppInstanceConfig;
+use crate::pool::lock;
 
-const DEFAULT_BOOTSTRAP_HTML: &str = r#"<!doctype html><html><script>window.WIZ_global_data={"SNlM0e":"tok_test","cfb2h":"boq_test","FdrFJe":"sid_test","TuX5cc":"en"};</script></html>"#;
+/// A made-up session for tests.
+pub const TEST_COOKIE: &str = "__Secure-1PSID=test_psid; __Secure-1PSIDTS=test_psidts";
 
+/// What the peer does with one message.
 #[derive(Clone, Debug)]
-pub struct RecordedRequest {
-    pub path: String,
-    pub query: String,
-    pub headers: Vec<(String, String)>,
-    pub body: String,
+pub enum FakeReply {
+    /// Answers in frames, each with the whole text so far. `$nonce` stands for the nonce the
+    /// conversation frames its tool calls with.
+    Answer(Vec<String>),
+    /// The same, but the connection ends before the answer is marked complete.
+    Cut(Vec<String>),
+    /// Turns the message away with an error code.
+    Refuse(i64),
 }
 
-#[derive(Clone, Debug)]
-pub enum Reply {
-    /// Streams `chunks` as cumulative TextDelta frames, with `metadata` on the first frame,
-    /// then a final frame with indicator 2 (Completed).
-    Text {
-        chunks: Vec<String>,
-        metadata: [String; 2],
-    },
-    /// Same as Text but the stream ends after the chunks without a Completed indicator.
-    Truncated {
-        chunks: Vec<String>,
-        metadata: [String; 2],
-    },
-    /// Streams a tool call wrapped in `<agy_tool_call_{nonce}>...</agy_tool_call_{nonce}>`,
-    /// where `nonce` is extracted from the incoming `f.req` prompt.
-    ToolCallText {
-        prefix: String,
-        tool: String,
-        args: serde_json::Value,
-        suffix: String,
-    },
-    /// Streams a part carrying error code `code` (`part[5][2][0][1][0]`).
-    Error { code: i64 },
-    /// HTTP status with an empty body.
-    Status(u16),
+impl FakeReply {
+    /// An answer in one frame.
+    #[must_use]
+    pub fn answer(text: &str) -> Self {
+        Self::Answer(vec![text.to_owned()])
+    }
 }
 
-struct MockState {
-    bootstrap_html: String,
-    replies: VecDeque<Reply>,
-    user_status_json: String,
-    user_status_reject: bool,
-    requests: Vec<RecordedRequest>,
+/// A message the peer received.
+#[derive(Clone, Debug)]
+pub struct Received {
+    pub cookie: String,
+    pub prompt: String,
+    /// The ids of the conversation, the reply and the draft it continues; empty in a new one.
+    pub continues: [String; 3],
+}
+
+#[derive(Default)]
+struct State {
+    /// How many tokens the page has handed out; only the latest is accepted.
+    tokens: usize,
+    signed_out: bool,
+    nonce: String,
+    replies: VecDeque<FakeReply>,
+    received: Vec<Received>,
 }
 
 pub struct MockGeminiApp {
     pub url: String,
-    state: Arc<Mutex<MockState>>,
-    _task: JoinHandle<()>,
+    state: Arc<Mutex<State>>,
+    task: JoinHandle<()>,
 }
 
 impl Drop for MockGeminiApp {
     fn drop(&mut self) {
-        self._task.abort();
+        self.task.abort();
     }
 }
 
@@ -76,262 +71,200 @@ impl MockGeminiApp {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback");
-        let addr = listener.local_addr().expect("local_addr");
-        let url = format!("http://{addr}");
-        let state = Arc::new(Mutex::new(MockState {
-            bootstrap_html: DEFAULT_BOOTSTRAP_HTML.to_owned(),
-            replies: VecDeque::new(),
-            user_status_json: r#"{"14":1000}"#.to_owned(),
-            user_status_reject: false,
-            requests: Vec::new(),
+        let url = format!("http://{}", listener.local_addr().expect("local address"));
+        let state = Arc::new(Mutex::new(State {
+            tokens: 1,
+            ..State::default()
         }));
-        let state_clone = Arc::clone(&state);
+        let shared = Arc::clone(&state);
         let task = tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let st = Arc::clone(&state_clone);
+            while let Ok((stream, _)) = listener.accept().await {
+                let state = Arc::clone(&shared);
                 tokio::spawn(async move {
-                    let _ = handle_conn(stream, st).await;
+                    let _ = serve(stream, &state).await;
                 });
             }
         });
-        Self {
-            url,
-            state,
-            _task: task,
-        }
+        Self { url, state, task }
     }
 
-    pub fn set_bootstrap_html(&self, html: &str) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .bootstrap_html = html.to_owned();
+    /// Queues what the next messages get.
+    pub fn reply(&self, replies: impl IntoIterator<Item = FakeReply>) {
+        lock(&self.state).replies.extend(replies);
     }
 
-    pub fn reply(&self, replies: impl IntoIterator<Item = Reply>) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.replies.extend(replies);
+    /// The tokens handed out so far no longer work.
+    pub fn expire_tokens(&self) {
+        lock(&self.state).tokens += 1;
     }
 
-    pub fn set_user_status(&self, body_json: &str) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .user_status_json = body_json.to_owned();
-    }
-
-    pub fn set_user_status_reject(&self, reject: bool) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .user_status_reject = reject;
+    /// The page is served as to a signed-out browser.
+    pub fn sign_out(&self) {
+        let mut state = lock(&self.state);
+        state.tokens += 1;
+        state.signed_out = true;
     }
 
     #[must_use]
-    pub fn requests(&self) -> Vec<RecordedRequest> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .requests
-            .clone()
-    }
-
-    #[must_use]
-    pub fn config(&self, id: &str) -> GeminiAppInstanceConfig {
-        GeminiAppInstanceConfig {
-            instance_id: ProviderId::try_new(id).expect("valid provider id"),
-            endpoint: self.url.clone(),
-            credential: "__Secure-1PSID=test_psid; __Secure-1PSIDTS=test_psidts".to_owned(),
-            proxy: None,
-            force_direct_proxy: true,
-            language: "en".to_owned(),
-            model_selector: None,
-        }
+    pub fn received(&self) -> Vec<Received> {
+        lock(&self.state).received.clone()
     }
 }
 
-async fn handle_conn(stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io::Result<()> {
-    let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await? == 0 {
-        return Ok(());
-    }
-    let mut parts = request_line.split_whitespace();
-    let _method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("/");
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_owned(), q.to_owned()),
-        None => (target.to_owned(), String::new()),
-    };
+struct HttpRequest {
+    path: String,
+    cookie: String,
+    body: Vec<u8>,
+}
 
-    let mut headers = Vec::new();
-    let mut content_length = 0usize;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).await?;
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            let key = k.trim().to_owned();
-            let val = v.trim().to_owned();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_length = val.parse().unwrap_or(0);
-            }
-            headers.push((key, val));
-        }
-    }
-
-    let mut body_bytes = vec![0u8; content_length];
-    if content_length > 0 {
-        reader.read_exact(&mut body_bytes).await?;
-    }
-    let body = String::from_utf8_lossy(&body_bytes).into_owned();
-
-    let (status, resp_body) = {
-        let mut guard = state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.requests.push(RecordedRequest {
-            path: path.clone(),
-            query,
-            headers,
-            body,
-        });
-
-        if path == BOOTSTRAP_PATH {
-            (200u16, guard.bootstrap_html.clone())
-        } else if path == BATCH_EXEC_PATH {
-            let part = if guard.user_status_reject {
-                json!([
-                    "wrb.fr",
-                    RPC_GET_USER_STATUS,
-                    null,
-                    null,
-                    null,
-                    [7],
-                    "generic"
-                ])
-            } else {
-                json!([
-                    "wrb.fr",
-                    RPC_GET_USER_STATUS,
-                    guard.user_status_json,
-                    null,
-                    null,
-                    null,
-                    "generic"
-                ])
-            };
-            let payload = format!(")]}}'\n{}", encode_frame(&json!([part])));
-            (200u16, payload)
-        } else if path == GENERATE_PATH {
-            match guard.replies.pop_front() {
-                Some(Reply::Text { chunks, metadata }) => {
-                    (200u16, build_text_stream(&chunks, &metadata, true))
-                }
-                Some(Reply::ToolCallText {
-                    prefix,
-                    tool,
-                    args,
-                    suffix,
-                }) => {
-                    let nonce = guard
-                        .requests
-                        .last()
-                        .and_then(|r| {
-                            let idx = r.body.find("agy_tool_call_")?;
-                            let after = &r.body[idx + "agy_tool_call_".len()..];
-                            after.get(..8).map(str::to_owned)
-                        })
-                        .unwrap_or_else(|| "00000000".to_owned());
-                    let call_json = serde_json::json!({ "name": tool, "arguments": args });
-                    let text = format!(
-                        "{prefix}<agy_tool_call_{nonce}>{call_json}</agy_tool_call_{nonce}>{suffix}"
-                    );
-                    let metadata = ["c_gw".to_owned(), "r_gw1".to_owned()];
-                    (200u16, build_text_stream(&[text], &metadata, true))
-                }
-                Some(Reply::Truncated { chunks, metadata }) => {
-                    (200u16, build_text_stream(&chunks, &metadata, false))
-                }
-                Some(Reply::Error { code }) => {
-                    let part = json!([
-                        "wrb.fr",
-                        null,
-                        null,
-                        null,
-                        null,
-                        [null, null, [[null, [code]]]],
-                        "generic"
-                    ]);
-                    let payload = format!(")]}}'\n{}", encode_frame(&json!([part])));
-                    (200u16, payload)
-                }
-                Some(Reply::Status(s)) => (s, String::new()),
-                None => (500u16, String::new()),
-            }
-        } else {
-            (404u16, String::new())
-        }
-    };
-
-    let resp = format!(
-        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-        resp_body.len()
+async fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
+    let (read, mut write) = stream.into_split();
+    let request = read_request(&mut BufReader::new(read)).await?;
+    let (status, body) = answer(&mut lock(state), &request);
+    let head = format!(
+        "HTTP/1.1 {status} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
     );
-    write_half.write_all(resp.as_bytes()).await?;
-    write_half.shutdown().await?;
-    Ok(())
-}
-
-fn encode_frame(parts: &Value) -> String {
-    let json_str = serde_json::to_string(parts).expect("valid json");
-    let utf16_len = json_str.encode_utf16().count() + 2;
-    format!("{utf16_len}\n\n{json_str}\n")
-}
-
-fn build_text_stream(chunks: &[String], metadata: &[String; 2], complete: bool) -> String {
-    let mut out = String::from(")]}}'\n");
-    let meta_arr = json!([
-        metadata[0],
-        metadata[1],
-        "rc_1",
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        ""
-    ]);
-    for (idx, text) in chunks.iter().enumerate() {
-        let is_last = idx + 1 == chunks.len();
-        let mut inner = vec![Value::Null; 26];
-        inner[1] = meta_arr.clone();
-        let indicator = if is_last && complete { 2 } else { 1 };
-        inner[4] = json!([[
-            "rc_1",
-            [text],
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            [indicator]
-        ]]);
-        let inner_str = serde_json::to_string(&inner).expect("valid inner json");
-        let part = json!(["wrb.fr", null, inner_str, null, null, null, "generic"]);
-        out.push_str(&encode_frame(&json!([part])));
+    write.write_all(head.as_bytes()).await?;
+    // Small writes, so that frames and characters arrive in pieces.
+    for piece in body.as_bytes().chunks(61) {
+        write.write_all(piece).await?;
+        write.flush().await?;
+        tokio::task::yield_now().await;
     }
-    out
+    write.shutdown().await
+}
+
+async fn read_request(
+    reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
+) -> std::io::Result<HttpRequest> {
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    let target = line.split_whitespace().nth(1).unwrap_or_default();
+    let mut request = HttpRequest {
+        path: target.split('?').next().unwrap_or_default().to_owned(),
+        cookie: String::new(),
+        body: Vec::new(),
+    };
+    loop {
+        line.clear();
+        reader.read_line(&mut line).await?;
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            break;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "cookie" => value.trim().clone_into(&mut request.cookie),
+            "content-length" => request.body = vec![0; value.trim().parse().unwrap_or(0)],
+            _ => {}
+        }
+    }
+    reader.read_exact(&mut request.body).await?;
+    Ok(request)
+}
+
+fn answer(state: &mut State, request: &HttpRequest) -> (u16, String) {
+    let token = format!("token_{}", state.tokens);
+    if request.path == BOOTSTRAP_PATH {
+        let token = if state.signed_out {
+            String::new()
+        } else {
+            format!(r#""SNlM0e":"{token}","#)
+        };
+        return (
+            200,
+            format!(
+                r#"<script>WIZ_global_data={{{token}"cfb2h":"build","FdrFJe":"-1"}};</script>"#
+            ),
+        );
+    }
+    if request.path != GENERATE_PATH {
+        return (404, String::new());
+    }
+    let form = String::from_utf8_lossy(&request.body);
+    let field = |name: &str| {
+        form.split('&')
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .map(|value| percent_decode_str(value).decode_utf8_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    if field("at") != token {
+        return (400, String::new());
+    }
+    let request_fields: Value = serde_json::from_str::<Value>(&field("f.req"))
+        .ok()
+        .and_then(|outer| serde_json::from_str(outer.get(1)?.as_str()?).ok())
+        .unwrap_or_default();
+    let text = |pointer: &str| {
+        request_fields
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let received = Received {
+        cookie: request.cookie.clone(),
+        prompt: text("/0/0"),
+        continues: [text("/2/0"), text("/2/1"), text("/2/2")],
+    };
+    if let Some((_, rest)) = received.prompt.split_once("<agy_tool_call_") {
+        rest.split('>')
+            .next()
+            .unwrap_or_default()
+            .clone_into(&mut state.nonce);
+    }
+    let conversation = if received.continues[0].is_empty() {
+        format!("c_{}", state.received.len() + 1)
+    } else {
+        received.continues[0].clone()
+    };
+    state.received.push(received);
+    let turn = state.received.len();
+    let ids = json!([conversation, format!("r_{turn}")]);
+    let body = match state.replies.pop_front() {
+        Some(FakeReply::Refuse(code)) => frame(&json!([[
+            "wrb.fr",
+            null,
+            null,
+            null,
+            null,
+            [13, null, [["type", [code]]]]
+        ]])),
+        Some(FakeReply::Answer(texts)) => {
+            let texts = texts.iter().map(|t| t.replace("$nonce", &state.nonce));
+            let last = texts.len();
+            let frames = texts
+                .enumerate()
+                .map(|(i, t)| answer_frame(&ids, turn, &t, i + 1 == last));
+            // The saved context comes after the answer, on its own.
+            let mut saved = vec![Value::Null; 26];
+            saved[25] = json!(format!("context_{turn}"));
+            frames
+                .chain([frame(&part(&Value::Array(saved)))])
+                .collect::<String>()
+        }
+        Some(FakeReply::Cut(texts)) => texts
+            .iter()
+            .map(|t| answer_frame(&ids, turn, t, false))
+            .collect(),
+        None => return (500, String::new()),
+    };
+    (200, format!(")]}}'\n\n{body}"))
+}
+
+fn answer_frame(ids: &Value, turn: usize, text: &str, complete: bool) -> String {
+    let mut draft = vec![Value::Null; 9];
+    draft[0] = json!(format!("rc_{turn}"));
+    draft[1] = json!([text]);
+    draft[8] = json!([if complete { 2 } else { 1 }]);
+    frame(&part(&json!([null, ids, null, null, [draft]])))
+}
+
+fn part(answer: &Value) -> Value {
+    json!([["wrb.fr", null, answer.to_string()]])
+}
+
+/// The length counts the line breaks on both sides of the JSON.
+fn frame(json: &Value) -> String {
+    let json = json.to_string();
+    format!("{}\n{json}\n", json.encode_utf16().count() + 2)
 }

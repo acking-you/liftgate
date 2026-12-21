@@ -684,14 +684,7 @@ impl Driver {
 
     async fn client_call(&mut self, call: ClientToolCall) -> Result<(), End> {
         self.calls.push(call.clone());
-        self.emit(GrokBotStreamEvent::ToolCall {
-            id: call.call_id,
-            name: call.name,
-            arguments_json: call.arguments,
-            is_custom: call.is_custom,
-            patch_repaired: call.patch_repaired,
-        })
-        .await
+        self.emit(GrokBotStreamEvent::ToolCall(call)).await
     }
 
     /// The bot settled. Answers XML tool calls served here with another message, else ends

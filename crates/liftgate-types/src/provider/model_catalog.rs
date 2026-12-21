@@ -660,8 +660,8 @@ pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderMode
         ProviderDriverKind::GeminiApp => vec![ProviderModelEntry {
             id: crate::model::GEMINI_APP_AUTO_MODEL_ID.to_owned(),
             display_name: "Gemini App Auto".to_owned(),
-            context_window_tokens: 1_000_000,
-            auto_compact_token_limit: 900_000,
+            context_window_tokens: 128_000,
+            auto_compact_token_limit: 108_800,
             max_output_tokens: 65_536,
             supports_reasoning: true,
             native_efforts: None,

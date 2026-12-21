@@ -45,6 +45,7 @@ liftgate-media-retention = { workspace = true }
 liftgate-live-conversations = { workspace = true }
 liftgate-grok-bot-auth = { workspace = true }
 liftgate-provider-grok-bot = { workspace = true }
+liftgate-chat-tools = { workspace = true }
 liftgate-provider-gemini-app = { workspace = true }
 liftgate-provider-http = { workspace = true }
 liftgate-provider-quota = { workspace = true }

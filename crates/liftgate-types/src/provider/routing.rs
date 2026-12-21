@@ -265,10 +265,14 @@ pub fn is_official_grok_bot_endpoint(endpoint: &str) -> bool {
     extract_endpoint_host(endpoint).is_some_and(|h| h.eq_ignore_ascii_case("api2.cursor.sh"))
 }
 
-/// Returns `true` when `endpoint` targets the official Gemini App web host.
+/// Returns `true` when `endpoint` is exactly the Gemini App web origin. A session cookie goes
+/// there, so another scheme, port, path or user-info part is not the same place.
 #[must_use]
 pub fn is_official_gemini_app_endpoint(endpoint: &str) -> bool {
-    extract_endpoint_host(endpoint).is_some_and(|h| h.eq_ignore_ascii_case("gemini.google.com"))
+    endpoint
+        .trim()
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case("https://gemini.google.com")
 }
 
 /// Builds concise bridge instructions specifically tailored for `codex app-server` dynamic tools.
@@ -362,6 +366,32 @@ pub fn build_grok_bot_bridge_rules(
             "- Native parallel tool calls are supported: emit independent read, search, or verification tool calls via `{mcp_server_name}` in parallel in the same turn whenever safe.\n"
         ));
     }
+    push_native_api_contract_rules(
+        &mut out,
+        orchestrator,
+        virtualized_hubs,
+        has_virtualized_dispatch,
+    );
+    out.push_str("</api_gateway_bridge_rules>");
+    out
+}
+
+/// Bridge rules for Gemini App: it acts only as the caller's coding model and reaches the caller's
+/// tools through the XML blocks its prompt describes.
+#[must_use]
+pub fn build_gemini_app_bridge_rules(
+    orchestrator: Option<McpOrchestratorContract<'_>>,
+    virtualized_hubs: &[(String, String, usize)],
+    has_virtualized_dispatch: bool,
+) -> String {
+    let mut out = String::with_capacity(1024);
+    out.push_str("<api_gateway_bridge_rules>\n");
+    out.push_str(
+        "- External coding harness contract (strict): act only as the model behind the caller's coding harness, as `<developer_instructions>` defines it, and follow its output format. No Canvas documents, image generation, connected apps or consumer assistant cards.\n",
+    );
+    out.push_str(
+        "- The caller's workspace is the only one. Built-in code execution cannot see it, so never use that in place of a client tool or invent a result. Call client tools with the XML blocks `<client_tools>` describes, then stop: the harness runs them and returns each `<tool_result>` in the next message.\n",
+    );
     push_native_api_contract_rules(
         &mut out,
         orchestrator,

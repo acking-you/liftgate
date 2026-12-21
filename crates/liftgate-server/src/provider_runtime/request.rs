@@ -157,9 +157,11 @@ fn select_driver_model(
             }
             ProviderDriverKind::AnthropicMessages => is_openai || is_gemini || is_grok,
             ProviderDriverKind::GoogleGemini => is_claude || is_openai || is_grok,
-            ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::GrokBot
-            | ProviderDriverKind::GeminiApp => is_claude || is_gemini || is_openai,
+            ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => {
+                is_claude || is_gemini || is_openai
+            }
+            // The chat has no model but the one it is set to.
+            ProviderDriverKind::GeminiApp => true,
             // CodeBuddy and Pi serve several vendors' models; an id their CLI does not list
             // falls back to the session's own model in the dialect.
             ProviderDriverKind::AgyAcp

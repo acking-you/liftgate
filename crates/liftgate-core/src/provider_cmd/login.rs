@@ -782,7 +782,7 @@ impl<H: SignInHost> LoginRun<'_, H> {
 
     /// agy and Pi always sign in through their CLI; Codex, Grok and CodeBuddy do when asked
     /// and, as new instances, unless given a key or a variable; Grok Bot in the browser, unless
-    /// given a key or a variable; API providers take a key.
+    /// given a key or a variable; API providers take a key, and Gemini App a session cookie.
     fn login_mode(
         &self,
         profile: &ProviderProfileConfig,

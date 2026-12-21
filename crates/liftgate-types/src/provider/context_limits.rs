@@ -61,7 +61,10 @@ pub fn context_limits_for_driver(model_id: &str, driver: ProviderDriverKind) -> 
             }
         }
         ProviderDriverKind::GrokBot => (256_000, 217_600),
-        ProviderDriverKind::GeminiApp => (1_000_000, 900_000),
+        // 32k without a plan, 128k on AI Plus and 1M above it. Gemini drops what no longer fits
+        // without a word, so take the middle; an instance's model limits can say otherwise.
+        // https://support.google.com/gemini/answer/16275805
+        ProviderDriverKind::GeminiApp => (128_000, 108_800),
         ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => {
             let tail = lower
                 .rsplit_once('/')

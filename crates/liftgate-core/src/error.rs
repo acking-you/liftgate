@@ -886,6 +886,12 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             }
             ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
+            ProviderRegistryError::GeminiAppEndpoint { .. } => {
+                "Leave the endpoint out; only a proxy can be set for Gemini App.".to_owned()
+            }
+            ProviderRegistryError::GeminiAppCookie { .. } => {
+                "Copy the `Cookie` request header of a signed-in gemini.google.com page from the browser's developer tools.".to_owned()
+            }
             ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. } => {
                 "Fix the JSON by hand, or move the file away to start from defaults.".to_owned()
@@ -899,7 +905,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|gemini-app|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
         CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),

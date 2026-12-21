@@ -44,12 +44,6 @@ pub fn grok_bot_uses_desktop_sign_in(profile: &ProviderProfileConfig) -> bool {
         && (profile.is_builtin_default() || profile.cli_default_state)
 }
 
-/// Gemini App never uses desktop sign-in; its cookie lives in the vault or an env var.
-#[must_use]
-pub const fn gemini_app_uses_desktop_sign_in(_profile: &ProviderProfileConfig) -> bool {
-    false
-}
-
 /// A fresh instance of `driver` named `id`: the driver's defaults and a sign-in of its own,
 /// without another instance's key, login or CLI arguments.
 #[must_use]
@@ -196,6 +190,8 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
 pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
     match p.driver.family() {
         ProviderFamily::StatelessHttp => true,
+        // It has no CLI and only ever takes a pasted cookie.
+        ProviderFamily::StatefulSession if p.driver == ProviderDriverKind::GeminiApp => true,
         ProviderFamily::StatefulSession => {
             if matches!(
                 p.driver,

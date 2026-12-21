@@ -5,6 +5,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use liftgate_gemini_app_proto::SessionCookie;
 use liftgate_proxy_registry::{ProxyRegistryConfig, ProxyRegistryError, ProxyView};
 use liftgate_types::acp::AvailableModel;
 use liftgate_types::canonical::{
@@ -14,7 +15,7 @@ use liftgate_types::config::{ModelId, ProxyId, ProxyUrl};
 use liftgate_types::provider::{
     ApiKeySource, OptimizationMode, OptimizationPolicy, ProviderCapabilities, ProviderDriverKind,
     ProviderId, ProviderModelEntry, ProviderProfileConfig, ProviderRegistryConfig,
-    ProviderRouteSource, ProxyChoice,
+    ProviderRouteSource, ProxyChoice, is_official_gemini_app_endpoint,
 };
 use liftgate_types::telemetry::{ProviderLaunchModel, ProviderReadiness, ProviderTelemetrySummary};
 use serde::{Deserialize, Serialize};
@@ -265,7 +266,7 @@ impl RegistryInner {
         }
         match &profile.auth {
             // A CLI or Grok Bot.app keeps its own sign-in, which is only asked when used. Any
-            // other Grok Bot instance needs a sign-in of its own.
+            // other Grok Bot instance, and every Gemini App one, needs a sign-in of its own.
             ApiKeySource::None => {
                 !matches!(
                     profile.driver,
@@ -415,6 +416,37 @@ impl RegistryInner {
             return Err(ProviderRegistryError::LocalAccountUnavailable);
         }
         Ok(dir)
+    }
+
+    /// Stores `secret` for `profile`: `None` keeps the vault, an empty one removes the stored
+    /// secret, and a Gemini App one must be a usable session cookie.
+    fn store_secret(
+        &mut self,
+        profile: &ProviderProfileConfig,
+        secret: Option<&str>,
+    ) -> Result<(), ProviderRegistryError> {
+        let id = profile.id.as_str();
+        match secret.map(str::trim) {
+            None => {}
+            Some("") => {
+                self.credentials.keys.remove(id);
+            }
+            Some(secret) => {
+                let secret = if profile.driver == ProviderDriverKind::GeminiApp {
+                    SessionCookie::parse(secret)
+                        .map_err(|source| ProviderRegistryError::GeminiAppCookie {
+                            provider_id: id.to_owned(),
+                            source,
+                        })?
+                        .header()
+                        .to_owned()
+                } else {
+                    secret.to_owned()
+                };
+                self.credentials.keys.insert(id.to_owned(), secret);
+            }
+        }
+        Ok(())
     }
 
     fn resolved_data_dir(&self, profile: &ProviderProfileConfig) -> Option<PathBuf> {
@@ -1246,16 +1278,24 @@ impl ProviderRegistry {
                 return Err(ProviderRegistryError::LocalAccountBinding);
             }
             next.check_local_account(&profile)?;
-            let id = profile.id.as_str().to_owned();
-            next.config.upsert(profile);
-            if let Some(secret) = secret {
-                let trimmed = secret.trim();
-                if trimmed.is_empty() {
-                    next.credentials.keys.remove(&id);
-                } else {
-                    next.credentials.keys.insert(id, trimmed.to_owned());
-                }
+            if profile.driver == ProviderDriverKind::GeminiApp
+                && !profile
+                    .effective_endpoint()
+                    .is_none_or(is_official_gemini_app_endpoint)
+            {
+                return Err(ProviderRegistryError::GeminiAppEndpoint {
+                    provider_id: profile.id.as_str().to_owned(),
+                });
             }
+            // A stored Google session must not become the key of another API.
+            if secret.is_none()
+                && profile.driver != ProviderDriverKind::GeminiApp
+                && old.is_some_and(|p| p.driver == ProviderDriverKind::GeminiApp)
+            {
+                next.credentials.keys.remove(profile.id.as_str());
+            }
+            next.store_secret(&profile, secret.as_deref())?;
+            next.config.upsert(profile);
             Ok(true)
         })
     }
@@ -1299,18 +1339,8 @@ impl ProviderRegistry {
                 return Err(ProviderRegistryError::LocalAccountBinding);
             }
             profile.auth = auth;
+            next.store_secret(&profile, secret.as_deref())?;
             next.config.upsert(profile);
-            match secret.as_deref().map(str::trim) {
-                Some("") => {
-                    next.credentials.keys.remove(id.as_str());
-                }
-                Some(trimmed) => {
-                    next.credentials
-                        .keys
-                        .insert(id.as_str().to_owned(), trimmed.to_owned());
-                }
-                None => {}
-            }
             Ok(())
         })
     }
@@ -1726,21 +1756,6 @@ impl ProviderRegistry {
     pub fn readiness(&self, id: &ProviderId) -> Option<ProviderReadiness> {
         let guard = self.read_guard();
         guard.config.get(id).map(|p| guard.readiness(p))
-    }
-
-    /// Builds a [`liftgate_provider_gemini_app::GeminiAppInstanceConfig`] from `profile`, `credential`, and `proxy`.
-    pub fn gemini_app_instance_config(
-        &self,
-        profile: &ProviderProfileConfig,
-        credential: Option<&str>,
-        proxy: Option<ProxyUrl>,
-    ) -> Result<
-        liftgate_provider_gemini_app::GeminiAppInstanceConfig,
-        liftgate_provider_gemini_app::GeminiAppRuntimeError,
-    > {
-        liftgate_provider_gemini_app::GeminiAppInstanceConfig::from_profile(
-            profile, credential, proxy,
-        )
     }
 
     /// Read launch defaults under one lock. No sign-in or readiness probes

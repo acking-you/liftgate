@@ -84,13 +84,10 @@ fn readiness_hint(
                 Some(format!(
                     "`{id}` has no credentials yet: run `lg provider login {id} --cli` or `lg provider login {id}`."
                 ))
-            } else if profile.is_some_and(|p| p.driver == ProviderDriverKind::GrokBot) {
-                Some(format!(
-                    "`{id}` has no Cursor sign-in yet: run `lg provider login {id}`."
-                ))
             } else {
+                let missing = profile.map_or("API key", |p| p.driver.credential_name());
                 Some(format!(
-                    "`{id}` has no API key yet: run `lg provider login {id}`."
+                    "`{id}` has no {missing} yet: run `lg provider login {id}`."
                 ))
             }
         }
@@ -373,11 +370,7 @@ pub(super) async fn logout_provider(
     let profile_after = reg.config_snapshot().get(&id).cloned();
     let sync = link.sync_local_change().await;
     Ok(ProviderMutationReport {
-        headline: if driver == ProviderDriverKind::GrokBot {
-            format!("Forgot the stored sign-in credentials of `{id}`")
-        } else {
-            format!("Forgot the stored API key of `{id}`")
-        },
+        headline: format!("Forgot the stored {} of `{id}`", driver.credential_name()),
         provider_id: id.as_str().to_owned(),
         active_provider: reg.active_provider().as_str().to_owned(),
         sync,

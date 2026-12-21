@@ -158,16 +158,12 @@ pub(super) async fn test_providers(
         if let Some(p) = summary
             && p.status == ProviderReadiness::MissingCredentials
         {
-            let missing = if p.driver == ProviderDriverKind::GrokBot {
-                "no Cursor sign-in"
-            } else {
-                "no API key"
-            };
+            let missing = p.driver.credential_name();
             results.push(probe_failure_row(
                 id,
                 "missing_credentials",
                 format!(
-                    "{missing} ({}); run `lg provider login {id}`",
+                    "no {missing} ({}); run `lg provider login {id}`",
                     p.auth_source
                 ),
             ));

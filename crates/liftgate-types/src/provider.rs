@@ -709,6 +709,24 @@ impl ProviderDriverKind {
         }
     }
 
+    /// What a person calls the credential an instance of this driver keeps.
+    #[must_use]
+    pub const fn credential_name(self) -> &'static str {
+        match self {
+            Self::GrokBot => "Cursor sign-in",
+            Self::GeminiApp => "Google session cookie",
+            Self::AgyAcp
+            | Self::CodexAppServer
+            | Self::GrokAcp
+            | Self::CodeBuddyAcp
+            | Self::PiRpc
+            | Self::OmpRpc
+            | Self::OpenAiResponses
+            | Self::AnthropicMessages
+            | Self::GoogleGemini => "API key",
+        }
+    }
+
     /// Environment variable a built-in profile reads its API key from. Stdio agents (`agy`,
     /// `codex`, `grok`, `codebuddy`, `pi`) and Grok Bot default to their own sign-in instead.
     #[must_use]
@@ -975,7 +993,7 @@ impl ProviderCapabilities {
                 supports_custom_freeform_tools: false,
                 supports_native_web_search: false,
                 supports_vision_inline: false,
-                default_context_window_tokens: 1_000_000,
+                default_context_window_tokens: 128_000,
             },
             ProviderDriverKind::PiRpc => Self {
                 family: ProviderFamily::StatefulSession,

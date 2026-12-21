@@ -347,6 +347,14 @@ impl From<ProviderRegistryError> for GatewayError {
                 anthropic_type: "invalid_request_error",
                 message: source.to_string(),
             },
+            source @ (ProviderRegistryError::GeminiAppEndpoint { .. }
+            | ProviderRegistryError::GeminiAppCookie { .. }) => Self::UpstreamProviderHttp {
+                status: StatusCode::BAD_REQUEST,
+                openai_type: "invalid_request_error",
+                openai_code: "invalid_provider_settings",
+                anthropic_type: "invalid_request_error",
+                message: liftgate_types::error::format_error_chain(&source),
+            },
             source @ (ProviderRegistryError::InstanceLimit
             | ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. }

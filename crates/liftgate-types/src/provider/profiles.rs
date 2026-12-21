@@ -223,14 +223,8 @@ impl ProviderProfileConfig {
                         caps.supports_native_web_search = false;
                     }
                 }
-                ProviderDriverKind::GeminiApp => {
-                    let builtin_loopback_mock =
-                        self.id.as_str() == ProviderId::GEMINI_APP && is_loopback_endpoint(trimmed);
-                    if !is_official_gemini_app_endpoint(trimmed) && !builtin_loopback_mock {
-                        caps.supports_native_web_search = false;
-                    }
-                }
-                ProviderDriverKind::AgyAcp
+                ProviderDriverKind::GeminiApp
+                | ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp

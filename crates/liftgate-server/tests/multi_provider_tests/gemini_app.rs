@@ -1,32 +1,18 @@
-use liftgate_provider_gemini_app::testing::{MockGeminiApp, Reply};
+use liftgate_provider_gemini_app::testing::{FakeReply, MockGeminiApp, TEST_COOKIE};
 
 use super::*;
 
-/// A registry whose Gemini App instances (`id`, mock) sign in with a stored cookie.
-fn gemini_app_registry(instances: &[(&str, &MockGeminiApp)]) -> ProviderRuntimeRegistry {
-    let mut cfg = ProviderRegistryConfig::default();
-    let profiles: Vec<_> = instances
-        .iter()
-        .map(|(id, mock)| {
-            let mut profile = ProviderProfileConfig::builtin(
-                ProviderId::try_new(id).unwrap(),
-                ProviderDriverKind::GeminiApp,
-            );
-            profile.endpoint = Some(mock.url.clone());
-            profile.auth = ApiKeySource::Stored;
-            cfg.upsert(profile.clone());
-            profile
-        })
-        .collect();
-    let registry = ProviderRuntimeRegistry::in_memory(cfg, None);
-    for profile in profiles {
-        registry
-            .upsert_provider(
-                profile,
-                Some("__Secure-1PSID=test_psid; __Secure-1PSIDTS=test_psidts".to_owned()),
-            )
-            .unwrap();
-    }
+/// A registry whose built-in Gemini App instance signs in to `peer` with a stored cookie.
+fn gemini_app_registry(peer: &MockGeminiApp) -> ProviderRuntimeRegistry {
+    let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None);
+    registry.gemini_app_pool().use_test_peer(&peer.url);
+    let mut profile =
+        ProviderProfileConfig::builtin(ProviderId::gemini_app(), ProviderDriverKind::GeminiApp);
+    profile.auth = ApiKeySource::Stored;
+    profile.force_direct_proxy = true;
+    registry
+        .upsert_provider(profile, Some(TEST_COOKIE.to_owned()))
+        .unwrap();
     registry
 }
 
@@ -51,122 +37,120 @@ async fn post(router: &axum::Router, uri: &str, body: Value) -> (StatusCode, Val
     )
 }
 
-fn read_file_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": { "path": { "type": "string" } },
-        "required": ["path"]
-    })
-}
-
 #[tokio::test]
-async fn gemini_app_runs_a_client_tool_round_over_responses() {
-    let mock = MockGeminiApp::start().await;
-    mock.reply([
-        Reply::ToolCallText {
-            prefix: "Let me check.\n".into(),
-            tool: "read_file".into(),
-            args: json!({ "path": "Cargo.toml" }),
-            suffix: String::new(),
-        },
-        Reply::Text {
-            chunks: vec!["A workspace.".into()],
-            metadata: ["c_gw".into(), "r_gw2".into()],
-        },
+async fn gemini_app_runs_a_client_tool_round_in_one_conversation_and_reports_refusals() {
+    let peer = MockGeminiApp::start().await;
+    let call = r#"<agy_tool_call_$nonce>{"name": "read_file", "arguments": {"path": "Cargo.toml"}}</agy_tool_call_$nonce>"#;
+    peer.reply([
+        FakeReply::answer(&format!("Let me check.\n{call}")),
+        FakeReply::answer("A workspace."),
+        FakeReply::Refuse(1037),
     ]);
     let dir = std::env::temp_dir().join(format!("lg-history-{}", uuid::Uuid::new_v4()));
-    let (router, native) = build_test_router(
-        gemini_app_registry(&[("gemini-app", &mock)]),
-        Some(dir.clone()),
-    );
-    let tools = json!([{
-        "type": "function",
-        "name": "read_file",
-        "description": "Read a file",
-        "parameters": read_file_schema(),
-    }]);
-
-    let (status, first) = post(
-        &router,
-        "/p/gemini-app/v1/responses",
+    let (router, native) = build_test_router(gemini_app_registry(&peer), Some(dir.clone()));
+    let request = |messages: Value| {
         json!({
             "model": "gemini-app-auto",
-            "input": "Inspect Cargo.toml",
-            "tools": tools,
-            "stream": false,
-        }),
+            "max_tokens": 1024,
+            "system": "You are a coding agent.",
+            "messages": messages,
+            "tools": [{
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"],
+                },
+            }],
+        })
+    };
+
+    let mut messages = vec![json!({ "role": "user", "content": "Inspect Cargo.toml" })];
+    let (status, first) = post(
+        &router,
+        "/p/gemini-app/v1/messages",
+        request(json!(messages)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    let call = first["output"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["type"] == "function_call")
-        .unwrap_or_else(|| panic!("expected function_call in {first}"));
-    assert_eq!(call["name"], "read_file");
-    let parsed_args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
-    assert_eq!(parsed_args, json!({ "path": "Cargo.toml" }));
+    assert_eq!(first["stop_reason"], "tool_use", "{first}");
+    let call = &first["content"][1];
+    assert_eq!(call["name"], "read_file", "{first}");
+    assert_eq!(call["input"], json!({ "path": "Cargo.toml" }));
+    assert!(first["usage"]["input_tokens"].as_u64() > Some(0), "{first}");
 
-    let response_id = first["id"].as_str().unwrap();
-    let call_id = call["call_id"].as_str().unwrap();
+    messages.push(json!({ "role": "assistant", "content": first["content"] }));
+    messages.push(json!({
+        "role": "user",
+        "content": [{
+            "type": "tool_result",
+            "tool_use_id": call["id"],
+            "content": "[workspace]",
+        }],
+    }));
     let (status, second) = post(
         &router,
-        "/p/gemini-app/v1/responses",
-        json!({
-            "model": "gemini-app-auto",
-            "previous_response_id": response_id,
-            "input": [{
-                "type": "function_call_output",
-                "call_id": call_id,
-                "output": "A workspace.",
-            }],
-            "tools": tools,
-            "stream": false,
-        }),
+        "/p/gemini-app/v1/messages",
+        request(json!(messages)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{second}");
-    let output_text = second["output"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|item| item["content"].as_array())
-        .flatten()
-        .filter_map(|part| part["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("");
-    assert!(
-        output_text.contains("A workspace."),
-        "expected 'A workspace.' in {second}"
-    );
+    assert_eq!(second["content"][0]["text"], "A workspace.", "{second}");
 
-    let (_, _, _, tasks) = native.snapshot_tasks();
-    assert_eq!(tasks.len(), 2, "expected two tasks: {tasks:?}");
-    assert!(
-        tasks.iter().all(|t| matches!(
-            t.tool_transport,
-            liftgate_types::telemetry::ClientToolTransport::XmlFallback { .. }
-        )),
-        "expected XmlFallback tool_transport in {tasks:?}"
-    );
+    let received = peer.received();
+    let [opening, result] = received.as_slice() else {
+        panic!("expected two messages: {received:?}");
+    };
+    assert!(opening.prompt.contains("- read_file: Read a file"));
+    assert!(opening.prompt.contains("You are a coding agent."));
+    assert_eq!(result.continues, ["c_1", "r_1", "rc_1"]);
+    assert!(result.prompt.contains("[workspace]"));
+    assert!(!result.prompt.contains("Inspect Cargo.toml"));
 
-    let reqs = mock.requests();
-    let gen_reqs: Vec<_> = reqs
-        .iter()
-        .filter(|r| r.path.contains("StreamGenerate"))
-        .collect();
-    assert_eq!(
-        gen_reqs.len(),
-        2,
-        "expected 2 StreamGenerate requests, got {}",
-        gen_reqs.len()
-    );
+    // A refusal reaches the client as one, without a second message or another provider.
+    let (status, refused) = post(
+        &router,
+        "/p/gemini-app/v1/responses",
+        json!({ "model": "gemini-app-auto", "input": "Hi", "stream": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
     assert!(
-        gen_reqs[1].body.contains("c_gw"),
-        "expected second StreamGenerate f.req to carry conversation id c_gw: {}",
-        gen_reqs[1].body
+        refused.to_string().contains("usage limit is reached"),
+        "{refused}"
+    );
+    assert_eq!(peer.received().len(), 3);
+    assert!(
+        native
+            .snapshot_tasks()
+            .3
+            .iter()
+            .all(|task| task.provider_id == "gemini-app")
     );
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_gemini_app_cookie_is_checked_and_never_becomes_another_api_key() {
+    let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None);
+    let id = ProviderId::gemini_app();
+    let mut profile = ProviderProfileConfig::builtin(id.clone(), ProviderDriverKind::GeminiApp);
+    profile.auth = ApiKeySource::Stored;
+    assert!(
+        registry
+            .upsert_provider(profile.clone(), Some("not a cookie".to_owned()))
+            .is_err()
+    );
+    registry
+        .upsert_provider(profile.clone(), Some(TEST_COOKIE.to_owned()))
+        .unwrap();
+    assert!(registry.has_stored_key(&id));
+
+    profile.endpoint = Some("https://relay.test".to_owned());
+    assert!(registry.upsert_provider(profile.clone(), None).is_err());
+    profile.driver = ProviderDriverKind::OpenAiResponses;
+    registry.upsert_provider(profile, None).unwrap();
+    assert!(!registry.has_stored_key(&id));
 }
