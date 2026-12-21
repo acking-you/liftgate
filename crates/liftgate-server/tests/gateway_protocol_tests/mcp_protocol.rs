@@ -213,7 +213,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
     const CELL: &str = "const cmds = ['a','b',...Array(12).fill('c')]; const rs = await Promise.all(cmds.map(cmd => tools.exec_command({cmd}))); for (const r of rs) text(r.session_id ? r : r.output)";
     const AMBIGUOUS_HITS: &str = "deep/path/report:4:needle\ndeep/path/report-12-copy:7:needle\n";
-    const OLD_LINE: &str = "let original = tab.read_text().await?;\n";
+    const OLD_LINE: &str =
+        "let original = tab.read_text().await?.lines().map(str::trim_end).collect::<Vec<_>>();\n";
     const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
         let removed = format!("-{OLD_LINE}").repeat(300);
@@ -428,8 +429,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 .unwrap()
                 .extend([search.clone(), listings]);
         }
-        // A steering message can exceed a third of the reply budget. The
-        // full verification error cannot fit, but its diagnosis still can.
+        // The longer steering message leaves room for the diagnosis and
+        // spill reference, but not all the example lines.
         let editing = send(&body).await?;
         let patch = &editing["output"][0];
         assert_eq!(patch["name"], "apply_patch");
@@ -440,8 +441,9 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
         let failure = json!({
             "type":"custom_tool_call_output", "call_id":patch["call_id"], "output":error
         });
+        let prefix = "说明".repeat(if store { 1415 } else { 600 });
         let steer = json!({
-            "role":"user","content":format!("{}Keep the current tab open.", "说明".repeat(600))
+            "role":"user","content":format!("{prefix}Keep the current tab open.")
         });
         if store {
             body["previous_response_id"] = editing["id"].clone();

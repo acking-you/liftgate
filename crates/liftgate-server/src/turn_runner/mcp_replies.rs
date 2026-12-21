@@ -142,23 +142,39 @@ fn sanitize_mcp_tool_result_text_with_policy(
         && optimization.code_mode_enhancements
         && let Some(mut diag) =
             crate::tool_calls::diagnose_apply_patch_failure(&term_clean, patch_arguments)
-        && diag.len() <= limit
     {
         let oversized = term_clean.len() > limit;
-        if oversized
-            && let Some(path) = spill_store.spill_for_budget(
+        if oversized {
+            let path = spill_store.spill_for_budget(
                 &format!("tool_result:{client_tool_name}"),
                 raw_output,
                 limit,
-            )
-        {
+            );
             let reader = spill_store.spill_reader().as_str();
-            let hint = format!("\n[Full patch error: `{reader}` with path `{path}`.]");
-            if hint.len() <= limit - diag.len() {
+            let hint = path.as_deref().map_or_else(String::new, |path| {
+                let link = |p: &str| format!("\n[Full patch error: `{reader}` with path `{p}`.]");
+                let full = link(path);
+                if diag.len() + full.len() <= limit {
+                    full
+                } else {
+                    // The reader accepts a filename even for a remote workspace.
+                    link(path.rsplit(['/', '\\']).next().unwrap_or(path))
+                }
+            });
+            // The first line identifies the failed hunk and rollback. Give
+            // that and the spill reference priority over sample lines.
+            if diag.len() + hint.len() > limit
+                && let Some(end) = diag.find('\n')
+            {
+                diag.truncate(end);
+            }
+            if diag.len() + hint.len() <= limit {
                 diag.push_str(&hint);
             }
         }
-        return (diag, oversized);
+        if diag.len() <= limit {
+            return (diag, oversized);
+        }
     }
     if !is_patch_tool
         && optimization.code_mode_enhancements
