@@ -425,7 +425,7 @@ fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
     use std::net::TcpStream;
     use std::time::Duration;
 
-    let body = r#"{"model":"gemini-4-carbon-high","messages":[{"role":"user","content":"ping"}]}"#;
+    let body = r#"{"model":"gemini-4-carbon-high","messages":[{"role":"user","content":"ping /compact twice /compact keep /compact/a and `/compact`"}]}"#;
     let mut stream = TcpStream::connect(gateway.addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -437,7 +437,10 @@ fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     assert!(
-        response.starts_with("HTTP/1.1 200") && response.contains("gateway-pong"),
+        response.starts_with("HTTP/1.1 200")
+            && response.contains(
+                r#"gateway-pong ping /compact twice /compact keep /compact/a and `/compact`""#
+            ),
         "{id}: {response}"
     );
     let log = fs::read_to_string(gateway.dir.join("starts")).unwrap();
