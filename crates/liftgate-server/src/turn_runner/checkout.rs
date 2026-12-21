@@ -68,7 +68,11 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let peer = agy_backends
         .as_ref()
         .filter(|_| !is_ephemeral_aux)
-        .and_then(|p| p.client_workspace_for(&backend));
+        .and_then(|p| p.client_workspace_for(&backend))
+        .filter(|client| client.workspace_supported());
+    if let Some(plan) = &initial_routing {
+        pool.wait_for_routing(plan).await;
+    }
     let owner =
         peer.and_then(|_| pool.client_workspace_for(&provider_id, &req, initial_routing.as_ref()));
     let selected = peer
@@ -91,11 +95,12 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let mut worker = pool
         .prepare_worker(selected, agy_backends.as_deref(), permit)
         .await;
-    // An older CLI can advertise --agent but reject the custom main agent.
-    // Fall back only during the empty catalog probe, before any user prompt.
+    // Only fall back during the empty catalog probe, before any prompt.
+    // A downgraded CLI can no longer restore a persisted client session.
     let (backend, available) = match selected.live_catalog().await {
         Err(liftgate_route_graph::ErrorClass::Connection)
-            if owner.is_none() && !Arc::ptr_eq(selected, &backend) =>
+            if !Arc::ptr_eq(selected, &backend)
+                && (owner.is_none() || !selected.workspace_supported()) =>
         {
             tracing::warn!(
                 "could not start the optional agy client agent, using the default agent"
@@ -640,20 +645,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
             });
             is_compaction_turn = routing.compaction_lookup.is_some();
 
-            if pre_unwound_prefix_checkout.is_none() && pre_unwound_compaction_checkout.is_none() {
-                let mut wait_candidates = Vec::with_capacity(4);
-                if let Some((h, _)) = routing.prefix_lookup {
-                    wait_candidates.push(h);
-                }
-                if let Some((h, _)) = routing.cancelled_turn_lookup {
-                    wait_candidates.push(h);
-                }
-                if let Some((h, _)) = routing.compaction_lookup {
-                    wait_candidates.push(h);
-                }
-                wait_candidates.push(routing.base_state_hash_before_reply);
-                pool.wait_for_pending_checkin(&wait_candidates, Duration::from_secs(2))
-                    .await;
+            if req.previous_response_id.is_some() {
+                pool.wait_for_routing(&routing).await;
             }
 
             let matched_prefix_checkout = pre_unwound_prefix_checkout.take().or_else(|| {

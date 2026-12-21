@@ -36,7 +36,9 @@ impl LiveAcpClient {
             session_cwd,
             ..self.cfg.clone()
         };
-        let peer = Arc::new(Self::new(cfg, WorkerState::Standby));
+        let mut peer = Self::new(cfg, WorkerState::Standby);
+        peer.workspace_probe = Some(tokio::sync::OnceCell::new());
+        let peer = Arc::new(peer);
         self.workspace_peer = Some(Arc::clone(&peer));
         peer
     }
@@ -48,6 +50,7 @@ impl LiveAcpClient {
         Self {
             cfg,
             workspace_peer: None,
+            workspace_probe: None,
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(initial_gen),
@@ -197,9 +200,7 @@ impl LiveAcpClient {
             Ok(g) => g,
             Err(source) => {
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-                if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
-                {
+                if let Ok(recovered) = self.spawn_and_handshake(recovery_id, None).await {
                     self.install(Arc::new(recovered));
                 }
                 return Err(AcpError::SpawnProcess {
@@ -210,7 +211,7 @@ impl LiveAcpClient {
         };
 
         let new_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-        match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, None).await {
+        match self.spawn_and_handshake(new_id, None).await {
             Ok(fresh_raw) => {
                 swap_guard.commit();
                 let fresh = Arc::new(fresh_raw);
@@ -239,9 +240,7 @@ impl LiveAcpClient {
             Err(spawn_err) => {
                 drop(swap_guard);
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-                if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
-                {
+                if let Ok(recovered) = self.spawn_and_handshake(recovery_id, None).await {
                     self.install(Arc::new(recovered));
                 }
                 Err(spawn_err)
@@ -313,7 +312,7 @@ impl LiveAcpClient {
             "starting supervised Antigravity process"
         );
         let gate = self.worker_gate.as_ref();
-        let fresh = match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, gate).await {
+        let fresh = match self.spawn_and_handshake(new_id, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
                 if liftgate_resource_budget::limits().lazy_workers
@@ -501,6 +500,13 @@ impl AcpBackend for Arc<LiveAcpClient> {
         _permit: &liftgate_resource_budget::Permit,
     ) -> Result<QuotaSnapshot, QuotaFailure> {
         self.quota_session().await
+    }
+
+    fn workspace_supported(&self) -> bool {
+        self.workspace_probe
+            .as_ref()
+            .and_then(tokio::sync::OnceCell::get)
+            != Some(&false)
     }
 
     fn needs_worker(&self) -> bool {

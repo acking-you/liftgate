@@ -262,33 +262,30 @@ async fn serve_inner(
     // The service owns the directory. Recycled workers and outstanding
     // references to the backend must not determine the profile lifetime.
     let forced = args.agy_client_workspace == AgyWorkspace::Client;
-    let client_workspace = if let Some(binary) = &maybe_binary_path
-        && (forced
-            || (args.agy_client_workspace == AgyWorkspace::Auto
-                && crate::agy_manager::supports_main_agent(binary).await))
-    {
-        let parent = isolated_session_cwd.clone();
-        match tokio::task::spawn_blocking(move || AgyClientWorkspace::create_in(&parent))
-            .await
-            .map_err(std::io::Error::other)
-            .and_then(std::convert::identity)
-        {
-            Ok(workspace) => Some(workspace),
-            Err(source) if forced => {
-                return Err(liftgate_server::platform::SessionCwdError::CreateDir {
-                    path: isolated_session_cwd,
-                    source,
+    let client_workspace =
+        if maybe_binary_path.is_some() && args.agy_client_workspace != AgyWorkspace::Builtin {
+            let parent = isolated_session_cwd.clone();
+            match tokio::task::spawn_blocking(move || AgyClientWorkspace::create_in(&parent))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(std::convert::identity)
+            {
+                Ok(workspace) => Some(workspace),
+                Err(source) if forced => {
+                    return Err(liftgate_server::platform::SessionCwdError::CreateDir {
+                        path: isolated_session_cwd,
+                        source,
+                    }
+                    .into());
                 }
-                .into());
+                Err(source) => {
+                    tracing::warn!(%source, "could not prepare the optional agy client workspace");
+                    None
+                }
             }
-            Err(source) => {
-                tracing::warn!(%source, "could not prepare the optional agy client workspace");
-                None
-            }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let spill_dir = state_paths.ensure_spill_dir()?;
 
     // Bind TCP listeners BEFORE spawning `agy acp` so port conflicts fail instantaneously

@@ -527,6 +527,25 @@ impl SessionPool {
         }
     }
 
+    /// A cancelled turn can still own the worker we are about to select.
+    pub(crate) async fn wait_for_routing(&self, plan: &SessionRoutingPlan) {
+        let mut hashes = [plan.base_state_hash_before_reply; 4];
+        let mut len = 1;
+        for (hash, _) in [
+            plan.prefix_lookup,
+            plan.cancelled_turn_lookup,
+            plan.compaction_lookup,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            hashes[len] = hash;
+            len += 1;
+        }
+        self.wait_for_pending_checkin(&hashes[..len], Duration::from_secs(2))
+            .await;
+    }
+
     /// Waits up to `max_wait` if a warm session matching any hash in `candidates` is currently
     /// active or completing a non-destructive `session/cancel` drain.
     pub async fn wait_for_pending_checkin(

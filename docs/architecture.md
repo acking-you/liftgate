@@ -125,10 +125,11 @@ The client executes forwarded tools under its own permissions. Liftgate
 serves `web_search` and `web_fetch` directly. The fetcher blocks private,
 loopback and link-local addresses.
 
-In `auto` mode the built-in account can run two main agents. The gateway
-checks `agy acp --help` for `--agent`. A new conversation with a declared
-shell and an editor or patch tool can start the `--agent=liftgate-client`
-worker on demand. Its definition lives in a temporary directory owned by
+In `auto` mode the built-in account can run two main agents. A new conversation
+with a declared shell and an editor or patch tool can start the
+`--agent=liftgate-client` worker on demand. The gateway checks `agy acp --help`
+for `--agent` in the first reserved slot for that worker. A busy process pool
+leaves the check pending. The agent definition lives in a temporary directory owned by
 the service. It excludes default components and keeps hosted web tools.
 If the empty catalog probe cannot connect, a new turn can fall back before
 sending a prompt. Both workers share the process budget. Checkout, eviction

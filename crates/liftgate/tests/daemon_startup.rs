@@ -388,7 +388,7 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
 }
 
 #[cfg(unix)]
-fn start_two_slot_gateway(args: &[&str]) -> Gateway {
+fn start_cold_gateway(args: &[&str]) -> Gateway {
     use std::os::unix::fs::PermissionsExt;
 
     let gateway = Gateway::new();
@@ -413,7 +413,13 @@ fn start_two_slot_gateway(args: &[&str]) -> Gateway {
         run("provider", &["fork", "agy", id]);
     }
     run("start", args);
-    let catalog = run("agy", &["models"]);
+    gateway
+}
+
+#[cfg(unix)]
+fn start_two_slot_gateway(args: &[&str]) -> Gateway {
+    let gateway = start_cold_gateway(args);
+    let catalog = success(gateway.command("agy").arg("models").output().unwrap());
     assert!(String::from_utf8_lossy(&catalog.stdout).contains("gemini-4-carbon-high"));
 
     gateway
@@ -509,6 +515,11 @@ fn switching_accounts_reclaims_one_idle_worker_under_local_and_shared_limits() {
         check_turn(&local, "agy", 1);
         check_turn(&local, "second", 2);
         check_turn(&local, "agy", 3);
+        // Both shared slots are occupied at startup. The first eligible
+        // turn can probe and start the client agent in the one freed slot.
+        let auto = start_cold_gateway(&[]);
+        drop(local);
+        check_workspace(&auto, "agy", &workspace, true, 1);
         check_turn(&other, "agy", 1);
     }
 }

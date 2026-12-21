@@ -70,6 +70,11 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         false
     }
 
+    /// An optional main agent may be unavailable on older CLIs.
+    fn workspace_supported(&self) -> bool {
+        true
+    }
+
     /// A turn pins its worker before checkout, including the gap before its
     /// first session lease. Only bounded process pools need this gate.
     fn worker_gate(&self) -> Option<&WorkerGate> {
@@ -245,6 +250,10 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
 impl<T: AcpBackend> AcpBackend for Option<T> {
     fn uses_client_workspace(&self) -> bool {
         self.as_ref().is_some_and(AcpBackend::uses_client_workspace)
+    }
+
+    fn workspace_supported(&self) -> bool {
+        self.as_ref().is_some_and(AcpBackend::workspace_supported)
     }
 
     fn available_models(&self) -> Vec<AvailableModel> {
@@ -592,6 +601,8 @@ pub struct LiveAcpClient {
     cfg: LiveAcpConfig,
     /// Both main agents must release the same executable for an idle update.
     workspace_peer: Option<Arc<Self>>,
+    /// Only the automatic peer probes. Reserve a real slot before checking.
+    workspace_probe: Option<tokio::sync::OnceCell<bool>>,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     generation: std::sync::RwLock<WorkerState>,
