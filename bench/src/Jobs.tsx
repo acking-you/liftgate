@@ -186,7 +186,7 @@ export function Jobs({ service, selected }: { service: Service; selected?: strin
                   <small>由其他进程启动，或原进程已中断。显示最后一次保存的进度。</small>
                 )}
                 {cohorts.map((c) => (
-                  <a className="record between" key={c.id} href={runLink(c)}>
+                  <a className="record between" key={c.id} href={runLink(c) + "?run=" + s.id}>
                     <span className="row">
                       <Check />
                       {c.title}

@@ -50,7 +50,7 @@ CLI 与 App Server 当时分别为 0.179.0、0.179.0-alpha.5.1。Sonnet 与 Gemi
 | 单次运行 | `usage` | 可选。四个非负整数 `input`、`cachedInput`、`cacheWrite`、`output` 的和须等于 `tokens`。如提供 `net`，应等于 `tokens - cachedInput` |
 | 单次运行 | `cost` | 可选。单次美元金额 `usd` 和来源 `source`。历史参考价 `reference` 与逐请求网关定价 `gateway` 要求附带 `usage`。外部提供的 `reported` 可单独填写。明确免费才填 0 |
 | 单次运行 | `resolved`, `provider`, `observed` | 实际模型、提供方与网关观察到的编排方式。有实际路由信息时两侧都要填 |
-| 单次运行 | `requests`, `tools`, `execs`, `rounds`, `errors`, `firstRequest`, `patchBytes` | 可选的请求数、网关工具数、exec 数、模型轮次、工具报错数、首请求延迟秒数、补丁字节数 |
+| 单次运行 | `requests`, `tools`, `execs`, `rounds`, `errors`, `firstRequest`, `patchBytes` | 可选的请求数、网关工具数、exec 数、模型轮次、工具报错数、首请求延迟秒数、补丁字节数。若提供补丁大小，`valid` 和 `primary` 必须大于 0 |
 | 单次运行 | `traceOrdinal` | 仅开启采集后有值，在当前运行内从 1 开始。导入时清空引用，禁止内嵌 trace |
 
 交付状态为 `valid`、`timeout`、`failed`、`scope`、`build`、`primary` 或 `unverified`。`valid` 要求按时正常完成、有范围内改动、构建成功和主项通过，允许次项失败。`unverified` 表示实验本身无效，可用 `issue` 指出 `mode`、`routing`、`no-request`。真实超时保留原始的截止结果。空缺的测量不可用从其他运行推测的数据填补。

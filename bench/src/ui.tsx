@@ -1,7 +1,18 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, Download, X } from "lucide-react";
 import { BRAND_SVG, ID_SUFFIX, type Brand } from "../../web/src/lib/brands";
-import { base, byId, modelName, rubric, schema, type Arm, type Cohort, type Pair } from "./data";
+import {
+  base,
+  byId,
+  modelName,
+  rubric,
+  schema,
+  sides,
+  type Arm,
+  type Cohort,
+  type Pair,
+  type Side,
+} from "./data";
 import { capability, diff, fmt, percent, score, signed, type Values } from "./stats";
 
 const brandNames: Record<string, Brand> = {
@@ -207,85 +218,108 @@ function csvCell(n: unknown) {
   if (typeof n === "string" && /^\s*[=+@-]/.test(s)) s = "'" + s;
   return '"' + s.replaceAll('"', '""') + '"';
 }
-export function exportCsv(filename: string, rows: unknown[][]) {
-  download(filename, "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"), "text/csv");
+type Measurement = {
+  c: Cohort;
+  p: Pair;
+  side: Side;
+  means?: { score: number; meanCostUsd: number | null };
+};
+const columns = [
+  "status",
+  "checks",
+  "seconds",
+  "tokens",
+  "net",
+  "requests",
+  "tools",
+  "execs",
+  "rounds",
+  "errors",
+  "firstRequest",
+  "patchBytes",
+  "resolved",
+  "observed",
+  "provider",
+  "issue",
+] as const satisfies readonly (keyof Arm)[];
+
+// Use the same precision and provenance in paired and single-side exports.
+export function exportCsv(filename: string, samples: Iterable<Measurement>) {
+  const line = (cells: unknown[]) => cells.map(csvCell).join(",");
+  const rows = [
+    line([
+      "batch",
+      "build",
+      "source",
+      "limit",
+      "model",
+      "effort",
+      "harness",
+      "client",
+      "task",
+      "first",
+      "mode",
+      ...columns,
+      "score",
+      "category",
+      "capability",
+      ...rubric.points.map((_, i) => "points_" + (i + 1)),
+      "input",
+      "cachedInput",
+      "cacheWrite",
+      "output",
+      "costUsd",
+      "costSource",
+      "meanCapability",
+      "meanCostUsd",
+    ]),
+  ];
+  for (const { c, p, side, means } of samples) {
+    const a = p[side];
+    if (!a) continue;
+    const grade = capability(p.task, a);
+    rows.push(
+      line([
+        c.id,
+        c.build,
+        base,
+        c.limit,
+        p.model,
+        p.effort,
+        p.harness,
+        p.client,
+        p.task,
+        p.first,
+        side === "off" ? "direct" : c.mode,
+        ...columns.map((k) => a[k]),
+        score(p, side)?.toFixed(4),
+        byId.get(p.task)!.category,
+        grade?.total,
+        ...rubric.points.map((_, i) => grade?.points[i]),
+        a.usage?.input,
+        a.usage?.cachedInput,
+        a.usage?.cacheWrite,
+        a.usage?.output,
+        a.cost?.usd,
+        a.cost?.source,
+        means?.score,
+        means?.meanCostUsd,
+      ]),
+    );
+  }
+  download(filename, "\uFEFF" + rows.join("\r\n"), "text/csv");
 }
 export function Export({ groups }: { groups: { c: Cohort; pairs: Pair[] }[] }) {
-  function save() {
-    const columns: (keyof Arm)[] = [
-      "status",
-      "checks",
-      "seconds",
-      "tokens",
-      "net",
-      "requests",
-      "tools",
-      "execs",
-      "rounds",
-      "resolved",
-      "observed",
-      "provider",
-      "issue",
-    ];
-    const rows: unknown[][] = [
-      [
-        "batch",
-        "build",
-        "source",
-        "model",
-        "effort",
-        "harness",
-        "client",
-        "task",
-        "first",
-        "mode",
-        ...columns,
-        "score",
-        "category",
-        "capability",
-        ...rubric.points.map((_, i) => "points_" + (i + 1)),
-        "input",
-        "cachedInput",
-        "cacheWrite",
-        "output",
-        "costUsd",
-        "costSource",
-      ],
-    ];
+  function* samples() {
     for (const { c, pairs } of groups)
-      for (const p of pairs)
-        for (const side of ["off", "on"] as const) {
-          const a = p[side];
-          const grade = capability(p.task, a);
-          if (a)
-            rows.push([
-              c.id,
-              c.build,
-              base,
-              p.model,
-              p.effort,
-              p.harness,
-              p.client,
-              p.task,
-              p.first,
-              side === "off" ? "direct" : c.mode,
-              ...columns.map((k) => a[k]),
-              score(p, side)?.toFixed(4),
-              byId.get(p.task)!.category,
-              grade?.total,
-              ...rubric.points.map((_, i) => grade?.points[i]),
-              a.usage?.input,
-              a.usage?.cachedInput,
-              a.usage?.cacheWrite,
-              a.usage?.output,
-              a.cost?.usd,
-              a.cost?.source,
-            ]);
-        }
-    exportCsv("liftgate-bench.csv", rows);
+      for (const p of pairs) for (const side of sides) yield { c, p, side };
   }
   return (
-    <button className="btn" disabled={!groups.length} onClick={save}>
+    <button
+      className="btn"
+      disabled={!groups.length}
+      onClick={() => exportCsv("liftgate-bench.csv", samples())}
+    >
       <Download />
       导出 CSV
     </button>

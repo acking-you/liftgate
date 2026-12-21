@@ -1346,6 +1346,7 @@ dependencies = [
  "liftgate-bench-settings",
  "liftgate-bench-store",
  "liftgate-bench-tasks",
+ "liftgate-executable-path",
  "liftgate-http-transport",
  "liftgate-process-group",
  "serde",

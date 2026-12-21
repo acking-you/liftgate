@@ -1,5 +1,5 @@
 import { byId, rubric, type Arm, type Cohort, type Pair, type Side } from "./data";
-import { capability } from "./stats";
+import { capability, summarize } from "./stats";
 
 type Entry = { c: Cohort; pair: number; p: Pair };
 export type Group = {
@@ -28,6 +28,38 @@ export function conditions(cohorts: Cohort[]) {
     });
   }
   return [...all.values()];
+}
+
+export function initialGroup(groups: Group[]) {
+  return (
+    groups.find(
+      (g) =>
+        g.models.length > 1 &&
+        g.entries.length >= g.models.length * 2 &&
+        g.entries.every((e) => e.p.on?.cost && e.p.off?.cost),
+    ) ??
+    groups.find((g) => g.models.length > 1) ??
+    groups[0]!
+  );
+}
+
+export function grouped(groups: Group[]) {
+  return groups.flatMap((group) => {
+    const parts = new Map<string, Pair[]>();
+    for (const { p } of group.entries) {
+      const pairs = parts.get(p.model);
+      if (pairs) pairs.push(p);
+      else parts.set(p.model, [p]);
+    }
+    return [...parts].map(([model, pairs]) => ({
+      key: JSON.stringify([group.key, model]),
+      group,
+      c: group.c,
+      pairs,
+      p: pairs[0]!,
+      stats: summarize(pairs),
+    }));
+  });
 }
 
 const keyOf = (p: Pair) =>

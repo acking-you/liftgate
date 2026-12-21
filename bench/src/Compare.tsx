@@ -3,12 +3,17 @@ import { ArrowLeftRight, ArrowUpRight } from "lucide-react";
 import { byId, clientName, harnessName, modelName, modeName, type Cohort, type Pair } from "./data";
 import { compact, fmt, reason, score, summarize, usd } from "./stats";
 import { Change, Empty, Export, Model, Select, pairKey, runLink, uniq } from "./ui";
-import { grouped } from "./Overview";
+import { conditions, grouped, initialGroup } from "./board";
 import { ModeHelp } from "./Modes";
 
 type Group = ReturnType<typeof grouped>[number];
 function lines(g: Group) {
-  return [modelName(g.p.model), g.p.effort, harnessName(g.p.harness), g.c.title].join(" · ");
+  return [
+    modelName(g.p.model),
+    g.p.effort,
+    harnessName(g.p.harness),
+    g.c.title + (g.group.parallel ? " · 并行" : ""),
+  ].join(" · ");
 }
 function Result({ group: g, pairs }: { group: Group; pairs: Pair[] }) {
   const s = summarize(pairs);
@@ -74,14 +79,16 @@ function cell(p: Pair, g: Group) {
   );
 }
 export function Compare({ data }: { data: Cohort[] }) {
-  const groups = grouped(data);
-  const [a, setA] = useState("sonnet-followup"),
-    [b, setB] = useState("helium-followup");
+  const batches = conditions(data);
+  const groups = grouped(batches);
+  const initial = initialGroup(batches);
+  const defaults = groups.filter((g) => g.group === initial);
+  const [a, setA] = useState(""),
+    [b, setB] = useState("");
   const [entryA, setEntryA] = useState(""),
     [entryB, setEntryB] = useState("");
-  const get = (key: string) => groups.find((g) => g.key === key || g.c.id === key) ?? groups[0]!;
-  const left = get(a),
-    right = get(b);
+  const left = groups.find((g) => g.key === a) ?? defaults[0]!;
+  const right = groups.find((g) => g.key === b) ?? defaults[1] ?? groups.find((g) => g !== left) ?? left;
   const choices = groups.map((g): [string, string] => [g.key, lines(g)]);
   const candidates = (g: Group, client: string) =>
     g.pairs.filter((p) => !reason(p) && (!client || p.client === client));
@@ -110,6 +117,8 @@ export function Compare({ data }: { data: Cohort[] }) {
     left.c.mode !== right.c.mode && "模式",
     left.c.limit !== right.c.limit && "时限",
     left.p.effort !== right.p.effort && "档位",
+    left.p.harness !== right.p.harness && "Harness",
+    left.group.parallel !== right.group.parallel && "并行方式",
     common.some((m) => m.x.client !== m.y.client) && "入口",
   ].filter(Boolean);
   return (
@@ -151,8 +160,8 @@ export function Compare({ data }: { data: Cohort[] }) {
           className="icon"
           aria-label="交换两组"
           onClick={() => {
-            setA(b);
-            setB(a);
+            setA(right.key);
+            setB(left.key);
             setEntryA(entryB);
             setEntryB(entryA);
           }}

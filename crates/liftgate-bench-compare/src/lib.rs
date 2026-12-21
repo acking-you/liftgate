@@ -173,7 +173,10 @@ impl Filter {
             for (pair, p) in batch.pairs.iter().enumerate() {
                 let e = &p.entry;
                 let model = e.model.as_str();
-                if requested.as_ref().is_some_and(|ids| !ids.contains(model)) {
+                if requested.as_ref().is_some_and(|ids| !ids.contains(model))
+                    || self.harness.as_ref().is_some_and(|h| *h != e.harness)
+                    || self.effort.as_ref().is_some_and(|level| *level != e.effort)
+                {
                     continue;
                 }
                 let pool = pools
@@ -233,11 +236,7 @@ impl Filter {
             }
         }
         for ((harness, effort, parallel), pool) in pools {
-            if pool.cells.is_empty()
-                || requested.as_ref().is_some_and(|ids| *ids != pool.models)
-                || self.harness.as_deref().is_some_and(|h| h != harness)
-                || self.effort.as_deref().is_some_and(|level| level != effort)
-            {
+            if pool.cells.is_empty() || requested.as_ref().is_some_and(|ids| *ids != pool.models) {
                 continue;
             }
             let candidates = pool.cells.len();

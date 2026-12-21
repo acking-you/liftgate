@@ -11,12 +11,16 @@ const notices = await Promise.all([
 ]);
 
 async function render() {
+  const { Arm } = (await Bun.file("openapi.json").json()).components.schemas;
   const result = await Bun.build({
     entrypoints: ["src/app.tsx"],
     target: "browser",
     minify: !dev,
     sourcemap: "none",
-    define: { "process.env.NODE_ENV": JSON.stringify(dev ? "development" : "production") },
+    define: {
+      "process.env.NODE_ENV": JSON.stringify(dev ? "development" : "production"),
+      BENCH_ARM_FIELDS: JSON.stringify(Object.keys(Arm.properties)),
+    },
   });
   if (!result.success) throw new AggregateError(result.logs, "Bundle failed");
   const js = await result.outputs[0].text();

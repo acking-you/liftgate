@@ -10,6 +10,9 @@ repository.workspace = true
 [features]
 default = []
 
+[build-dependencies]
+liftgate-executable-path.workspace = true
+
 [dependencies]
 liftgate-codex-models.workspace = true
 liftgate-codex-sessions.workspace = true

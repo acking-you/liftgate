@@ -47,6 +47,8 @@ pub enum Error {
     Submodules,
     #[error("Missing fixture or mismatched source preimage")]
     Fixture,
+    #[error("Install Bun to prepare and verify Web tasks")]
+    Bun,
     #[error("Install codex sandbox or set BENCH_SANDBOX to an absolute executable")]
     Sandbox,
     #[error(

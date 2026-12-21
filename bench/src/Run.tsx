@@ -447,7 +447,14 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
         <span title={c.build}>构建 {c.build.slice(0, 12)}</span>
         <span>时限 {c.limit} s</span>
         <span>{s.attempts} 次运行</span>
-        <a href={"#/models/" + c.id} className="link">
+        <a
+          href={
+            "#/models/" +
+            c.id +
+            (params.has("run") ? "?run=" + encodeURIComponent(params.get("run")!) : "")
+          }
+          className="link"
+        >
           比较模型与费用 <ArrowUpRight size={14} />
         </a>
       </div>

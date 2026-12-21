@@ -61,9 +61,13 @@ function App() {
   const input = useRef<HTMLInputElement>(null);
   const [path, query] = hash.slice(2).split("?");
   const [id, key, selection] = (path ?? "").split("/");
-  const service = useService(id === "runs" ? new URLSearchParams(query).get("run") : null);
+  const service = useService(id === "jobs" ? (key ?? null) : new URLSearchParams(query).get("run"));
   const [page, title] = nav.find(([v]) => v === id) ?? nav[0];
-  const data = [...imports, ...service.saved.flatMap((item) => item.cohorts), ...history];
+  const data = [
+    ...imports.filter((c) => !service.byCohort.has(c.id)),
+    ...service.saved.flatMap((item) => item.cohorts),
+    ...history,
+  ];
   const batch = data.find((c) => c.id === key);
   useEffect(() => {
     const change = () => {
@@ -107,8 +111,8 @@ function App() {
         service.launched(summary.id);
         return;
       }
-      if (added.some((c) => history.some((h) => h.id === c.id)))
-        throw Error("该编号与内置批次重复，未更改内置结果。");
+      if (added.some((c) => service.byCohort.has(c.id) || history.some((h) => h.id === c.id)))
+        throw Error("该编号与已保存或内置批次重复。持久导入会为副本分配新编号。");
       setImports((old) => [...added, ...old.filter((o) => !added.some((c) => c.id === o.id))]);
       showImport(false);
       location.hash = "#/runs/" + added[0]!.id;
@@ -206,7 +210,12 @@ function App() {
               )}
             </div>
             <div className="row actions">
-              {connected && <Search traces={Boolean(service.status?.storage.capture_traces)} />}
+              {connected && (
+                <Search
+                  key={service.status?.storage_revision}
+                  traces={Boolean(service.status?.storage.capture_traces)}
+                />
+              )}
               <button
                 className="icon"
                 title={dark ? "浅色主题" : "深色主题"}
@@ -288,7 +297,7 @@ function App() {
                   ? "把报告保存为新记录，服务端会重新计算分数。请先确认不含私有内容。"
                   : "文件仅在本页读取，刷新后清空。相同编号会更新本页已导入的版本。"}
               </p>
-              {service.status && (
+              {service.status?.storage_connected && (
                 <label className="row save-choice">
                   <input
                     type="checkbox"

@@ -4,7 +4,7 @@ use super::{
     workspace::deliver,
 };
 use liftgate_bench_core::{Checks, Task};
-use liftgate_executable_path::find_on_path;
+use liftgate_executable_path::{find_on_path, resolve_bun_binary};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -66,7 +66,7 @@ struct Judge<'a> {
     vendor: &'a Path,
 }
 impl Judge<'_> {
-    fn command(&self, program: &str, read_only: bool) -> Result<Command> {
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>, read_only: bool) -> Result<Command> {
         let mut cmd = sandbox(if read_only {
             "read-only"
         } else {
@@ -80,8 +80,9 @@ impl Judge<'_> {
     }
     async fn web(&self, source: &str) -> Result<(bool, Vec<u8>)> {
         let cwd = self.tree.join("web");
+        let bun = resolve_bun_binary().ok_or(Error::Bun)?;
         let output = execute(
-            self.command("bun", false)?
+            self.command(&bun, false)?
                 .current_dir(&cwd)
                 .args(["run", "typecheck"]),
             DEFAULT_TIMEOUT,
@@ -98,9 +99,7 @@ impl Judge<'_> {
         }
         fs::write(cwd.join("bench-case.ts"), source).await?;
         let out = execute(
-            self.command("bun", true)?
-                .current_dir(cwd)
-                .args(["-e", WEB]),
+            self.command(&bun, true)?.current_dir(cwd).args(["-e", WEB]),
             DEFAULT_TIMEOUT,
         )
         .await?;

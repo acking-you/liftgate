@@ -1395,38 +1395,56 @@
           },
           "seconds": {
             "type": "number",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "exclusiveMaximum": 10000000
           },
           "build": {
             "type": "boolean"
           },
           "tokens": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "net": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "requests": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "tools": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "execs": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "rounds": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "errors": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "firstRequest": {
-            "type": "number"
+            "type": "number",
+            "minimum": 0
           },
           "patchBytes": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "A valid or primary result must have a nonempty patch when patch size is recorded."
           },
           "resolved": {
             "type": "string"
@@ -1447,7 +1465,9 @@
           },
           "traceOrdinal": {
             "type": "integer",
-            "description": "One-based position in this run. Only set when tracing is enabled."
+            "description": "One-based position in this run. Only set when tracing is enabled.",
+            "minimum": 1,
+            "maximum": 4294967295
           },
           "cost": {
             "$ref": "#/components/schemas/Cost"
@@ -1916,12 +1936,20 @@
       "Catalog": {
         "type": "object",
         "required": [
+          "default_model",
           "active_provider",
           "providers",
           "acp_process",
           "available_models"
         ],
         "properties": {
+          "default_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Model selected by lg for the active provider. Null if no model is configured."
+          },
           "active_provider": {
             "type": "string"
           },

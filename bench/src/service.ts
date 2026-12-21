@@ -112,12 +112,20 @@ export function useService(focus: string | null) {
           result.push({ summary: s, cohorts });
         }
         // Search can link directly to a run outside the current page.
+        let warning = "";
         if (focus && /^[a-f0-9-]{36}$/.test(focus) && !unique.some((s) => s.id === focus)) {
-          const job = await get<{ summary: Summary; report: unknown }>("/runs/" + focus);
-          result.push({
-            summary: job.summary,
-            cohorts: job.summary.finished ? readReport(job.report) : [],
-          });
+          try {
+            const job = await get<{ summary: Summary; report: unknown }>("/runs/" + focus);
+            result.push({
+              summary: job.summary,
+              cohorts: job.summary.finished ? readReport(job.report) : [],
+            });
+          } catch (e) {
+            if (ac.signal.aborted) return;
+            // A deep link from another database must not hide the current run list.
+            cache.current.delete(focus);
+            warning = e instanceof Error ? e.message : "找不到指定的运行记录。";
+          }
         }
         if (ac.signal.aborted) return;
         // Keep previously opened cohorts available in the comparison picker.
@@ -125,8 +133,8 @@ export function useService(focus: string | null) {
         save(
           Array.from(cache.current.values()).sort((a, b) => b.summary.created_ms - a.summary.created_ms),
         );
-        setError("");
-        if (info.active || unique.some((s) => s.state === "running")) interval = 2000;
+        setError(warning);
+        if (info.active || result.some((s) => s.summary.state === "running")) interval = 2000;
       } catch (e) {
         if (!ac.signal.aborted) setError(e instanceof Error ? e.message : "无法连接评测器");
       } finally {

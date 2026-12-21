@@ -3,7 +3,7 @@ use super::{
     process::{DEFAULT_TIMEOUT, checked, git},
 };
 use liftgate_bench_core::{CATALOG, Task};
-use liftgate_executable_path::canonicalize_clean;
+use liftgate_executable_path::{canonicalize_clean, resolve_bun_binary};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,7 +49,7 @@ impl Source {
         archive(&settings.repo, &dest).await?;
         if tasks.iter().any(|t| t.web()) {
             checked(
-                Command::new("bun")
+                Command::new(resolve_bun_binary().ok_or(Error::Bun)?)
                     .args(["install", "--frozen-lockfile", "--ignore-scripts"])
                     .current_dir(dest.join("web")),
                 INSTALL_TIMEOUT,

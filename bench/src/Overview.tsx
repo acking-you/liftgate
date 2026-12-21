@@ -10,36 +10,20 @@ import {
   ListChecks,
   Search,
 } from "lucide-react";
-import { clientName, harnessName, modeName, modelName, tasks, type Cohort, type Pair } from "./data";
+import { conditions, grouped } from "./board";
+import { clientName, harnessName, modeName, modelName, tasks, type Cohort } from "./data";
 import { compact, display, fmt, metrics, summarize, type Metric, type Values } from "./stats";
 import { ModeHelp } from "./Modes";
 import { Change, Empty, Export, Mark, Model, Pill, Segments, Select, Stat, runLink, uniq } from "./ui";
 
-export function grouped(cohorts: Cohort[]) {
-  return cohorts.flatMap((c) => {
-    const parts = new Map<string, Pair[]>();
-    for (const p of c.pairs) {
-      const key = JSON.stringify([p.model, p.harness, p.effort]);
-      if (!parts.has(key)) parts.set(key, []);
-      parts.get(key)!.push(p);
-    }
-    return [...parts.entries()].map(([key, pairs]) => ({
-      key: c.id + key,
-      c,
-      pairs,
-      p: pairs[0]!,
-      stats: summarize(pairs),
-    }));
-  });
-}
 type Group = ReturnType<typeof grouped>[number];
 function selectMain(groups: Group[]) {
   const taken = new Set<string>();
   return groups
     .slice()
     .sort((a, b) => b.stats.metered - a.stats.metered || b.stats.paired - a.stats.paired)
-    .filter(({ p, c }) => {
-      const key = JSON.stringify([p.model, p.effort, p.harness, c.mode]);
+    .filter(({ p, c, group }) => {
+      const key = JSON.stringify([p.model, p.effort, p.harness, c.mode, group.parallel]);
       if (taken.has(key)) return false;
       taken.add(key);
       return true;
@@ -156,7 +140,7 @@ export function Overview({ data }: { data: Cohort[] }) {
   const stats = summarize(all);
   const countModels = uniq(all.map((p) => p.model)).length;
   const countTasks = uniq(all.map((p) => p.task)).length;
-  const split = grouped(groups);
+  const split = grouped(conditions(groups));
   const visible = scope === "all" ? split : selectMain(split);
   const max =
     metric === "score" || metric === "rate" || metric === "capability"

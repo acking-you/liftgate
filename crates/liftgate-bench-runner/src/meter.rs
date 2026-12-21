@@ -5,7 +5,8 @@ use liftgate_bench_core::{
     Usage, Usd, harness,
 };
 use liftgate_http_transport::{DefaultHttpTransport, HttpRequestSpec};
-use serde::{Deserialize, de::DeserializeOwned, de::IgnoredAny};
+use liftgate_types::{acp::AcpUsage, pricing::UsageTokens, telemetry::LaunchSnapshot};
+use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
 use std::{collections::HashSet, num::NonZeroU16, time::Duration};
 use tokio::time::{Instant, sleep};
 
@@ -25,14 +26,7 @@ struct Metrics {
 #[derive(Deserialize)]
 struct Ledger {
     calls: u64,
-    tokens: Tokens,
-}
-#[derive(Deserialize)]
-struct Tokens {
-    input: u64,
-    cached_input: u64,
-    cache_write: u64,
-    output: u64,
+    tokens: UsageTokens,
 }
 #[derive(Deserialize)]
 struct ToolTotals {
@@ -53,43 +47,38 @@ struct Request {
     started_at_unix_ms: u64,
     ttft_ms: Option<u64>,
     route_trace: Option<String>,
-    usage: Option<RequestUsage>,
+    usage: Option<AcpUsage>,
     cost_usd: Option<f64>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestUsage {
-    input_tokens: u64,
-    output_tokens: u64,
-    cached_read_tokens: u64,
-    cached_write_tokens: u64,
-}
-impl Request {
-    fn missing_usage(&self) -> bool {
-        self.phase == "completed"
-            && self.usage.as_ref().is_none_or(|u| {
-                u.input_tokens == 0
-                    && u.output_tokens == 0
-                    && u.cached_read_tokens == 0
-                    && u.cached_write_tokens == 0
-            })
-    }
 }
 
 // The gateway prices each request with its own resolved model and price period.
-// Only keep a complete sum, including auxiliary calls, reconciled to the ledger.
-fn cost(tasks: &[Request], ledger: Usage) -> Option<Cost> {
+// Reconcile all four buckets, including auxiliary calls. Incomplete billing
+// must not turn into a token efficiency bonus or a zero-dollar measurement.
+fn metered(tasks: &[Request], ledger: Usage) -> Option<Usage> {
     let mut accounted = Usage::default();
-    let mut sum = 0.0;
     for t in tasks {
-        let u = t.usage.as_ref()?;
-        accounted.input = accounted.input.checked_add(u.input_tokens)?;
-        accounted.cached_input = accounted.cached_input.checked_add(u.cached_read_tokens)?;
-        accounted.cache_write = accounted.cache_write.checked_add(u.cached_write_tokens)?;
-        accounted.output = accounted.output.checked_add(u.output_tokens)?;
-        sum += Usd::try_from(t.cost_usd?).ok()?.amount();
+        let u = t
+            .usage
+            .as_ref()
+            .map(UsageTokens::from_acp)
+            .unwrap_or_default();
+        if u.total() == 0 && t.phase == "completed" {
+            return None;
+        }
+        accounted.input = accounted.input.checked_add(u.input)?;
+        accounted.cached_input = accounted.cached_input.checked_add(u.cached_input)?;
+        accounted.cache_write = accounted.cache_write.checked_add(u.cache_write)?;
+        accounted.output = accounted.output.checked_add(u.output)?;
     }
-    (accounted == ledger).then_some(Cost {
+    (accounted == ledger && ledger.total()? > 0).then_some(ledger)
+}
+
+fn cost(tasks: &[Request]) -> Option<Cost> {
+    let sum = tasks.iter().try_fold(0.0, |sum, t| {
+        t.usage?;
+        Some(sum + Usd::try_from(t.cost_usd?).ok()?.amount())
+    })?;
+    Some(Cost {
         usd: Usd::try_from(sum).ok()?,
         source: CostSource::Gateway,
     })
@@ -116,8 +105,18 @@ fn delta(a: u64, b: u64) -> Result<u64> {
 pub struct Gateway(pub NonZeroU16);
 
 /// The launch view exposes only the gateway's cached catalog and provider defaults.
-pub async fn models(port: NonZeroU16) -> Result<liftgate_types::telemetry::LaunchSnapshot> {
-    Gateway(port).get("telemetry/snapshot?view=launch").await
+pub async fn models(port: NonZeroU16) -> Result<impl Serialize> {
+    #[derive(Serialize)]
+    struct Catalog {
+        default_model: Option<String>,
+        #[serde(flatten)]
+        snapshot: LaunchSnapshot,
+    }
+    let snapshot: LaunchSnapshot = Gateway(port).get("telemetry/snapshot?view=launch").await?;
+    Ok(Catalog {
+        default_model: snapshot.model_for(None).map(str::to_owned),
+        snapshot,
+    })
 }
 
 impl Gateway {
@@ -193,10 +192,9 @@ impl Snapshot {
             cache_write: delta(a.cache_write, b.cache_write)?,
             output: delta(a.output, b.output)?,
         };
-        let total = ledger.total().ok_or(Error::Ledger)?;
-        let usage = (total > 0 && !tasks.iter().any(Request::missing_usage)).then_some(ledger);
+        let usage = metered(&tasks, ledger);
         Ok(Window {
-            cost: usage.and_then(|u| cost(&tasks, u)),
+            cost: usage.and_then(|_| cost(&tasks)),
             tasks,
             usage,
             old_revision: old.revision,

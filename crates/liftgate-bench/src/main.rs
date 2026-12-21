@@ -79,7 +79,7 @@ impl Error {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct Config {
     lg_port: Option<NonZeroU16>,
     repo: Option<PathBuf>,

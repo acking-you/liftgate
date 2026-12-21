@@ -68,8 +68,8 @@ pub enum Issue {
     Mode,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct Checks(String);
 impl Default for Checks {
     fn default() -> Self {
@@ -84,11 +84,6 @@ impl TryFrom<String> for Checks {
         } else {
             Err(Invalid("Expected six binary check results"))
         }
-    }
-}
-impl From<Checks> for String {
-    fn from(v: Checks) -> String {
-        v.0
     }
 }
 impl Checks {
@@ -229,12 +224,16 @@ fn label(s: &str, n: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= n && !s.chars().any(char::is_control)
 }
 impl Arm {
+    fn delivered(&self) -> bool {
+        self.build != Some(false) && self.patch_bytes != Some(0)
+    }
     fn valid(&self) -> bool {
         self.seconds.is_finite()
             && self.seconds > 0.0
             && self.seconds < 1e7
-            && (self.status != Status::Valid
-                || (self.checks.primary() && self.build != Some(false)))
+            && (self.status != Status::Valid || (self.checks.primary() && self.delivered()))
+            && (self.status != Status::Primary || (!self.checks.primary() && self.delivered()))
+            && self.trace_ordinal != Some(0)
             && self.tokens != Some(0)
             && self.net <= self.tokens
             && self.usage.is_none_or(|u| {
@@ -247,8 +246,6 @@ impl Arm {
             && self
                 .cost
                 .is_none_or(|c| c.source == CostSource::Reported || self.usage.is_some())
-            && (self.status != Status::Primary
-                || (!self.checks.primary() && self.build != Some(false)))
             && self.first_request.is_none_or(|t| t.is_finite() && t >= 0.0)
             && [
                 self.tokens,
@@ -271,16 +268,14 @@ impl Arm {
     }
     pub fn capability(&self, task: &Task) -> Option<Capability> {
         let eligible = match self.status {
-            Status::Valid | Status::Primary => {
-                self.build != Some(false) && self.patch_bytes != Some(0)
-            }
+            Status::Valid | Status::Primary => self.delivered(),
             Status::Timeout | Status::Scope | Status::Failed | Status::Build => false,
             Status::Unverified => return None,
         };
         Some(self.checks.grade(task, eligible))
     }
     pub fn quality(&self) -> u8 {
-        if self.status == Status::Valid && self.checks.primary() && self.build != Some(false) {
+        if self.status == Status::Valid && self.checks.primary() && self.delivered() {
             42 + 3 * self.checks.passes()
         } else {
             0

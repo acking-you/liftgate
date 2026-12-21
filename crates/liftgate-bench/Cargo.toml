@@ -11,6 +11,9 @@ repository.workspace = true
 name = "lg-bench"
 path = "src/main.rs"
 
+[build-dependencies]
+liftgate-executable-path.workspace = true
+
 [dependencies]
 liftgate-bench-api.workspace = true
 clap.workspace = true

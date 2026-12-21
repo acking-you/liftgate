@@ -16,7 +16,7 @@ export const suites: Record<string, string> = {
   followup: "同题复验",
   original: "首轮主测",
 };
-export const models: Record<string, string> = {
+const models: Record<string, string> = {
   "claude-sonnet-5-5@agy": "Claude Sonnet 5.5",
   "gemini-4-carbon@agy": "Gemini 4 Carbon",
   "gemini-helium@agy": "Gemini Helium",
@@ -109,6 +109,10 @@ const member = (obj: object, key: unknown) => typeof key === "string" && Object.
 const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
 const duration = (n: number) => Number.isFinite(n) && n > 0 && n < 1e7;
 
+// Only the field names from the REST schema are embedded in the offline page.
+declare const BENCH_ARM_FIELDS: string[];
+const armFields = new Set(BENCH_ARM_FIELDS);
+
 function validateArm(a: Arm, id: string) {
   const bad = "运行数据无效 · " + id;
   expect(
@@ -119,8 +123,12 @@ function validateArm(a: Arm, id: string) {
     bad,
   );
   expect(a.build === undefined || typeof a.build === "boolean", bad);
-  if (a.status === "valid") expect(a.checks[0] === "1" && a.build !== false, bad);
-  if (a.status === "primary") expect(a.checks[0] === "0" && a.build !== false, bad);
+  if (a.status === "valid" || a.status === "primary") {
+    expect(
+      a.build !== false && a.patchBytes !== 0 && (a.checks[0] === "1") === (a.status === "valid"),
+      bad,
+    );
+  }
   for (const n of [a.tokens, a.net, a.requests, a.tools, a.execs, a.rounds, a.errors, a.patchBytes]) {
     expect(n === undefined || count(n), bad);
   }
@@ -153,8 +161,15 @@ function validateArm(a: Arm, id: string) {
     expect(field === undefined || label(field, 200), bad);
   if (a.issue !== undefined) expect(member(issues, a.issue) && a.status === "unverified", bad);
   expect(a.firstRequest === undefined || (Number.isFinite(a.firstRequest) && a.firstRequest >= 0), bad);
-  expect(!Object.hasOwn(a, "trace"), "请导入不含调用明细的普通报告。");
-  expect(a.traceOrdinal === undefined || (count(a.traceOrdinal) && a.traceOrdinal > 0), bad);
+  expect(
+    Object.keys(a).every((k) => armFields.has(k)),
+    "运行含未知字段或调用明细，请导入标准报告。",
+  );
+  expect(
+    a.traceOrdinal === undefined ||
+      (count(a.traceOrdinal) && a.traceOrdinal > 0 && a.traceOrdinal <= 0xffffffff),
+    bad,
+  );
 }
 
 export const schema = "liftgate.bench/1";
@@ -178,7 +193,7 @@ export function readReport(raw: unknown): Cohort[] {
       label(c.title) &&
         label(c.build, 200) &&
         typeof c.note === "string" &&
-        c.note.length <= 2000 &&
+        [...c.note].length <= 2000 &&
         member(modeName, c.mode) &&
         Number.isInteger(c.limit) &&
         c.limit > 0 &&

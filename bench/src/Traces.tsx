@@ -194,14 +194,14 @@ export function Traces({ c, p }: { c: Cohort; p: Pair }) {
         if (legacy)
           return (
             <Inspect
-              key={side}
+              key={side + c.pairs.indexOf(p)}
               path="/history/traces"
               label={label}
               legacy={{ cohort: c.id, pair: c.pairs.indexOf(p), side }}
             />
           );
         return n && owner ? (
-          <Inspect key={side} path={"/runs/" + owner.id + "/traces/" + n} label={label} />
+          <Inspect key={owner.id + ":" + n} path={"/runs/" + owner.id + "/traces/" + n} label={label} />
         ) : null;
       })}
     </>

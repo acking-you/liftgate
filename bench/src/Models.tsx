@@ -1,6 +1,6 @@
 import { useContext, useState } from "react";
 import { ArrowUpRight, Check, ChevronRight, Download, Play } from "lucide-react";
-import { compare, compatible, conditions, type Group, type ModelRow } from "./board";
+import { compare, compatible, conditions, initialGroup, type Group, type ModelRow } from "./board";
 import {
   byId,
   clientName,
@@ -19,64 +19,8 @@ import { Connection } from "./service";
 import { compact, fmt, usd } from "./stats";
 import { Empty, Model, Segments, Select, exportCsv, repeatLink, runLink, uniq } from "./ui";
 
-function exportModels(rows: ModelRow[], side: Side) {
-  const headers = [
-    "batch",
-    "build",
-    "limit",
-    "harness",
-    "effort",
-    "client",
-    "model",
-    "mode",
-    "category",
-    "task",
-    "status",
-    "checks",
-    "capability",
-    ...rubric.points.map((_, i) => "points_" + (i + 1)),
-    "seconds",
-    "tokens",
-    "input",
-    "cachedInput",
-    "cacheWrite",
-    "output",
-    "requests",
-    "costUsd",
-    "costSource",
-    "meanCapability",
-    "meanCostUsd",
-  ];
-  const values = rows.flatMap((r) =>
-    r.samples.map(({ c, p, arm: a, grade }) => [
-      c.id,
-      c.build,
-      c.limit,
-      p.harness,
-      p.effort,
-      p.client,
-      r.model,
-      side === "off" ? "direct" : c.mode,
-      byId.get(p.task)!.category,
-      p.task,
-      a.status,
-      a.checks,
-      grade.total,
-      ...grade.points,
-      a.seconds,
-      a.tokens,
-      a.usage?.input,
-      a.usage?.cachedInput,
-      a.usage?.cacheWrite,
-      a.usage?.output,
-      a.requests,
-      a.cost?.usd,
-      a.cost?.source,
-      r.score,
-      r.meanCostUsd,
-    ]),
-  );
-  exportCsv("liftgate-models-" + side + ".csv", [headers, ...values]);
+function* measurements(rows: ModelRow[], side: Side) {
+  for (const means of rows) for (const { c, p } of means.samples) yield { c, p, side, means };
 }
 
 function Details({ rows }: { rows: ModelRow[] }) {
@@ -313,24 +257,23 @@ function description(g: Group) {
     (g.parallel ? " · 并行" : "")
   );
 }
-function initial(groups: Group[]) {
-  return (
-    groups.find(
-      (g) =>
-        g.models.length > 1 &&
-        g.entries.length >= g.models.length * 2 &&
-        g.entries.every((e) => e.p.on?.cost && e.p.off?.cost),
-    ) ??
-    groups.find((g) => g.models.length > 1) ??
-    groups[0]!
-  );
-}
 export function Models({ data, id, params }: { data: Cohort[]; id?: string; params: URLSearchParams }) {
+  const { byCohort } = useContext(Connection);
   const groups = conditions(data);
   const group =
     groups.find((g) => g.c.id === id && g.key === params.get("group")) ??
     groups.find((g) => g.c.id === id) ??
-    initial(groups);
+    initialGroup(groups);
+  if (id && group.c.id !== id)
+    return (
+      <Empty>
+        尚未加载指定批次。请在
+        <a className="link" href="#/jobs">
+          运行与存储
+        </a>
+        中确认记录。
+      </Empty>
+    );
   const c = group.c;
   const extra = compatible(group, groups);
   const other = extra.find((g) => g.key === params.get("with"));
@@ -358,6 +301,8 @@ export function Models({ data, id, params }: { data: Cohort[]; id?: string; para
   function choose(key: string) {
     const next = groups.find((g) => g.key === key)!;
     const search = new URLSearchParams({ side, group: next.key });
+    const owner = byCohort.get(next.c.id);
+    if (owner) search.set("run", owner.id);
     location.hash = "#/models/" + next.c.id + "?" + search;
   }
   const ids = uniq((rows[0]?.samples ?? entries).map(({ p }) => p.task));
@@ -379,7 +324,11 @@ export function Models({ data, id, params }: { data: Cohort[]; id?: string; para
           <p>固定评测条件，只比较所选模型都做过的相同题目和入口。</p>
         </div>
         <div className="row wrap">
-          <button className="btn" disabled={!matched} onClick={() => exportModels(rows, side)}>
+          <button
+            className="btn"
+            disabled={!matched}
+            onClick={() => exportCsv("liftgate-models-" + side + ".csv", measurements(rows, side))}
+          >
             <Download />
             导出 CSV
           </button>

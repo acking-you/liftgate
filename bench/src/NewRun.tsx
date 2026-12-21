@@ -10,7 +10,6 @@ import {
   harnesses,
   harnessName,
   modelId,
-  models,
   suites,
   tasks,
 } from "./data";
@@ -21,9 +20,8 @@ import { connected, request, type Service, type Summary } from "./service";
 type Scheduled = { task: string; model: string; harness: string; client: string; first: "off" | "on" };
 type Catalog = {
   active_provider: string;
+  default_model: string | null;
   available_models: { modelId: string; name: string }[];
-  providers: { id: string; default_model: string }[];
-  acp_process: { default_model: string };
 };
 
 function useModels(port?: number | null) {
@@ -51,15 +49,15 @@ function Launch({ matrix, service }: { matrix: object; service: Service }) {
   const [error, setError] = useState("");
   const [plan, setPlan] = useState<Scheduled[]>();
   const { status } = service;
-  if (!connected) return null;
-  if (!status?.lg_port)
-    return (
-      <div className="notice">
-        服务未指定独立网关。可用 <code>lg-bench serve --lg-port 28721</code>{" "}
-        启动并指定实际端口，或复制下方命令单独运行。
-      </div>
-    );
+  if (!connected || !status) return null;
   const storage = status.storage;
+  const blocked = !status.lg_port
+    ? "当前服务没有指定独立网关。启动服务时添加 --lg-port 和实际端口，或使用下方命令单独运行。"
+    : !status.storage_connected
+      ? "请先在“运行与存储”中连接可用的存储。"
+      : status.active
+        ? "已有评测在运行，结束后可启动新任务。"
+        : "";
   async function submit(launch: boolean) {
     setBusy(true);
     setError("");
@@ -81,20 +79,17 @@ function Launch({ matrix, service }: { matrix: object; service: Service }) {
     <>
       <div className="between wrap launch">
         <span>
-          127.0.0.1:{status.lg_port} · {storage.backend === "local" ? "本地目录" : "ClickHouse"} · Trace{" "}
+          {status.lg_port ? "127.0.0.1:" + status.lg_port : "未指定网关"} ·{" "}
+          {storage.backend === "local" ? "本地目录" : "ClickHouse"} · Trace{" "}
           {storage.capture_traces ? "开" : "关"}
         </span>
-        <button
-          className="btn primary"
-          disabled={busy || Boolean(status.active)}
-          onClick={() => submit(false)}
-        >
+        <button className="btn primary" disabled={busy} onClick={() => submit(false)}>
           <Play />
-          {status.active ? "运行器忙碌中" : "预览并运行"}
+          预览排程
         </button>
       </div>
-      {storage.recommend_traces && (
-        <small>已连接 ClickHouse，建议使用 --capture-traces 开启调用分析。当前仍为关闭。</small>
+      {storage.recommend_traces && status.storage_connected && (
+        <small>已连接 ClickHouse，可在“运行与存储”中开启调用分析。当前仍为关闭。</small>
       )}
       {!plan && error && (
         <p role="alert" className="notice">
@@ -102,16 +97,16 @@ function Launch({ matrix, service }: { matrix: object; service: Service }) {
         </p>
       )}
       {plan && (
-        <Sheet title="确认排程" close={() => setPlan(undefined)}>
+        <Sheet title="评测排程" close={() => setPlan(undefined)}>
           <div className="notice">
-            共 {plan.length} 对，预计调用客户端 {plan.length * 2} 次，会消耗模型额度。请确认 127.0.0.1:
-            {status.lg_port} 仅供本次评测使用。
+            共 {plan.length} 对，预计调用客户端 {plan.length * 2} 次。预览不消耗模型额度。
+            {blocked || `正式运行会消耗额度，请确认 127.0.0.1:${status.lg_port} 仅供本次评测使用。`}
           </div>
           <div className="between wrap">
             <p>每侧使用独立工作区，按以下顺序执行。</p>
             <button
               className="btn primary"
-              disabled={busy || Boolean(status.active)}
+              disabled={busy || Boolean(blocked)}
               onClick={() => submit(true)}
             >
               <Play />
@@ -167,13 +162,8 @@ export function NewRun({
   const [chosen, choose] = useState(harnesses.some((h) => h.id === initial) ? [initial] : []);
   const { catalog, error } = useModels(service.status?.lg_port);
   const [customModel, edit] = useState(params.get("model"));
-  const model =
-    customModel ??
-    (connected && service.status?.lg_port
-      ? (catalog?.acp_process.default_model ?? "")
-      : "gemini-helium@agy");
-  const options =
-    catalog?.available_models ?? Object.entries(models).map(([modelId, name]) => ({ modelId, name }));
+  const model = customModel ?? catalog?.default_model ?? "";
+  const options = catalog?.available_models ?? [];
   const requested = params.get("effort") ?? "";
   const [client, setClient] = useState(
     ["app", "split", "both"].includes(params.get("client") ?? "") ? params.get("client")! : "cli",
@@ -415,7 +405,7 @@ export function NewRun({
               {ids.length > 12 && <span>+{ids.length - 12}</span>}
             </div>
             <Launch
-              key={args}
+              key={JSON.stringify([args, port, service.status?.storage_revision])}
               service={service}
               matrix={{
                 tasks: suite,

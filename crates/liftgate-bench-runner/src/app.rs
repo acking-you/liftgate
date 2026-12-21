@@ -1,7 +1,7 @@
 //! The desktop CLI is launched by lg cxa. Its App Server receives one ephemeral turn.
 use super::{Error, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -58,6 +58,36 @@ pub(super) async fn configure(
         .args(["--wait", "--ephemeral"]);
     Ok(())
 }
+// Notifications can include megabytes of tool output. Only decode the two control payloads.
+#[derive(Deserialize)]
+struct Message<'a> {
+    #[serde(borrow)]
+    id: Option<&'a RawValue>,
+    method: Option<String>,
+    error: Option<serde::de::IgnoredAny>,
+    #[serde(borrow)]
+    result: Option<&'a RawValue>,
+    #[serde(borrow)]
+    params: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct Started {
+    thread: Thread,
+}
+#[derive(Deserialize)]
+struct Thread {
+    id: String,
+}
+#[derive(Deserialize)]
+struct Completed {
+    turn: Turn,
+}
+#[derive(Deserialize)]
+struct Turn {
+    status: String,
+}
+
 async fn send(pipe: &mut ChildStdin, v: Value) -> Result<()> {
     let mut line = serde_json::to_vec(&v)?;
     line.push(b'\n');
@@ -100,32 +130,31 @@ pub async fn bridge() -> Result<bool> {
         if count == 0 || count as u64 == LINE_LIMIT {
             return Err(Error::App);
         }
-        let msg: Value = serde_json::from_slice(&line)?;
-        if msg.get("error").is_some() {
+        let msg: Message<'_> = serde_json::from_slice(&line)?;
+        if msg.error.is_some() {
             return Err(Error::App);
         }
-        if msg.get("id").is_some() && msg.get("method").is_some() {
+        let id = msg.id.map(RawValue::get);
+        if msg.id.is_some() && msg.method.is_some() {
             send(
                 &mut input,
-                json!({"id":msg["id"],"error":{"code":-32601,"message":"Non-interactive run"}}),
+                json!({"id":msg.id,"error":{"code":-32601,"message":"Non-interactive run"}}),
             )
             .await?;
-        } else if msg["id"] == 1 {
+        } else if id == Some("1") {
             send(&mut input, json!({"method":"initialized","params":{}})).await?;
             send(&mut input,json!({"id":2,"method":"thread/start","params":{
                 "cwd":j.cwd,"approvalPolicy":"never","sandbox":"workspace-write","ephemeral":true,
                 "config":{"web_search":"disabled","model_reasoning_effort":j.effort}
             }})).await?;
-        } else if msg["id"] == 2 {
-            let thread = msg
-                .pointer("/result/thread/id")
-                .and_then(Value::as_str)
-                .ok_or(Error::App)?;
+        } else if id == Some("2") {
+            let started: Started = serde_json::from_str(msg.result.ok_or(Error::App)?.get())?;
             send(&mut input,json!({"id":3,"method":"turn/start","params":{
-                "threadId":thread,"effort":j.effort,"input":[{"type":"text","text":j.instruction}]
+                "threadId":started.thread.id,"effort":j.effort,"input":[{"type":"text","text":j.instruction}]
             }})).await?;
-        } else if msg["method"] == "turn/completed" {
-            if msg.pointer("/params/turn/status").and_then(Value::as_str) != Some("completed") {
+        } else if msg.method.as_deref() == Some("turn/completed") {
+            let done: Completed = serde_json::from_str(msg.params.ok_or(Error::App)?.get())?;
+            if done.turn.status != "completed" {
                 return Err(Error::App);
             }
             fs::write(root.join("completed"), []).await?;
