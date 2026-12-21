@@ -6,6 +6,11 @@
 # lg_port = 28721
 # repo = "/absolute/path/to/liftgate"
 
+# While serving, check GitHub Releases when idle. Updates restart Bench only.
+# The command line can override this with --auto-update or --no-auto-update.
+auto_update = true
+auto_update_interval_mins = 30
+
 # Opt-in on every backend. --no-traces always disables capture and lookup.
 capture_traces = false
 

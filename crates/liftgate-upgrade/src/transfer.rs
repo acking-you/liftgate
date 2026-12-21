@@ -6,7 +6,7 @@ pub(super) async fn fetch_bytes_bounded(
     max_duration: Duration,
     proxy: Option<&str>,
     accept_github_json: bool,
-) -> Result<Vec<u8>, CliError> {
+) -> Result<Vec<u8>, Error> {
     fetch_bytes_with_policy(
         url,
         max_bytes,
@@ -18,14 +18,14 @@ pub(super) async fn fetch_bytes_bounded(
     .await
 }
 
-pub(crate) async fn fetch_bytes_with_policy(
+pub async fn fetch_bytes_with_policy(
     url: &str,
     max_bytes: u64,
     max_duration: Duration,
     proxy: Option<&str>,
     force_direct_when_no_proxy: bool,
     accept_github_json: bool,
-) -> Result<Vec<u8>, CliError> {
+) -> Result<Vec<u8>, Error> {
     if let Some(loopback) = parse_loopback_http_url(url) {
         return fetch_loopback_http(&loopback, max_bytes, max_duration).await;
     }
@@ -61,7 +61,7 @@ pub(super) async fn download_url_to_path_with_progress(
     max_duration: Duration,
     proxy: Option<&str>,
     progress: Option<&DownloadProgressContext<'_>>,
-) -> Result<(), CliError> {
+) -> Result<(), Error> {
     download_url_with_policy_and_progress(
         url,
         dest,
@@ -74,7 +74,7 @@ pub(super) async fn download_url_to_path_with_progress(
     .await
 }
 
-pub(crate) async fn download_url_with_policy_and_progress(
+pub async fn download_url_with_policy_and_progress(
     url: &str,
     dest: &Path,
     max_bytes: u64,
@@ -82,7 +82,7 @@ pub(crate) async fn download_url_with_policy_and_progress(
     proxy: Option<&str>,
     force_direct_when_no_proxy: bool,
     progress: Option<&DownloadProgressContext<'_>>,
-) -> Result<(), CliError> {
+) -> Result<(), Error> {
     if let Some(loopback) = parse_loopback_http_url(url) {
         return download_loopback_http_to_path(&loopback, dest, max_bytes, max_duration, progress)
             .await;
@@ -113,9 +113,9 @@ async fn download_https_via_system_tool(
     force_direct_when_no_proxy: bool,
     accept_github_json: bool,
     progress: Option<&DownloadProgressContext<'_>>,
-) -> Result<(), CliError> {
+) -> Result<(), Error> {
     if !url.starts_with("https://") {
-        return Err(CliError::UpgradeInvalidInput {
+        return Err(Error::InvalidInput {
             source: UpgradeInputError::NonHttpsUrl {
                 url: url.to_owned(),
             },
@@ -190,7 +190,7 @@ async fn download_https_via_system_tool(
 
             let Some(mut stdout_pipe) = child.stdout.take() else {
                 let _ = child.kill().await;
-                return Err(CliError::UpgradeNetwork {
+                return Err(Error::Network {
                     url: url.to_owned(),
                     source: TransferError::MissingStdoutPipe { tool: "curl" },
                 });
@@ -211,7 +211,7 @@ async fn download_https_via_system_tool(
                 let file =
                     tokio::fs::File::create(dest)
                         .await
-                        .map_err(|source| CliError::StateIo {
+                        .map_err(|source| Error::StateIo {
                             path: dest.to_path_buf(),
                             source,
                         })?;
@@ -237,15 +237,16 @@ async fn download_https_via_system_tool(
                 }
 
                 loop {
-                    let n = stdout_pipe.read(&mut buf).await.map_err(|err| {
-                        CliError::UpgradeNetwork {
+                    let n = stdout_pipe
+                        .read(&mut buf)
+                        .await
+                        .map_err(|err| Error::Network {
                             url: url.to_owned(),
                             source: TransferError::ToolIo {
                                 tool: "curl",
                                 source: err,
                             },
-                        }
-                    })?;
+                        })?;
                     if n == 0 {
                         break;
                     }
@@ -257,7 +258,7 @@ async fn download_https_via_system_tool(
                             if code >= 400 {
                                 let _ = child.kill().await;
                                 let _ = child.wait().await;
-                                return Err(CliError::UpgradeNetwork {
+                                return Err(Error::Network {
                                     url: url.to_owned(),
                                     source: TransferError::HttpStatus { status: code },
                                 });
@@ -272,7 +273,7 @@ async fn download_https_via_system_tool(
                     if downloaded > max_bytes {
                         let _ = child.kill().await;
                         let _ = child.wait().await;
-                        return Err(CliError::UpgradeNetwork {
+                        return Err(Error::Network {
                             url: url.to_owned(),
                             source: TransferError::PayloadTooLarge {
                                 limit_mib: (max_bytes / (1024 * 1024)).max(1),
@@ -284,7 +285,7 @@ async fn download_https_via_system_tool(
                         writer
                             .write_all(chunk)
                             .await
-                            .map_err(|source| CliError::StateIo {
+                            .map_err(|source| Error::StateIo {
                                 path: dest.to_path_buf(),
                                 source,
                             })?;
@@ -311,13 +312,13 @@ async fn download_https_via_system_tool(
                     }
                 }
 
-                writer.flush().await.map_err(|source| CliError::StateIo {
+                writer.flush().await.map_err(|source| Error::StateIo {
                     path: dest.to_path_buf(),
                     source,
                 })?;
                 drop(writer);
 
-                let exit_status = child.wait().await.map_err(|err| CliError::UpgradeNetwork {
+                let exit_status = child.wait().await.map_err(|err| Error::Network {
                     url: url.to_owned(),
                     source: TransferError::ToolIo {
                         tool: "curl",
@@ -330,14 +331,14 @@ async fn download_https_via_system_tool(
                 if let Some(code) = meta.status_code
                     && code >= 400
                 {
-                    return Err(CliError::UpgradeNetwork {
+                    return Err(Error::Network {
                         url: url.to_owned(),
                         source: TransferError::HttpStatus { status: code },
                     });
                 }
                 if !exit_status.success() {
                     let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
-                    return Err(CliError::UpgradeNetwork {
+                    return Err(Error::Network {
                         url: url.to_owned(),
                         source: if stderr.is_empty() {
                             TransferError::ToolExitStatus {
@@ -382,7 +383,7 @@ async fn download_https_via_system_tool(
                 Err(_) => {
                     stderr_abort.abort();
                     let _ = fs::remove_file(dest);
-                    Err(CliError::UpgradeNetwork {
+                    Err(Error::Network {
                         url: url.to_owned(),
                         source: TransferError::TimedOut,
                     })
@@ -400,7 +401,7 @@ async fn download_https_via_system_tool(
             )
             .await
         }
-        Err(err) => Err(CliError::UpgradeNetwork {
+        Err(err) => Err(Error::Network {
             url: url.to_owned(),
             source: TransferError::SpawnTool {
                 tool: "curl",
@@ -516,7 +517,7 @@ async fn download_https_fallback(
     proxy: Option<&str>,
     force_direct_when_no_proxy: bool,
     progress: Option<&DownloadProgressContext<'_>>,
-) -> Result<(), CliError> {
+) -> Result<(), Error> {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("powershell.exe");
@@ -543,7 +544,7 @@ async fn download_https_fallback(
             }
         }
         suppress_windows_console(&mut cmd);
-        let child = cmd.spawn().map_err(|err| CliError::UpgradeNetwork {
+        let child = cmd.spawn().map_err(|err| Error::Network {
             url: url.to_owned(),
             source: TransferError::SpawnTool {
                 tool: "powershell.exe",
@@ -555,7 +556,7 @@ async fn download_https_fallback(
                 .await
                 .map_err(|source| {
                     let _ = fs::remove_file(dest);
-                    CliError::UpgradeNetwork {
+                    Error::Network {
                         url: url.to_owned(),
                         source,
                     }
@@ -563,7 +564,7 @@ async fn download_https_fallback(
         if !out.status.success() {
             let _ = fs::remove_file(dest);
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            return Err(CliError::UpgradeNetwork {
+            return Err(Error::Network {
                 url: url.to_owned(),
                 source: if stderr.is_empty() {
                     TransferError::ToolExitStatus {
@@ -612,7 +613,7 @@ async fn download_https_fallback(
                             .await
                             .map_err(|source| {
                                 let _ = fs::remove_file(dest);
-                                CliError::UpgradeNetwork {
+                                Error::Network {
                                     url: url.to_owned(),
                                     source,
                                 }
@@ -622,7 +623,7 @@ async fn download_https_fallback(
                     }
                     let _ = fs::remove_file(dest);
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                    return Err(CliError::UpgradeNetwork {
+                    return Err(Error::Network {
                         url: url.to_owned(),
                         source: if stderr.is_empty() {
                             TransferError::ToolExitStatus {
@@ -636,14 +637,14 @@ async fn download_https_fallback(
                 }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    return Err(CliError::UpgradeNetwork {
+                    return Err(Error::Network {
                         url: url.to_owned(),
                         source: TransferError::SpawnTool { tool, source: err },
                     });
                 }
             }
         }
-        Err(CliError::UpgradeNetwork {
+        Err(Error::Network {
             url: url.to_owned(),
             source: TransferError::NoHttpsDownloadTool,
         })

@@ -71,6 +71,7 @@ impl Error {
             | Self::Storage(_)
             | Self::Runner(Worker::Storage(_)) => "storage",
             Self::Io(_) => "io",
+            Self::Runner(Worker::Upgrade(_)) => "upgrade",
             Self::Runner(Worker::Busy) => "busy",
             Self::Runner(Worker::Cancelled) => "cancelled",
             Self::Runner(_) | Self::Task(_) => "worker",
@@ -85,6 +86,8 @@ struct Config {
     repo: Option<PathBuf>,
     storage: liftgate_bench_store::Config,
     capture_traces: bool,
+    auto_update: Option<bool>,
+    auto_update_interval_mins: liftgate_types::config::AutoUpdateIntervalMins,
 }
 fn config(cli: &Cli, root: &Path) -> Result<Config> {
     let path = cli
@@ -187,6 +190,23 @@ async fn start(cli: Cli) -> Result<bool> {
             .or_else(|| env::home_dir().map(|p| p.join(".liftgate/bench")))
             .ok_or(Invalid("Provide --state-dir"))?,
     )?;
+    if let Action::Upgrade {
+        check,
+        force,
+        version,
+    } = cli.action
+    {
+        let args = liftgate_bench_runner::UpgradeArgs {
+            check,
+            force,
+            version,
+            ..Default::default()
+        };
+        return emit(
+            pretty,
+            &liftgate_bench_runner::upgrade(&root, &args, || {}).await?,
+        );
+    }
     let cfg = config(&cli, &root)?;
     let gateway = cli.lg_port.or(cfg.lg_port);
     if matches!(cli.action, Action::Models) {
@@ -265,7 +285,15 @@ async fn start(cli: Cli) -> Result<bool> {
             "ClickHouse connected. Trace capture is OFF. Consider --capture-traces for route and tool diagnostics."
         );
     }
-    if let Action::Serve { port } = cli.action {
+    if let Action::Serve {
+        port,
+        auto_update,
+        no_auto_update,
+    } = cli.action
+    {
+        let enabled = auto_update || (!no_auto_update && cfg.auto_update.unwrap_or(true));
+        liftgate_bench_runner::sweep_stale_backups();
+        let exe = env::current_exe()?;
         // Keep the settings UI reachable when a previously saved database is offline.
         let store = connection
             .map_err(|e| eprintln!("Storage disconnected. {e}"))
@@ -280,12 +308,26 @@ async fn start(cli: Cli) -> Result<bool> {
             settings,
             state_dir: root,
             gateway,
+            update_interval: enabled
+                .then(|| std::time::Duration::from_secs(cfg.auto_update_interval_mins.as_secs())),
             html: WEB,
         };
         let stop = CancellationToken::new();
         let server = api::serve(listener, opts, stop.clone());
         tokio::pin!(server);
-        tokio::select! {r=&mut server=>r?,()=interrupt()=>{stop.cancel();server.await?;}}
+        let restart =
+            tokio::select! {r=&mut server=>r?,()=interrupt()=>{stop.cancel();server.await?;false}};
+        if restart {
+            let mut next = std::process::Command::new(exe);
+            next.args(env::args_os().skip(1));
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt as _;
+                return Err(next.exec().into());
+            }
+            #[cfg(not(unix))]
+            next.spawn()?;
+        }
         return Ok(true);
     }
     let store = connection?;
@@ -293,7 +335,7 @@ async fn start(cli: Cli) -> Result<bool> {
         Action::Status => emit(
             pretty,
             &json!({"version":env!("CARGO_PKG_VERSION"),"storage":storage,"base":CATALOG.base,
-            "lg_port":gateway,"embedded_web":!WEB.is_empty()}),
+            "auto_update":cfg.auto_update.unwrap_or(true),"lg_port":gateway,"embedded_web":!WEB.is_empty()}),
         ),
         Action::Run(args) => {
             let plan = args.request()?.plan()?;

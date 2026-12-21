@@ -41,6 +41,23 @@ pub enum Action {
     Serve {
         #[arg(long, default_value_t = 5176)]
         port: u16,
+        /// Override the configured automatic idle update policy.
+        #[arg(long, conflicts_with = "no_auto_update")]
+        auto_update: bool,
+        #[arg(long)]
+        no_auto_update: bool,
+    },
+    /// Check or install the verified lg-bench release. Never changes lg.
+    Upgrade {
+        /// Only report the available version.
+        #[arg(long, short)]
+        check: bool,
+        /// Reinstall even when already current.
+        #[arg(long, short)]
+        force: bool,
+        /// Choose a release tag (defaults to latest).
+        #[arg(long, visible_alias = "tag")]
+        version: Option<String>,
     },
     /// Show the selected backend and trace settings, without credentials.
     Status,

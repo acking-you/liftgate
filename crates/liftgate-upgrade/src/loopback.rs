@@ -36,10 +36,10 @@ pub(super) async fn download_loopback_http_to_path(
     max_bytes: u64,
     max_duration: Duration,
     progress: Option<&DownloadProgressContext<'_>>,
-) -> Result<(), CliError> {
+) -> Result<(), Error> {
     let res = timeout(max_duration, async {
         let mut stream = TcpStream::connect(target.addr).await.map_err(|err| {
-            CliError::UpgradeNetwork {
+            Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::LoopbackIo {
                     op: "connect",
@@ -54,7 +54,7 @@ pub(super) async fn download_loopback_http_to_path(
         stream
             .write_all(req.as_bytes())
             .await
-            .map_err(|err| CliError::UpgradeNetwork {
+            .map_err(|err| Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::LoopbackIo {
                     op: "write",
@@ -68,7 +68,7 @@ pub(super) async fn download_loopback_http_to_path(
             let n = stream
                 .read(&mut buf)
                 .await
-                .map_err(|err| CliError::UpgradeNetwork {
+                .map_err(|err| Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::LoopbackIo {
                         op: "read",
@@ -76,7 +76,7 @@ pub(super) async fn download_loopback_http_to_path(
                     },
                 })?;
             if n == 0 {
-                return Err(CliError::UpgradeNetwork {
+                return Err(Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::MalformedHttpHeader,
                 });
@@ -88,7 +88,7 @@ pub(super) async fn download_loopback_http_to_path(
                 break pos;
             }
             if header_buf.len() > 65_536 {
-                return Err(CliError::UpgradeNetwork {
+                return Err(Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::HttpHeaderTooLarge,
                 });
@@ -99,7 +99,7 @@ pub(super) async fn download_loopback_http_to_path(
         let meta = parse_http_headers_text(&header_str);
         let status = meta.status_code.unwrap_or(0);
         if !(200..300).contains(&status) {
-            return Err(CliError::UpgradeNetwork {
+            return Err(Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::HttpStatus { status },
             });
@@ -110,7 +110,7 @@ pub(super) async fn download_loopback_http_to_path(
             .or(meta.content_length);
         let file = tokio::fs::File::create(dest)
             .await
-            .map_err(|source| CliError::StateIo {
+            .map_err(|source| Error::StateIo {
                 path: dest.to_path_buf(),
                 source,
             })?;
@@ -123,7 +123,7 @@ pub(super) async fn download_loopback_http_to_path(
         if !initial_body.is_empty() {
             downloaded = downloaded.saturating_add(initial_body.len() as u64);
             if downloaded > max_bytes {
-                return Err(CliError::UpgradeNetwork {
+                return Err(Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::PayloadTooLarge {
                         limit_mib: (max_bytes / (1024 * 1024)).max(1),
@@ -133,7 +133,7 @@ pub(super) async fn download_loopback_http_to_path(
             writer
                 .write_all(initial_body)
                 .await
-                .map_err(|source| CliError::StateIo {
+                .map_err(|source| Error::StateIo {
                     path: dest.to_path_buf(),
                     source,
                 })?;
@@ -143,7 +143,7 @@ pub(super) async fn download_loopback_http_to_path(
             let n = stream
                 .read(&mut buf)
                 .await
-                .map_err(|err| CliError::UpgradeNetwork {
+                .map_err(|err| Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::LoopbackIo {
                         op: "read",
@@ -155,7 +155,7 @@ pub(super) async fn download_loopback_http_to_path(
             }
             downloaded = downloaded.saturating_add(n as u64);
             if downloaded > max_bytes {
-                return Err(CliError::UpgradeNetwork {
+                return Err(Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::PayloadTooLarge {
                         limit_mib: (max_bytes / (1024 * 1024)).max(1),
@@ -166,7 +166,7 @@ pub(super) async fn download_loopback_http_to_path(
                 writer
                     .write_all(chunk)
                     .await
-                    .map_err(|source| CliError::StateIo {
+                    .map_err(|source| Error::StateIo {
                         path: dest.to_path_buf(),
                         source,
                     })?;
@@ -190,7 +190,7 @@ pub(super) async fn download_loopback_http_to_path(
             }
         }
 
-        writer.flush().await.map_err(|source| CliError::StateIo {
+        writer.flush().await.map_err(|source| Error::StateIo {
             path: dest.to_path_buf(),
             source,
         })?;
@@ -210,7 +210,7 @@ pub(super) async fn download_loopback_http_to_path(
         Ok(())
     })
     .await
-    .map_err(|_| CliError::UpgradeNetwork {
+    .map_err(|_| Error::Network {
         url: target.raw_url.clone(),
         source: TransferError::TimedOut,
     })?;
@@ -224,10 +224,10 @@ pub(super) async fn fetch_loopback_http(
     target: &LoopbackUrl,
     max_bytes: u64,
     max_duration: Duration,
-) -> Result<Vec<u8>, CliError> {
+) -> Result<Vec<u8>, Error> {
     timeout(max_duration, async {
         let mut stream = TcpStream::connect(target.addr).await.map_err(|err| {
-            CliError::UpgradeNetwork {
+            Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::LoopbackIo {
                     op: "connect",
@@ -242,7 +242,7 @@ pub(super) async fn fetch_loopback_http(
         stream
             .write_all(req.as_bytes())
             .await
-            .map_err(|err| CliError::UpgradeNetwork {
+            .map_err(|err| Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::LoopbackIo {
                     op: "write",
@@ -257,7 +257,7 @@ pub(super) async fn fetch_loopback_http(
             let n = stream
                 .read(&mut buf)
                 .await
-                .map_err(|err| CliError::UpgradeNetwork {
+                .map_err(|err| Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::LoopbackIo {
                         op: "read",
@@ -271,7 +271,7 @@ pub(super) async fn fetch_loopback_http(
                 raw.extend_from_slice(chunk);
             }
             if raw.len() > cap {
-                return Err(CliError::UpgradeNetwork {
+                return Err(Error::Network {
                     url: target.raw_url.clone(),
                     source: TransferError::PayloadTooLarge {
                         limit_mib: (max_bytes / (1024 * 1024)).max(1),
@@ -281,7 +281,7 @@ pub(super) async fn fetch_loopback_http(
         }
 
         let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-            return Err(CliError::UpgradeNetwork {
+            return Err(Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::MalformedHttpHeader,
             });
@@ -296,13 +296,13 @@ pub(super) async fn fetch_loopback_http(
             .and_then(|code| code.parse::<u16>().ok())
             .unwrap_or(0);
         if !(200..300).contains(&status) {
-            return Err(CliError::UpgradeNetwork {
+            return Err(Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::HttpStatus { status },
             });
         }
         if u64::try_from(body_slice.len()).unwrap_or(u64::MAX) > max_bytes {
-            return Err(CliError::UpgradeNetwork {
+            return Err(Error::Network {
                 url: target.raw_url.clone(),
                 source: TransferError::PayloadTooLarge {
                     limit_mib: (max_bytes / (1024 * 1024)).max(1),
@@ -312,7 +312,7 @@ pub(super) async fn fetch_loopback_http(
         Ok(body_slice.to_vec())
     })
     .await
-    .map_err(|_| CliError::UpgradeNetwork {
+    .map_err(|_| Error::Network {
         url: target.raw_url.clone(),
         source: TransferError::TimedOut,
     })?
@@ -348,12 +348,8 @@ pub(super) fn suppress_windows_console(cmd: &mut Command) {
     let _ = cmd;
 }
 
-pub(super) fn read_file_bounded(
-    path: &Path,
-    url: &str,
-    max_bytes: u64,
-) -> Result<Vec<u8>, CliError> {
-    let file = File::open(path).map_err(|source| CliError::StateIo {
+pub(super) fn read_file_bounded(path: &Path, url: &str, max_bytes: u64) -> Result<Vec<u8>, Error> {
+    let file = File::open(path).map_err(|source| Error::StateIo {
         path: path.to_path_buf(),
         source,
     })?;
@@ -361,12 +357,12 @@ pub(super) fn read_file_bounded(
     let mut limited = file.take(max_bytes.saturating_add(1));
     limited
         .read_to_end(&mut out)
-        .map_err(|source| CliError::StateIo {
+        .map_err(|source| Error::StateIo {
             path: path.to_path_buf(),
             source,
         })?;
     if u64::try_from(out.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Err(CliError::UpgradeNetwork {
+        return Err(Error::Network {
             url: url.to_owned(),
             source: TransferError::PayloadTooLarge {
                 limit_mib: (max_bytes / (1024 * 1024)).max(1),

@@ -27,6 +27,9 @@ impl Error {
         match self {
             Self::Body | Self::Request(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
             Self::Disabled | Self::Store(TraceDisabled) => (StatusCode::FORBIDDEN, "disabled"),
+            Self::Runner(liftgate_bench_runner::Error::Upgrade(_)) => {
+                (StatusCode::BAD_GATEWAY, "upgrade")
+            }
             Self::Missing => (StatusCode::NOT_FOUND, "not_found"),
             Self::Runner(liftgate_bench_runner::Error::Busy) | Self::Busy => {
                 (StatusCode::CONFLICT, "busy")
@@ -143,9 +146,22 @@ async fn status(State(app): App) -> Json<Value> {
     Json(
         json!({"version":env!("CARGO_PKG_VERSION"),"base":CATALOG.base,"storage":db.manager.settings(),
         "storage_revision":db.manager.revision(), "storage_connected":db.store.is_some(),
+        "auto_update":app.options.update_interval.is_some(),
         "lg_port":app.options.gateway, "active":app.active(),"embedded_web":!app.options.html.is_empty()}),
     )
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Upgrade {
+    check: bool,
+}
+
+async fn upgrade(State(app): App, body: Body<Upgrade>) -> Result<impl IntoResponse> {
+    Ok(Json(
+        app.upgrade(body.map_err(|_| Error::Body)?.0.check).await?,
+    ))
+}
+
 async fn storage(State(app): App) -> Json<View> {
     Json(app.options.storage.read().await.manager.view())
 }
@@ -310,6 +326,7 @@ async fn cancel(
 pub(super) fn router(server: Arc<Server>) -> Router {
     let rest = Router::new()
         .route("/storage", get(storage).post(set_storage))
+        .route("/upgrade", post(upgrade))
         .route("/storage/test", post(test_storage))
         .route("/storage/reset", post(reset_storage))
         .route("/storage/reload", post(reload_storage))

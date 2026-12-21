@@ -102,6 +102,7 @@ members = [
     "crates/liftgate-display-format",
     "crates/liftgate-proxy-env",
     "crates/liftgate-transfer-progress",
+    "crates/liftgate-upgrade",
     "crates/liftgate-config-defaults",
     "crates/liftgate-cli-args",
     "crates/liftgate-core",
@@ -229,6 +230,7 @@ liftgate-executable-path = { path = "crates/liftgate-executable-path" }
 liftgate-display-format = { path = "crates/liftgate-display-format" }
 liftgate-proxy-env = { path = "crates/liftgate-proxy-env" }
 liftgate-transfer-progress = { path = "crates/liftgate-transfer-progress" }
+liftgate-upgrade = { path = "crates/liftgate-upgrade" }
 liftgate-config-defaults = { path = "crates/liftgate-config-defaults" }
 liftgate-cli-args = { path = "crates/liftgate-cli-args" }
 liftgate-core = { path = "crates/liftgate-core", default-features = false }

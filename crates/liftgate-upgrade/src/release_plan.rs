@@ -1,12 +1,13 @@
 use super::*;
 
 pub(super) async fn resolve_release_plan(
+    product: Product,
     repo: &str,
     requested_tag: Option<&str>,
     desired_target: &str,
     proxy: Option<&str>,
     base_url_override: Option<&str>,
-) -> Result<ResolvedReleasePlan, CliError> {
+) -> Result<ResolvedReleasePlan, Error> {
     let (api_base, web_base) = match base_url_override.map(str::trim).filter(|s| !s.is_empty()) {
         Some(custom) => {
             let clean = custom.trim_end_matches('/').to_owned();
@@ -34,13 +35,13 @@ pub(super) async fn resolve_release_plan(
     {
         Ok(raw_json) => {
             let rel: GithubReleaseResponse =
-                serde_json::from_slice(&raw_json).map_err(|source| CliError::UpgradeNetwork {
+                serde_json::from_slice(&raw_json).map_err(|source| Error::Network {
                     url: api_url.clone(),
                     source: TransferError::InvalidJson { source },
                 })?;
-            build_plan_from_api_release(repo, &web_base, rel, desired_target)
+            build_plan_from_api_release(product, repo, &web_base, rel, desired_target)
         }
-        Err(CliError::UpgradeNetwork {
+        Err(Error::Network {
             source: TransferError::HttpStatus { status: 403 | 429 },
             ..
         }) if base_url_override.is_none() => {
@@ -50,6 +51,7 @@ pub(super) async fn resolve_release_plan(
                 None => resolve_latest_tag_via_redirect(repo, &web_base, proxy).await?,
             };
             Ok(build_synthetic_plan(
+                product,
                 repo,
                 &web_base,
                 &resolved_tag,
@@ -61,22 +63,23 @@ pub(super) async fn resolve_release_plan(
 }
 
 fn build_plan_from_api_release(
+    product: Product,
     repo: &str,
     web_base: &str,
     rel: GithubReleaseResponse,
     desired_target: &str,
-) -> Result<ResolvedReleasePlan, CliError> {
+) -> Result<ResolvedReleasePlan, Error> {
     let candidates = candidate_targets_for(desired_target);
     let mut matched: Option<(String, String, GithubAsset)> = None;
     for cand in &candidates {
-        let asset_name = archive_filename_for_target(cand);
+        let asset_name = product.archive_name(cand);
         if let Some(found) = rel.assets.iter().find(|a| a.name == asset_name) {
             matched = Some((cand.clone(), asset_name, found.clone()));
             break;
         }
     }
     let Some((chosen_target, archive_name, asset)) = matched else {
-        return Err(CliError::UpgradeUnsupportedTarget {
+        return Err(Error::UnsupportedTarget {
             tag: rel.tag_name,
             target: desired_target.to_owned(),
         });
@@ -134,12 +137,13 @@ fn build_plan_from_api_release(
 }
 
 fn build_synthetic_plan(
+    product: Product,
     repo: &str,
     web_base: &str,
     tag: &str,
     desired_target: &str,
 ) -> ResolvedReleasePlan {
-    let archive_name = archive_filename_for_target(desired_target);
+    let archive_name = product.archive_name(desired_target);
     ResolvedReleasePlan {
         repo: repo.to_owned(),
         tag: tag.to_owned(),
@@ -168,12 +172,18 @@ fn candidate_targets_for(desired: &str) -> Vec<String> {
     out
 }
 
-#[must_use]
-pub fn archive_filename_for_target(target: &str) -> String {
-    if target.contains("windows") {
-        format!("liftgate-{target}.zip")
-    } else {
-        format!("liftgate-{target}.tar.gz")
+impl Product {
+    pub fn archive_name(self, target: &str) -> String {
+        let name = match self {
+            Self::Liftgate => "liftgate",
+            Self::Bench => "lg-bench",
+        };
+        let suffix = if target.contains("windows") {
+            "zip"
+        } else {
+            "tar.gz"
+        };
+        format!("{name}-{target}.{suffix}")
     }
 }
 
@@ -197,7 +207,7 @@ async fn resolve_latest_tag_via_redirect(
     repo: &str,
     web_base: &str,
     proxy: Option<&str>,
-) -> Result<String, CliError> {
+) -> Result<String, Error> {
     let latest_url = format!("{web_base}/{repo}/releases/latest");
     let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(curl_bin);
@@ -246,11 +256,11 @@ async fn resolve_latest_tag_via_redirect(
     };
     let out = timeout(FETCH_METADATA_TIMEOUT, run)
         .await
-        .map_err(|_| CliError::UpgradeNetwork {
+        .map_err(|_| Error::Network {
             url: latest_url.clone(),
             source: TransferError::TimedOut,
         })?
-        .map_err(|err| CliError::UpgradeNetwork {
+        .map_err(|err| Error::Network {
             url: latest_url.clone(),
             source: TransferError::SpawnTool {
                 tool: "curl",
@@ -266,7 +276,7 @@ async fn resolve_latest_tag_via_redirect(
             return normalize_tag_input(clean_tag);
         }
     }
-    Err(CliError::UpgradeNetwork {
+    Err(Error::Network {
         url: latest_url,
         source: TransferError::MissingReleaseRedirectTag,
     })

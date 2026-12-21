@@ -108,6 +108,7 @@ pub struct Options {
     pub settings: Settings,
     pub state_dir: PathBuf,
     pub gateway: Option<NonZeroU16>,
+    pub update_interval: Option<std::time::Duration>,
     pub html: &'static str,
 }
 pub struct Database {
@@ -130,6 +131,7 @@ struct Server {
     jobs: TaskTracker,
     active: Mutex<Option<Active>>,
     stop: CancellationToken,
+    restart: CancellationToken,
 }
 
 struct Reservation(Arc<Server>);
@@ -143,6 +145,36 @@ impl Drop for Reservation {
     }
 }
 impl Server {
+    async fn upgrade(&self, check: bool) -> Result<liftgate_bench_runner::UpgradeOutcome> {
+        let args = liftgate_bench_runner::UpgradeArgs {
+            check,
+            ..Default::default()
+        };
+        Ok(
+            liftgate_bench_runner::upgrade(&self.options.state_dir, &args, || {
+                self.restart.cancel();
+                self.stop.cancel();
+            })
+            .await?,
+        )
+    }
+    async fn auto_update(&self, interval: std::time::Duration) {
+        let timing = liftgate_auto_update::FleetAutoUpdateOptions::from_env();
+        let interval = timing.interval_override.unwrap_or(interval);
+        let mut delay = timing.initial_delay;
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = match self.upgrade(false).await {
+                Ok(result) if result.upgraded => return,
+                Ok(_) => interval,
+                Err(Error::Runner(liftgate_bench_runner::Error::Busy)) => timing.defer_retry,
+                Err(e) => {
+                    eprintln!("Bench auto-update: {e}");
+                    interval
+                }
+            };
+        }
+    }
     async fn store(&self) -> Result<Arc<Store>> {
         Ok(self.options.storage.read().await.store()?.clone())
     }
@@ -203,19 +235,29 @@ pub async fn serve(
     listener: TcpListener,
     options: Options,
     stop: CancellationToken,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     let server = Arc::new(Server {
         options,
         port: listener.local_addr()?.port(),
         jobs: TaskTracker::new(),
         active: Mutex::new(None),
         stop: stop.clone(),
+        restart: CancellationToken::new(),
     });
+    if let Some(interval) = server.options.update_interval {
+        let worker = server.clone();
+        server.jobs.spawn(async move {
+            tokio::select! {
+                ()=worker.stop.cancelled()=>{},
+                ()=worker.auto_update(interval)=>{},
+            }
+        });
+    }
     let result = axum::serve(listener, routes::router(server.clone()))
         .with_graceful_shutdown(stop.clone().cancelled_owned())
         .await;
     stop.cancel();
     server.jobs.close();
     server.jobs.wait().await;
-    result
+    result.map(|()| server.restart.is_cancelled())
 }

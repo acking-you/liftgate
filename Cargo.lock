@@ -1349,6 +1349,7 @@ dependencies = [
  "liftgate-executable-path",
  "liftgate-http-transport",
  "liftgate-process-group",
+ "liftgate-types",
  "serde",
  "serde_json",
  "thiserror",
@@ -1363,6 +1364,7 @@ name = "liftgate-bench-api"
 version = "0.3.56"
 dependencies = [
  "axum",
+ "liftgate-auto-update",
  "liftgate-bench-compare",
  "liftgate-bench-core",
  "liftgate-bench-runner",
@@ -1410,6 +1412,7 @@ dependencies = [
  "liftgate-http-transport",
  "liftgate-state-file",
  "liftgate-types",
+ "liftgate-upgrade",
  "serde",
  "serde_json",
  "sha2",
@@ -1684,6 +1687,7 @@ dependencies = [
  "liftgate-state-file",
  "liftgate-transfer-progress",
  "liftgate-types",
+ "liftgate-upgrade",
  "liftgate-web-access",
  "liftgate-workbuddy-home",
  "serde",
@@ -2509,6 +2513,24 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "liftgate-upgrade"
+version = "0.3.56"
+dependencies = [
+ "flate2",
+ "liftgate-cli-args",
+ "liftgate-proxy-env",
+ "liftgate-transfer-progress",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror",
+ "tokio",
+ "uuid",
+ "zip",
 ]
 
 [[package]]

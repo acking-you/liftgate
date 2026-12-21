@@ -2,31 +2,15 @@ use super::*;
 
 pub(super) fn plan_install_targets(
     current_exe: &Path,
-    staged: &StagedBinaries,
-    target_triple: &str,
+    staged: &[PathBuf],
 ) -> Vec<(PathBuf, PathBuf)> {
-    let ext = if target_triple.contains("windows") {
-        ".exe"
-    } else {
-        ""
+    let Some(install_dir) = current_exe.parent().filter(|_| staged.len() > 1) else {
+        return vec![(staged[0].clone(), current_exe.to_owned())];
     };
-    let Some(install_dir) = current_exe.parent() else {
-        return vec![(staged.liftgate_bin.clone(), current_exe.to_path_buf())];
-    };
-
-    let canonical_liftgate = install_dir.join(format!("liftgate{ext}"));
-    let canonical_lg = install_dir.join(format!("lg{ext}"));
-
-    let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let current_stem = current_exe
+    let alias = !current_exe
         .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("liftgate");
-    if current_stem.eq_ignore_ascii_case("liftgate") {
-        targets.push((staged.liftgate_bin.clone(), current_exe.to_path_buf()));
-    } else {
-        targets.push((staged.lg_bin.clone(), current_exe.to_path_buf()));
-    }
+        .is_some_and(|n| n.eq_ignore_ascii_case("liftgate"));
+    let mut targets = vec![(staged[usize::from(alias)].clone(), current_exe.to_owned())];
 
     let is_cargo_build_dir = install_dir
         .file_name()
@@ -38,10 +22,8 @@ pub(super) fn plan_install_targets(
             .and_then(|n| n.to_str())
             .is_some_and(|n| n == "target" || n.contains('-'));
 
-    for (src, candidate) in [
-        (&staged.liftgate_bin, canonical_liftgate),
-        (&staged.lg_bin, canonical_lg),
-    ] {
+    for src in staged {
+        let candidate = install_dir.join(src.file_name().expect("staged executable"));
         let already_listed = targets.iter().any(|(_, p)| same_file_path(p, &candidate));
         if !already_listed && (!is_cargo_build_dir || candidate.is_file()) {
             targets.push((src.clone(), candidate));
@@ -62,9 +44,9 @@ pub(super) fn same_file_path(a: &Path, b: &Path) -> bool {
 
 /// Atomically installs `staged_src` onto `dest_path`, handling Windows locked running executables
 /// via same-volume rename + rollback protection.
-pub fn replace_executable_atomic(staged_src: &Path, dest_path: &Path) -> Result<(), CliError> {
+pub fn replace_executable_atomic(staged_src: &Path, dest_path: &Path) -> Result<(), Error> {
     let parent = dest_path.parent().unwrap_or_else(|| Path::new("."));
-    sweep_stale_backups_in_dir(parent);
+    sweep_stale_backups_for(dest_path);
 
     let base_name = dest_path
         .file_name()
@@ -140,9 +122,7 @@ pub(super) fn copy_executable_with_sync(src: &Path, dst: &Path) -> io::Result<()
     Ok(())
 }
 
-pub(super) fn verify_install_targets_writable(
-    targets: &[(PathBuf, PathBuf)],
-) -> Result<(), CliError> {
+pub(super) fn verify_install_targets_writable(targets: &[(PathBuf, PathBuf)]) -> Result<(), Error> {
     let mut checked_dirs: Vec<PathBuf> = Vec::new();
     for (_, dest_path) in targets {
         let parent = dest_path.parent().unwrap_or_else(|| Path::new("."));
@@ -170,27 +150,27 @@ pub(super) fn verify_install_targets_writable(
     Ok(())
 }
 
-fn map_replace_io(target: &Path, source: io::Error) -> CliError {
+fn map_replace_io(target: &Path, source: io::Error) -> Error {
     if matches!(
         source.kind(),
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
     ) {
-        CliError::UpgradePermissionDenied {
+        Error::PermissionDenied {
             path: target.to_path_buf(),
             source,
         }
     } else {
-        CliError::StateIo {
+        Error::StateIo {
             path: target.to_path_buf(),
             source,
         }
     }
 }
 
-pub(super) fn validate_repo_slug(repo: &str) -> Result<(), CliError> {
+pub(super) fn validate_repo_slug(repo: &str) -> Result<(), Error> {
     let trimmed = repo.trim();
     let Some((owner, name)) = trimmed.split_once('/') else {
-        return Err(CliError::UpgradeInvalidInput {
+        return Err(Error::InvalidInput {
             source: UpgradeInputError::InvalidRepoFormat {
                 repo: repo.to_owned(),
             },
@@ -205,7 +185,7 @@ pub(super) fn validate_repo_slug(repo: &str) -> Result<(), CliError> {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     };
     if !valid_part(owner) || !valid_part(name) {
-        return Err(CliError::UpgradeInvalidInput {
+        return Err(Error::InvalidInput {
             source: UpgradeInputError::InvalidRepoSlug {
                 repo: repo.to_owned(),
             },
@@ -214,7 +194,7 @@ pub(super) fn validate_repo_slug(repo: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(super) fn normalize_tag_input(raw: &str) -> Result<String, CliError> {
+pub(super) fn normalize_tag_input(raw: &str) -> Result<String, Error> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.contains("..")
@@ -222,7 +202,7 @@ pub(super) fn normalize_tag_input(raw: &str) -> Result<String, CliError> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
     {
-        return Err(CliError::UpgradeInvalidInput {
+        return Err(Error::InvalidInput {
             source: UpgradeInputError::InvalidReleaseTag {
                 tag: raw.to_owned(),
             },
@@ -235,13 +215,13 @@ pub(super) fn normalize_tag_input(raw: &str) -> Result<String, CliError> {
     }
 }
 
-pub(super) fn validate_target_triple(target: &str) -> Result<(), CliError> {
+pub(super) fn validate_target_triple(target: &str) -> Result<(), Error> {
     if target.is_empty()
         || !target
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err(CliError::UpgradeInvalidInput {
+        return Err(Error::InvalidInput {
             source: UpgradeInputError::InvalidTargetTriple {
                 target: target.to_owned(),
             },

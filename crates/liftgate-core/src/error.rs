@@ -60,165 +60,7 @@ impl std::error::Error for CommandError {
     }
 }
 
-/// Structured validation failure for self-upgrade CLI arguments.
-#[derive(Debug, Error)]
-pub enum UpgradeInputError {
-    #[error("refusing non-HTTPS download URL `{url}`")]
-    NonHttpsUrl { url: String },
-
-    #[error("repository `{repo}` must be in `owner/name` format")]
-    InvalidRepoFormat { repo: String },
-
-    #[error("invalid GitHub repository slug `{repo}`")]
-    InvalidRepoSlug { repo: String },
-
-    #[error("invalid release version or tag `{tag}`")]
-    InvalidReleaseTag { tag: String },
-
-    #[error("invalid target triple `{target}`")]
-    InvalidTargetTriple { target: String },
-}
-
-/// Structured network or external download-tool failure.
-#[derive(Debug, Error)]
-pub enum TransferError {
-    #[error("upstream returned HTTP {status}")]
-    HttpStatus { status: u16 },
-
-    #[error("transfer timed out")]
-    TimedOut,
-
-    #[error("failed to spawn `{tool}`")]
-    SpawnTool {
-        tool: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("`{tool}` stdout pipe was unavailable")]
-    MissingStdoutPipe { tool: &'static str },
-
-    #[error("I/O error communicating with `{tool}`")]
-    ToolIo {
-        tool: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("`{tool}` exited with {status}")]
-    ToolExitStatus {
-        tool: &'static str,
-        status: std::process::ExitStatus,
-    },
-
-    #[error("`{tool}` failed: {stderr}")]
-    ToolStderr { tool: &'static str, stderr: String },
-
-    #[error("no HTTPS download utility (`curl`, `wget`, or `fetch`) was found on PATH")]
-    NoHttpsDownloadTool,
-
-    #[error("payload exceeded {limit_mib} MiB safety limit")]
-    PayloadTooLarge { limit_mib: u64 },
-
-    #[error("invalid JSON response payload")]
-    InvalidJson {
-        #[from]
-        source: serde_json::Error,
-    },
-
-    #[error("could not resolve latest release tag from GitHub redirect")]
-    MissingReleaseRedirectTag,
-
-    #[error("loopback HTTP {op} failed")]
-    LoopbackIo {
-        op: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("malformed HTTP response header")]
-    MalformedHttpHeader,
-
-    #[error("HTTP response header exceeded safety limit")]
-    HttpHeaderTooLarge,
-}
-
-/// Structured archive, manifest, extraction, or smoke-check failure.
-#[derive(Debug, Error)]
-pub enum ArchiveError {
-    #[error("`SHA256SUMS` for `{tag}` did not contain an entry for `{asset}`")]
-    MissingChecksumEntry { tag: String, asset: String },
-
-    #[error("malformed release manifest JSON")]
-    MalformedManifestJson {
-        #[from]
-        source: serde_json::Error,
-    },
-
-    #[error("manifest is missing valid version, URL, or 128-character SHA-512 hex digest")]
-    InvalidManifestFields,
-
-    #[error("corrupt ZIP archive")]
-    CorruptZip {
-        #[source]
-        source: zip::result::ZipError,
-    },
-
-    #[error("failed reading ZIP entry #{index}")]
-    ZipEntry {
-        index: usize,
-        #[source]
-        source: zip::result::ZipError,
-    },
-
-    #[error("corrupt tar.gz archive")]
-    CorruptTarGz {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("corrupt tar entry")]
-    CorruptTarEntry {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("invalid tar entry path")]
-    InvalidTarEntryPath {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("decompression failed")]
-    Decompress {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("extracted binary exceeded {limit_mib} MiB safety limit")]
-    ExtractedBinaryTooLarge { limit_mib: u64 },
-
-    #[error("archive did not contain expected executable `{expected}`")]
-    MissingExecutable { expected: String },
-
-    #[error("staged binary `--version` smoke check timed out")]
-    SmokeCheckTimeout,
-
-    #[error("staged binary failed to execute on this host")]
-    SmokeCheckExec {
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("staged binary `--version` exited with {status}: {stderr}")]
-    SmokeCheckFailed {
-        status: std::process::ExitStatus,
-        stderr: String,
-    },
-
-    #[error("downloaded `agy` binary failed `--version` smoke check")]
-    AgySmokeCheckFailed,
-}
+pub use liftgate_upgrade::{ArchiveError, TransferError, UpgradeInputError};
 
 /// Structured local HTTP/SSE transport failure when talking to a Liftgate daemon.
 #[derive(Debug, Error)]
@@ -838,52 +680,8 @@ pub enum CliError {
     )]
     AliasTargetExists { path: PathBuf },
 
-    #[error("invalid upgrade parameter")]
-    UpgradeInvalidInput {
-        #[from]
-        source: UpgradeInputError,
-    },
-
-    #[error("failed to query or download release from `{url}`")]
-    UpgradeNetwork {
-        url: String,
-        #[source]
-        source: TransferError,
-    },
-
-    #[error("release `{tag}` has no prebuilt archive for target `{target}`")]
-    UpgradeUnsupportedTarget { tag: String, target: String },
-
-    #[error("SHA-256 verification failed for `{asset}` (expected `{expected}`, got `{actual}`)")]
-    UpgradeChecksumMismatch {
-        asset: String,
-        expected: String,
-        actual: String,
-    },
-
-    #[error("failed to verify or unpack release archive `{asset}`")]
-    UpgradeArchive {
-        asset: String,
-        #[source]
-        source: ArchiveError,
-    },
-
-    #[error("permission denied replacing `{}`", path.display())]
-    UpgradePermissionDenied {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error(
-        "in-place binary self-upgrade is not supported when running inside {bundle_kind} (`{}`); download the latest desktop package from `{release_url}` instead",
-        exe_path.display()
-    )]
-    UpgradePackagedBundle {
-        bundle_kind: &'static str,
-        exe_path: PathBuf,
-        release_url: String,
-    },
+    #[error(transparent)]
+    Upgrade(#[from] liftgate_upgrade::Error),
 
     #[error(
         "unknown auto-update target `{value}` (expected one of: `lg`, `agy`, `codex`, `claude`, `opencode`, `omp`, or `all`)"
@@ -1008,17 +806,17 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::GatewayHttpStatus { status: 401, .. } => Some(format!(
             "Pass `--api-key <key>` or export `AGY_GATEWAY_API_KEY` matching the running gateway (`{bin} status`)."
         )),
-        CliError::UpgradeNetwork { .. } => Some(format!(
+        CliError::Upgrade(liftgate_upgrade::Error::Network { .. }) => Some(format!(
             "Check network connectivity, pass `--proxy <url>` (or set `HTTPS_PROXY`), or set `GITHUB_TOKEN` if rate-limited (`{bin} upgrade --check`)."
         )),
-        CliError::UpgradePermissionDenied { .. } => Some(
+        CliError::Upgrade(liftgate_upgrade::Error::PermissionDenied { .. }) => Some(
             "Re-run with elevated permissions (e.g. `sudo lg upgrade`) or install into a user-writable directory such as `~/.cargo/bin`."
                 .to_owned(),
         ),
-        CliError::UpgradePackagedBundle { release_url, .. } => Some(format!(
+        CliError::Upgrade(liftgate_upgrade::Error::PackagedBundle { release_url, .. }) => Some(format!(
             "Open `{release_url}` to download the updated desktop package (`.AppImage`, `.dmg`, or `-setup.exe`); `--check` remains supported."
         )),
-        CliError::UpgradeUnsupportedTarget { .. } => Some(
+        CliError::Upgrade(liftgate_upgrade::Error::UnsupportedTarget { .. }) => Some(
             "Install from source with `cargo install --git https://github.com/acking-you/liftgate liftgate` or specify `--target <triple>`."
                 .to_owned(),
         ),

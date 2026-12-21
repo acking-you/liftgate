@@ -1075,6 +1075,47 @@
           }
         }
       }
+    },
+    "/upgrade": {
+      "post": {
+        "operationId": "upgradeBench",
+        "summary": "Check for or install the verified Bench release",
+        "description": "A check only reads release metadata. Installation requires an idle server, verifies SHA256SUMS, replaces only lg-bench and gracefully restarts the service. Use the CLI for a specific version.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "check": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "check"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Upgrade"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1135,6 +1176,9 @@
           },
           "storage_connected": {
             "type": "boolean"
+          },
+          "auto_update": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1145,7 +1189,8 @@
           "active",
           "embedded_web",
           "storage_revision",
-          "storage_connected"
+          "storage_connected",
+          "auto_update"
         ]
       },
       "Task": {
@@ -2626,6 +2671,85 @@
           "capture_traces",
           "trace_locked",
           "configured_traces"
+        ]
+      },
+      "Upgrade": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "current_version": {
+            "type": "string"
+          },
+          "target_version": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "target_triple": {
+            "type": "string"
+          },
+          "archive_name": {
+            "type": "string"
+          },
+          "archive_url": {
+            "type": "string"
+          },
+          "release_url": {
+            "type": "string"
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "upgraded": {
+            "type": "boolean"
+          },
+          "daemon_restarted": {
+            "type": "boolean"
+          },
+          "archive_size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installed_binaries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "status",
+          "current_version",
+          "target_version",
+          "tag",
+          "target_triple",
+          "archive_name",
+          "archive_url",
+          "release_url",
+          "update_available",
+          "upgraded",
+          "daemon_restarted",
+          "archive_size_bytes",
+          "sha256",
+          "published_at",
+          "installed_binaries"
         ]
       }
     },

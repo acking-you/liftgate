@@ -12,6 +12,7 @@ use liftgate_bench_core::{
 use liftgate_bench_store::Store;
 use liftgate_bench_tasks::{Settings, Source, Work, sandbox};
 use liftgate_executable_path::find_on_path;
+pub use liftgate_upgrade::{UpgradeArgs, UpgradeOutcome, sweep_stale_backups};
 use meter::Gateway;
 pub use meter::models;
 use sha2::{Digest, Sha256};
@@ -48,7 +49,9 @@ pub enum Error {
     Http(u16),
     #[error("Gateway ledger changed or request history was overwritten")]
     Ledger,
-    #[error("A benchmark or another request is using this gateway")]
+    #[error("Could not check, verify or install the Bench release")]
+    Upgrade(#[from] liftgate_upgrade::Error),
+    #[error("A benchmark, upgrade or other gateway request is already in progress")]
     Busy,
     #[error("Install lg and the requested harness first")]
     Client,
@@ -61,6 +64,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 pub struct Job {
     _lock: File,
+    _activity: File,
     gateway: Gateway,
     settings: Settings,
     store: Arc<Store>,
@@ -87,6 +91,50 @@ async fn digest(lg: &Path) -> Result<String> {
     Ok(hex)
 }
 
+fn lock(root: &Path, name: &str, shared: bool) -> Result<File> {
+    liftgate_state_file::create_private_dir_all(root)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join(name))?;
+    let acquired = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    acquired.map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => Error::Busy,
+        std::fs::TryLockError::Error(err) => Error::Io(err),
+    })?;
+    Ok(file)
+}
+
+/// Let jobs start during the download. Only commit under the exclusive activity lock.
+pub async fn upgrade(
+    root: &Path,
+    args: &UpgradeArgs,
+    installed: impl FnOnce(),
+) -> Result<UpgradeOutcome> {
+    let _single = lock(root, "upgrade.lock", false)?;
+    if !args.check {
+        drop(lock(root, "activity.lock", false)?);
+    }
+    let exe = std::env::current_exe()?;
+    let release = liftgate_upgrade::Product::Bench
+        .check(args, &exe, args.proxy.as_deref(), None)
+        .await?;
+    if !release.should_install {
+        return Ok(release.outcome);
+    }
+    let staged = release.stage(root, None).await?;
+    let _idle = lock(root, "activity.lock", false)?;
+    let result = staged.install()?;
+    installed();
+    Ok(result)
+}
+
 impl Job {
     pub fn create(
         store: Arc<Store>,
@@ -95,16 +143,8 @@ impl Job {
         port: NonZeroU16,
         plan: Plan,
     ) -> Result<Self> {
-        liftgate_state_file::create_private_dir_all(state_dir)?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(state_dir.join(format!("gateway-{port}.lock")))?;
-        lock.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => Error::Busy,
-            std::fs::TryLockError::Error(err) => Error::Io(err),
-        })?;
+        let activity = lock(state_dir, "activity.lock", true)?;
+        let lock = lock(state_dir, &format!("gateway-{port}.lock"), false)?;
         let lg = find_on_path(&["lg", "lg.exe"]).ok_or(Error::Client)?;
         sandbox("read-only")?;
         if plan.pairs.iter().any(|p| p.entry.client == "app") {
@@ -120,6 +160,7 @@ impl Job {
         let record = Run::new(name, Some(plan), Report::default(), store.capture_enabled());
         Ok(Self {
             _lock: lock,
+            _activity: activity,
             gateway: Gateway(port),
             settings,
             store,

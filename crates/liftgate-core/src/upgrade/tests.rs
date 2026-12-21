@@ -8,44 +8,34 @@ use tokio::net::TcpListener;
 use zip::write::SimpleFileOptions;
 
 use super::*;
+use sha2::{Digest as _, Sha256};
+use std::{fs, io};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use uuid::Uuid;
 
-fn build_mock_zip(liftgate_bytes: &[u8], lg_bytes: &[u8]) -> Vec<u8> {
-    let mut cursor = io::Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut cursor);
-        let opts =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        zip.start_file("liftgate-x86_64-pc-windows-msvc/liftgate.exe", opts)
+fn archive(target: &str, binaries: &[(&str, &[u8])]) -> Vec<u8> {
+    if target.contains("windows") {
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        for (name, bytes) in binaries {
+            zip.start_file(
+                format!("release/{name}.exe"),
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+            )
             .unwrap();
-        zip.write_all(liftgate_bytes).unwrap();
-        zip.start_file("liftgate-x86_64-pc-windows-msvc/lg.exe", opts)
-            .unwrap();
-        zip.write_all(lg_bytes).unwrap();
-        zip.finish().unwrap();
-    }
-    cursor.into_inner()
-}
-
-fn build_mock_targz(liftgate_bytes: &[u8], lg_bytes: &[u8]) -> Vec<u8> {
-    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
-    {
-        let mut tar = tar::Builder::new(&mut enc);
-        for (path, data) in [
-            (
-                "liftgate-x86_64-unknown-linux-musl/liftgate",
-                liftgate_bytes,
-            ),
-            ("liftgate-x86_64-unknown-linux-musl/lg", lg_bytes),
-        ] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(data.len() as u64);
-            header.set_mode(0o755);
-            header.set_cksum();
-            tar.append_data(&mut header, path, data).unwrap();
+            zip.write_all(bytes).unwrap();
         }
-        tar.finish().unwrap();
+        return zip.finish().unwrap().into_inner();
     }
-    enc.finish().unwrap()
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    for (name, data) in binaries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, format!("release/{name}"), *data)
+            .unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
 }
 
 async fn spawn_mock_release_server(
@@ -144,14 +134,13 @@ async fn end_to_end_check_and_upgrade_replaces_both_binaries_and_verifies_sha256
     } else {
         "x86_64-pc-windows-msvc"
     };
-    let archive_name = archive_filename_for_target(mock_target);
+    let archive_name = Product::Liftgate.archive_name(mock_target);
     let new_liftgate_payload = b"UPGRADED-LIFTGATE-BINARY-V99";
     let new_lg_payload = b"UPGRADED-LG-ALIAS-BINARY-V99";
-    let archive_bytes = if mock_target.contains("windows") {
-        build_mock_zip(new_liftgate_payload, new_lg_payload)
-    } else {
-        build_mock_targz(new_liftgate_payload, new_lg_payload)
-    };
+    let archive_bytes = archive(
+        mock_target,
+        &[("liftgate", new_liftgate_payload), ("lg", new_lg_payload)],
+    );
     let real_sha = hex_lower(&Sha256::digest(&archive_bytes));
 
     let base_url =
@@ -208,8 +197,42 @@ async fn end_to_end_check_and_upgrade_replaces_both_binaries_and_verifies_sha256
     let err = execute_upgrade(&state_paths, &bad_args, &installed_lg)
         .await
         .unwrap_err();
-    assert!(matches!(err, CliError::UpgradeChecksumMismatch { .. }));
+    assert!(matches!(
+        err,
+        CliError::Upgrade(liftgate_upgrade::Error::ChecksumMismatch { .. })
+    ));
     assert_eq!(fs::read(&installed_lg).unwrap(), new_lg_payload);
 
+    // Bench has its own digest and install target, even when installed beside both aliases.
+    let bench = bin_dir.join(format!("lg-bench{ext}"));
+    let asset = Product::Bench.archive_name(mock_target);
+    let bytes = archive(mock_target, &[("lg-bench", b"BENCH")]);
+    let digest = hex_lower(&Sha256::digest(&bytes));
+    for checksum in [bad_sha, &digest] {
+        let args = UpgradeArgs {
+            base_url: Some(
+                spawn_mock_release_server("v99.0.0", &asset, bytes.clone(), checksum).await,
+            ),
+            target: Some(mock_target.to_owned()),
+            ..UpgradeArgs::default()
+        };
+        let release = Product::Bench
+            .check(&args, &bench, None, None)
+            .await
+            .unwrap();
+        let staged = release.stage(&temp_root, None).await;
+        if checksum == bad_sha {
+            assert!(matches!(
+                staged,
+                Err(liftgate_upgrade::Error::ChecksumMismatch { .. })
+            ));
+            assert!(!bench.exists());
+        } else {
+            staged.unwrap().install().unwrap();
+            assert_eq!(fs::read(&bench).unwrap(), b"BENCH");
+        }
+    }
+    assert_eq!(fs::read(&installed_lg).unwrap(), new_lg_payload);
+    assert_eq!(fs::read(&installed_liftgate).unwrap(), new_liftgate_payload);
     let _ = fs::remove_dir_all(&temp_root);
 }

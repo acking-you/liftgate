@@ -28,6 +28,21 @@ lg-bench serve
 
 网页复用 Liftgate 的[主题](../web/src/theme.css)和[品牌图标](../web/src/lib/brands.ts)。单独开发时在 `bench/` 下运行 `bun install --frozen-lockfile` 和 `bun run dev`。`bun run build` 生成离线单文件 `dist/index.html`，可直接打开和导入报告。离线文件不请求后端，不启动模型。调试版 Rust 构建缺少前端依赖时可仅编译 CLI 和 REST，以 `status` 的 `embedded_web` 为准。
 
+## 安装与更新
+
+从 [Releases](https://github.com/acking-you/liftgate/releases) 选择对应平台的 `lg-bench-<target>` 压缩包，用同版本的 `SHA256SUMS` 验证后解压。Bench 和网关分开安装，升级 Bench 只替换当前 `lg-bench`。
+
+```sh
+lg-bench upgrade --check
+lg-bench upgrade
+lg-bench serve --no-auto-update
+curl -fsS -H 'Content-Type: application/json' -d '{"check":true}' http://127.0.0.1:5176/api/v1/upgrade
+```
+
+`serve` 默认开启自动更新，启动 45 秒后首次检查，之后每 30 分钟检查。在 [config.toml](config.example.toml) 设置 `auto_update` 和 `auto_update_interval_mins`（5 到 1440 分钟），或用 `--auto-update` / `--no-auto-update` 临时覆盖。与 `lg` 共用发布源、下载校验和原子替换流程。检查和安装前均确认状态目录没有评测。忙时推迟，手动安装遇忙返回冲突。
+
+向运行中的服务提交 `{"check":false}` 会安装新版并在处理完请求后以原参数重启。CLI 直接升级在下次启动时生效，可用 `--version <tag>` 指定版本或 `--force` 重装。离线查看 HTML、题库查询和单次运行均不会触发自动更新。
+
 ## 比较模型与费用
 
 在“新建评测”的模型框输入多个模型 ID，用英文逗号分隔。每个模型会收到相同的任务与入口组合。在同一组内查看直连或开启侧。不同 Harness、模式、档位、构建、时限和并行方式分开统计。若已有两个相容的批次，可从下拉菜单加入另一批次。实际题面或入口不同的样本不参与共同均分。

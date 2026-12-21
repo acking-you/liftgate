@@ -26,6 +26,7 @@ liftgate-http-transport.workspace = true
 liftgate-bench-runner.workspace = true
 liftgate-bench-tasks.workspace = true
 liftgate-process-group.workspace = true
+liftgate-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

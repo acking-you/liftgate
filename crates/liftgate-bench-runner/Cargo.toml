@@ -15,6 +15,7 @@ liftgate-executable-path.workspace = true
 liftgate-http-transport.workspace = true
 liftgate-state-file.workspace = true
 liftgate-types.workspace = true
+liftgate-upgrade.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

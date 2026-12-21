@@ -10,15 +10,18 @@ import zipfile
 def verify(path):
     windows = path.name.endswith("-windows-msvc.zip")
     extension = ".zip" if windows else ".tar.gz"
-    if not path.name.startswith("liftgate-") or not path.name.endswith(extension):
+    if not path.name.startswith(("liftgate-", "lg-bench-")) or not path.name.endswith(extension):
         raise ValueError(f"unexpected release asset {path.name}")
     root = path.name.removesuffix(extension)
     suffix = ".exe" if windows else ""
-    names = ("lg" + suffix, "liftgate" + suffix)
-    expected = {
-        *names, "LICENSE-APACHE", "LICENSE-MIT", "LICENSE-mimalloc",
-        "LICENSE-better_mimalloc_rs", "README.md", "README.zh-CN.md", "CHANGELOG.md",
-    }
+    expected = {"LICENSE-APACHE", "LICENSE-MIT", "README.md"}
+    if root.startswith("lg-bench-"):
+        names = ("lg-bench" + suffix,)
+        expected.update(("config.example.toml", "openapi.json"))
+    else:
+        names = ("lg" + suffix, "liftgate" + suffix)
+        expected.update(("LICENSE-mimalloc", "LICENSE-better_mimalloc_rs", "README.zh-CN.md", "CHANGELOG.md"))
+    expected.update(names)
     files = {}
 
     def check(member, handle):
@@ -48,7 +51,7 @@ def verify(path):
                 check(info.name, archive.extractfile(info))
     if missing := expected - files.keys():
         raise ValueError(f"{path.name} missing {sorted(missing)}")
-    if files[names[0]] != files[names[1]]:
+    if len({files[name] for name in names}) != 1:
         raise ValueError(f"{path.name} contains mismatched CLI binaries")
     print(f"{path.name} OK")
 

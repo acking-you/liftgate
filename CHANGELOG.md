@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - [Liftgate Bench](bench/README.md) adds a standalone `lg-bench` binary for paired direct and CodeMode runs. The dashboard, CLI and REST API share a searchable task catalog, scoring and local or ClickHouse storage. Trace collection is opt-in.
+- Bench ships separately and reuses the gateway’s verified release installer for manual and idle updates.
 - Bench now compares models on matching tasks and reports per-check credit, time, token usage and USD cost. The Web UI, REST and CLI can test and switch storage without restarting the server.
 
 ## [0.3.56] - 2026-12-21

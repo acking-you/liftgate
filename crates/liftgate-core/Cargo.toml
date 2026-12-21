@@ -34,6 +34,7 @@ liftgate-provider-stateful = { workspace = true }
 liftgate-grok-bot-auth = { workspace = true }
 liftgate-proxy-registry = { workspace = true }
 liftgate-transfer-progress.workspace = true
+liftgate-upgrade.workspace = true
 liftgate-proxy-env.workspace = true
 liftgate-display-format.workspace = true
 liftgate-executable-path.workspace = true
@@ -60,7 +61,6 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time", "fs", "signal"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zip = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -75,4 +75,5 @@ windows-sys = { workspace = true, features = [
 libc = { workspace = true }
 
 [dev-dependencies]
+zip.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
