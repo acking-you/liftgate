@@ -35,7 +35,7 @@ pub enum GeminiAppRuntimeError {
         status: u16,
         retry_after_ms: Option<u64>,
     },
-    #[error("Gemini App did not answer")]
+    #[error("Gemini App gave no complete answer")]
     Reply(#[from] ReplyError),
     #[error("Gemini App's reply has no text and no tool call")]
     EmptyReply,

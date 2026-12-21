@@ -94,12 +94,6 @@ pub(super) async fn execute_gemini_app_turn(
         sys_blocks.get(caller_blocks..).unwrap_or_default(),
     );
     let system_instructions = (!sys_blocks.is_empty()).then(|| sys_blocks.join("\n\n"));
-    let input_bytes = system_instructions.as_deref().map_or(0, str::len)
-        + tools.catalog.as_ref().map_or_else(
-            || estimate_raw_tool_bytes(&tools.client_tools),
-            |c| c.wire_tool_bytes,
-        )
-        + conv_msgs.iter().map(message_bytes).sum::<usize>();
 
     let stream = registry.gemini_app_pool().execute_turn(
         &instance,
@@ -176,13 +170,16 @@ pub(super) async fn execute_gemini_app_turn(
                     turn.local_tool(kind);
                     Ok(())
                 }
-                Some(Ok(GeminiAppStreamEvent::Completed { stop_reason })) => {
+                Some(Ok(GeminiAppStreamEvent::Completed {
+                    stop_reason,
+                    context_bytes,
+                })) => {
                     // The chat reports no token counts, and a harness that sees none never
                     // compacts: the service would silently forget the start of the conversation.
                     let usage = AcpUsage {
-                        input_tokens: estimated_tokens(input_bytes),
+                        input_tokens: estimated_tokens(context_bytes),
                         output_tokens: estimated_tokens(output_bytes),
-                        total_tokens: estimated_tokens(input_bytes + output_bytes),
+                        total_tokens: estimated_tokens(context_bytes + output_bytes),
                         ..AcpUsage::default()
                     };
                     return turn.complete(stop_reason.as_str(), usage).await;
@@ -206,24 +203,6 @@ pub(super) async fn execute_gemini_app_turn(
         turn_cancel.drop_guard(),
         worker,
     ))
-}
-
-/// The bytes of `message` that the chat gets as text.
-fn message_bytes(message: &CanonicalMessage) -> usize {
-    message
-        .parts
-        .iter()
-        .map(|part| match part {
-            CanonicalPart::Text(text)
-            | CanonicalPart::Reasoning(text)
-            | CanonicalPart::SignedThinking { thinking: text, .. } => text.len(),
-            CanonicalPart::ToolCall {
-                name, arguments, ..
-            } => name.len() + arguments.len(),
-            CanonicalPart::ToolResult { output, .. } => output.len(),
-            CanonicalPart::ImageBase64 { .. } | CanonicalPart::RedactedThinking { .. } => 0,
-        })
-        .sum()
 }
 
 fn estimated_tokens(bytes: usize) -> u64 {

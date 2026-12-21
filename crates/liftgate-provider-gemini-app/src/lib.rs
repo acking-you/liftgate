@@ -70,6 +70,8 @@ pub enum GeminiAppStreamEvent {
     LocalTool(LocalReplyKind),
     Completed {
         stop_reason: GeminiAppStopReason,
+        /// The text the conversation held when Gemini wrote its last reply.
+        context_bytes: usize,
     },
 }
 

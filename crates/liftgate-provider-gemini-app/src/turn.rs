@@ -73,6 +73,8 @@ pub(crate) struct Turn {
     ephemeral: bool,
     started: Instant,
     deadline: Instant,
+    /// The text in the conversation before the last reply, and with it.
+    context_bytes: (usize, usize),
     /// The prose delivered so far.
     text: String,
     /// The next prose comes from another message and starts a paragraph of its own.
@@ -125,8 +127,8 @@ impl Turn {
             history.restore(refs);
         }
         let knows_tools = !tools.is_empty() || kept.as_ref().is_some_and(|k| k.knows_tools);
-        let (conversation, seen, turns) = kept
-            .map(|k| (k.conversation, k.seen, k.turns))
+        let (conversation, seen, turns, context) = kept
+            .map(|k| (k.conversation, k.seen, k.turns, k.context_bytes))
             .unwrap_or_default();
         let (events, events_rx) = mpsc::channel(EVENT_QUEUE);
         let stream = GeminiAppTurnStream {
@@ -154,6 +156,7 @@ impl Turn {
             ephemeral: req.ephemeral,
             started,
             deadline: started + req.timeout,
+            context_bytes: (context, context),
             text: String::new(),
             new_paragraph: false,
             thought_ended: false,
@@ -169,7 +172,10 @@ impl Turn {
             () = async {
                 let deadline = self.deadline;
                 let ended = match timeout_at(deadline, self.drive()).await {
-                    Ok(Ok(stop_reason)) => Ok(GeminiAppStreamEvent::Completed { stop_reason }),
+                    Ok(Ok(stop_reason)) => Ok(GeminiAppStreamEvent::Completed {
+                        stop_reason,
+                        context_bytes: self.context_bytes.0,
+                    }),
                     Ok(Err(Stop::Client)) => return,
                     Ok(Err(Stop::Failed(err))) => Err(err),
                     Err(_) => Err(GeminiAppRuntimeError::Timeout {
@@ -324,6 +330,8 @@ impl Turn {
             let rest = text.advance(reply.text(), true).to_owned();
             self.deliver(&rest, parser.as_mut(), &mut batch).await?;
         }
+        self.context_bytes.0 = self.context_bytes.1 + message.len();
+        self.context_bytes.1 = self.context_bytes.0 + reply.text().len();
         self.conversation = reply.finish()?;
         self.thought_ended |= thought;
         if let Some(mut parser) = parser {
@@ -369,7 +377,12 @@ impl Turn {
                         continue;
                     }
                     if std::mem::take(&mut self.new_paragraph) && !self.text.is_empty() {
-                        text.insert_str(0, "\n\n");
+                        let gap = if self.text.ends_with('\n') {
+                            "\n"
+                        } else {
+                            "\n\n"
+                        };
+                        text.insert_str(0, gap);
                     }
                     self.text.push_str(&text);
                     self.emit(GeminiAppStreamEvent::TextDelta(text)).await?;
@@ -413,6 +426,7 @@ impl Turn {
             knows_tools: self.knows_tools,
             seen: self.messages.len(),
             seen_hash: hash_conversation_prefix(&self.messages),
+            context_bytes: self.context_bytes.1,
             history_refs: self
                 .tools
                 .history()

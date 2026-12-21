@@ -70,7 +70,9 @@ async fn turn(
         match event {
             Ok(GeminiAppStreamEvent::TextDelta(text)) => out.text.push_str(&text),
             Ok(GeminiAppStreamEvent::ToolCall(call)) => out.calls.push(call),
-            Ok(GeminiAppStreamEvent::Completed { stop_reason }) => out.end = Some(Ok(stop_reason)),
+            Ok(GeminiAppStreamEvent::Completed { stop_reason, .. }) => {
+                out.end = Some(Ok(stop_reason));
+            }
             Ok(_) => {}
             Err(err) => out.end = Some(Err(err)),
         }

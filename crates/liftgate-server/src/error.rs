@@ -94,7 +94,7 @@ pub enum AcpError {
         model_only: bool,
     },
 
-    #[error("upstream Antigravity quota exhausted on `{model}`: {detail}")]
+    #[error("upstream quota exhausted on `{model}`: {detail}")]
     UpstreamQuotaExhausted {
         model: String,
         detail: String,

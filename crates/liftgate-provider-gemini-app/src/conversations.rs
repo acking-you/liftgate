@@ -27,6 +27,8 @@ pub(crate) struct Kept {
     /// How much of the harness's history it has seen, its own replies included.
     pub(crate) seen: usize,
     pub(crate) seen_hash: u64,
+    /// The text in the conversation, both sides.
+    pub(crate) context_bytes: usize,
     /// History references only this session may read.
     pub(crate) history_refs: Vec<String>,
     /// Answers to tool calls served here that go out ahead of the next message.
