@@ -670,11 +670,12 @@ impl AcpBackend for Arc<LiveAcpClient> {
         let Some(active) = self.active_gen() else {
             return false;
         };
-        active
-            .inner
-            .abort_tx
-            .try_send(AbortCommand::CancelOnly(session_id.clone()))
-            .is_ok()
+        // Dropping the parked MCP reply can finish the old prompt immediately.
+        // Order its cancellation on the same queue as the next prompt. The
+        // abort worker may still be waiting for an unrelated session/close.
+        let inner = &active.inner;
+        !inner.closed.is_cancelled()
+            && cancel_frame(session_id).is_some_and(|frame| inner.stdin_tx.try_send(frame).is_ok())
     }
 
     fn abort_session_nonblocking(&self, session_id: &SessionId) {
@@ -819,11 +820,21 @@ impl LiveAcpInner {
             }
         };
 
+        let split_compact = self
+            .agent_meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .2
+            .as_deref()
+            == Some("1.6.1");
         self.call_rpc(
             "session/prompt",
             SessionPromptParams {
                 session_id: session_id.as_str(),
-                prompt,
+                prompt: AgyPrompt {
+                    blocks: prompt,
+                    split_compact,
+                },
             },
         )
         .await
@@ -839,5 +850,53 @@ impl LiveAcpInner {
             )
             .await?;
         Ok(())
+    }
+}
+
+/// agy 1.6.1 expands a standalone /compact anywhere in a text block by
+/// appending it again to the user request. It scans each block separately,
+/// then concatenates the text without separators. Split inside the token
+/// only on the wire, preserving literal code, paths, archives and hashes.
+struct AgyPrompt<'a> {
+    blocks: &'a [AcpPromptBlock],
+    split_compact: bool,
+}
+
+impl Serialize for AgyPrompt<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename = "text")]
+        struct Text<'a> {
+            text: &'a str,
+        }
+
+        if !self.split_compact {
+            return self.blocks.serialize(serializer);
+        }
+        let mut seq = serializer.serialize_seq(None)?;
+        for block in self.blocks {
+            let AcpPromptBlock::Text { text } = block else {
+                seq.serialize_element(block)?;
+                continue;
+            };
+            let mut start = 0;
+            for (at, token) in text.match_indices("/compact") {
+                let after = &text[at + token.len()..];
+                if (at == 0 || text[..at].ends_with(char::is_whitespace))
+                    && (after.is_empty() || after.starts_with(char::is_whitespace))
+                {
+                    let end = at + "/com".len();
+                    seq.serialize_element(&Text {
+                        text: &text[start..end],
+                    })?;
+                    start = end;
+                }
+            }
+            seq.serialize_element(&Text {
+                text: &text[start..],
+            })?;
+        }
+        seq.end()
     }
 }

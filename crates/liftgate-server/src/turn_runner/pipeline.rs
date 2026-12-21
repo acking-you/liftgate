@@ -165,6 +165,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 biased;
                 () = cancel.cancelled() => {
                     let can_recycle_warm = req.auxiliary_task.is_none()
+                        && req.pi_replay.is_none()
                         && !retire_after_turn
                         && !state.tainted_session
                         // A disconnect can win the race with the final XML checks.
@@ -238,6 +239,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                                         "drained cancelled turn via session/cancel and preserved warm ACP session in pool"
                                     );
                                     cancelled_lease.commit(CommittedSessionTurn {
+                                        pi_replay: None,
                                         post_turn_hash: post_cancel_hash,
                                         alt_post_turn_hash: alt_pre_cancel_hash,
                                         post_turn_dialogue_hash: dialogue_hash,
@@ -891,6 +893,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 );
             }
             full_messages.push(assistant_msg);
+            let pi_replay = liftgate_pi_replay::Replay::capture(&req, &full_messages);
             let message_count = full_messages.len();
             let (retained_messages, retained_slots) = if req.retain_response_history {
                 (full_messages, req.developer_slots)
@@ -903,6 +906,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 context_usage.total_tokens
             };
             let committed_turn = CommittedSessionTurn {
+                pi_replay,
                 post_turn_hash: post_hash,
                 alt_post_turn_hash: alt_post_hash,
                 post_turn_dialogue_hash: dialogue_hash,

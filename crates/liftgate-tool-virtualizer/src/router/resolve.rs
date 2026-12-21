@@ -63,7 +63,7 @@ impl McpRoutingTable {
             };
         }
 
-        if self.has_virtualized_dispatch && mcp_name == SEARCH_CLIENT_TOOLS_MCP_NAME {
+        if self.has_schema_lookup && mcp_name == SEARCH_CLIENT_TOOLS_MCP_NAME {
             let text = self.execute_search(arguments, active_tools);
             return VirtualizedCallDecision::LocalReply {
                 text,
@@ -92,6 +92,7 @@ impl McpRoutingTable {
                 arguments,
                 &live_bridged,
                 active_spec,
+                self.schema_preflight,
                 self.budget.max_single_schema_in_search_bytes,
                 js_tools,
             ) {
@@ -124,7 +125,7 @@ impl McpRoutingTable {
                 indexed,
                 arguments,
                 None,
-                true,
+                self.schema_preflight,
                 self.budget.max_single_schema_in_search_bytes,
                 self.code_mode_tools(active_tools),
             );
@@ -200,7 +201,7 @@ impl McpRoutingTable {
             indexed,
             &inner_args,
             outer_summary,
-            true,
+            self.schema_preflight,
             self.budget.max_single_schema_in_search_bytes,
             self.code_mode_tools(active_tools),
         )
@@ -276,7 +277,7 @@ impl McpRoutingTable {
             indexed,
             &inner_args,
             outer_summary,
-            true,
+            self.schema_preflight,
             self.budget.max_single_schema_in_search_bytes,
             self.code_mode_tools(active_tools),
         )
@@ -326,9 +327,14 @@ impl McpRoutingTable {
             .filter(|t| !t.is_empty())
             .collect();
 
+        let visible = |item: &IndexedClientTool| {
+            (self.has_virtualized_dispatch
+                || self.direct_by_mcp.contains_key(&item.invoke_via_mcp_name))
+                && is_tool_active(&item.client_name, active_tools)
+        };
         let mut scored: Vec<(u32, usize, &IndexedClientTool)> = Vec::new();
         for (idx, item) in self.all_indexed_tools.iter().enumerate() {
-            if !is_tool_active(&item.client_name, active_tools) {
+            if !visible(item) {
                 continue;
             }
             if let Some(ref ns_req) = ns_filter {
@@ -337,13 +343,37 @@ impl McpRoutingTable {
                     continue;
                 }
             }
-            let score = score_indexed_tool(item, &exact_names, &tokens);
+            let score = if self.direct_by_mcp.contains_key(&item.invoke_via_mcp_name)
+                && exact_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&item.invoke_via_mcp_name))
+            {
+                1_000
+            } else {
+                score_indexed_tool(item, &exact_names, &tokens)
+            };
             if (!exact_names.is_empty() || !tokens.is_empty()) && score == 0 {
                 continue;
             }
             scored.push((score, idx, item));
         }
 
+        // A single full client or direct wire name wins over suffixes
+        // and short hub actions. Check uniqueness before applying limit.
+        let mut full_schema = false;
+        if self.target_mode == VirtualizationTargetMode::AgyAcp
+            && let [name] = exact_names.as_slice()
+        {
+            let named = |item: &IndexedClientTool| {
+                name.eq_ignore_ascii_case(&item.client_name)
+                    || (name.eq_ignore_ascii_case(&item.invoke_via_mcp_name)
+                        && self.direct_by_mcp.contains_key(&item.invoke_via_mcp_name))
+            };
+            if scored.iter().any(|(_, _, item)| named(item)) {
+                scored.retain(|(_, _, item)| named(item));
+                full_schema = self.has_context_spill_reader && scored.len() == 1;
+            }
+        }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let total_matches = scored.len();
         let has_code_mode_exec = self.has_active_orchestrator(active_tools);
@@ -351,7 +381,7 @@ impl McpRoutingTable {
         if scored.is_empty() {
             let mut ns_counts: HashMap<&str, usize> = HashMap::new();
             for item in &self.all_indexed_tools {
-                if is_tool_active(&item.client_name, active_tools) {
+                if visible(item) {
                     let label = item.namespace.as_deref().unwrap_or("standalone");
                     *ns_counts.entry(label).or_insert(0) += 1;
                 }
@@ -420,16 +450,25 @@ impl McpRoutingTable {
                 .code_mode_tools(active_tools)
                 .and_then(|ctx| ctx.batch(&item.client_name))
                 .map(|batch| batch.schema().to_string());
-            let schema_short = batch_schema
+            // An exact lookup can use the gateway's lossless spill reader.
+            // Clipping here would permanently discard the end of the schema
+            // before the MCP reply budget gets a chance to save it.
+            let schema = batch_schema
                 .as_deref()
                 .or(item.parameters_json.as_deref())
-                .map(|s| truncate_utf8_prefix(s, self.budget.max_single_schema_in_search_bytes))
-                .unwrap_or(Cow::Borrowed("{}"));
+                .unwrap_or("{}");
+            let shown = if full_schema {
+                Cow::Borrowed(schema)
+            } else {
+                truncate_utf8_prefix(schema, self.budget.max_single_schema_in_search_bytes)
+            };
 
             out.push_str(&format!(
-                "\n- tool: `{}`\n  invoke_via: {invoke_hint}\n  description: {desc_short}\n  inputSchema: {schema_short}\n",
+                "\n- tool: `{}`\n  invoke_via: {invoke_hint}\n  description: {desc_short}\n  inputSchema: ",
                 item.client_name
             ));
+            out.push_str(&shown);
+            out.push('\n');
             if has_code_mode_exec && let Some(ref ts) = item.ts_declaration {
                 let ts_short = truncate_utf8_prefix(ts, 1200);
                 out.push_str(&format!("  codeModeTs: {ts_short}\n"));

@@ -1703,6 +1703,7 @@ export function createDemoClient(): GatewayClient {
       const turn = [...turnTask.entries()].find(([, id]) => id === task.task_id)?.[0].split(":")[1];
       const turnIndex = Number.parseInt(turn ?? "1", 10);
       const cold = !task.session_reused;
+      const rebuilt = cold && !low.some((row) => row.cache_miss);
       low.push({
         task_id: task.task_id,
         recorded_at_unix_ms: task.finished_at_unix_ms ?? task.started_at_unix_ms,
@@ -1712,7 +1713,15 @@ export function createDemoClient(): GatewayClient {
         session_id: task.session_id,
         session_reused: task.session_reused,
         reason: cold ? "cold_session_start" : u.cachedReadTokens === 0 ? "warm_cache_miss" : "warm_partial_hit",
-        diagnostic_cause: cold ? "first_turn_cold_start" : "warm_upstream_implicit_miss",
+        diagnostic_cause: rebuilt ? "mid_conversation_cold_rebuild" : cold ? "first_turn_cold_start" : "warm_upstream_implicit_miss",
+        cache_miss: rebuilt ? {
+          prior_session_state: "suspended",
+          has_pending_calls: true,
+          first_diff_index: 2,
+          first_diff_role: "user",
+          ephemeral_notice_delta: "dropped",
+          close_reason: "pending_calls_mismatch",
+        } : undefined,
         cache_hit_rate_bps: bps,
         input_uncached_tokens: u.inputTokens,
         cached_read_tokens: u.cachedReadTokens,
@@ -1723,7 +1732,7 @@ export function createDemoClient(): GatewayClient {
         ttft_ms: task.ttft_ms,
         prompt_preview: task.prompt_preview,
         request_metrics: {
-          routing_strategy: cold ? "cold_new_session" : "mcp_suspended_continuation",
+          routing_strategy: rebuilt ? "cold_mid_conversation_rebuild" : cold ? "cold_new_session" : "mcp_suspended_continuation",
           session_turn_index: turnIndex,
           session_idle_ms: cold ? null : 42_000,
           previous_session_context_tokens: cold ? 0 : total - 4200,
@@ -2450,8 +2459,10 @@ export function createDemoClient(): GatewayClient {
         mcp_zero_rtt_preflight_heals: all.filter((d) => d.route === "zero_rtt_preflight").length,
         mcp_tool_results_total: all.length,
         mcp_tool_results_spilled: all.filter((d) => d.output_spilled).length,
-        context_spills_created: all.filter((d) => d.output_spilled).length,
-        context_spills_bytes: all.filter((d) => d.output_spilled).reduce((sum, d) => sum + d.output_bytes, 0),
+        context_spills_created: all.filter((d) => d.output_spilled).length + 3,
+        tool_result_spills_created: all.filter((d) => d.output_spilled).length,
+        history_spills_created: 3,
+        context_spills_bytes: all.filter((d) => d.output_spilled).reduce((sum, d) => sum + d.output_bytes, 360_000),
       },
       tool_call_telemetry: { ...toolSummary },
       context_capture: { ...contextSummary },

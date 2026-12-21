@@ -108,6 +108,7 @@ pub struct McpBridgedTool {
     pub requires_string_intent_i: bool,
     pub requires_string_description: bool,
     pub has_root_combinator: bool,
+    pub(crate) parsed_schema: std::sync::OnceLock<std::sync::Arc<Value>>,
 }
 
 /// Measures serialized JSON wire size of `(name, description, schema)` without allocating a `String`.
@@ -325,7 +326,12 @@ fn schema_property_allows_null(prop_schema: &Value) -> bool {
     match prop_schema {
         Value::Bool(allow_all) => *allow_all,
         Value::Object(obj) => {
-            if obj.contains_key("$ref") || obj.contains_key("$dynamicRef") {
+            // Match nested preflight. OpenAPI nullable permits a null value
+            // while a required key still needs to be present.
+            if obj.get("nullable") == Some(&Value::Bool(true))
+                || obj.contains_key("$ref")
+                || obj.contains_key("$dynamicRef")
+            {
                 return true;
             }
             if let Some(not_schema) = obj.get("not")
@@ -631,6 +637,13 @@ pub fn coerce_stringified_container_fields(
     let Ok(schema) = serde_json::from_str::<Value>(parameters_json) else {
         return false;
     };
+    coerce_container_fields(map, &schema)
+}
+
+pub(crate) fn coerce_container_fields(
+    map: &mut serde_json::Map<String, Value>,
+    schema: &Value,
+) -> bool {
     let Some(props) = schema.get("properties").and_then(Value::as_object) else {
         return false;
     };

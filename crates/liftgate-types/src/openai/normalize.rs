@@ -636,6 +636,7 @@ pub fn normalize_responses_request_with_options(
     Ok(NormalizedTurnRequest {
         hosted_image_tool,
         codex_thread: None,
+        pi_replay: None,
         codex_outputs,
         trailing_agent_messages,
         requested_model: req.model.clone(),

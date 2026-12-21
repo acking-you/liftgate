@@ -213,8 +213,11 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
 -> Result<(), Box<dyn std::error::Error>> {
     const CELL: &str = "const cmds = ['a','b',...Array(12).fill('c')]; const rs = await Promise.all(cmds.map(cmd => tools.exec_command({cmd}))); for (const r of rs) text(r.session_id ? r : r.output)";
     const AMBIGUOUS_HITS: &str = "deep/path/report:4:needle\ndeep/path/report-12-copy:7:needle\n";
+    const OLD_LINE: &str =
+        "let original = tab.read_text().await?.lines().map(str::trim_end).collect::<Vec<_>>();\n";
     const WAIT: &str = "In Persistent mode, when the requested result is ready and only follow-up monitoring remains, share the usable result in chat. Before waiting, call update_up_next with result_ready: true, a short status, and a history_summary describing the result and next check. Correct any validation error before waiting. Omit result_ready for earlier waits and all later checks.";
     for store in [false, true] {
+        let removed = format!("-{OLD_LINE}").repeat(300);
         let mut backend = MockAcpBackend::new(vec![
             MockScript::McpInteractive {
                 steps: vec![
@@ -256,6 +259,19 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                                 "src/panels/tab20.rs",
                             ]
                         },
+                    },
+                    McpMockStep::CallTool {
+                        usage_used: 950,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "apply_patch".to_owned(),
+                        arguments: json!({"patch":format!("*** Begin Patch\n*** Update File: src/tab.rs\n@@\n{removed}+new\n*** End Patch")}),
+                        expect_reply_substrings: vec![
+                            "atomic: no files were modified",
+                            "expected hunk had 300 line(s)",
+                            "read_context_spill",
+                            "Keep the current tab open.",
+                        ],
                     },
                     McpMockStep::CallTool {
                         usage_used: 970,
@@ -347,6 +363,8 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                  "parameters":{"type":"object","properties":{"plan":{"type":"array"}}}},
                 {"type":"function","name":"view_image","description":"Inspect a local image",
                  "parameters":{"type":"object","properties":{"path":{"type":"string"}}}},
+                {"type":"custom","name":"apply_patch","format":{"type":"text"},
+                 "description":"Use the apply_patch tool to edit files. This is a FREEFORM tool."},
                 {"type":"namespace","name":"mcp__cua_repl","tools":[
                 {"type":"function","name":"js","description":"Use cua.getApp(name)",
                  "parameters":{"type":"object","properties":{"code":{"type":"string"}}}}
@@ -411,7 +429,42 @@ async fn codex_desktop_preserves_commentary_and_screenshot_across_an_mcp_call()
                 .unwrap()
                 .extend([search.clone(), listings]);
         }
+        // The longer steering message leaves room for the diagnosis and
+        // spill reference, but not all the example lines.
+        let editing = send(&body).await?;
+        let patch = &editing["output"][0];
+        assert_eq!(patch["name"], "apply_patch");
+        let error = format!(
+            "apply_patch verification failed: Failed to find expected lines in src/tab.rs:\n{}",
+            OLD_LINE.repeat(300)
+        );
+        let failure = json!({
+            "type":"custom_tool_call_output", "call_id":patch["call_id"], "output":error
+        });
+        let prefix = "说明".repeat(if store { 1415 } else { 600 });
+        let steer = json!({
+            "role":"user","content":format!("{prefix}Keep the current tab open.")
+        });
+        if store {
+            body["previous_response_id"] = editing["id"].clone();
+            body["input"] = json!([failure, steer]);
+        } else {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .extend([patch.clone(), failure, steer]);
+        }
         let inspected = send(&body).await?;
+        let failed_edit = telemetry
+            .tool_call_detail(patch["call_id"].as_str().unwrap())
+            .unwrap();
+        let file = liftgate_types::session_key::format_content_addressed_spill_filename(
+            "tool_result:apply_patch",
+            &error,
+        );
+        assert!(failed_edit.record.output_spilled);
+        assert!(failed_edit.forwarded_output.unwrap().contains(&file));
+        assert_eq!(std::fs::read_to_string(spills.join(file))?, error);
         let cell = &inspected["output"][0];
         assert_eq!(cell["type"], "custom_tool_call");
         assert_eq!(cell["input"], CELL);
@@ -706,12 +759,43 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         total_tokens: 16_700,
     };
 
+    let local = |name: &str, arguments, expected| McpMockStep::CallTool {
+        usage_used: 0,
+        thoughts: vec![],
+        pre_text_templates: vec![],
+        mcp_name: name.to_owned(),
+        arguments,
+        expect_reply_substrings: expected,
+    };
+
     let backend = Arc::new(MockAcpBackend::new(vec![
         // Session 1: Stateful `previous_response_id` streaming SSE cascade with 2 parallel sibling
         // pops (`U_2 == 0` on second sibling!) + 1 follow-up tool + final reply inside ONE `start_prompt`!
         MockScript::McpInteractive {
             steps: vec![
                 McpMockStep::OtherServer,
+                // The dispatcher must reject a stringified array item without
+                // rewriting it into an object or forwarding it to the client.
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","ranges":[r#"{"unit":"line"}"#]}}),
+                    vec!["ranges[0]", "object"],
+                ),
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{}]}}),
+                    vec!["sources[0]", "locator", "recordId"],
+                ),
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{"locator":"src"},null]}}),
+                    vec!["sources[1]", "object"],
+                ),
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{"locator":null}]}}),
+                    vec!["sources[0].locator", "string"],
+                ),
                 McpMockStep::CallTool {
                     usage_used: 9_800,
                     thoughts: vec!["Inspecting Cargo.toml and src/lib.rs in parallel.".to_owned()],
@@ -736,6 +820,11 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                     expect_reply_substrings: vec!["pub mod mcp_bridge;"],
                 },
                 // Step 3: LLM sees both files (`usage_used = 10_900`) and runs `Bash`
+                local(
+                    "call_client_tool",
+                    json!({"name":"Lookup","arguments":{"id":42}}),
+                    vec!["Missing required parameter", "project"],
+                ),
                 McpMockStep::CallTool {
                     usage_used: 10_900,
                     thoughts: vec!["Running unit tests now.".to_owned()],
@@ -757,13 +846,60 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         // Session 2: Stateless `store: false` full-input replay non-streaming cascade
         MockScript::McpInteractive {
             steps: vec![
+                local(
+                    "Lookup",
+                    json!({"project":null}),
+                    vec!["requires one of", "path", "id"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","sources":[{"locator":"a"}]}),
+                    vec!["sources[0].locator", "minLength=3"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","sources":[{"recordId":"ok","wrong":1}]}),
+                    vec!["sources[0].wrong", "not a declared field"],
+                ),
+                local(
+                    "search_client_tools",
+                    json!({"names":["Read"],"limit":1}),
+                    vec!["ranges", "maxLength", "read_context_spill", "last_key"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","ranges":[null]}),
+                    vec!["ranges[0]", "object"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","ranges":[{"typo":1}]}),
+                    vec!["ranges[0].typo", "not a declared field", "unit"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","ranges":[{"unit":"char"}]}),
+                    vec!["ranges[0].unit", "line"],
+                ),
+                local(
+                    "Read",
+                    json!({"file_path":"README.md","ranges":[{"note":"abc"}]}),
+                    vec!["ranges[0].note", "maxLength=2"],
+                ),
                 McpMockStep::CallTool {
                     usage_used: 8_200,
                     thoughts: vec![],
                     pre_text_templates: vec![],
                     mcp_name: "Read".to_owned(),
-                    arguments: json!({ "file_path": "README.md" }),
-                    expect_reply_substrings: vec!["# Liftgate"],
+                    arguments: json!({ "file_path": "README.md", "ranges":[{"unit":"line","note":"源码"}], "sources":[{"recordId":"ok"}] }),
+                    expect_reply_substrings: vec![
+                        "# Liftgate",
+                        "STOP stage=validation",
+                        "receipt: R-42",
+                        "    violation: unknown field",
+                        "read_context_spill",
+                        "end of file",
+                    ],
                 },
                 McpMockStep::FinalReply {
                     usage_used: 8_900,
@@ -776,7 +912,9 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         },
     ]));
 
-    let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let spills = TestDir::new().unwrap();
+    state.config.spill_dir = Some(spills.0.clone());
     let app = build_router(state.clone());
 
     let role = format!(
@@ -790,7 +928,16 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             "description": "Read file contents",
             "parameters": {
                 "type": "object",
-                "properties": { "file_path": { "type": "string" } },
+                "properties": {
+                    "file_path": { "type": "string" },
+                    "sources": {"type":"array","items":{"type":"object","additionalProperties":false,
+                    "properties":{"locator":{"type":"string","minLength":3},"recordId":{"type":"string"}},"anyOf":[
+                        {"required":["locator"]},{"required":["recordId"]}
+                    ]}},
+                    "ranges": {"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
+                        "unit":{"enum":["line","byte"]},"note":{"type":"string","maxLength":2}
+                    }}}
+                },
                 "required": ["file_path"]
             }
         },
@@ -802,6 +949,16 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 "type": "object",
                 "properties": { "command": { "type": "string" } },
                 "required": ["command"]
+            }
+        },
+        {
+            "type":"function", "name":"Lookup",
+            "parameters":{
+                "type":"object", "required":["project"],
+                "properties":{
+                    "project":{"type":"string","nullable":true}, "path":{"type":"string"}, "id":{"type":"integer"}
+                },
+                "oneOf":[{"required":["path"]},{"required":["id"]}]
             }
         }
     ]);
@@ -1007,6 +1164,23 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     assert_eq!(metrics_a.total_thought_tokens, auth_sum_1.thought_tokens);
 
     // --- Part B: Stateless (`store: false`, no `previous_response_id`) full-input replay ---
+    state
+        .telemetry
+        .provider_registry()
+        .set_optimization_policy(liftgate_types::provider::OptimizationPolicy {
+            tool_virtualization: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut tools_json = tools_json;
+    let schema_notes = "extended documentation ".repeat(720);
+    tools_json[0]["parameters"]["properties"]["extra"] =
+        json!({"type":"string","description":schema_notes});
+    tools_json[0]["parameters"]["properties"]["last_key"] = json!({"type":"string"});
+    // A lower-ranked suffix match must not clip the exact schema before storage.
+    tools_json.as_array_mut().unwrap().push(json!({
+        "type":"function", "name":"MultiRead", "parameters":{"type":"object"}
+    }));
     let s1 = app
         .clone()
         .oneshot(
@@ -1040,6 +1214,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         .unwrap();
     let s1_call_id = s1_fc["call_id"].as_str().unwrap();
 
+    let source = format!(
+        "# Liftgate\n{0}STOP stage=validation\nreceipt: R-42\n    violation: unknown field\n{0}end of file",
+        "42\tlet a = b;\n".repeat(610)
+    );
     let s2 = app
         .oneshot(
             Request::builder()
@@ -1064,7 +1242,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                             {
                                 "type": "function_call_output",
                                 "call_id": s1_call_id,
-                                "output": "# Liftgate\nFast ACP gateway.\n"
+                                "output": source
                             }
                         ]
                     })
@@ -1101,7 +1279,44 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             .all(|task| task.tool_transport == ClientToolTransport::Mcp
                 && task.xml_fallback.is_none())
     );
-    assert_eq!(records.len(), 5);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.route == ToolCallRoute::ZeroRttSearch)
+            .count(),
+        1
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.status == ToolCallStatus::PreflightRejected)
+            .count(),
+        12
+    );
+    assert_eq!(records.len(), 18);
+    let read = records.iter().find(|r| r.call_id == s1_call_id).unwrap();
+    assert!(read.output_spilled);
+    assert!(read.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
+    let search = records
+        .iter()
+        .find(|r| r.route == ToolCallRoute::ZeroRttSearch)
+        .unwrap();
+    assert!(search.output_spilled);
+    assert!(search.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
+    assert_eq!(records.iter().filter(|r| r.output_spilled).count(), 2);
+    assert!(std::fs::read_dir(&spills.0).unwrap().flatten().any(|e| {
+        std::fs::read_to_string(e.path())
+            .is_ok_and(|s| s.contains(&schema_notes) && s.contains("last_key"))
+    }));
+    let io = state.telemetry.elastic_io_snapshot();
+    assert_eq!(io.tool_result_spills_created, 1);
+    assert_eq!(io.history_spills_created, 0);
+    assert!(
+        std::fs::read_dir(&spills.0)
+            .unwrap()
+            .flatten()
+            .any(|e| { std::fs::read_to_string(e.path()).is_ok_and(|saved| saved == source) })
+    );
     assert_eq!(
         records
             .iter()
@@ -1110,6 +1325,12 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         1
     );
     for record in &records {
+        if matches!(
+            record.route,
+            ToolCallRoute::ZeroRttPreflight | ToolCallRoute::ZeroRttSearch
+        ) {
+            continue;
+        }
         assert_eq!(record.status, ToolCallStatus::Ok);
         if record.route == ToolCallRoute::ProviderHosted {
             assert_eq!(record.wire_tool_name, "call_mcp_tool");
@@ -1128,6 +1349,8 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         );
     }
     let appends = backend.recorded_system_appends.lock().unwrap();
+    let rules = appends.last().unwrap();
+    assert!(rules.contains("search_client_tools") && !rules.contains("call_client_tool"));
     assert!(appends.iter().any(|append| {
         append.contains("Read(file_path)")
             && append.contains("Bash(command)")
@@ -1148,6 +1371,230 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 .iter()
                 .any(|prompt| kept(&prompt.text_joined))
     );
+}
+
+/// Same stateless Responses transcript on either side of a Pi context hook,
+/// with a plain reply, a live MCP suspension or a completed XML tool prompt.
+#[tokio::test]
+async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
+-> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_types::telemetry::{
+        CacheMissReason, LowCacheDiagnosticCause, NoticeDelta, PriorSessionState,
+    };
+
+    for mode in ["text", "mcp", "xml"] {
+        let suspended = mode == "mcp";
+        let tool_call = mode != "text";
+        for case in [
+            "absent",
+            "kept",
+            "dropped",
+            "changed",
+            "literal",
+            "branch",
+            "session",
+            "unmarked",
+            "edited",
+            "stale",
+            "duplicate",
+            "missing",
+        ] {
+            if !tool_call && matches!(case, "stale" | "duplicate" | "missing") {
+                continue;
+            }
+            let plain = || MockScript::Immediate {
+                thoughts: vec![],
+                chunks_template: vec!["ack".into()],
+            };
+            let first = if suspended {
+                MockScript::McpInteractive {
+                    steps: vec![
+                        McpMockStep::CallTool {
+                            usage_used: 4000,
+                            thoughts: vec![],
+                            pre_text_templates: vec![],
+                            mcp_name: "Read".into(),
+                            arguments: json!({"path":"a"}),
+                            expect_reply_substrings: vec!["answer"],
+                        },
+                        McpMockStep::FinalReply {
+                            usage_used: 5000,
+                            thoughts: vec![],
+                            chunks_template: vec!["ack".into()],
+                            final_usage: mock_acp_usage(5000, 32, 0),
+                        },
+                    ],
+                    cancelled_usage: AcpUsage::default(),
+                }
+            } else if tool_call {
+                MockScript::Immediate {
+                    thoughts: vec![],
+                    chunks_template: vec![r#"<agy_tool_call_{NONCE}>{"name":"Read","arguments":{"path":"a"}}</agy_tool_call_{NONCE}>"#.into()],
+                }
+            } else {
+                plain()
+            };
+            let mut mock = MockAcpBackend::new(vec![first, plain(), plain()]);
+            mock.immediate_result.usage = mock_acp_usage(5000, 32, 0);
+            let backend = Arc::new(mock);
+            let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+            if mode == "xml" {
+                state.config.mcp_tool_bridge.store(false, Ordering::Relaxed);
+            }
+            let app = build_router(state.clone());
+            let send = async |input: &[Value],
+                              marker: Option<&str>|
+                   -> Result<Value, Box<dyn std::error::Error>> {
+                let mut body = json!({
+                    "model":"gemini-4-carbon-high", "store":false, "stream":false,
+                    "input": input, "prompt_cache_key": "session-a",
+                    "tools":[{"type":"function", "name":"Read", "parameters":{"type":"object","properties":{"path":{"type":"string"}}}}]
+                });
+                if let Some(tag) = marker {
+                    body["metadata"] = json!({"liftgate_pi_replay":tag});
+                    if case == "session" && tag.ends_with(".2.0") {
+                        body["prompt_cache_key"] = json!("session-b");
+                    }
+                }
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::post("/v1/responses")
+                            .header("content-type", "application/json")
+                            .header("x-liftgate-launch", "pi/test")
+                            .body(Body::from(body.to_string()))?,
+                    )
+                    .await?;
+                let status = response.status();
+                let bytes = response.into_body().collect().await?.to_bytes();
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{case} {}",
+                    String::from_utf8_lossy(&bytes)
+                );
+                let result: Value = serde_json::from_slice(&bytes)?;
+                assert!(result["metadata"].get("liftgate_pi_replay").is_none());
+                Ok(result)
+            };
+            let marker = !matches!(case, "absent" | "literal");
+            let mut input = vec![json!({"role":"user","content":"open a"})];
+            if case != "absent" {
+                input.push(json!({"role":"user","content":[{"type":"input_text","text":"[mem-cue] one turn"}]}));
+            }
+            let output = send(
+                &input,
+                marker.then_some("v1.00112233445566778899aabbccddeeff.1.1"),
+            )
+            .await?;
+            if !suspended {
+                let hits = state.telemetry.low_cache_hits();
+                assert_eq!(
+                    hits.records.first().map(|r| r.diagnostic_cause),
+                    Some(LowCacheDiagnosticCause::FirstTurnColdStart),
+                    "{mode} {case}"
+                );
+            }
+            if case == "changed" {
+                input[1]["content"][0]["text"] = json!("other");
+            } else if !matches!(case, "kept" | "absent" | "unmarked") {
+                input.pop();
+            }
+            if case == "edited" {
+                input[0]["content"] = json!("open a ");
+            }
+            if tool_call {
+                let call = output["output"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|i| i["type"] == "function_call"))
+                    .ok_or("missing call")?;
+                let id = if case == "stale" {
+                    "call_stale"
+                } else {
+                    call["call_id"].as_str().ok_or("missing ID")?
+                };
+                input.push(call.clone());
+                let reply = json!({"type":"function_call_output","call_id":id,"output":"answer"});
+                if case == "missing" {
+                    input.push(json!({"role":"user", "content":"continue"}));
+                } else {
+                    input.push(reply.clone());
+                    if case == "duplicate" {
+                        input.push(reply);
+                    }
+                }
+            } else {
+                input.push(json!({"role":"assistant","content":"ack"}));
+                input.push(json!({"role":"user","content":"continue"}));
+            }
+            let next = if case == "branch" {
+                "v1.00112233445566778899aabbccddeefa.2.0"
+            } else {
+                "v1.00112233445566778899aabbccddeeff.2.0"
+            };
+            send(&input, (marker && case != "unmarked").then_some(next)).await?;
+            let warm = matches!(case, "absent" | "kept" | "dropped");
+            assert_eq!(
+                state.pool.snapshot().mcp_continuations,
+                u64::from(warm && suspended),
+                "{mode} {case}"
+            );
+            {
+                let prompts = backend.recorded_prompts.lock().unwrap();
+                assert_eq!(
+                    prompts.len(),
+                    if warm && suspended { 1 } else { 2 },
+                    "{mode} {case}"
+                );
+                assert_eq!(
+                    prompts.first().map(|p| &p.session_id) == prompts.last().map(|p| &p.session_id),
+                    warm,
+                    "{mode} {case}"
+                );
+                if warm && !suspended {
+                    assert!(!prompts[1].text_joined.contains("one turn"));
+                }
+            }
+            if !warm {
+                let hits = state.telemetry.low_cache_hits();
+                let record = hits.records.first().ok_or("missing cache record")?;
+                assert_eq!(
+                    record.diagnostic_cause,
+                    LowCacheDiagnosticCause::MidConversationColdRebuild
+                );
+                let miss = record.cache_miss.ok_or("missing structural diagnostic")?;
+                if case == "changed" {
+                    assert_eq!(miss.first_diff_index, Some(1));
+                    assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Changed);
+                    assert_eq!(miss.has_pending_calls, Some(tool_call));
+                }
+                if matches!(case, "branch" | "session") {
+                    assert_eq!(miss.prior_session_state, PriorSessionState::Missing);
+                }
+                if matches!(case, "stale" | "duplicate" | "missing") {
+                    assert_eq!(miss.close_reason, CacheMissReason::PendingCallsMismatch);
+                    assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Dropped);
+                }
+            }
+            if case == "dropped" {
+                send(&input, Some(next)).await?;
+                assert_eq!(
+                    state.pool.snapshot().mcp_continuations,
+                    u64::from(suspended)
+                );
+                assert_ne!(
+                    backend
+                        .recorded_prompts
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .map(|p| p.session_id.as_str()),
+                    Some("sess_1")
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -1238,6 +1685,49 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
             .await?;
         let json: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
         assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
+
+        if replacement != Some(current) {
+            continue;
+        }
+        // The first notice extends this client's ordinary session with a
+        // smaller catalog. The next step must still select the same worker
+        // when the hidden notice disappears from the wire.
+        let reused = pool.snapshot().total_sessions_reused;
+        let mut input = vec![
+            json!({"role":"user","content":"ping"}),
+            json!({"role":"assistant","content":expected}),
+            json!({"role":"user","content":"look up a"}),
+            json!({"role":"user","content":[{"type":"input_text","text":"[mem-cue] once"}]}),
+        ];
+        for step in ["1.1", "2.0"] {
+            if step == "2.0" {
+                input.pop();
+                input.push(json!({"role":"assistant","content":expected}));
+                input.push(json!({"role":"user","content":"continue"}));
+            }
+            let request = json!({
+                "model": "gemini-4-carbon-high", "store":false, "stream":false,
+                "input":input, "prompt_cache_key":"session-a",
+                "metadata":{"liftgate_pi_replay":format!("v1.00112233445566778899aabbccddeeff.{step}")},
+                "tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}]
+            });
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header("content-type", "application/json")
+                        .header("x-liftgate-launch", "pi/test")
+                        .body(Body::from(request.to_string()))?,
+                )
+                .await?;
+            let reply: Value =
+                serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+            assert_eq!(
+                reply["output"][0]["content"][0]["text"], expected,
+                "{step}: {reply}"
+            );
+        }
+        assert_eq!(pool.snapshot().total_sessions_reused, reused + 2);
     }
     peer.shutdown().await;
     primary.shutdown().await;

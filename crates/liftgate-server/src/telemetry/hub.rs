@@ -503,6 +503,7 @@ impl TelemetryHub {
         self.notify_change();
 
         ActiveTaskGuard {
+            cache_miss: Default::default(),
             agy_turn: None,
             hub: Arc::clone(self),
             tool_ctx: Mutex::new(ToolCallTaskContext {
@@ -554,15 +555,40 @@ impl TelemetryHub {
     }
 
     /// Records creation of a new lossless context spill file in `~/.liftgate/spills`.
-    pub fn record_context_spill(&self, bytes: u64) {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.elastic_io.context_spills_created =
-            guard.elastic_io.context_spills_created.saturating_add(1);
-        guard.elastic_io.context_spills_bytes =
-            guard.elastic_io.context_spills_bytes.saturating_add(bytes);
+    pub(super) fn record_context_spill(&self, event: &liftgate_types::telemetry::SpillEvent) {
+        use liftgate_types::telemetry::{HistoryScope, SpillKind, SpillReason, SpillStorage};
+        if event.storage != SpillStorage::Created {
+            return;
+        }
+        let mut guard = self.lock_inner();
+        let io = &mut guard.elastic_io;
+        io.context_spills_created = io.context_spills_created.saturating_add(1);
+        io.context_spills_bytes = io
+            .context_spills_bytes
+            .saturating_add(u64::try_from(event.original_bytes).unwrap_or(u64::MAX));
+        let reply = event
+            .history
+            .as_ref()
+            .is_some_and(|h| h.scope == HistoryScope::ToolReply);
+        // Archive replay uses the tool-result reader, while a batch of live
+        // replies uses a history file. Count the purpose of the write.
+        match (event.kind, event.reason) {
+            (SpillKind::ToolResult, SpillReason::ArchiveBudget) | (SpillKind::History, _)
+                if !reply =>
+            {
+                io.history_spills_created = io.history_spills_created.saturating_add(1);
+            }
+            (SpillKind::ToolResult | SpillKind::History, _) => {
+                io.tool_result_spills_created = io.tool_result_spills_created.saturating_add(1);
+            }
+            (
+                SpillKind::ToolCatalog
+                | SpillKind::Instructions
+                | SpillKind::Context
+                | SpillKind::Unknown,
+                _,
+            ) => {}
+        }
     }
 
     // ---- per-call tool I/O -------------------------------------------------------------

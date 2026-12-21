@@ -48,6 +48,9 @@ pub struct VirtualizerPlanConfig {
     /// When `true` (e.g. `passthrough` or `tool_virtualization = false`), skip hub/dispatch virtualization
     /// and preserve raw tool descriptions verbatim up to the transport slot ceiling.
     pub disable_virtualization: bool,
+    /// Enable schema discovery and local validation for lazy MCP tools even
+    /// when hub/dispatcher virtualization is off. Disabled for raw passthrough.
+    pub enable_lazy_schemas: bool,
     /// When `true` (e.g. `passthrough` or `code_mode_enhancements = false`), skip Code Mode orchestrator
     /// schema synthesis, subordinate folding, and V8 JS normalization.
     pub disable_code_mode_enhancements: bool,
@@ -314,6 +317,7 @@ pub fn partition_tools_for_mcp_session_with_options<S: TruncationSpillSink>(
             target_mode: VirtualizationTargetMode::AcpLoopbackMcp,
             budget_override: None,
             disable_virtualization: false,
+            enable_lazy_schemas: false,
             disable_code_mode_enhancements: false,
         },
         spill,
@@ -340,6 +344,7 @@ pub fn partition_tools_for_native_api<S: TruncationSpillSink>(
                 budget_override.unwrap_or(VirtualizerBudget::NATIVE_PLATFORM_API),
             ),
             disable_virtualization: false,
+            enable_lazy_schemas: false,
             disable_code_mode_enhancements: false,
         },
         spill,
@@ -431,6 +436,7 @@ pub fn plan_virtualization_with_session_options<P: HarnessToolProfile, S: Trunca
             target_mode: VirtualizationTargetMode::AcpLoopbackMcp,
             budget_override: None,
             disable_virtualization: false,
+            enable_lazy_schemas: false,
             disable_code_mode_enhancements: false,
         },
         spill,
@@ -735,6 +741,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
                     requires_string_intent_i: c.schema_meta.requires_string_intent_i,
                     requires_string_description: c.schema_meta.requires_string_description,
                     has_root_combinator: c.schema_meta.has_root_combinator,
+                    parsed_schema: Default::default(),
                 },
             );
             bridged_pairs.push((spec.name.clone(), mcp_name));
@@ -744,6 +751,13 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         }
         if !config.disable_virtualization && target_mode.is_loopback() {
             wire_tools.push(call_tool_wire);
+            wire_tools.push(search_tool_wire);
+        } else if config.enable_lazy_schemas
+            && !bridged_pairs.is_empty()
+            && wire_tools.len() < budget.max_eager_tools
+        {
+            // Never evict a caller tool for discovery. The prompt includes
+            // compact optional-key hints when no lookup slot is available.
             wire_tools.push(search_tool_wire);
         }
     } else {
@@ -939,6 +953,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
                     requires_string_intent_i: c.schema_meta.requires_string_intent_i,
                     requires_string_description: c.schema_meta.requires_string_description,
                     has_root_combinator: c.schema_meta.has_root_combinator,
+                    parsed_schema: Default::default(),
                 },
             );
             bridged_pairs.push((spec.name.clone(), mcp_name));
@@ -979,6 +994,12 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         target_mode,
         budget,
     );
+    if config.enable_lazy_schemas {
+        routing_obj.schema_preflight = true;
+        routing_obj.has_schema_lookup = wire_tools
+            .iter()
+            .any(|t| t.name == SEARCH_CLIENT_TOOLS_MCP_NAME);
+    }
     routing_obj.set_code_mode_enhancements(!config.disable_code_mode_enhancements);
     let routing_table = Arc::new(routing_obj);
 

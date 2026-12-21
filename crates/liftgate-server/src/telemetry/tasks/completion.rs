@@ -225,7 +225,7 @@ impl ActiveTaskGuard {
                                                 task.session_reused,
                                                 usage.cached_read_tokens,
                                                 0,
-                                                1,
+                                                0,
                                                 None,
                                                 false,
                                             ),
@@ -247,6 +247,9 @@ impl ActiveTaskGuard {
                                             usage.cached_read_tokens,
                                         ),
                                         diagnostic_cause,
+                                        cache_miss: (diagnostic_cause
+                                            == LowCacheDiagnosticCause::MidConversationColdRebuild)
+                                            .then_some(self.cache_miss),
                                         cache_hit_rate_bps: hit_bps,
                                         input_uncached_tokens: usage.input_tokens,
                                         cached_read_tokens: usage.cached_read_tokens,

@@ -187,6 +187,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                         () = cur_cancel.cancelled() => {
                             while call_rx_guard.try_recv().is_ok() {}
                             let can_recycle_warm = step.req.auxiliary_task.is_none()
+                                && step.req.pi_replay.is_none()
                                 && !step.retire_after_turn
                                 && !cascade_tainted
                                 && !state.tainted_session
@@ -271,6 +272,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                                 approx_ctx
                                             };
                                             step.lease.commit(CommittedSessionTurn {
+                                                pi_replay: None,
                                                 post_turn_hash: post_cancel_hash,
                                                 alt_post_turn_hash: alt_pre_cancel_hash,
                                                 post_turn_dialogue_hash: dialogue_hash,
@@ -901,6 +903,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     &assistant_msg,
                 );
                 step.full_messages.push(assistant_msg);
+                let pi_replay = liftgate_pi_replay::Replay::capture(&step.req, &step.full_messages);
                 let message_count = step.full_messages.len();
                 let (retained_messages, retained_slots) = if step.req.retain_response_history {
                     (
@@ -916,6 +919,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 // client follow-up request is guaranteed to find the suspended session in pool.
                 let suspended_model = step.lease.model_id().clone();
                 step.lease.suspend_on_mcp(SuspendedMcpTurn {
+                    pi_replay,
                     mcp_handle: Arc::clone(&mcp_handle),
                     pending_calls: pending_infos,
                     codex_wait,

@@ -58,14 +58,18 @@ impl LiveAcpInner {
             }),
         }
     }
+}
 
-    async fn send_notification<P: Serialize>(&self, method: &'static str, params: P) {
-        let notif = JsonRpcNotification::new(method, params);
-        if let Ok(mut encoded) = serde_json::to_vec(&notif) {
-            encoded.push(b'\n');
-            let _ = self.stdin_tx.send(Bytes::from(encoded)).await;
-        }
-    }
+pub(super) fn cancel_frame(session: &SessionId) -> Option<Bytes> {
+    let notification = JsonRpcNotification::new(
+        "session/cancel",
+        SessionCancelParams {
+            session_id: session.as_str(),
+        },
+    );
+    let mut frame = serde_json::to_vec(&notification).ok()?;
+    frame.push(b'\n');
+    Some(Bytes::from(frame))
 }
 
 pub(super) async fn run_stdin_writer(
@@ -323,14 +327,9 @@ pub(super) async fn run_abort_worker(
         // The stdin queue may also be stalled. Bound enqueueing the cancellation
         // and waiting for the close acknowledgement under the same deadline.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            inner
-                .send_notification(
-                    "session/cancel",
-                    SessionCancelParams {
-                        session_id: sid.as_str(),
-                    },
-                )
-                .await;
+            if let Some(frame) = cancel_frame(&sid) {
+                let _ = inner.stdin_tx.send(frame).await;
+            }
             if close {
                 let _ = inner
                     .call_rpc::<_, serde::de::IgnoredAny>(

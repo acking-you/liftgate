@@ -1,6 +1,6 @@
 //! Early feedback for unambiguous constraints in client tool schemas.
 //! The client retains full schema validation, including references and
-//! alternatives. This check reads argument values without changing them.
+//! branch selection. This check reads argument values without changing them.
 
 use std::fmt;
 
@@ -18,7 +18,8 @@ enum Expected<'a> {
     Choice(&'a Value),
     Bound(&'static str, u64),
     Required,
-    UnknownKey,
+    UnknownKey(Option<&'a Map<String, Value>>),
+    MissingAlternatives(&'a [Value]),
 }
 
 /// Only an invalid call allocates a path. It never includes argument values.
@@ -64,26 +65,49 @@ impl fmt::Display for InvalidField<'_> {
             Expected::Choice(values) => write!(f, " must be one of {values}"),
             Expected::Bound(key, n) => write!(f, " must satisfy {key}={n}"),
             Expected::Required => f.write_str(" is required"),
-            Expected::UnknownKey => f.write_str(" is not a declared field"),
+            Expected::UnknownKey(properties) => {
+                f.write_str(" is not a declared field")?;
+                if let Some(props) = properties {
+                    for (i, key) in props.keys().filter(|k| identifier(k)).take(12).enumerate() {
+                        if i == 0 {
+                            f.write_str(". Declared keys")?;
+                        }
+                        write!(f, " {key}")?;
+                    }
+                }
+                Ok(())
+            }
+            Expected::MissingAlternatives(branches) => {
+                f.write_str(" requires one of")?;
+                for key in branches.iter().filter_map(single_required_key) {
+                    write!(f, " {key}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
 
-// The caller's schema parser limits nesting. Never follow a reference or
-// infer a branch from the supplied argument.
-fn simple(schema: &Value) -> bool {
-    schema.is_object()
-        && [
-            "$ref",
-            "$dynamicRef",
-            "oneOf",
-            "anyOf",
-            "allOf",
-            "if",
-            "not",
-        ]
-        .iter()
-        .all(|k| schema.get(k).is_none())
+/// Some schema dialects ignore siblings of a reference. Leave those
+/// schemas, including reference resolution, to the client.
+#[must_use]
+pub fn has_reference(schema: &Value) -> bool {
+    schema.get("$ref").is_some() || schema.get("$dynamicRef").is_some()
+}
+
+fn single_required_key(branch: &Value) -> Option<&str> {
+    let [Value::String(key)] = branch.get("required")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if !identifier(key)
+        || has_reference(branch)
+        || ["oneOf", "anyOf", "allOf", "if", "not"]
+            .iter()
+            .any(|k| branch.get(k).is_some())
+    {
+        return None;
+    }
+    Some(key)
 }
 
 /// Check the fields of a normalized argument object. The gateway handles
@@ -92,28 +116,66 @@ pub fn check_fields<'a>(
     map: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Result<(), InvalidField<'a>> {
-    if !simple(schema) {
+    if has_reference(schema) {
         return Ok(());
     }
+    let mut visits = 16_384;
+    check_object(map, schema, 0, &mut visits)
+}
+
+fn check_object<'a>(
+    map: &'a Map<String, Value>,
+    schema: &'a Value,
+    depth: usize,
+    visits: &mut usize,
+) -> Result<(), InvalidField<'a>> {
+    // A root argument object and a nested object can both be missing
+    // every alternative. Leave branch selection to the client.
+    for keyword in ["anyOf", "oneOf"] {
+        if let Some(Value::Array(branches)) = schema.get(keyword)
+            && (1..=6).contains(&branches.len())
+            && branches
+                .iter()
+                .all(|branch| single_required_key(branch).is_some_and(|key| !map.contains_key(key)))
+        {
+            return Err(InvalidField::new(Expected::MissingAlternatives(branches)));
+        }
+    }
+    // Properties alongside anyOf/oneOf apply to every branch. Never
+    // select a branch or treat a branch's fields as common constraints.
     let props = schema.get("properties").and_then(Value::as_object);
     let closed = schema.get("additionalProperties") == Some(&Value::Bool(false))
         && schema.get("patternProperties").is_none();
     for (name, value) in map {
+        if *visits == 0 {
+            break;
+        }
         if let Some(field) = props.and_then(|p| p.get(name)) {
-            check(value, field).map_err(|e| e.at(Segment::Key(name)))?;
+            check(value, field, depth + 1, visits).map_err(|e| e.at(Segment::Key(name)))?;
         } else if closed {
-            return Err(InvalidField::new(Expected::UnknownKey).at(Segment::Key(name)));
+            return Err(InvalidField::new(Expected::UnknownKey(props)).at(Segment::Key(name)));
         }
     }
     Ok(())
 }
 
-fn check<'a>(value: &'a Value, schema: &'a Value) -> Result<(), InvalidField<'a>> {
-    if !simple(schema)
+fn check<'a>(
+    value: &'a Value,
+    schema: &'a Value,
+    depth: usize,
+    visits: &mut usize,
+) -> Result<(), InvalidField<'a>> {
+    if depth >= 32 || *visits == 0 {
+        return Ok(());
+    }
+    *visits -= 1;
+    if has_reference(schema)
         || (value.is_null() && schema.get("nullable").and_then(Value::as_bool) == Some(true))
     {
         return Ok(());
     }
+    // An explicit outer type applies regardless of which alternative matches.
+    // A required-key rule alone cannot exclude a non-object.
     if let Some(kind) = schema.get("type").and_then(Value::as_str) {
         let valid = match kind {
             "string" => value.is_string(),
@@ -160,7 +222,7 @@ fn check<'a>(value: &'a Value, schema: &'a Value) -> Result<(), InvalidField<'a>
                     }
                 }
             }
-            check_fields(map, schema)?;
+            check_object(map, schema, depth, visits)?;
         }
         Value::Array(values) => {
             size(values.len(), "minItems", "maxItems")?;
@@ -169,7 +231,10 @@ fn check<'a>(value: &'a Value, schema: &'a Value) -> Result<(), InvalidField<'a>
                 && schema.get("prefixItems").is_none()
             {
                 for (i, elem) in values.iter().enumerate() {
-                    check(elem, item).map_err(|e| e.at(Segment::Index(i)))?;
+                    if *visits == 0 {
+                        break;
+                    }
+                    check(elem, item, depth + 1, visits).map_err(|e| e.at(Segment::Index(i)))?;
                 }
             }
         }

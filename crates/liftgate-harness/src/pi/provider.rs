@@ -13,7 +13,7 @@ use crate::pi::{
     PI_MANAGED_EXTENSION_SENTINEL, PI_PROVIDER_ID,
 };
 
-const PI_EXTENSION_EXPORT_HEAD: &str = "export default function liftgateAgyProvider(pi: { registerProvider(name: string, config: Record<string, unknown>): void }): void {";
+const PI_EXTENSION_EXPORT_HEAD: &str = "export default function liftgateAgyProvider(pi: { registerProvider(name: string, config: Record<string, unknown>): void; on?: Function }): void {";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,7 +153,8 @@ pub fn build_pi_provider_extension_ts(
         })?;
     let provider_id_lit =
         serde_json::to_string(PI_PROVIDER_ID).unwrap_or_else(|_| "\"agy\"".to_owned());
-    let mut out = String::with_capacity(json_pretty.len() + 256);
+    let hooks = include_str!("replay.ts");
+    let mut out = String::with_capacity(json_pretty.len() + hooks.len() + 256);
     out.push_str(PI_MANAGED_EXTENSION_SENTINEL);
     out.push('\n');
     out.push_str(PI_EXTENSION_EXPORT_HEAD);
@@ -166,7 +167,9 @@ pub fn build_pi_provider_extension_ts(
         }
         out.push_str(line);
     }
-    out.push_str(");\n}\n");
+    out.push_str(");\n");
+    out.push_str(hooks);
+    out.push_str("}\n");
     Ok(out)
 }
 

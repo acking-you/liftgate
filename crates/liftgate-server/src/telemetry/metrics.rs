@@ -366,7 +366,7 @@ pub(super) fn build_low_cache_request_metrics(
         session_reused,
         usage.cached_read_tokens,
         diag.previous_session_context_tokens,
-        conversational_message_count,
+        assistant_message_count,
         diag.session_idle_ms,
         diag.model_switched,
     );

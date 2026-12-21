@@ -16,7 +16,10 @@ async fn openai_responses_sse_function_call_and_stateful_continuation() {
         },
     ]));
 
-    let app = test_app(Arc::clone(&backend), 30);
+    let spills = TestDir::new().unwrap();
+    let mut state = test_state(Arc::clone(&backend), 30, None);
+    state.config.spill_dir = Some(spills.0.clone());
+    let app = build_router(state.clone());
 
     // Turn 1: Streaming `/v1/responses` with function tool
     let req_body = json!({
@@ -89,6 +92,10 @@ async fn openai_responses_sse_function_call_and_stateful_continuation() {
     let call_id = fn_item["call_id"].as_str().unwrap().to_owned();
 
     // Turn 2: Continuation via `previous_response_id` must reuse `sess_1`!
+    let output = format!(
+        "{}Finished dev profile",
+        "running build step\n".repeat(11_000)
+    );
     let turn2_body = json!({
         "model": "gpt-5-codex",
         "previous_response_id": resp_id,
@@ -100,12 +107,13 @@ async fn openai_responses_sse_function_call_and_stateful_continuation() {
             {
                 "type": "function_call_output",
                 "call_id": call_id,
-                "output": "Finished dev profile"
+                "output": output
             }
         ]
     });
 
     let resp2 = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -126,13 +134,67 @@ async fn openai_responses_sse_function_call_and_stateful_continuation() {
     );
 
     assert_eq!(body2["text"], turn2_body["text"]);
-    let prompts = backend.recorded_prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(prompts[0].session_id, "sess_1");
-    assert_eq!(prompts[1].session_id, "sess_1");
-    assert!(prompts[1].text_joined.contains("Finished dev profile"));
-    assert!(prompts[1].text_joined.contains("build_status"));
-    assert!(!prompts[1].text_joined.contains("Run cargo check"));
+    let records = state.telemetry.tool_calls(None).records;
+    let shell = records.iter().find(|r| r.call_id == call_id).unwrap();
+    assert!(shell.output_spilled);
+    assert!(
+        shell
+            .forwarded_output_bytes
+            .is_some_and(|n| n < output.len())
+    );
+    assert_eq!(
+        state
+            .telemetry
+            .elastic_io_snapshot()
+            .tool_result_spills_created,
+        1
+    );
+    {
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0].session_id, "sess_1");
+        assert_eq!(prompts[1].session_id, "sess_1");
+        assert!(prompts[1].text_joined.contains("Finished dev profile"));
+        assert!(prompts[1].text_joined.contains("build_status"));
+        assert!(!prompts[1].text_joined.contains("Run cargo check"));
+    }
+
+    // A cold replay of the same result spends the archive budget. It must
+    // not overwrite the earlier live excerpt or inflate the live file count.
+    let replay = json!({
+        "model": "gpt-5-codex",
+        "input": [
+            {"role":"user","content":"Review an earlier build"},
+            {"type":"function_call","call_id":call_id,"name":"shell","arguments":"{}"},
+            {"type":"function_call_output","call_id":call_id,"output":output},
+            {"role":"assistant","content":"Build complete"},
+            {"role":"user","content":"Summarize the build"}
+        ]
+    });
+    let resp = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(replay.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    resp.into_body().collect().await.unwrap();
+    let io = state.telemetry.elastic_io_snapshot();
+    assert_eq!(io.tool_result_spills_created, 1);
+    assert!(io.history_spills_created > 0);
+    let after = state.telemetry.tool_calls(None);
+    assert_eq!(
+        after
+            .records
+            .iter()
+            .find(|r| r.call_id == call_id)
+            .unwrap()
+            .forwarded_output_bytes,
+        shell.forwarded_output_bytes
+    );
 }
 
 #[tokio::test(start_paused = true)]

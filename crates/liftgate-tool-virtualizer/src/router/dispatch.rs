@@ -306,6 +306,12 @@ fn resolve_summary_candidate<'a>(
         })
 }
 
+// Optimized ACP validates the common root fields even with alternatives.
+// Keep the original combinator policy on transports without schema preflight.
+fn check_root_required(schema: Option<&Value>, has_combinator: bool) -> bool {
+    !schema.map_or(has_combinator, liftgate_tool_input::has_reference)
+}
+
 fn check_missing_non_nullable_required(
     map: &serde_json::Map<String, Value>,
     non_nullable_required_fields: &[String],
@@ -392,9 +398,39 @@ pub(super) fn refresh_bridged_tool_if_changed<'a>(
                 requires_string_intent_i: meta.requires_string_intent_i,
                 requires_string_description: meta.requires_string_description,
                 has_root_combinator: meta.has_root_combinator,
+                parsed_schema: Default::default(),
             })
         }
     }
+}
+
+/// Parse only invoked schemas. A warm catalog refresh invalidates the slot
+/// when the active tool changes its schema.
+fn prepare_fields<'a>(
+    map: &mut serde_json::Map<String, Value>,
+    parameters: Option<&str>,
+    slot: &'a std::sync::OnceLock<std::sync::Arc<Value>>,
+    validate: bool,
+) -> Option<&'a Value> {
+    let raw = parameters?;
+    if !validate {
+        coerce_stringified_container_fields(map, raw);
+        return None;
+    }
+    let schema =
+        slot.get_or_init(|| std::sync::Arc::new(serde_json::from_str(raw).unwrap_or_default()));
+    crate::schema::coerce_container_fields(map, schema);
+    Some(schema)
+}
+
+fn validate_args(
+    schema: &Value,
+    args: &serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<(), String> {
+    liftgate_tool_input::check_fields(args, schema).map_err(|error| {
+        format!("Tool `{name}` did not run. {error}. Check the tool schema and retry.")
+    })
 }
 
 /// Arguments forwarded for a direct (1:1) tool, plus whether V4A auto-repair changed its patch.
@@ -402,6 +438,7 @@ pub(super) fn format_direct_tool_arguments(
     raw_args: &Value,
     bridged: &McpBridgedTool,
     active_spec: &CanonicalToolSpec,
+    schema_preflight: bool,
     max_schema_bytes: usize,
     js_tools: Option<CodeModeTools<'_>>,
 ) -> Result<(String, bool), String> {
@@ -427,9 +464,12 @@ pub(super) fn format_direct_tool_arguments(
         if !bridged.declares_tool_summary {
             let _ = map.remove("toolSummary");
         }
-        if let Some(ref params_json) = bridged.parameters_json {
-            let _ = coerce_stringified_container_fields(map, params_json);
-        }
+        let schema = prepare_fields(
+            map,
+            bridged.parameters_json.as_deref(),
+            &bridged.parsed_schema,
+            schema_preflight,
+        );
         if let Some(context) = js_tools
             && let Some(Value::String(raw_code)) = map.get_mut("code")
         {
@@ -437,7 +477,7 @@ pub(super) fn format_direct_tool_arguments(
         }
         patch_repaired |= heal_and_validate_json_patch_field(bridged.v4a_patch, map)
             .map_err(|err| err.to_string())?;
-        if !bridged.has_root_combinator {
+        if check_root_required(schema, bridged.has_root_combinator) {
             check_missing_non_nullable_required(
                 map,
                 &bridged.non_nullable_required_fields,
@@ -447,11 +487,18 @@ pub(super) fn format_direct_tool_arguments(
                 max_schema_bytes,
             )?;
         }
-        if let Some(msg) =
+        if let Some(schema) = schema {
+            validate_args(schema, map, &bridged.client_name)?;
+        } else if let Some(msg) =
             js_tools.and_then(|ctx| ctx.argument_error(&bridged.client_name, map, max_schema_bytes))
         {
             return Err(msg);
         }
+    } else if schema_preflight {
+        return Err(format!(
+            "Expected an arguments object for `{}`.",
+            bridged.client_name
+        ));
     }
     Ok((
         serde_json::to_string(&args_val).unwrap_or_else(|_| "{}".to_owned()),
@@ -519,7 +566,7 @@ pub(super) fn finalize_indexed_tool_call(
     indexed: &IndexedClientTool,
     inner_args: &Value,
     outer_summary_fallback: Option<&str>,
-    enforce_required_preflight: bool,
+    schema_preflight: bool,
     max_schema_bytes: usize,
     js_tools: Option<CodeModeTools<'_>>,
 ) -> VirtualizedCallDecision {
@@ -551,9 +598,12 @@ pub(super) fn finalize_indexed_tool_call(
     if !indexed.declares_tool_summary {
         let _ = map.remove("toolSummary");
     }
-    if let Some(ref params_json) = indexed.parameters_json {
-        let _ = coerce_stringified_container_fields(&mut map, params_json);
-    }
+    let schema = prepare_fields(
+        &mut map,
+        indexed.parameters_json.as_deref(),
+        &indexed.parsed_schema,
+        schema_preflight,
+    );
     let code_patch_repaired = if let Some(context) = js_tools
         && let Some(Value::String(raw_code)) = map.get_mut("code")
         && let Some(spec) = context.tools.iter().find(|t| t.name == indexed.client_name)
@@ -567,8 +617,7 @@ pub(super) fn finalize_indexed_tool_call(
         Err(preflight_err) => return preflight_error_decision(preflight_err.to_string()),
     };
 
-    if enforce_required_preflight
-        && !indexed.has_root_combinator
+    if check_root_required(schema, indexed.has_root_combinator)
         && let Err(msg) = check_missing_non_nullable_required(
             &map,
             &indexed.non_nullable_required_fields,
@@ -581,7 +630,11 @@ pub(super) fn finalize_indexed_tool_call(
         return preflight_error_decision(msg);
     }
 
-    if let Some(msg) =
+    if let Some(schema) = schema {
+        if let Err(msg) = validate_args(schema, &map, &indexed.client_name) {
+            return preflight_error_decision(msg);
+        }
+    } else if let Some(msg) =
         js_tools.and_then(|ctx| ctx.argument_error(&indexed.client_name, &map, max_schema_bytes))
     {
         return preflight_error_decision(msg);

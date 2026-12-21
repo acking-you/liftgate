@@ -155,16 +155,15 @@ preserve a client's own `mcp_lg_*` names. A nested declaration of
 `toolSummary` also keeps that field in JavaScript calls. An ordinary
 function with a `code` argument keeps its original data.
 
-With Code Mode enhancements and a live orchestrator, the loopback
-bridge checks function arguments against the current tool schema.
+The optimized agy MCP bridge checks direct and virtualized function
+arguments against the current tool schema. Other loopback bridges do
+this for preview-sized schemas with Code Mode and a live orchestrator.
 It can report the offending path, such as `arguments.plan[1].status`,
 before forwarding a call. Checks cover explicit types, required object
 keys, closed objects, array elements, item counts, string lengths and
-small string enums. The client handles references, schema alternatives
-and schemas larger than the configured preview budget. Checks apply to
-MCP arguments. Nested calls retain the client's own validation.
-When `search_client_tools` is unavailable because virtualization is off,
-optional names use the remaining space in the 1,200-byte signature index.
+small string enums. For simple alternatives that each require one key,
+the bridge can report when all choices are missing. References, ambiguous
+alternatives and calls inside scripts retain the client's own validation.
 
 #### Codex command batches
 
@@ -231,6 +230,11 @@ For a long failed hunk with an unambiguous match, the error identifies
 long runs of unchanged context after the last addition. This helps locate
 missing `+` prefixes without guessing which lines to insert.
 
+For a direct `apply_patch` verification failure, the agy bridge analyzes the
+complete error before shortening it. When the diagnosis fits, it reports
+the original hunk length and whether any edits took effect. Oversized
+errors stay available through the spill reader when storage is enabled.
+
 The commands share one inline preview. At most six run at once. When a
 call returns, the next queued command can start. Results stay in input
 order. For checks after a patch, the bridge requests a 25-second wait
@@ -264,12 +268,16 @@ other harnesses keep their existing contracts.
 Responses can carry a header followed by separate text items for `exec` and
 `wait`. Liftgate keeps their byte offsets outside the canonical history.
 For a single report, standalone `=== title ===` lines can supply boundaries.
-When Code Mode enhancements and a spill reader are active, the budget is
-9,600 bytes for agy MCP or 16 KiB for stateless HTTP with `spill_truncation`
-explicitly enabled. App Server can add a tool catalog update to the last
-reply. A recognized cell reserves space for that update, leaving at least
-1 KiB for its own status and spill reference. Smaller results follow the
-ordinary path.
+With spill enabled, all text blocks in one agy MCP reply share 9,600
+bytes. The bridge counts the rendered tool update, follow-up text,
+wrappers and separators. With a spill reader it reserves up to 1,024 bytes
+per result sharing the last reply, then distributes the remaining space.
+If the combined text and those previews fit, the current prompt continues.
+Otherwise the follow-up travels in a new ACP prompt on the warm session.
+On macOS, the official agy 1.6.1 CLI retained test
+markers at 10,240 bytes and lost them at 10,241 bytes. Splitting 11,500
+bytes across two blocks also lost the markers. For stateless HTTP the
+cell budget is 16 KiB with `spill_truncation` explicitly enabled.
 
 On a stateful loopback MCP session, the bridge first tries the complete
 result with repeated search paths grouped. If that still exceeds 20 KiB,
@@ -392,6 +400,15 @@ Non-core `Function` tools are grouped deterministically:
 
 ### 4.3 Gateway-Local `search_client_tools` & Mixed Parallel Batches
 
+With tool virtualization off, the optimized agy bridge can still add
+`search_client_tools` in a free slot. It keeps the client's direct tools
+and leaves `call_client_tool` disabled. At the slot limit the signature
+index includes optional keys where space permits. A single full client
+name or direct MCP name takes priority over suffix and short action
+matches. With a unique match, `read_context_spill` can return the entire
+schema even when a similarly named tool exists. Raw passthrough leaves
+discovery unchanged.
+
 - `search_client_tools` supports `query` (multi-token lexical ranking across canonical name, action, namespace, parameter names, and description), `namespace` filtering, `names` exact schema lookup, and `limit` (`1..=20`, default `8`).
 - Inside `run_mcp_session_driver`'s `'substep_loop`:
   - **Pure local step** (only `search_client_tools` / preflight / disabled rejections): Liftgate answers every `oneshot::Sender<McpToolCallReply>` immediately and executes `continue 'substep_loop` with zero client SSE output.
@@ -402,7 +419,8 @@ Non-core `Function` tools are grouped deterministically:
 When resolving `ns__<namespace>` or `call_client_tool`:
 - Accepts flexible argument layouts (`{"action": "...", "args": {...}}`, `"arguments"` / `"params"` aliases, stringified JSON objects, or flattened top-level fields) and both short `action` names (`_fetch_pr` / `fetch_pr`) and full canonical tool names.
 - **Unknown action self-healing**: Returns `is_error: true` locally inside `'substep_loop` with the closest available action names in that namespace instead of forwarding an invalid call to the client.
-- **Required-parameter preflight**: Applies `coerce_stringified_container_fields` and checks top-level `required` keys against the target tool's JSON Schema (when the schema has no root-level `oneOf`/`anyOf` polymorphism). Missing required keys return `is_error: true` locally together with the target tool's exact `inputSchema`, allowing Gemini to self-correct within the same turn (bounded by `MAX_CONSECUTIVE_PREFLIGHT_REJECTIONS` to prevent runaway loops).
+- **Argument checks** apply the existing top-level container conversion and required-key checks. On optimized agy sessions, nested fields get the same bounded checks as direct calls. The bridge leaves nested strings intact. A local error identifies the failing field so the model can retry in the same turn. `MAX_CONSECUTIVE_PREFLIGHT_MCP_REJECTIONS` limits repeated failures.
+- **Schema alternatives** retain common required fields, property types, string lengths and closed objects at the root and on nested objects. When each `anyOf` or `oneOf` branch requires one key and all those keys are missing, the bridge lists the alternatives. The client resolves references and selects the applicable branch.
 
 ### 4.5 Warm Session Dynamic Tool Sync (`RwLock` Routing Table)
 

@@ -25,13 +25,15 @@ pub use codemode::{
 pub use prompt_plan::{
     MAX_ACP_PROMPT_TEXT_BYTES, build_acp_prompt_blocks, build_acp_prompt_blocks_with_spill,
     build_acp_prompt_plan, build_acp_prompt_plan_with_options, build_acp_prompt_plan_with_spill,
+    compute_waterfill_cap,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use spill::MemorySpillSink;
 pub use spill::{
     NoopSpillSink, SpillReaderName, TruncationSpillSink, fit_codex_tool_result,
     format_content_addressed_spill_filename, scrub_terminal_control_noise,
-    truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
+    truncate_head_tail_lines, truncate_head_tail_lines_from_source,
+    truncate_head_tail_lines_with_spill,
 };
 pub use system_append::{
     AGY_FORBIDDEN_HOST_TOOLS, INTERNAL_CODEX_LOCAL_SHELL_TOOL, INTERNAL_CODEX_TOOL_SEARCH_TOOL,

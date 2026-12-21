@@ -352,6 +352,13 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
   extension under `~/.liftgate/ephemeral/`, loads it with `-e`, and passes the
   gateway key only as `LIFTGATE_PI_API_KEY` in the child environment, keeping
   `~/.pi/agent/` and `.pi/` untouched.
+  With Pi 1.10.0 and AGY ACP, the managed extension can identify a hidden
+  custom text item added for one turn. If it disappears before the next
+  reply or tool result, Liftgate can reuse the same live session after
+  verifying the branch, remaining history and pending calls. A literal
+  `[mem-cue]` in user text has no special meaning. This requires the
+  extension hooks and a client session key. A standalone `models.json`
+  setup keeps ordinary prefix matching.
 - **DeepSeek Harness (`lg dsh` / `lg deepseek-harness`)** writes an ephemeral
   Cordis overlay under `~/.liftgate/ephemeral/` and passes it as
   `--patch <overlay.yml>` ahead of the profile's own arguments, with the

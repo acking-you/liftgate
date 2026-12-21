@@ -21,7 +21,7 @@ pub trait TruncationSpillSink {
         self.spill_truncated_content(kind, text)
     }
 
-    /// Stages the excerpt that replaced a persisted tool result; a later budget pass that rewrites
+    /// Stages the excerpt that replaced a tool result on the wire; a later budget pass that rewrites
     /// the excerpt again discards it.
     fn record_spilled_tool_result(&mut self, _call_id: &str, _forwarded: &str) {}
 
@@ -835,7 +835,7 @@ fn slice_head_tail_on_lines(input: &str, usable: usize) -> (&str, &str, &str) {
     (head, omitted_slice, tail)
 }
 
-pub(super) fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
+pub fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
     input: &str,
     full_source_for_spill: &str,
     pre_spilled_path: Option<&str>,

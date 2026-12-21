@@ -434,7 +434,7 @@ fn append_codex_ui_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) {
     out.push('\n');
 }
 
-fn append_signatures(out: &mut String, spec: McpBridgePromptSpec<'_>) {
+fn append_signatures(out: &mut String, spec: McpBridgePromptSpec<'_>, has_lookup: bool) {
     const MAX_INDEX_BYTES: usize = 1_200;
     let start = out.len();
     let exec = match spec.orchestrator {
@@ -496,10 +496,9 @@ fn append_signatures(out: &mut String, spec: McpBridgePromptSpec<'_>) {
             break;
         }
     }
-    // With virtualization disabled the caller has deliberately omitted
-    // search_client_tools. Use only spare index space for optional keys,
-    // never displacing a required field or copying schema prose.
-    if exec.is_some() && !spec.has_virtualized_dispatch && out.len() > start {
+    // Preserve required signatures first. Spend any remaining space on
+    // optional keys when discovery could not fit in the direct catalog.
+    if !has_lookup && out.len() > start {
         let optional_start = out.len();
         'optional: for tool in spec.wire_tools {
             if Some(tool.name.as_str()) == exec || !prompt_identifier(&tool.name) {
@@ -584,7 +583,11 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
          - Never simulate tool results, duplicate side effects or emit transcript markers.\n",
     );
 
-    append_signatures(&mut header_rules, mcp_spec);
+    let has_lookup = mcp_spec
+        .wire_tools
+        .iter()
+        .any(|tool| tool.name == "search_client_tools");
+    append_signatures(&mut header_rules, mcp_spec, has_lookup);
     if let Some((_, wire)) = mcp_spec.bridged_tools.iter().find(|(client, wire)| {
         crate::canonical::is_liftgate_image_tool(client) && prompt_identifier(wire)
     }) {
@@ -645,10 +648,11 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     {
         header_rules.push_str("- Claude `ToolSearch` loads deferred caller tools. Use their returned schemas once available.\n");
     }
+    if has_lookup {
+        header_rules.push_str("- Before guessing optional keys, nested fields, enums or bounds, inspect the tool with `search_client_tools` using `{\"names\":[\"exact_name\"]}` or `{\"query\":\"...\"}`.\n");
+    }
     if mcp_spec.has_virtualized_dispatch {
-        header_rules.push_str(
-            "- Inspect unfamiliar or newly added tools with `search_client_tools` using `{\"query\":\"...\"}` or `{\"names\":[\"exact_name\"]}`. Use `call_client_tool` with `{\"name\":\"exact_name\",\"arguments\":{...}}` for a discovered client tool.",
-        );
+        header_rules.push_str("- Use `call_client_tool` with `{\"name\":\"exact_name\",\"arguments\":{...}}` for a discovered client tool.");
         if !mcp_spec.virtualized_hubs.is_empty() {
             header_rules.push_str(
                 " For a listed `ns__*` hub use `{\"action\":\"exact_action\",\"args\":{...}}`.",

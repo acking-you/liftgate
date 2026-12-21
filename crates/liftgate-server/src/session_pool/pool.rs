@@ -393,7 +393,8 @@ impl SessionPool {
         };
         guard.purge_closed_suspended();
         let pos = guard.suspended_sessions.iter().rposition(|e| {
-            !e.cmd_tx.is_closed()
+            e.pi_replay.is_none()
+                && !e.cmd_tx.is_closed()
                 && e.resumable_config.client_workspace == backend.uses_client_workspace()
                 && predicate(e)
         })?;
@@ -448,7 +449,8 @@ impl SessionPool {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pos = pool.idle_sessions.iter().rposition(|entry| {
-            entry.provider_id == provider_id
+            entry.pi_replay.is_none()
+                && entry.provider_id == provider_id
                 && entry.resumable_config.client_workspace == backend.uses_client_workspace()
                 && matches(entry)
         })?;
@@ -566,13 +568,15 @@ impl SessionPool {
                 };
                 let _ = *rx.borrow_and_update();
                 let already_idle = guard.idle_sessions.iter().any(|e| {
-                    candidates.contains(&e.post_turn_hash)
-                        || e.alt_post_turn_hash
-                            .as_ref()
-                            .is_some_and(|alt| candidates.contains(alt))
-                        || candidates.contains(&e.post_turn_dialogue_hash)
+                    e.pi_replay.is_none()
+                        && (candidates.contains(&e.post_turn_hash)
+                            || e.alt_post_turn_hash
+                                .as_ref()
+                                .is_some_and(|alt| candidates.contains(alt))
+                            || candidates.contains(&e.post_turn_dialogue_hash))
                 }) || guard.suspended_sessions.iter().any(|e| {
-                    !e.cmd_tx.is_closed()
+                    e.pi_replay.is_none()
+                        && !e.cmd_tx.is_closed()
                         && (candidates.contains(&e.post_turn_hash)
                             || candidates.contains(&e.pre_step_hash)
                             || e.alt_pre_user_hash
@@ -641,14 +645,20 @@ impl SessionPool {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(marker) = req.pi_replay.as_ref().filter(|m| m.step > 1) {
+            return pool.pi_workspace_for(provider, marker);
+        }
         let suspended = pool.suspended_sessions.iter().rev().filter(|s| {
-            s.provider_id == provider && s.codex_thread == req.codex_thread && !s.cmd_tx.is_closed()
+            s.pi_replay.is_none()
+                && s.provider_id == provider
+                && s.codex_thread == req.codex_thread
+                && !s.cmd_tx.is_closed()
         });
         let idle = pool
             .idle_sessions
             .iter()
             .rev()
-            .filter(|s| s.provider_id == provider);
+            .filter(|s| s.pi_replay.is_none() && s.provider_id == provider);
         if let Some(id) = req.previous_response_id.as_deref() {
             return suspended
                 .filter(|s| {
@@ -1369,8 +1379,9 @@ impl SessionPool {
         }
         entry.retained_bytes = entry_bytes;
 
-        let resumable_record = self
-            .resumable_enabled
+        // A notice belongs to a single in-memory branch. Do not export
+        // that session into the general restart/prefix index.
+        let resumable_record = (self.resumable_enabled && entry.pi_replay.is_none())
             .then(|| resumable::record_from_idle_entry(&entry));
 
         if entry_bytes > self.max_idle_retained_bytes {

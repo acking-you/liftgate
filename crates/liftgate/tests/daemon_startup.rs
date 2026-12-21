@@ -442,7 +442,7 @@ fn check_workspace(gateway: &Gateway, id: &str, extra: &[Value], client: bool, s
     tools.extend_from_slice(extra);
     let body = serde_json::json!({
         "model":"gemini-4-carbon-high",
-        "messages":[{"role":"user","content":"ping"}],
+        "messages":[{"role":"user","content":"ping /compact twice /compact keep /compact/a and `/compact`"}],
         "tools":tools
     })
     .to_string();
@@ -461,8 +461,14 @@ fn check_workspace(gateway: &Gateway, id: &str, extra: &[Value], client: bool, s
     } else {
         "gateway-pong"
     };
+    // The client workspace can prepend its tool bindings before the prompt.
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    let json: Value = serde_json::from_str(body).unwrap();
+    let reply = json["choices"][0]["message"]["content"].as_str().unwrap();
     assert!(
-        response.starts_with("HTTP/1.1 200") && response.contains(expected),
+        response.starts_with("HTTP/1.1 200")
+            && reply.starts_with(expected)
+            && reply.ends_with("ping /compact twice /compact keep /compact/a and `/compact`"),
         "{id}: {response}"
     );
     let log = fs::read_to_string(gateway.dir.join("starts")).unwrap();

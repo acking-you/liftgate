@@ -227,6 +227,8 @@ impl<B: AcpBackend> McpStep<B> {
                         );
                     }
                     self.full_messages.push(assistant_msg);
+                    let pi_replay =
+                        liftgate_pi_replay::Replay::capture(&self.req, &self.full_messages);
                     let message_count = self.full_messages.len();
                     let (retained_messages, retained_slots) = if self.req.retain_response_history {
                         (
@@ -259,6 +261,7 @@ impl<B: AcpBackend> McpStep<B> {
                         );
                     }
                     self.lease.commit(CommittedSessionTurn {
+                        pi_replay,
                         post_turn_hash: post_hash,
                         alt_post_turn_hash: alt_post_hash,
                         post_turn_dialogue_hash: dialogue_hash,

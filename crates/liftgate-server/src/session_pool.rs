@@ -37,6 +37,7 @@ pub const DEFAULT_MAX_IDLE_SESSION_AGE_MS: u64 = 45 * 60 * 1_000;
 /// Cached metadata for an idle ACP session awaiting a multi-turn continuation.
 #[derive(Clone, Debug)]
 pub struct IdleSessionEntry {
+    pub(crate) pi_replay: Option<liftgate_pi_replay::Replay>,
     pub session_id: SessionId,
     pub provider_id: String,
     pub tool_nonce: Arc<str>,
@@ -90,6 +91,11 @@ impl IdleSessionEntry {
             .saturating_add(self.model_id.as_str().len())
             .saturating_add(self.last_response_id.as_deref().map_or(0, str::len))
             .saturating_add(tool_bytes)
+            .saturating_add(
+                self.pi_replay
+                    .as_ref()
+                    .map_or(0, liftgate_pi_replay::Replay::retained_bytes),
+            )
             .saturating_add(msg_bytes)
             .saturating_add(slot_bytes)
             .saturating_add(mcp_bytes)
@@ -146,6 +152,7 @@ pub(crate) enum McpDriverCommand {
 
 /// Parked ACP session whose `session/prompt` is actively suspended inside a loopback MCP `tools/call`.
 pub struct SuspendedMcpEntry {
+    pub(crate) pi_replay: Option<liftgate_pi_replay::Replay>,
     pub session_id: SessionId,
     pub provider_id: String,
     pub tool_nonce: Arc<str>,
@@ -215,6 +222,11 @@ impl SuspendedMcpEntry {
             .saturating_add(self.model_id.as_str().len())
             .saturating_add(self.last_response_id.as_deref().map_or(0, str::len))
             .saturating_add(tool_bytes)
+            .saturating_add(
+                self.pi_replay
+                    .as_ref()
+                    .map_or(0, liftgate_pi_replay::Replay::retained_bytes),
+            )
             .saturating_add(msg_bytes)
             .saturating_add(slot_bytes)
             .saturating_add(pending_bytes)
@@ -235,6 +247,7 @@ pub(crate) struct PromotedMcpSession {
 
 /// Payload passed to [`SessionLeaseGuard::suspend_on_mcp`] when parking an active step on MCP.
 pub(crate) struct SuspendedMcpTurn {
+    pub(crate) pi_replay: Option<liftgate_pi_replay::Replay>,
     pub mcp_handle: Arc<McpSessionHandle>,
     pub pending_calls: Vec<PendingMcpCallInfo>,
     pub codex_wait: Option<CodexWait>,
@@ -457,7 +470,9 @@ impl PoolInner {
     }
 }
 
+mod pi;
 mod pool;
+pub(crate) use pi::PiCheckout;
 
 mod resumable;
 pub use liftgate_resumable_sessions::{

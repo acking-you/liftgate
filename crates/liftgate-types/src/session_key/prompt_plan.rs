@@ -485,15 +485,15 @@ fn render_history_around_active<S: TruncationSpillSink>(
 /// Computes an exact `O(N log N)` water-filling per-item byte cap: items whose length already
 /// fits below the fair share keep 100% of their content untouched, redistributing all unused
 /// budget slack exclusively to the oversized items that caused the overflow.
-fn compute_waterfill_cap(lengths: &[usize], total_budget: usize) -> usize {
+#[must_use]
+pub fn compute_waterfill_cap(lengths: &mut [usize], total_budget: usize) -> usize {
     if lengths.is_empty() {
         return total_budget;
     }
-    let mut sorted = lengths.to_vec();
-    sorted.sort_unstable();
+    lengths.sort_unstable();
     let mut rem_budget = total_budget;
-    let mut rem_count = sorted.len();
-    for len in sorted {
+    let mut rem_count = lengths.len();
+    for &len in lengths.iter() {
         let share = rem_budget / rem_count.max(1);
         if len <= share {
             rem_budget = rem_budget.saturating_sub(len);
@@ -633,7 +633,7 @@ pub(super) fn render_smart_bounded_active_slice<S: TruncationSpillSink>(
             budget.saturating_sub(non_result_bytes.saturating_add(safety_pad));
         let min_viable_results = result_lens.len().saturating_mul(1_024).min(16_384);
         if available_for_results >= min_viable_results {
-            let cap = compute_waterfill_cap(&result_lens, available_for_results);
+            let cap = compute_waterfill_cap(&mut result_lens, available_for_results);
             let mut stage2_msgs = work.clone();
             for msg in &mut stage2_msgs {
                 for part in &mut msg.parts {
@@ -809,7 +809,7 @@ pub(super) fn render_smart_bounded_active_slice<S: TruncationSpillSink>(
     }
 
     let available_var = budget.saturating_sub(fixed_overhead);
-    let universal_cap = compute_waterfill_cap(&variable_lens, available_var).max(512);
+    let universal_cap = compute_waterfill_cap(&mut variable_lens, available_var).max(512);
     for (msg_idx, msg) in stage4_work.iter_mut().enumerate() {
         let is_assistant = msg.role == CanonicalRole::Assistant;
         for (part_idx, part) in msg.parts.iter_mut().enumerate() {
@@ -890,18 +890,10 @@ fn compact_active_tool_result<S: TruncationSpillSink>(
     cap: usize,
     spill: &mut S,
 ) -> String {
-    let path = spill.spill_for_budget("tool output", source, cap);
-    let excerpt = truncate_head_tail_lines_from_source(
-        cleaned,
-        source,
-        path.as_deref(),
-        cap,
-        "tool output",
-        &mut NoopSpillSink,
-    );
-    if path.is_some() {
-        spill.record_spilled_tool_result(call_id, excerpt.trim());
-    }
+    let excerpt =
+        truncate_head_tail_lines_from_source(cleaned, source, None, cap, "tool output", spill);
+    // A wire excerpt is still an excerpt if storage failed or was disabled.
+    spill.record_spilled_tool_result(call_id, excerpt.trim());
     excerpt
 }
 

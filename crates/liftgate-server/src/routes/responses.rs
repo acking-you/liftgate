@@ -266,6 +266,13 @@ pub(super) async fn create_response<B: AcpBackend>(
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
     let keys = TurnKeys::responses(&req_headers, &req, conv_anchor.as_deref());
+    // Private to the managed Pi extension. Never echo its branch token.
+    let pi_marker = liftgate_pi_replay::take_marker(
+        &mut req,
+        &normalized,
+        scope.launch.as_ref().map(|l| l.launch.as_str()),
+        if keys.caller { &keys.keys } else { &[] },
+    );
     let (selected, turn) = state.with_directory(|registry, dir| {
         let selected = dir.codex_model(&scope, &normalized);
         let turn = registry.route_turn(
@@ -303,6 +310,9 @@ pub(super) async fn create_response<B: AcpBackend>(
     {
         normalized = renorm;
         apply_codex(&mut normalized);
+    }
+    if !codex && scope.harness(None).is_none_or(|name| name == "pi") {
+        normalized.pi_replay = pi_marker;
     }
     // A direct pick only supplies a model override for graph mappings.
     // Carry the translated family through ordinary picks and re-normalization.

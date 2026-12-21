@@ -55,6 +55,7 @@ members = [
     "crates/liftgate-pi-catalog",
     "crates/liftgate-omp-catalog",
     "crates/liftgate-pi-setup",
+    "crates/liftgate-pi-replay",
     "crates/liftgate-cli-install",
     "crates/liftgate-provider-activity",
     "crates/liftgate-provider-stateful",
@@ -102,7 +103,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.55"
+version = "0.3.56"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -172,6 +173,7 @@ liftgate-resumable-sessions = { path = "crates/liftgate-resumable-sessions", def
 liftgate-pi-catalog = { path = "crates/liftgate-pi-catalog" }
 liftgate-omp-catalog = { path = "crates/liftgate-omp-catalog" }
 liftgate-pi-setup = { path = "crates/liftgate-pi-setup" }
+liftgate-pi-replay = { path = "crates/liftgate-pi-replay" }
 liftgate-cli-install = { path = "crates/liftgate-cli-install" }
 liftgate-provider-activity = { path = "crates/liftgate-provider-activity", default-features = false }
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }

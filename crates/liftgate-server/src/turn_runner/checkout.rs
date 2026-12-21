@@ -54,23 +54,40 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         force_native_web_fetch: req.force_native_web_fetch,
     };
     let is_ephemeral_aux = req.auxiliary_task.is_some();
+    // The first marked turn may extend an ordinary, exact prefix. Once
+    // that notice is in the ACP session, only the next scoped step can own it.
+    let scoped_pi = req.pi_replay.is_some_and(|marker| marker.step > 1);
+    let scoped_summary = scoped_pi
+        && liftgate_types::session_key::is_compaction_summarization_turn(
+            req.system_instructions.as_deref(),
+            &req.messages,
+            &req.client_tools,
+        );
+    let routing_plan = |turn: &NormalizedTurnRequest, model: &ModelId| {
+        let mut plan = compute_routing_plan(
+            turn.system_instructions.as_deref(),
+            &turn.client_tools,
+            web_cfg,
+            model,
+            &turn.messages,
+        );
+        if scoped_pi {
+            plan.prefix_lookup = None;
+            plan.cancelled_turn_lookup = None;
+            plan.compaction_lookup = None;
+        }
+        plan
+    };
     // History keys are model independent. Reuse the plan for both suspended
     // and idle checkouts, unless a response ID supplies more history below.
-    let initial_routing = (!is_ephemeral_aux && req.previous_response_id.is_none()).then(|| {
-        compute_routing_plan(
-            req.system_instructions.as_deref(),
-            &req.client_tools,
-            web_cfg,
-            &cfg.default_model.get(),
-            &req.messages,
-        )
-    });
+    let initial_routing = (!is_ephemeral_aux && req.previous_response_id.is_none())
+        .then(|| routing_plan(&req, &cfg.default_model.get()));
     let peer = agy_backends
         .as_ref()
         .filter(|_| !is_ephemeral_aux)
         .and_then(|p| p.client_workspace_for(&backend))
         .filter(|client| client.workspace_supported());
-    if let Some(plan) = &initial_routing {
+    if !scoped_pi && let Some(plan) = &initial_routing {
         pool.wait_for_routing(plan).await;
     }
     let owner =
@@ -131,6 +148,21 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     }
 
     let mcp_enabled = cfg.mcp_tool_bridge.load(Ordering::Relaxed);
+    // A warm registration must advertise the same local helpers as a fresh
+    // one. In particular, direct tools with schema lookup and raw passthrough
+    // both have virtualization off, but do not share a bridge contract.
+    let bridge_compatible = |config: ResumableSessionConfig| {
+        config.is_compatible_with(
+            backend.uses_client_workspace(),
+            mcp_enabled && cfg.mcp_server.is_some(),
+            matches!(
+                optimization.mode(),
+                liftgate_types::provider::OptimizationMode::Passthrough
+            ),
+            optimization.tool_virtualization,
+            optimization.code_mode_enhancements,
+        )
+    };
     let vision_offload_enabled = cfg.vision_offload.load(Ordering::Relaxed);
     let cap = cfg.limits.channel_capacity().get();
     let agy_caps = liftgate_types::provider::ProviderCapabilities::for_driver(
@@ -175,20 +207,16 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         {
             if mcp_enabled
                 && susp_checkout.entry().model_id == resolved_model
-                && (req.client_tools.is_empty()
-                    || susp_checkout.entry().mcp_handle.has_virtualized_dispatch()
-                        == optimization.tool_virtualization)
-                && can_satisfy_pending_mcp_calls(
-                    &susp_checkout.entry().pending_calls,
-                    &req.messages,
+                && bridge_compatible(susp_checkout.entry().resumable_config)
+                && let Some(continuation) = prepare_mcp_continuation(
+                    susp_checkout.entry(),
+                    &req,
+                    0,
+                    None,
+                    &optimization,
+                    &mut spill_store,
                 )
             {
-                let outbound_harness =
-                    detect_harness_by_tools(&susp_checkout.entry().declared_tools)
-                        .or(req.detected_harness);
-                let delta_for_reply = req
-                    .render_messages_for_outbound(0, outbound_harness)
-                    .into_owned();
                 let delta_start_index = susp_checkout.entry().accumulated_messages.len();
                 task_guard.refresh_live_history(
                     &susp_checkout.entry().accumulated_messages,
@@ -211,7 +239,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     step_lease,
                     vision_offload_enabled,
                     task_guard,
-                    delta_for_reply,
+                    continuation,
                     delta_start_index,
                     req,
                     web_cfg,
@@ -273,8 +301,52 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 },
             }
 
-            let delivery =
-                liftgate_types::session_key::CodexWait::delivery(&req, resolved_model.as_str());
+            let mut pi_match = None;
+            if scoped_pi
+                && !scoped_summary
+                && let Some(idx) = req
+                    .messages
+                    .iter()
+                    .rposition(|m| m.role == CanonicalRole::Assistant)
+                && let Some((prefix, delta)) = req.messages.split_at_checked(idx + 1)
+                && let Some(assistant) = prefix.last()
+                && !delta.is_empty()
+                && let Some(current) = liftgate_pi_replay::Replay::capture(&req, prefix)
+            {
+                use crate::session_pool::PiCheckout;
+                match pool.checkout_pi(
+                    Arc::clone(&backend),
+                    &provider_id,
+                    &current,
+                    assistant,
+                    delta,
+                    |model, config| model == &resolved_model && bridge_compatible(config),
+                ) {
+                    Ok(PiCheckout::Idle(guard)) => {
+                        let hash = guard.entry().post_turn_hash;
+                        pre_unwound_prefix_checkout = Some((
+                            guard.with_agy_backends(agy_backends.clone()),
+                            hash,
+                            prefix.len(),
+                        ));
+                    }
+                    Ok(PiCheckout::Suspended(guard)) => {
+                        pi_match = Some(SuspHashMatch::PostTurn {
+                            mail_reply: None,
+                            hash: guard.entry().post_turn_hash,
+                            delta_start: prefix.len(),
+                            checkout: guard.with_agy_backends(agy_backends.clone()),
+                        });
+                    }
+                    Err(miss) => task_guard.cache_miss = miss,
+                }
+            }
+
+            let delivery = (!scoped_pi)
+                .then(|| {
+                    liftgate_types::session_key::CodexWait::delivery(&req, resolved_model.as_str())
+                })
+                .flatten();
             let matched_susp = delivery
                 .and_then(|mail| {
                     let checkout = pool.checkout_suspended_by_mail(
@@ -362,7 +434,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             delta_start,
                         })
                     })
-                });
+                })
+                .or(pi_match);
 
             match matched_susp {
                 Some(SuspHashMatch::PostTurn {
@@ -374,26 +447,16 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     if mcp_enabled
                         && !susp_is_compaction
                         && checkout.entry().model_id == resolved_model
-                        && (req.client_tools.is_empty()
-                            || checkout.entry().mcp_handle.has_virtualized_dispatch()
-                                == optimization.tool_virtualization)
-                        && let Some(delta_slice) = req.messages.get(delta_start..)
-                        && (mail_reply.is_some()
-                            || can_satisfy_pending_mcp_calls(
-                                &checkout.entry().pending_calls,
-                                delta_slice,
-                            ))
+                        && bridge_compatible(checkout.entry().resumable_config)
+                        && let Some(continuation) = prepare_mcp_continuation(
+                            checkout.entry(),
+                            &req,
+                            delta_start,
+                            mail_reply,
+                            &optimization,
+                            &mut spill_store,
+                        )
                     {
-                        let outbound_harness =
-                            detect_harness_by_tools(&checkout.entry().declared_tools)
-                                .or(req.detected_harness);
-                        let delta_for_reply = mail_reply.map_or_else(
-                            || {
-                                req.render_messages_for_outbound(delta_start, outbound_harness)
-                                    .into_owned()
-                            },
-                            |reply| vec![reply],
-                        );
                         let combined_len = req.messages.len();
                         let (mut promoted, step_lease) =
                             checkout.promote_for_mcp_continuation(combined_len);
@@ -405,7 +468,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             step_lease,
                             vision_offload_enabled,
                             task_guard,
-                            delta_for_reply,
+                            continuation,
                             delta_start,
                             req,
                             web_cfg,
@@ -508,16 +571,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     })
             });
             if let Some(checkout) = resp_checkout_opt {
-                let mcp_mode_mismatch = (!mcp_enabled && checkout.entry().mcp_handle.is_some())
-                    || (mcp_enabled
-                        && cfg.mcp_server.is_some()
-                        && checkout.entry().mcp_handle.is_none())
-                    || (mcp_enabled
-                        && !req.client_tools.is_empty()
-                        && checkout.entry().mcp_handle.as_ref().is_some_and(|h| {
-                            h.has_virtualized_dispatch() != optimization.tool_virtualization
-                        }));
-                if mcp_mode_mismatch {
+                if !bridge_compatible(checkout.entry().resumable_config) {
                     let prior_harness = detect_harness_by_tools(&checkout.entry().declared_tools);
                     let (retired_lease, saved_history, saved_slots) = checkout.into_lease_guard(0);
                     retired_lease.finish_ephemeral();
@@ -634,16 +688,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 task_guard.refresh_live_history(&[], &req.messages);
             }
 
-            let routing = initial_routing.unwrap_or_else(|| {
-                compute_routing_plan(
-                    req.system_instructions.as_deref(),
-                    &req.client_tools,
-                    web_cfg,
-                    &resolved_model,
-                    &req.messages,
-                )
-            });
-            is_compaction_turn = routing.compaction_lookup.is_some();
+            let routing = initial_routing.unwrap_or_else(|| routing_plan(&req, &resolved_model));
+            is_compaction_turn = scoped_summary || routing.compaction_lookup.is_some();
 
             if req.previous_response_id.is_some() {
                 pool.wait_for_routing(&routing).await;
@@ -701,11 +747,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
             });
 
             if let Some((checkout, prefix_hash, delta_start)) = matched_prefix_checkout {
-                let mcp_mode_mismatch = (!mcp_enabled && checkout.entry().mcp_handle.is_some())
-                    || (mcp_enabled
-                        && cfg.mcp_server.is_some()
-                        && checkout.entry().mcp_handle.is_none());
-                if mcp_mode_mismatch {
+                if !bridge_compatible(checkout.entry().resumable_config) {
                     let (retired_lease, _, _) = checkout.into_lease_guard(0);
                     retired_lease.finish_ephemeral();
                 } else if req.messages.get(delta_start..).is_some() {
@@ -882,7 +924,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 ));
             }
 
-            if pool.has_resumable_store()
+            if !scoped_pi
+                && pool.has_resumable_store()
                 && let Some(resumed) = try_resume_persisted_session(
                     &provider_id,
                     &backend,

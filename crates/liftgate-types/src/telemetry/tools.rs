@@ -129,7 +129,7 @@ pub struct ToolCallRecord {
     /// Terminal control sequences or billing noise were scrubbed from the output.
     #[serde(default)]
     pub output_sanitized: bool,
-    /// The output exceeded the inline budget; the model saw a head/tail excerpt plus a spill file.
+    /// The live result was shortened to fit the wire budget, independently of file creation.
     #[serde(default)]
     pub output_spilled: bool,
     pub started_at_unix_ms: u64,

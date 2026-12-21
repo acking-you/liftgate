@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 if "--version" in sys.argv:
-    print("agy 1.0.0")
+    print("agy 1.6.1")
     sys.exit(0)
 if sys.argv[1:2] != ["acp"]:
     sys.exit(1)
@@ -58,17 +58,24 @@ for line in sys.stdin:
     if method == "initialize":
         with Path(__file__).with_name("starts").open("a") as starts:
             print("start", file=starts)
-        result = {"protocolVersion": 1}
+        result = {"protocolVersion": 1, "agentInfo": {"name": "agy", "version": "1.6.1"}}
     elif method == "session/new":
         model = {"modelId": "gemini-4-carbon-high", "name": "Account model"}
         result = {"sessionId": str(uuid.uuid4()), "models": {"availableModels": [model]}}
         if client_workspace and request["params"].get("mcpServers"):
             servers[result["sessionId"]] = request["params"]["mcpServers"][0]["name"]
     elif method == "session/prompt":
+        # 1.6.1 scans each block for slash commands before concatenation.
+        blocks = [part["text"] for part in request["params"]["prompt"] if part["type"] == "text"]
+        text = "".join(blocks)
+        if any("/compact" in block.split() for block in blocks):
+            text += "/compact"
         reply = "gateway-pong"
         if client_workspace:
             check_permissions(request["params"]["sessionId"])
             reply = "client-pong"
+        if "/compact" in text:
+            reply += " " + text
         update = {
             "sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": reply},
