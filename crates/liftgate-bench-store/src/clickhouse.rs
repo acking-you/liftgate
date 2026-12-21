@@ -36,6 +36,23 @@ const SCORES: &str = "CREATE VIEW IF NOT EXISTS bench_scores AS
         JSONExtractString(row, 'reason') AS exclusion
     FROM (SELECT id, revision, arrayJoin(JSONExtractArrayRaw(payload, 'scores')) AS row FROM bench_runs FINAL)";
 
+// Add a view without replacing existing user views. Revisions written before
+// capability scoring have no rubric or cost columns in the underlying JSON.
+const CAPABILITIES: &str = "CREATE VIEW IF NOT EXISTS bench_capabilities AS
+    SELECT id, revision, JSONExtractString(row, 'cohort') AS cohort,
+        JSONExtractString(row, 'task') AS task, JSONExtractString(row, 'category') AS category,
+        JSONExtractString(row, 'model') AS model, JSONExtractString(row, 'harness') AS harness,
+        JSONExtractString(row, 'client') AS client, JSONExtractString(row, 'effort') AS effort,
+        JSONExtract(row, 'offCapability', 'total', 'Nullable(UInt8)') AS direct_score,
+        JSONExtract(row, 'onCapability', 'total', 'Nullable(UInt8)') AS codemode_score,
+        JSONExtract(row, 'offCapability', 'points', 'Array(UInt8)') AS direct_points,
+        JSONExtract(row, 'onCapability', 'points', 'Array(UInt8)') AS codemode_points,
+        JSONExtract(row, 'offCost', 'usd', 'Nullable(Float64)') AS direct_usd,
+        JSONExtract(row, 'onCost', 'usd', 'Nullable(Float64)') AS codemode_usd,
+        JSONExtractString(row, 'offCost', 'source') AS direct_source,
+        JSONExtractString(row, 'onCost', 'source') AS codemode_source
+    FROM (SELECT id, revision, arrayJoin(JSONExtractArrayRaw(payload, 'scores')) AS row FROM bench_runs FINAL)";
+
 const ATTEMPTS: &str = "CREATE VIEW IF NOT EXISTS bench_attempts AS
     SELECT id, revision,
         JSONExtractString(batch, 'id') AS cohort,
@@ -65,13 +82,7 @@ const ATTEMPTS: &str = "CREATE VIEW IF NOT EXISTS bench_attempts AS
     ) WHERE arm != ''";
 
 impl ClickHouse {
-    pub async fn connect(
-        raw: &str,
-        database: &str,
-        user: &str,
-        password_env: Option<&str>,
-        capture: bool,
-    ) -> Result<Self> {
+    pub fn client(raw: &str, database: &str, user: &str, password: Option<&str>) -> Result<Self> {
         let mut url = Url::parse(raw).map_err(|_| Error::Config)?;
         let local = match url.host() {
             Some(Host::Domain("localhost")) => true,
@@ -102,24 +113,34 @@ impl ClickHouse {
             ("X-ClickHouse-User".into(), user.into()),
             ("Content-Type".into(), "text/plain; charset=utf-8".into()),
         ];
-        if let Some(var) = password_env {
-            let password = std::env::var(var).map_err(|_| Error::Config)?;
+        if let Some(password) = password {
             if password.is_empty() || password.chars().any(char::is_control) {
                 return Err(Error::Config);
             }
-            headers.push(("X-ClickHouse-Key".into(), password));
+            headers.push(("X-ClickHouse-Key".into(), password.into()));
         }
-        let db = Self {
+        Ok(Self {
             endpoint: url.into(),
             headers,
-        };
-        for query in [RUNS, SCORES, ATTEMPTS] {
-            db.query(query.as_bytes().to_vec()).await?;
+        })
+    }
+
+    pub async fn probe(&self) -> Result<()> {
+        let answer = self.query(b"SELECT 1 FORMAT TabSeparated".to_vec()).await?;
+        if answer != b"1\n" {
+            return Err(Error::UnexpectedReply);
+        }
+        Ok(())
+    }
+    pub async fn initialize(&self, capture: bool) -> Result<()> {
+        self.probe().await?;
+        for query in [RUNS, SCORES, ATTEMPTS, CAPABILITIES] {
+            self.query(query.as_bytes().to_vec()).await?;
         }
         if capture {
-            db.query(TRACES.as_bytes().to_vec()).await?;
+            self.query(TRACES.as_bytes().to_vec()).await?;
         }
-        Ok(db)
+        Ok(())
     }
 
     async fn query(&self, sql: Vec<u8>) -> Result<Vec<u8>> {

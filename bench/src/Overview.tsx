@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { clientName, harnessName, modeName, modelName, tasks, type Cohort, type Pair } from "./data";
 import { compact, display, fmt, metrics, summarize, type Metric, type Values } from "./stats";
+import { ModeHelp } from "./Modes";
 import { Change, Empty, Export, Mark, Model, Pill, Segments, Select, Stat, runLink, uniq } from "./ui";
 
 export function grouped(cohorts: Cohort[]) {
@@ -104,6 +105,7 @@ function useFilter(data: Cohort[]) {
         change={setMode}
         options={[["", "全部模式"], ...Object.entries(modeName)]}
       />
+      <ModeHelp active={Object.hasOwn(modeName, mode) ? (mode as Cohort["mode"]) : undefined} />
       {filter && (
         <button
           className="link"
@@ -137,7 +139,15 @@ function Bars({ values, metric, scale }: { values: Values | null; metric: Metric
   );
 }
 
-const tabs = { score: "综合分", seconds: "用时", tokens: "Token", net: "扣除缓存", rate: "通过率" };
+const tabs = {
+  capability: "能力分",
+  score: "开关综合分",
+  cost: "费用",
+  seconds: "用时",
+  tokens: "Token",
+  net: "扣除缓存",
+  rate: "通过率",
+};
 export function Overview({ data }: { data: Cohort[] }) {
   const { groups, fields } = useFilter(data);
   const [metric, setMetric] = useState<Metric>("score");
@@ -149,9 +159,9 @@ export function Overview({ data }: { data: Cohort[] }) {
   const split = grouped(groups);
   const visible = scope === "all" ? split : selectMain(split);
   const max =
-    metric === "score" || metric === "rate"
+    metric === "score" || metric === "rate" || metric === "capability"
       ? 100
-      : Math.max(1, ...visible.flatMap((g) => g.stats[metric] ?? []));
+      : Math.max(1e-10, ...visible.flatMap((g) => g.stats[metric] ?? []));
   const samples = visible.map(({ c, pairs }) => ({ c, pairs }));
   return (
     <>
@@ -241,7 +251,9 @@ export function Overview({ data }: { data: Cohort[] }) {
             <span className="key">直连</span>
             <span className="key enabled">CodeMode</span>
             <span className="muted hint">
-              {metric === "score" || metric === "rate" ? "越高越好" : "越低越好"}
+              {metric === "score" || metric === "rate" || metric === "capability"
+                ? "越高越好"
+                : "越低越好"}
             </span>
           </div>
           <Select
@@ -263,7 +275,9 @@ export function Overview({ data }: { data: Cohort[] }) {
                   <th>Harness / 批次</th>
                   <th>计分 / 配对</th>
                   <th className="chart-col">{metrics[metric]}</th>
-                  <th>分差</th>
+                  <th>
+                    {metric === "capability" ? "能力分差" : metric === "cost" ? "费用变化" : "综合分差"}
+                  </th>
                   <th>用时变化</th>
                   <th>Token 变化</th>
                   <th aria-label="查看" />
@@ -310,8 +324,20 @@ export function Overview({ data }: { data: Cohort[] }) {
                       <td>
                         <Bars values={s[metric]} metric={metric} scale={max} />
                       </td>
-                      <td>
-                        <Change v={s.score} points />
+                      <td
+                        data-title={
+                          metric === "capability"
+                            ? "能力分差"
+                            : metric === "cost"
+                              ? "费用变化"
+                              : "综合分差"
+                        }
+                      >
+                        {metric === "cost" ? (
+                          <Change v={s.cost} />
+                        ) : (
+                          <Change v={metric === "capability" ? s.capability : s.score} points />
+                        )}
                       </td>
                       <td>
                         <Change v={s.seconds} />
@@ -337,6 +363,7 @@ export function Overview({ data }: { data: Cohort[] }) {
               ? "逐个批次展示。"
               : "每个模型、档位、Harness 和模式展示计分对数最多的批次。同数取较新记录。"}{" "}
             变化均相对直连。
+            {metric === "cost" && " 仅展示双侧费用完整且来源一致的批次。历史价格为估算。"}
           </span>
           <a className="link" href="#/runs">
             查看批次 <ArrowUpRight size={14} />

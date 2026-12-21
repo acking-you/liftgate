@@ -3,6 +3,8 @@ import { ArrowUpRight, Check, Play, Terminal } from "lucide-react";
 import {
   base,
   byId,
+  categories,
+  modes,
   clientName,
   efforts,
   harnesses,
@@ -13,6 +15,7 @@ import {
   tasks,
 } from "./data";
 import { CopyButton, Mark, Select, Sheet } from "./ui";
+import { ModeHelp } from "./Modes";
 import { connected, request, type Service, type Summary } from "./service";
 
 type Scheduled = { task: string; model: string; harness: string; client: string; first: "off" | "on" };
@@ -172,7 +175,9 @@ export function NewRun({
   const options =
     catalog?.available_models ?? Object.entries(models).map(([modelId, name]) => ({ modelId, name }));
   const requested = params.get("effort") ?? "";
-  const [client, setClient] = useState(params.get("client") === "app" ? "app" : "cli");
+  const [client, setClient] = useState(
+    ["app", "split", "both"].includes(params.get("client") ?? "") ? params.get("client")! : "cli",
+  );
   const [effort, setEffort] = useState(efforts.includes(requested) ? requested : "high");
   const [mode, setMode] = useState(params.get("mode") === "strict" ? "strict" : "hybrid");
   const [suite, setSuite] = useState(selection);
@@ -191,7 +196,9 @@ export function NewRun({
         ? tasks.map((t) => t.id)
         : Object.hasOwn(suites, suite)
           ? tasks.filter((t) => t.suite === suite).map((t) => t.id)
-          : custom;
+          : categories.includes(suite)
+            ? tasks.filter((t) => t.category === suite).map((t) => t.id)
+            : custom;
   const modelIds = model.split(",").map((s) => s.trim());
   const count = ids.length * modelIds.length * 2 * (chosen.length + Number(codex && client === "both"));
   const valid =
@@ -200,7 +207,7 @@ export function NewRun({
     count <= 10000 &&
     ids.length > 0 &&
     new Set(ids).size === ids.length &&
-    ["all", "quick", ...Object.keys(suites), custom.join(",")].includes(suite) &&
+    ["all", "quick", ...Object.keys(suites), ...categories, custom.join(",")].includes(suite) &&
     modelIds.every((id) => modelId.test(id)) &&
     new Set(modelIds).size === modelIds.length &&
     [port, limit, seed].every((n) => /^\d{1,9}$/.test(n)) &&
@@ -243,7 +250,10 @@ export function NewRun({
       <section className="card form-card">
         <div className="between">
           <h2>选择 Harness</h2>
-          <small>可多选 · 已选 {chosen.length} 个</small>
+          <div className="row">
+            <small>可多选 · 已选 {chosen.length} 个</small>
+            <ModeHelp active={codex ? (mode === "strict" ? "strict" : "hybrid") : "native"} />
+          </div>
         </div>
         <div className="harness-grid">
           {harnesses.map((h) => (
@@ -266,7 +276,7 @@ export function NewRun({
           ))}
         <div className="settings">
           <label>
-            模型 ID
+            模型 ID（可用逗号分隔）
             <input
               list="model-ids"
               value={model}
@@ -292,6 +302,10 @@ export function NewRun({
                   ? [[custom.join(","), "已选 " + custom.length + " 题"] as [string, string]]
                   : []),
                 ["quick", "快速复测 · 3 题"],
+                ...categories.map((v): [string, string] => [
+                  v,
+                  v + " · " + tasks.filter((t) => t.category === v).length + " 题",
+                ]),
                 ...Object.entries(suites).map(([k, v]): [string, string] => [
                   k,
                   v + " · " + tasks.filter((t) => t.suite === k).length + " 题",
@@ -387,7 +401,10 @@ export function NewRun({
         {valid ? (
           <>
             <p>
-              {ids.length} 道题 · {count / 2} 对 · {count} 次运行。每次从独立工作区和会话开始。
+              {ids.length} 道题 · {modelIds.length} 个模型 · {count / 2} 对 · {count}{" "}
+              次运行。每次从独立工作区和会话开始。
+              {modelIds.length > 1 && "各模型使用同一组任务和入口，可在模型对比页查看能力与费用。"}
+              {codex && " " + (mode === "strict" ? modes.strict.description : modes.hybrid.description)}
             </p>
             <div className="tag-row">
               {ids.slice(0, 12).map((id) => (

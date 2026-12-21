@@ -1,4 +1,4 @@
-use super::{CATALOG, Entry, First, Invalid, Limit, SCHEMA, Side, task};
+use super::{CATALOG, Entry, First, Invalid, Limit, SCHEMA, Side, Task, task};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -28,7 +28,7 @@ pub struct Cohort {
     pub limit: Limit,
     pub pairs: Vec<Pair>,
 }
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Hybrid,
@@ -101,6 +101,86 @@ impl Checks {
     pub fn passes(&self) -> u8 {
         self.0.bytes().filter(|b| *b == b'1').count() as u8
     }
+    /// A candidate must fix at least one failing behavior. Passing only checks
+    /// that were already green on the initial checkout earns no credit.
+    pub fn grade(&self, task: &Task, eligible: bool) -> Capability {
+        let mut points = [0; 6];
+        if eligible
+            && self
+                .bits()
+                .bytes()
+                .zip(task.initial.bytes())
+                .any(|bits| bits == (b'1', b'0'))
+        {
+            for ((point, bit), weight) in points
+                .iter_mut()
+                .zip(self.bits().bytes())
+                .zip(CATALOG.rubric.points)
+            {
+                if bit == b'1' {
+                    *point = weight;
+                }
+            }
+        }
+        Capability {
+            total: points.iter().sum(),
+            points,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Capability {
+    pub total: u8,
+    pub points: [u8; 6],
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Usage {
+    pub input: u64,
+    pub cached_input: u64,
+    pub cache_write: u64,
+    pub output: u64,
+}
+impl Usage {
+    pub fn total(self) -> Option<u64> {
+        self.input
+            .checked_add(self.cached_input)?
+            .checked_add(self.cache_write)?
+            .checked_add(self.output)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "f64")]
+pub struct Usd(f64);
+impl TryFrom<f64> for Usd {
+    type Error = Invalid;
+    fn try_from(amount: f64) -> Result<Self, Self::Error> {
+        (0.0..1e12)
+            .contains(&amount)
+            .then_some(Self(amount))
+            .ok_or(Invalid("Invalid USD amount"))
+    }
+}
+impl Usd {
+    pub fn amount(self) -> f64 {
+        self.0
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CostSource {
+    Gateway,
+    Reference,
+    Reported,
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cost {
+    pub usd: Usd,
+    pub source: CostSource,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,6 +193,10 @@ pub struct Arm {
     pub build: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub net: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +237,18 @@ impl Arm {
                 || (self.checks.primary() && self.build != Some(false)))
             && self.tokens != Some(0)
             && self.net <= self.tokens
+            && self.usage.is_none_or(|u| {
+                self.tokens.is_some()
+                    && u.total() == self.tokens
+                    && self
+                        .net
+                        .is_none_or(|n| n.checked_add(u.cached_input) == self.tokens)
+            })
+            && self
+                .cost
+                .is_none_or(|c| c.source == CostSource::Reported || self.usage.is_some())
+            && (self.status != Status::Primary
+                || (!self.checks.primary() && self.build != Some(false)))
             && self.first_request.is_none_or(|t| t.is_finite() && t >= 0.0)
             && [
                 self.tokens,
@@ -173,6 +269,16 @@ impl Arm {
                 .all(|v| label(v, 200))
             && (self.issue.is_none() || self.status == Status::Unverified)
     }
+    pub fn capability(&self, task: &Task) -> Option<Capability> {
+        let eligible = match self.status {
+            Status::Valid | Status::Primary => {
+                self.build != Some(false) && self.patch_bytes != Some(0)
+            }
+            Status::Timeout | Status::Scope | Status::Failed | Status::Build => false,
+            Status::Unverified => return None,
+        };
+        Some(self.checks.grade(task, eligible))
+    }
     pub fn quality(&self) -> u8 {
         if self.status == Status::Valid && self.checks.primary() && self.build != Some(false) {
             42 + 3 * self.checks.passes()
@@ -186,11 +292,21 @@ impl Arm {
 #[derive(Serialize, Deserialize)]
 pub struct Score {
     pub cohort: String,
+    #[serde(default)]
+    pub category: String,
     #[serde(flatten)]
     pub entry: Entry,
     pub off: Option<f64>,
     pub on: Option<f64>,
     pub reason: Option<String>,
+    #[serde(default, rename = "offCapability")]
+    pub off_capability: Option<Capability>,
+    #[serde(default, rename = "onCapability")]
+    pub on_capability: Option<Capability>,
+    #[serde(default, rename = "offCost")]
+    pub off_cost: Option<Cost>,
+    #[serde(default, rename = "onCost")]
+    pub on_cost: Option<Cost>,
 }
 impl Pair {
     pub fn side_mut(&mut self, side: Side) -> &mut Option<Arm> {
@@ -220,6 +336,8 @@ impl Pair {
     }
     fn score(&self, cohort: &str) -> Score {
         let reason = self.exclusion();
+        let task = task(&self.entry.task).ok();
+        let grade = |arm: &Option<Arm>| arm.as_ref()?.capability(task?);
         let value = |side: &Option<Arm>| -> Option<f64> {
             if reason.is_some() {
                 return None;
@@ -239,10 +357,15 @@ impl Pair {
         };
         Score {
             cohort: cohort.into(),
+            category: task.map(|t| t.category.clone()).unwrap_or_default(),
             entry: self.entry.clone(),
             off: value(&self.off),
             on: value(&self.on),
             reason: reason.map(Into::into),
+            off_capability: grade(&self.off),
+            on_capability: grade(&self.on),
+            off_cost: self.off.as_ref().and_then(|a| a.cost),
+            on_cost: self.on.as_ref().and_then(|a| a.cost),
         }
     }
 }

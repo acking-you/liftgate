@@ -10,6 +10,7 @@ pub fn pack(dir: &Path, tasks: &[&Task]) -> Result<()> {
         let root = dir.join(&task.id);
         let metadata = json!({"metadata":{
             "id":task.id,"title":task.title,"language":if task.web(){"TypeScript"}else{"Rust"},
+            "category":task.category,"suite":task.suite,
             "repository":"https://github.com/acking-you/liftgate","base_commit":CATALOG.base,"scope":task.scope_path()
         }});
         fs::create_dir_all(root.join("environment"))?;
@@ -25,6 +26,10 @@ pub fn pack(dir: &Path, tasks: &[&Task]) -> Result<()> {
             SETUPS.get(&task.id).unwrap_or(&empty),
         )?;
         write_json_private(&root.join("tests/checks.json"), &task.labels)?;
+        write_json_private(
+            &root.join("tests/rubric.json"),
+            &json!({"id":CATALOG.rubric.id,"points":CATALOG.rubric.points,"rule":CATALOG.rubric.rule,"initial":task.initial}),
+        )?;
         fs::write(
             root.join(if task.web() {
                 "tests/check.ts"
@@ -43,17 +48,18 @@ pub fn write_results(dir: &Path, task: &Task, out: &Outcome, start: u64) -> Resu
     create_new(dir)?;
     let done = out.resolved();
     let reward = u8::from(done);
+    let capability = out.checks.grade(task, out.scope_ok && out.build);
     write_json_private(
         &dir.join("reward.json"),
         &json!({"task":task.id,"checks":out.checks,
-        "scope_ok":out.scope_ok,"build":out.build,"resolved":done,"reward":reward,
+        "scope_ok":out.scope_ok,"build":out.build,"resolved":done,"reward":reward,"capability":capability,
         "pass_fraction": f64::from(out.checks.passes())/6.0}),
     )?;
     let mut test = json!({
         "name":format!("{} {}",task.id,task.title),
         "status":if done{"passed"}else{"failed"},
         "duration":stop.saturating_sub(start),
-        "extra":{"liftgate.build":out.build,"liftgate.checks":out.checks}
+        "extra":{"liftgate.build":out.build,"liftgate.checks":out.checks,"liftgate.capability":capability}
     });
     if !done {
         let message = if !out.scope_ok {

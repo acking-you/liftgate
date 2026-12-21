@@ -10,6 +10,8 @@ export type Status = {
   base: string;
   lg_port: number | null;
   active: string | null;
+  storage_revision: string;
+  storage_connected: boolean;
   storage: { backend: "local" | "clickhouse"; capture_traces: boolean; recommend_traces: boolean };
 };
 export type Summary = {
@@ -58,7 +60,15 @@ export function useService(focus: string | null) {
   const [pages, setPages] = useState(1);
   const [revise, rerun] = useState(0);
   const cache = useRef(new Map<string, Saved>());
+  const revision = useRef("");
   const refresh = useCallback(() => rerun((n) => n + 1), []);
+  const switched = useCallback(() => {
+    cache.current.clear();
+    save([]);
+    setPages(1);
+    setMore(false);
+    refresh();
+  }, [refresh]);
   useEffect(() => {
     if (!connected) return;
     let timer = 0;
@@ -68,7 +78,19 @@ export function useService(focus: string | null) {
       let interval = 12000;
       try {
         const info = await get<Status>("/status");
+        if (ac.signal.aborted) return;
         if (info.base !== base) throw Error("当前评测器与前端的源码版本不同，请重新加载。");
+        setStatus(info);
+        if (revision.current !== info.storage_revision || !info.storage_connected) {
+          cache.current.clear();
+          save([]);
+          setMore(false);
+          revision.current = info.storage_revision;
+        }
+        if (!info.storage_connected) {
+          setError("");
+          return;
+        }
         const rows: Summary[] = [];
         for (let p = 0; p < pages; p++) {
           const part = await get<Summary[]>("/runs?limit=" + (pageSize + 1) + "&offset=" + p * pageSize);
@@ -103,7 +125,6 @@ export function useService(focus: string | null) {
         save(
           Array.from(cache.current.values()).sort((a, b) => b.summary.created_ms - a.summary.created_ms),
         );
-        setStatus(info);
         setError("");
         if (info.active || unique.some((s) => s.state === "running")) interval = 2000;
       } catch (e) {
@@ -125,6 +146,16 @@ export function useService(focus: string | null) {
     refresh();
     location.hash = "#/jobs/" + id;
   };
-  return { saved, status, refresh, launched, more, older: () => setPages((p) => p + 1), byCohort, error };
+  return {
+    saved,
+    status,
+    refresh,
+    switched,
+    launched,
+    more,
+    older: () => setPages((p) => p + 1),
+    byCohort,
+    error,
+  };
 }
 export type Service = ReturnType<typeof useService>;

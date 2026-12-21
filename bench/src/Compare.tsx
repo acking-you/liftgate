@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { ArrowLeftRight, ArrowUpRight } from "lucide-react";
 import { byId, clientName, harnessName, modelName, modeName, type Cohort, type Pair } from "./data";
-import { compact, fmt, reason, score, summarize } from "./stats";
+import { compact, fmt, reason, score, summarize, usd } from "./stats";
 import { Change, Empty, Export, Model, Select, pairKey, runLink, uniq } from "./ui";
 import { grouped } from "./Overview";
+import { ModeHelp } from "./Modes";
 
 type Group = ReturnType<typeof grouped>[number];
 function lines(g: Group) {
@@ -12,9 +13,11 @@ function lines(g: Group) {
 function Result({ group: g, pairs }: { group: Group; pairs: Pair[] }) {
   const s = summarize(pairs);
   const rows = [
-    ["综合均分", s.score, (v: number) => fmt(v, 2), true],
+    ["能力均分", s.capability, (v: number) => fmt(v, 2), true],
+    ["开关综合分", s.score, (v: number) => fmt(v, 2), true],
     ["质量均分", s.quality, (v: number) => fmt(v, 2), true],
     ["全部通过", s.passed, (v: number) => fmt(v), true],
+    ["平均费用", s.cost, usd, false],
     ["总用时", s.seconds, (v: number) => fmt(v, 1) + " s", false],
     ["总 Token", s.tokens, compact, false],
     ["扣缓存读取", s.net, compact, false],
@@ -76,7 +79,7 @@ export function Compare({ data }: { data: Cohort[] }) {
     [b, setB] = useState("helium-followup");
   const [entryA, setEntryA] = useState(""),
     [entryB, setEntryB] = useState("");
-  const get = (key: string) => groups.find((g) => g.key === key || g.c.id === key)!;
+  const get = (key: string) => groups.find((g) => g.key === key || g.c.id === key) ?? groups[0]!;
   const left = get(a),
     right = get(b);
   const choices = groups.map((g): [string, string] => [g.key, lines(g)]);
@@ -113,9 +116,10 @@ export function Compare({ data }: { data: Cohort[] }) {
     <>
       <div className="page-title">
         <div>
-          <h1>同题比较</h1>
+          <h1>开关比较</h1>
           <p>按题号和题面取交集，再分别计算每组开启 CodeMode 前后的变化。</p>
         </div>
+        <ModeHelp />
         {!same && measured.length > 0 && (
           <Export
             groups={[

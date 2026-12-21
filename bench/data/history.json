@@ -28,7 +28,17 @@
             "requests": 30,
             "execs": 0,
             "rounds": 14,
-            "firstRequest": 8.27
+            "firstRequest": 8.27,
+            "usage": {
+              "input": 104195,
+              "cachedInput": 682496,
+              "cacheWrite": 0,
+              "output": 16619
+            },
+            "cost": {
+              "usd": 0.649352,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -40,7 +50,17 @@
             "requests": 27,
             "execs": 22,
             "rounds": 26,
-            "firstRequest": 66.061
+            "firstRequest": 66.061,
+            "usage": {
+              "input": 77251,
+              "cachedInput": 1236608,
+              "cacheWrite": 0,
+              "output": 16871
+            },
+            "cost": {
+              "usd": 0.874032,
+              "source": "reference"
+            }
           }
         },
         {
@@ -60,7 +80,17 @@
             "requests": 20,
             "execs": 0,
             "rounds": 18,
-            "firstRequest": 7.922
+            "firstRequest": 7.922,
+            "usage": {
+              "input": 50454,
+              "cachedInput": 656256,
+              "cacheWrite": 0,
+              "output": 17945
+            },
+            "cost": {
+              "usd": 0.536706,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -72,7 +102,17 @@
             "requests": 13,
             "execs": 5,
             "rounds": 13,
-            "firstRequest": 10.438
+            "firstRequest": 10.438,
+            "usage": {
+              "input": 42812,
+              "cachedInput": 412032,
+              "cacheWrite": 0,
+              "output": 12875
+            },
+            "cost": {
+              "usd": 0.36889,
+              "source": "reference"
+            }
           }
         },
         {
@@ -92,7 +132,17 @@
             "requests": 12,
             "execs": 11,
             "rounds": 13,
-            "firstRequest": 12.326
+            "firstRequest": 12.326,
+            "usage": {
+              "input": 49806,
+              "cachedInput": 438528,
+              "cacheWrite": 0,
+              "output": 18507
+            },
+            "cost": {
+              "usd": 0.429918,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -104,7 +154,17 @@
             "requests": 26,
             "execs": 0,
             "rounds": 19,
-            "firstRequest": 25.163
+            "firstRequest": 25.163,
+            "usage": {
+              "input": 57397,
+              "cachedInput": 794368,
+              "cacheWrite": 0,
+              "output": 18616
+            },
+            "cost": {
+              "usd": 0.623674,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -135,7 +195,17 @@
             "requests": 21,
             "execs": 0,
             "rounds": 22,
-            "firstRequest": 10.867
+            "firstRequest": 10.867,
+            "usage": {
+              "input": 75961,
+              "cachedInput": 887168,
+              "cacheWrite": 0,
+              "output": 19918
+            },
+            "cost": {
+              "usd": 0.715014,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -147,7 +217,17 @@
             "requests": 18,
             "execs": 15,
             "rounds": 16,
-            "firstRequest": 16.048
+            "firstRequest": 16.048,
+            "usage": {
+              "input": 58887,
+              "cachedInput": 681728,
+              "cacheWrite": 0,
+              "output": 21383
+            },
+            "cost": {
+              "usd": 0.586936,
+              "source": "reference"
+            }
           }
         },
         {
@@ -167,7 +247,17 @@
             "requests": 16,
             "execs": 0,
             "rounds": 17,
-            "firstRequest": 25.555
+            "firstRequest": 25.555,
+            "usage": {
+              "input": 50663,
+              "cachedInput": 638336,
+              "cacheWrite": 0,
+              "output": 17522
+            },
+            "cost": {
+              "usd": 0.525626,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -179,7 +269,17 @@
             "requests": 15,
             "execs": 2,
             "rounds": 15,
-            "firstRequest": 12.564
+            "firstRequest": 12.564,
+            "usage": {
+              "input": 42792,
+              "cachedInput": 496000,
+              "cacheWrite": 0,
+              "output": 11790
+            },
+            "cost": {
+              "usd": 0.404324,
+              "source": "reference"
+            }
           }
         },
         {
@@ -199,7 +299,17 @@
             "requests": 13,
             "execs": 12,
             "rounds": 14,
-            "firstRequest": 8.57
+            "firstRequest": 8.57,
+            "usage": {
+              "input": 66502,
+              "cachedInput": 581376,
+              "cacheWrite": 0,
+              "output": 28957
+            },
+            "cost": {
+              "usd": 0.597434,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -211,7 +321,17 @@
             "requests": 18,
             "execs": 0,
             "rounds": 20,
-            "firstRequest": 7.865
+            "firstRequest": 7.865,
+            "usage": {
+              "input": 91022,
+              "cachedInput": 816512,
+              "cacheWrite": 0,
+              "output": 20030
+            },
+            "cost": {
+              "usd": 0.71048,
+              "source": "reference"
+            }
           }
         },
         {
@@ -231,7 +351,17 @@
             "requests": 19,
             "execs": 0,
             "rounds": 21,
-            "firstRequest": 11.986
+            "firstRequest": 11.986,
+            "usage": {
+              "input": 63033,
+              "cachedInput": 906112,
+              "cacheWrite": 0,
+              "output": 10497
+            },
+            "cost": {
+              "usd": 0.642104,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -243,7 +373,17 @@
             "requests": 20,
             "execs": 0,
             "rounds": 18,
-            "firstRequest": 6.532
+            "firstRequest": 6.532,
+            "usage": {
+              "input": 58736,
+              "cachedInput": 733056,
+              "cacheWrite": 0,
+              "output": 10568
+            },
+            "cost": {
+              "usd": 0.547408,
+              "source": "reference"
+            }
           }
         },
         {
@@ -263,7 +403,17 @@
             "requests": 18,
             "execs": 6,
             "rounds": 19,
-            "firstRequest": 8.474
+            "firstRequest": 8.474,
+            "usage": {
+              "input": 62668,
+              "cachedInput": 742016,
+              "cacheWrite": 0,
+              "output": 17706
+            },
+            "cost": {
+              "usd": 0.60258,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -275,7 +425,17 @@
             "requests": 18,
             "execs": 0,
             "rounds": 19,
-            "firstRequest": 15.901
+            "firstRequest": 15.901,
+            "usage": {
+              "input": 51398,
+              "cachedInput": 684672,
+              "cacheWrite": 0,
+              "output": 19367
+            },
+            "cost": {
+              "usd": 0.561334,
+              "source": "reference"
+            }
           }
         },
         {
@@ -295,7 +455,17 @@
             "requests": 14,
             "execs": 13,
             "rounds": 15,
-            "firstRequest": 13.164
+            "firstRequest": 13.164,
+            "usage": {
+              "input": 137986,
+              "cachedInput": 578304,
+              "cacheWrite": 0,
+              "output": 10941
+            },
+            "cost": {
+              "usd": 0.63077,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -307,7 +477,17 @@
             "requests": 26,
             "execs": 0,
             "rounds": 23,
-            "firstRequest": 9.304
+            "firstRequest": 9.304,
+            "usage": {
+              "input": 85472,
+              "cachedInput": 1376512,
+              "cacheWrite": 0,
+              "output": 19829
+            },
+            "cost": {
+              "usd": 0.978174,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -338,7 +518,17 @@
             "requests": 12,
             "execs": 1,
             "rounds": 12,
-            "firstRequest": 5.839
+            "firstRequest": 5.839,
+            "usage": {
+              "input": 43436,
+              "cachedInput": 371328,
+              "cacheWrite": 0,
+              "output": 11651
+            },
+            "cost": {
+              "usd": 0.342442,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -350,7 +540,17 @@
             "requests": 13,
             "execs": 0,
             "rounds": 12,
-            "firstRequest": 6.059
+            "firstRequest": 6.059,
+            "usage": {
+              "input": 66273,
+              "cachedInput": 331648,
+              "cacheWrite": 0,
+              "output": 10869
+            },
+            "cost": {
+              "usd": 0.363584,
+              "source": "reference"
+            }
           }
         },
         {
@@ -370,7 +570,17 @@
             "requests": 23,
             "execs": 0,
             "rounds": 24,
-            "firstRequest": 7.804
+            "firstRequest": 7.804,
+            "usage": {
+              "input": 63323,
+              "cachedInput": 1019136,
+              "cacheWrite": 0,
+              "output": 12821
+            },
+            "cost": {
+              "usd": 0.71314,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -382,7 +592,17 @@
             "requests": 19,
             "execs": 2,
             "rounds": 20,
-            "firstRequest": 12.691
+            "firstRequest": 12.691,
+            "usage": {
+              "input": 59952,
+              "cachedInput": 830848,
+              "cacheWrite": 0,
+              "output": 10994
+            },
+            "cost": {
+              "usd": 0.601292,
+              "source": "reference"
+            }
           }
         },
         {
@@ -402,7 +622,17 @@
             "requests": 16,
             "execs": 0,
             "rounds": 14,
-            "firstRequest": 9.625
+            "firstRequest": 9.625,
+            "usage": {
+              "input": 47756,
+              "cachedInput": 448384,
+              "cacheWrite": 0,
+              "output": 13400
+            },
+            "cost": {
+              "usd": 0.400104,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -414,7 +644,17 @@
             "requests": 24,
             "execs": 22,
             "rounds": 27,
-            "firstRequest": 8.041
+            "firstRequest": 8.041,
+            "usage": {
+              "input": 63376,
+              "cachedInput": 1226368,
+              "cacheWrite": 0,
+              "output": 25378
+            },
+            "cost": {
+              "usd": 0.892204,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -445,7 +685,17 @@
             "requests": 16,
             "execs": 0,
             "rounds": 17,
-            "firstRequest": 6.02
+            "firstRequest": 6.02,
+            "usage": {
+              "input": 53330,
+              "cachedInput": 668672,
+              "cacheWrite": 0,
+              "output": 8760
+            },
+            "cost": {
+              "usd": 0.493556,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -457,7 +707,17 @@
             "requests": 19,
             "execs": 0,
             "rounds": 20,
-            "firstRequest": 7.194
+            "firstRequest": 7.194,
+            "usage": {
+              "input": 66434,
+              "cachedInput": 871296,
+              "cacheWrite": 0,
+              "output": 11264
+            },
+            "cost": {
+              "usd": 0.6361,
+              "source": "reference"
+            }
           }
         },
         {
@@ -477,7 +737,17 @@
             "requests": 14,
             "execs": 0,
             "rounds": 11,
-            "firstRequest": 9.443
+            "firstRequest": 9.443,
+            "usage": {
+              "input": 47423,
+              "cachedInput": 322048,
+              "cacheWrite": 0,
+              "output": 14359
+            },
+            "cost": {
+              "usd": 0.342024,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -489,7 +759,17 @@
             "requests": 21,
             "execs": 5,
             "rounds": 20,
-            "firstRequest": 9.366
+            "firstRequest": 9.366,
+            "usage": {
+              "input": 73375,
+              "cachedInput": 894720,
+              "cacheWrite": 0,
+              "output": 27407
+            },
+            "cost": {
+              "usd": 0.758552,
+              "source": "reference"
+            }
           }
         },
         {
@@ -509,7 +789,17 @@
             "requests": 14,
             "execs": 0,
             "rounds": 12,
-            "firstRequest": 7.509
+            "firstRequest": 7.509,
+            "usage": {
+              "input": 51340,
+              "cachedInput": 436736,
+              "cacheWrite": 0,
+              "output": 12614
+            },
+            "cost": {
+              "usd": 0.396732,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -521,7 +811,17 @@
             "requests": 18,
             "execs": 0,
             "rounds": 22,
-            "firstRequest": 7.511
+            "firstRequest": 7.511,
+            "usage": {
+              "input": 53383,
+              "cachedInput": 853504,
+              "cacheWrite": 0,
+              "output": 16699
+            },
+            "cost": {
+              "usd": 0.633712,
+              "source": "reference"
+            }
           }
         },
         {
@@ -541,7 +841,17 @@
             "requests": 17,
             "execs": 0,
             "rounds": 17,
-            "firstRequest": 11.16
+            "firstRequest": 11.16,
+            "usage": {
+              "input": 91676,
+              "cachedInput": 552192,
+              "cacheWrite": 0,
+              "output": 15970
+            },
+            "cost": {
+              "usd": 0.555268,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -553,7 +863,17 @@
             "requests": 19,
             "execs": 0,
             "rounds": 17,
-            "firstRequest": 8.603
+            "firstRequest": 8.603,
+            "usage": {
+              "input": 56302,
+              "cachedInput": 638336,
+              "cacheWrite": 0,
+              "output": 21335
+            },
+            "cost": {
+              "usd": 0.559782,
+              "source": "reference"
+            }
           }
         },
         {
@@ -573,7 +893,17 @@
             "requests": 22,
             "execs": 16,
             "rounds": 25,
-            "firstRequest": 10.578
+            "firstRequest": 10.578,
+            "usage": {
+              "input": 69837,
+              "cachedInput": 1037056,
+              "cacheWrite": 0,
+              "output": 22792
+            },
+            "cost": {
+              "usd": 0.794954,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -585,7 +915,17 @@
             "requests": 15,
             "execs": 0,
             "rounds": 13,
-            "firstRequest": 19.792
+            "firstRequest": 19.792,
+            "usage": {
+              "input": 75492,
+              "cachedInput": 405888,
+              "cacheWrite": 0,
+              "output": 16200
+            },
+            "cost": {
+              "usd": 0.451128,
+              "source": "reference"
+            }
           }
         },
         {
@@ -605,7 +945,17 @@
             "requests": 29,
             "execs": 0,
             "rounds": 22,
-            "firstRequest": 9.882
+            "firstRequest": 9.882,
+            "usage": {
+              "input": 79786,
+              "cachedInput": 1125248,
+              "cacheWrite": 0,
+              "output": 15224
+            },
+            "cost": {
+              "usd": 0.81354,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "build",
@@ -617,7 +967,17 @@
             "requests": 11,
             "execs": 10,
             "rounds": 13,
-            "firstRequest": 10.477
+            "firstRequest": 10.477,
+            "usage": {
+              "input": 84972,
+              "cachedInput": 491136,
+              "cacheWrite": 0,
+              "output": 10390
+            },
+            "cost": {
+              "usd": 0.477852,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -648,7 +1008,17 @@
             "requests": 15,
             "execs": 12,
             "rounds": 16,
-            "firstRequest": 10.176
+            "firstRequest": 10.176,
+            "usage": {
+              "input": 60690,
+              "cachedInput": 668288,
+              "cacheWrite": 0,
+              "output": 23547
+            },
+            "cost": {
+              "usd": 0.596806,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -660,7 +1030,17 @@
             "requests": 15,
             "execs": 0,
             "rounds": 12,
-            "firstRequest": 11.907
+            "firstRequest": 11.907,
+            "usage": {
+              "input": 54722,
+              "cachedInput": 420096,
+              "cacheWrite": 0,
+              "output": 17744
+            },
+            "cost": {
+              "usd": 0.425956,
+              "source": "reference"
+            }
           }
         },
         {
@@ -680,7 +1060,17 @@
             "requests": 26,
             "execs": 0,
             "rounds": 17,
-            "firstRequest": 7.629
+            "firstRequest": 7.629,
+            "usage": {
+              "input": 64373,
+              "cachedInput": 707584,
+              "cacheWrite": 0,
+              "output": 12832
+            },
+            "cost": {
+              "usd": 0.55953,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -692,7 +1082,17 @@
             "requests": 20,
             "execs": 18,
             "rounds": 22,
-            "firstRequest": 7.241
+            "firstRequest": 7.241,
+            "usage": {
+              "input": 63952,
+              "cachedInput": 996480,
+              "cacheWrite": 0,
+              "output": 11207
+            },
+            "cost": {
+              "usd": 0.693386,
+              "source": "reference"
+            }
           }
         },
         {
@@ -712,7 +1112,17 @@
             "requests": 15,
             "execs": 0,
             "rounds": 16,
-            "firstRequest": 9.068
+            "firstRequest": 9.068,
+            "usage": {
+              "input": 52060,
+              "cachedInput": 553088,
+              "cacheWrite": 0,
+              "output": 18783
+            },
+            "cost": {
+              "usd": 0.493362,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -724,7 +1134,17 @@
             "requests": 19,
             "execs": 18,
             "rounds": 21,
-            "firstRequest": 8.512
+            "firstRequest": 8.512,
+            "usage": {
+              "input": 64513,
+              "cachedInput": 916224,
+              "cacheWrite": 0,
+              "output": 20785
+            },
+            "cost": {
+              "usd": 0.711848,
+              "source": "reference"
+            }
           }
         },
         {
@@ -744,7 +1164,17 @@
             "requests": 10,
             "execs": 8,
             "rounds": 11,
-            "firstRequest": 10.217
+            "firstRequest": 10.217,
+            "usage": {
+              "input": 44448,
+              "cachedInput": 347904,
+              "cacheWrite": 0,
+              "output": 10617
+            },
+            "cost": {
+              "usd": 0.32655,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -756,7 +1186,17 @@
             "requests": 16,
             "execs": 0,
             "rounds": 18,
-            "firstRequest": 7.903
+            "firstRequest": 7.903,
+            "usage": {
+              "input": 45953,
+              "cachedInput": 604800,
+              "cacheWrite": 0,
+              "output": 16224
+            },
+            "cost": {
+              "usd": 0.49165,
+              "source": "reference"
+            }
           }
         },
         {
@@ -776,7 +1216,17 @@
             "requests": 12,
             "execs": 0,
             "rounds": 15,
-            "firstRequest": 10.875
+            "firstRequest": 10.875,
+            "usage": {
+              "input": 65678,
+              "cachedInput": 479744,
+              "cacheWrite": 0,
+              "output": 15569
+            },
+            "cost": {
+              "usd": 0.464642,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -788,7 +1238,17 @@
             "requests": 14,
             "execs": 12,
             "rounds": 15,
-            "firstRequest": 7.493
+            "firstRequest": 7.493,
+            "usage": {
+              "input": 48999,
+              "cachedInput": 518656,
+              "cacheWrite": 0,
+              "output": 17557
+            },
+            "cost": {
+              "usd": 0.462668,
+              "source": "reference"
+            }
           }
         },
         {
@@ -808,7 +1268,17 @@
             "requests": 16,
             "execs": 15,
             "rounds": 18,
-            "firstRequest": 8.06
+            "firstRequest": 8.06,
+            "usage": {
+              "input": 72783,
+              "cachedInput": 852352,
+              "cacheWrite": 0,
+              "output": 15586
+            },
+            "cost": {
+              "usd": 0.665258,
+              "source": "reference"
+            }
           },
           "off": {
             "status": "valid",
@@ -820,7 +1290,17 @@
             "requests": 31,
             "execs": 0,
             "rounds": 17,
-            "firstRequest": 8.597
+            "firstRequest": 8.597,
+            "usage": {
+              "input": 84391,
+              "cachedInput": 887040,
+              "cacheWrite": 0,
+              "output": 15795
+            },
+            "cost": {
+              "usd": 0.707072,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -860,7 +1340,17 @@
             "requests": 14,
             "execs": 0,
             "rounds": 16,
-            "firstRequest": 18.751
+            "firstRequest": 18.751,
+            "usage": {
+              "input": 69398,
+              "cachedInput": 483840,
+              "cacheWrite": 0,
+              "output": 13258
+            },
+            "cost": {
+              "usd": 0.460264,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -891,7 +1381,17 @@
             "requests": 20,
             "execs": 0,
             "rounds": 16,
-            "firstRequest": 45.127
+            "firstRequest": 45.127,
+            "usage": {
+              "input": 76484,
+              "cachedInput": 782848,
+              "cacheWrite": 0,
+              "output": 14404
+            },
+            "cost": {
+              "usd": 0.630816,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -903,7 +1403,17 @@
             "requests": 18,
             "execs": 17,
             "rounds": 23,
-            "firstRequest": 17.576
+            "firstRequest": 17.576,
+            "usage": {
+              "input": 146736,
+              "cachedInput": 1095552,
+              "cacheWrite": 0,
+              "output": 16818
+            },
+            "cost": {
+              "usd": 0.942156,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -934,7 +1444,17 @@
             "requests": 25,
             "execs": 24,
             "rounds": 26,
-            "firstRequest": 18.815
+            "firstRequest": 18.815,
+            "usage": {
+              "input": 113569,
+              "cachedInput": 1666688,
+              "cacheWrite": 0,
+              "output": 20195
+            },
+            "cost": {
+              "usd": 1.181652,
+              "source": "reference"
+            }
           }
         },
         {
@@ -982,7 +1502,17 @@
             "tools": 23,
             "execs": 0,
             "rounds": 18,
-            "firstRequest": 14.1
+            "firstRequest": 14.1,
+            "usage": {
+              "input": 100181,
+              "cachedInput": 795776,
+              "cacheWrite": 0,
+              "output": 13304
+            },
+            "cost": {
+              "usd": 0.678074,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -994,7 +1524,17 @@
             "tools": 5,
             "execs": 5,
             "rounds": 17,
-            "firstRequest": 138.8
+            "firstRequest": 138.8,
+            "usage": {
+              "input": 121594,
+              "cachedInput": 1050368,
+              "cacheWrite": 0,
+              "output": 17741
+            },
+            "cost": {
+              "usd": 0.874818,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1023,7 +1563,17 @@
             "tools": 11,
             "execs": 11,
             "rounds": 15,
-            "firstRequest": 31.4
+            "firstRequest": 31.4,
+            "usage": {
+              "input": 66379,
+              "cachedInput": 665600,
+              "cacheWrite": 0,
+              "output": 25989
+            },
+            "cost": {
+              "usd": 0.621492,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1052,7 +1602,17 @@
             "tools": 18,
             "execs": 18,
             "rounds": 20,
-            "firstRequest": 23.2
+            "firstRequest": 23.2,
+            "usage": {
+              "input": 72324,
+              "cachedInput": 759552,
+              "cacheWrite": 0,
+              "output": 16444
+            },
+            "cost": {
+              "usd": 0.623088,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1161,7 +1721,17 @@
             "requests": 12,
             "tools": 11,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 38846,
+              "cachedInput": 277376,
+              "cacheWrite": 0,
+              "output": 4727
+            },
+            "cost": {
+              "usd": 0.244742,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1173,7 +1743,17 @@
             "requests": 8,
             "tools": 7,
             "execs": 7,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 29475,
+              "cachedInput": 280704,
+              "cacheWrite": 0,
+              "output": 4026
+            },
+            "cost": {
+              "usd": 0.223458,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1221,7 +1801,17 @@
             "requests": 25,
             "tools": 24,
             "execs": 0,
-            "errors": 2
+            "errors": 2,
+            "usage": {
+              "input": 55275,
+              "cachedInput": 906880,
+              "cacheWrite": 0,
+              "output": 10495
+            },
+            "cost": {
+              "usd": 0.62696,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1233,7 +1823,17 @@
             "requests": 21,
             "tools": 20,
             "execs": 20,
-            "errors": 1
+            "errors": 1,
+            "usage": {
+              "input": 57080,
+              "cachedInput": 949632,
+              "cacheWrite": 0,
+              "output": 11744
+            },
+            "cost": {
+              "usd": 0.65944,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1253,7 +1853,17 @@
             "requests": 20,
             "tools": 19,
             "execs": 0,
-            "errors": 2
+            "errors": 2,
+            "usage": {
+              "input": 69581,
+              "cachedInput": 959616,
+              "cacheWrite": 0,
+              "output": 17929
+            },
+            "cost": {
+              "usd": 0.726544,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "timeout",
@@ -1294,7 +1904,17 @@
             "requests": 14,
             "tools": 13,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 47070,
+              "cachedInput": 392064,
+              "cacheWrite": 0,
+              "output": 12765
+            },
+            "cost": {
+              "usd": 0.366762,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "timeout",
@@ -1324,7 +1944,17 @@
             "requests": 14,
             "tools": 13,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 50184,
+              "cachedInput": 361088,
+              "cacheWrite": 0,
+              "output": 9544
+            },
+            "cost": {
+              "usd": 0.338176,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1336,7 +1966,17 @@
             "requests": 11,
             "tools": 10,
             "execs": 2,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 49141,
+              "cachedInput": 353408,
+              "cacheWrite": 0,
+              "output": 7686
+            },
+            "cost": {
+              "usd": 0.321102,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1356,7 +1996,17 @@
             "requests": 20,
             "tools": 19,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 79296,
+              "cachedInput": 743168,
+              "cacheWrite": 0,
+              "output": 12874
+            },
+            "cost": {
+              "usd": 0.60742,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1368,7 +2018,17 @@
             "requests": 18,
             "tools": 17,
             "execs": 17,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 136369,
+              "cachedInput": 1383168,
+              "cacheWrite": 0,
+              "output": 15117
+            },
+            "cost": {
+              "usd": 1.055024,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1398,7 +2058,17 @@
             "requests": 7,
             "tools": 6,
             "execs": 6,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 40767,
+              "cachedInput": 144000,
+              "cacheWrite": 0,
+              "output": 8421
+            },
+            "cost": {
+              "usd": 0.20406,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1418,7 +2088,17 @@
             "requests": 7,
             "tools": 6,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 49049,
+              "cachedInput": 236160,
+              "cacheWrite": 0,
+              "output": 8140
+            },
+            "cost": {
+              "usd": 0.265018,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1430,7 +2110,17 @@
             "requests": 22,
             "tools": 21,
             "execs": 7,
-            "errors": 3
+            "errors": 3,
+            "usage": {
+              "input": 55381,
+              "cachedInput": 1044096,
+              "cacheWrite": 0,
+              "output": 20820
+            },
+            "cost": {
+              "usd": 0.75773,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1450,7 +2140,17 @@
             "requests": 8,
             "tools": 7,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 41191,
+              "cachedInput": 294400,
+              "cacheWrite": 0,
+              "output": 6500
+            },
+            "cost": {
+              "usd": 0.268582,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1462,7 +2162,17 @@
             "requests": 8,
             "tools": 7,
             "execs": 0,
-            "errors": 1
+            "errors": 1,
+            "usage": {
+              "input": 35535,
+              "cachedInput": 260608,
+              "cacheWrite": 0,
+              "output": 5670
+            },
+            "cost": {
+              "usd": 0.235394,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1482,7 +2192,17 @@
             "requests": 14,
             "tools": 13,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 58324,
+              "cachedInput": 585344,
+              "cacheWrite": 0,
+              "output": 8029
+            },
+            "cost": {
+              "usd": 0.457494,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1494,7 +2214,17 @@
             "requests": 14,
             "tools": 13,
             "execs": 13,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 60190,
+              "cachedInput": 579456,
+              "cacheWrite": 0,
+              "output": 9429
+            },
+            "cost": {
+              "usd": 0.466682,
+              "source": "reference"
+            }
           }
         },
         {
@@ -1514,7 +2244,17 @@
             "requests": 7,
             "tools": 6,
             "execs": 0,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 71840,
+              "cachedInput": 249856,
+              "cacheWrite": 0,
+              "output": 11920
+            },
+            "cost": {
+              "usd": 0.340128,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -1526,7 +2266,17 @@
             "requests": 13,
             "tools": 12,
             "execs": 10,
-            "errors": 0
+            "errors": 0,
+            "usage": {
+              "input": 50704,
+              "cachedInput": 440832,
+              "cacheWrite": 0,
+              "output": 18930
+            },
+            "cost": {
+              "usd": 0.435404,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -1559,7 +2309,13 @@
             "execs": 0,
             "tools": 23,
             "errors": 1,
-            "patchBytes": 3299
+            "patchBytes": 3299,
+            "usage": {
+              "input": 66139,
+              "cachedInput": 539826,
+              "cacheWrite": 0,
+              "output": 24034
+            }
           },
           "on": {
             "status": "valid",
@@ -1573,7 +2329,13 @@
             "execs": 34,
             "tools": 34,
             "errors": 0,
-            "patchBytes": 3250
+            "patchBytes": 3250,
+            "usage": {
+              "input": 115879,
+              "cachedInput": 1316350,
+              "cacheWrite": 0,
+              "output": 37627
+            }
           }
         },
         {
@@ -1595,7 +2357,13 @@
             "execs": 0,
             "tools": 28,
             "errors": 1,
-            "patchBytes": 1533
+            "patchBytes": 1533,
+            "usage": {
+              "input": 81242,
+              "cachedInput": 689187,
+              "cacheWrite": 0,
+              "output": 31697
+            }
           },
           "on": {
             "status": "valid",
@@ -1609,7 +2377,13 @@
             "execs": 8,
             "tools": 17,
             "errors": 1,
-            "patchBytes": 1597
+            "patchBytes": 1597,
+            "usage": {
+              "input": 65755,
+              "cachedInput": 501572,
+              "cacheWrite": 0,
+              "output": 24431
+            }
           }
         },
         {
@@ -1631,7 +2405,13 @@
             "execs": 0,
             "tools": 17,
             "errors": 1,
-            "patchBytes": 3079
+            "patchBytes": 3079,
+            "usage": {
+              "input": 66944,
+              "cachedInput": 451856,
+              "cacheWrite": 0,
+              "output": 25815
+            }
           },
           "on": {
             "status": "valid",
@@ -1645,7 +2425,13 @@
             "execs": 13,
             "tools": 21,
             "errors": 1,
-            "patchBytes": 3196
+            "patchBytes": 3196,
+            "usage": {
+              "input": 84261,
+              "cachedInput": 873675,
+              "cacheWrite": 0,
+              "output": 38135
+            }
           }
         },
         {
@@ -1667,7 +2453,13 @@
             "execs": 0,
             "tools": 24,
             "errors": 1,
-            "patchBytes": 1882
+            "patchBytes": 1882,
+            "usage": {
+              "input": 80633,
+              "cachedInput": 677482,
+              "cacheWrite": 0,
+              "output": 29094
+            }
           },
           "on": {
             "status": "valid",
@@ -1681,7 +2473,13 @@
             "execs": 14,
             "tools": 17,
             "errors": 1,
-            "patchBytes": 1839
+            "patchBytes": 1839,
+            "usage": {
+              "input": 62636,
+              "cachedInput": 408935,
+              "cacheWrite": 0,
+              "output": 23137
+            }
           }
         },
         {
@@ -1703,7 +2501,13 @@
             "execs": 0,
             "tools": 15,
             "errors": 1,
-            "patchBytes": 2142
+            "patchBytes": 2142,
+            "usage": {
+              "input": 78330,
+              "cachedInput": 201573,
+              "cacheWrite": 0,
+              "output": 15575
+            }
           },
           "on": {
             "status": "valid",
@@ -1717,7 +2521,13 @@
             "execs": 10,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 2105
+            "patchBytes": 2105,
+            "usage": {
+              "input": 44296,
+              "cachedInput": 163889,
+              "cacheWrite": 0,
+              "output": 11788
+            }
           }
         },
         {
@@ -1739,7 +2549,13 @@
             "execs": 0,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 920
+            "patchBytes": 920,
+            "usage": {
+              "input": 43657,
+              "cachedInput": 209911,
+              "cacheWrite": 0,
+              "output": 12225
+            }
           },
           "on": {
             "status": "valid",
@@ -1753,7 +2569,13 @@
             "execs": 7,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 1208
+            "patchBytes": 1208,
+            "usage": {
+              "input": 35509,
+              "cachedInput": 135053,
+              "cacheWrite": 0,
+              "output": 14977
+            }
           }
         },
         {
@@ -1775,7 +2597,13 @@
             "execs": 0,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 1097
+            "patchBytes": 1097,
+            "usage": {
+              "input": 33802,
+              "cachedInput": 109868,
+              "cacheWrite": 0,
+              "output": 6338
+            }
           },
           "on": {
             "status": "valid",
@@ -1789,7 +2617,13 @@
             "execs": 9,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 1168
+            "patchBytes": 1168,
+            "usage": {
+              "input": 34528,
+              "cachedInput": 101938,
+              "cacheWrite": 0,
+              "output": 6408
+            }
           }
         },
         {
@@ -1811,7 +2645,13 @@
             "execs": 0,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 923
+            "patchBytes": 923,
+            "usage": {
+              "input": 72433,
+              "cachedInput": 100779,
+              "cacheWrite": 0,
+              "output": 16270
+            }
           },
           "on": {
             "status": "valid",
@@ -1825,7 +2665,13 @@
             "execs": 9,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 1467
+            "patchBytes": 1467,
+            "usage": {
+              "input": 46235,
+              "cachedInput": 138060,
+              "cacheWrite": 0,
+              "output": 15848
+            }
           }
         },
         {
@@ -1847,7 +2693,13 @@
             "execs": 0,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 2248
+            "patchBytes": 2248,
+            "usage": {
+              "input": 37130,
+              "cachedInput": 108156,
+              "cacheWrite": 0,
+              "output": 9030
+            }
           },
           "on": {
             "status": "valid",
@@ -1861,7 +2713,13 @@
             "execs": 8,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 2133
+            "patchBytes": 2133,
+            "usage": {
+              "input": 40367,
+              "cachedInput": 116413,
+              "cacheWrite": 0,
+              "output": 11907
+            }
           }
         },
         {
@@ -1883,7 +2741,13 @@
             "execs": 0,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 3150
+            "patchBytes": 3150,
+            "usage": {
+              "input": 41980,
+              "cachedInput": 160121,
+              "cacheWrite": 0,
+              "output": 10315
+            }
           },
           "on": {
             "status": "valid",
@@ -1897,7 +2761,13 @@
             "execs": 5,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 3382
+            "patchBytes": 3382,
+            "usage": {
+              "input": 34132,
+              "cachedInput": 98216,
+              "cacheWrite": 0,
+              "output": 8933
+            }
           }
         }
       ]
@@ -1930,7 +2800,13 @@
             "execs": 0,
             "tools": 17,
             "errors": 0,
-            "patchBytes": 4740
+            "patchBytes": 4740,
+            "usage": {
+              "input": 71135,
+              "cachedInput": 439111,
+              "cacheWrite": 0,
+              "output": 23545
+            }
           },
           "on": {
             "status": "valid",
@@ -1944,7 +2820,13 @@
             "execs": 25,
             "tools": 25,
             "errors": 2,
-            "patchBytes": 5061
+            "patchBytes": 5061,
+            "usage": {
+              "input": 98115,
+              "cachedInput": 987909,
+              "cacheWrite": 0,
+              "output": 31947
+            }
           }
         },
         {
@@ -1966,7 +2848,13 @@
             "execs": 0,
             "tools": 19,
             "errors": 1,
-            "patchBytes": 7163
+            "patchBytes": 7163,
+            "usage": {
+              "input": 80181,
+              "cachedInput": 497180,
+              "cacheWrite": 0,
+              "output": 38955
+            }
           },
           "on": {
             "status": "valid",
@@ -1980,7 +2868,13 @@
             "execs": 13,
             "tools": 16,
             "errors": 0,
-            "patchBytes": 1602
+            "patchBytes": 1602,
+            "usage": {
+              "input": 69139,
+              "cachedInput": 464464,
+              "cacheWrite": 0,
+              "output": 31625
+            }
           }
         },
         {
@@ -2002,7 +2896,13 @@
             "execs": 0,
             "tools": 24,
             "errors": 0,
-            "patchBytes": 5032
+            "patchBytes": 5032,
+            "usage": {
+              "input": 81940,
+              "cachedInput": 604412,
+              "cacheWrite": 0,
+              "output": 27718
+            }
           },
           "on": {
             "status": "valid",
@@ -2016,7 +2916,13 @@
             "execs": 9,
             "tools": 18,
             "errors": 0,
-            "patchBytes": 4356
+            "patchBytes": 4356,
+            "usage": {
+              "input": 76331,
+              "cachedInput": 525250,
+              "cacheWrite": 0,
+              "output": 21999
+            }
           }
         },
         {
@@ -2038,7 +2944,13 @@
             "execs": 0,
             "tools": 33,
             "errors": 1,
-            "patchBytes": 2683
+            "patchBytes": 2683,
+            "usage": {
+              "input": 126044,
+              "cachedInput": 1469159,
+              "cacheWrite": 0,
+              "output": 55303
+            }
           },
           "on": {
             "status": "primary",
@@ -2052,7 +2964,13 @@
             "execs": 29,
             "tools": 29,
             "errors": 0,
-            "patchBytes": 2846
+            "patchBytes": 2846,
+            "usage": {
+              "input": 108706,
+              "cachedInput": 1363093,
+              "cacheWrite": 0,
+              "output": 47566
+            }
           }
         },
         {
@@ -2074,7 +2992,13 @@
             "execs": 0,
             "tools": 26,
             "errors": 1,
-            "patchBytes": 1996
+            "patchBytes": 1996,
+            "usage": {
+              "input": 69334,
+              "cachedInput": 653473,
+              "cacheWrite": 0,
+              "output": 22571
+            }
           },
           "on": {
             "status": "valid",
@@ -2088,7 +3012,13 @@
             "execs": 11,
             "tools": 19,
             "errors": 1,
-            "patchBytes": 5073
+            "patchBytes": 5073,
+            "usage": {
+              "input": 77486,
+              "cachedInput": 660361,
+              "cacheWrite": 0,
+              "output": 34491
+            }
           }
         },
         {
@@ -2110,7 +3040,13 @@
             "execs": 0,
             "tools": 22,
             "errors": 1,
-            "patchBytes": 1693
+            "patchBytes": 1693,
+            "usage": {
+              "input": 74913,
+              "cachedInput": 675459,
+              "cacheWrite": 0,
+              "output": 22545
+            }
           },
           "on": {
             "status": "valid",
@@ -2124,7 +3060,13 @@
             "execs": 12,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 1693
+            "patchBytes": 1693,
+            "usage": {
+              "input": 44351,
+              "cachedInput": 225405,
+              "cacheWrite": 0,
+              "output": 10481
+            }
           }
         },
         {
@@ -2146,7 +3088,13 @@
             "execs": 0,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 1588
+            "patchBytes": 1588,
+            "usage": {
+              "input": 43381,
+              "cachedInput": 168069,
+              "cacheWrite": 0,
+              "output": 7583
+            }
           },
           "on": {
             "status": "valid",
@@ -2160,7 +3108,13 @@
             "execs": 14,
             "tools": 17,
             "errors": 1,
-            "patchBytes": 1588
+            "patchBytes": 1588,
+            "usage": {
+              "input": 56460,
+              "cachedInput": 325158,
+              "cacheWrite": 0,
+              "output": 17873
+            }
           }
         },
         {
@@ -2182,7 +3136,13 @@
             "execs": 0,
             "tools": 24,
             "errors": 1,
-            "patchBytes": 2361
+            "patchBytes": 2361,
+            "usage": {
+              "input": 143771,
+              "cachedInput": 894804,
+              "cacheWrite": 0,
+              "output": 39620
+            }
           },
           "on": {
             "status": "valid",
@@ -2196,7 +3156,13 @@
             "execs": 22,
             "tools": 34,
             "errors": 2,
-            "patchBytes": 3719
+            "patchBytes": 3719,
+            "usage": {
+              "input": 132923,
+              "cachedInput": 1819642,
+              "cacheWrite": 0,
+              "output": 39864
+            }
           }
         },
         {
@@ -2218,7 +3184,13 @@
             "execs": 0,
             "tools": 19,
             "errors": 0,
-            "patchBytes": 2682
+            "patchBytes": 2682,
+            "usage": {
+              "input": 80452,
+              "cachedInput": 428502,
+              "cacheWrite": 0,
+              "output": 28956
+            }
           },
           "on": {
             "status": "valid",
@@ -2232,7 +3204,13 @@
             "execs": 7,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 1992
+            "patchBytes": 1992,
+            "usage": {
+              "input": 55669,
+              "cachedInput": 206638,
+              "cacheWrite": 0,
+              "output": 22866
+            }
           }
         },
         {
@@ -2254,7 +3232,13 @@
             "execs": 0,
             "tools": 36,
             "errors": 1,
-            "patchBytes": 6029
+            "patchBytes": 6029,
+            "usage": {
+              "input": 122971,
+              "cachedInput": 1635890,
+              "cacheWrite": 0,
+              "output": 45956
+            }
           },
           "on": {
             "status": "valid",
@@ -2268,7 +3252,13 @@
             "execs": 14,
             "tools": 17,
             "errors": 0,
-            "patchBytes": 2494
+            "patchBytes": 2494,
+            "usage": {
+              "input": 76184,
+              "cachedInput": 514371,
+              "cacheWrite": 0,
+              "output": 22301
+            }
           }
         },
         {
@@ -2290,7 +3280,13 @@
             "execs": 0,
             "tools": 19,
             "errors": 0,
-            "patchBytes": 1805
+            "patchBytes": 1805,
+            "usage": {
+              "input": 62387,
+              "cachedInput": 430844,
+              "cacheWrite": 0,
+              "output": 9585
+            }
           },
           "on": {
             "status": "valid",
@@ -2304,7 +3300,13 @@
             "execs": 11,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 1805
+            "patchBytes": 1805,
+            "usage": {
+              "input": 50354,
+              "cachedInput": 256738,
+              "cacheWrite": 0,
+              "output": 9090
+            }
           }
         },
         {
@@ -2326,7 +3328,13 @@
             "execs": 0,
             "tools": 16,
             "errors": 1,
-            "patchBytes": 4221
+            "patchBytes": 4221,
+            "usage": {
+              "input": 65378,
+              "cachedInput": 396606,
+              "cacheWrite": 0,
+              "output": 28392
+            }
           },
           "on": {
             "status": "valid",
@@ -2340,7 +3348,13 @@
             "execs": 9,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 5114
+            "patchBytes": 5114,
+            "usage": {
+              "input": 55071,
+              "cachedInput": 216630,
+              "cacheWrite": 0,
+              "output": 32739
+            }
           }
         },
         {
@@ -2362,7 +3376,13 @@
             "execs": 0,
             "tools": 23,
             "errors": 0,
-            "patchBytes": 1915
+            "patchBytes": 1915,
+            "usage": {
+              "input": 77531,
+              "cachedInput": 689911,
+              "cacheWrite": 0,
+              "output": 17319
+            }
           },
           "on": {
             "status": "valid",
@@ -2376,7 +3396,13 @@
             "execs": 11,
             "tools": 22,
             "errors": 0,
-            "patchBytes": 1850
+            "patchBytes": 1850,
+            "usage": {
+              "input": 83021,
+              "cachedInput": 790027,
+              "cacheWrite": 0,
+              "output": 14177
+            }
           }
         },
         {
@@ -2398,7 +3424,13 @@
             "execs": 0,
             "tools": 23,
             "errors": 0,
-            "patchBytes": 2295
+            "patchBytes": 2295,
+            "usage": {
+              "input": 80812,
+              "cachedInput": 635624,
+              "cacheWrite": 0,
+              "output": 17051
+            }
           },
           "on": {
             "status": "primary",
@@ -2412,7 +3444,13 @@
             "execs": 18,
             "tools": 18,
             "errors": 0,
-            "patchBytes": 2080
+            "patchBytes": 2080,
+            "usage": {
+              "input": 70296,
+              "cachedInput": 563604,
+              "cacheWrite": 0,
+              "output": 15758
+            }
           }
         },
         {
@@ -2434,7 +3472,13 @@
             "execs": 0,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 1220
+            "patchBytes": 1220,
+            "usage": {
+              "input": 46292,
+              "cachedInput": 199133,
+              "cacheWrite": 0,
+              "output": 12883
+            }
           },
           "on": {
             "status": "valid",
@@ -2448,7 +3492,13 @@
             "execs": 6,
             "tools": 13,
             "errors": 0,
-            "patchBytes": 1242
+            "patchBytes": 1242,
+            "usage": {
+              "input": 45540,
+              "cachedInput": 263726,
+              "cacheWrite": 0,
+              "output": 12587
+            }
           }
         },
         {
@@ -2470,7 +3520,13 @@
             "execs": 0,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 975
+            "patchBytes": 975,
+            "usage": {
+              "input": 42586,
+              "cachedInput": 236122,
+              "cacheWrite": 0,
+              "output": 6764
+            }
           },
           "on": {
             "status": "valid",
@@ -2484,7 +3540,13 @@
             "execs": 13,
             "tools": 13,
             "errors": 0,
-            "patchBytes": 1235
+            "patchBytes": 1235,
+            "usage": {
+              "input": 51315,
+              "cachedInput": 322236,
+              "cacheWrite": 0,
+              "output": 8303
+            }
           }
         },
         {
@@ -2506,7 +3568,13 @@
             "execs": 0,
             "tools": 15,
             "errors": 0,
-            "patchBytes": 1364
+            "patchBytes": 1364,
+            "usage": {
+              "input": 62540,
+              "cachedInput": 329414,
+              "cacheWrite": 0,
+              "output": 10269
+            }
           },
           "on": {
             "status": "valid",
@@ -2520,7 +3588,13 @@
             "execs": 10,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 1364
+            "patchBytes": 1364,
+            "usage": {
+              "input": 40862,
+              "cachedInput": 218688,
+              "cacheWrite": 0,
+              "output": 9192
+            }
           }
         },
         {
@@ -2542,7 +3616,13 @@
             "execs": 0,
             "tools": 17,
             "errors": 0,
-            "patchBytes": 1954
+            "patchBytes": 1954,
+            "usage": {
+              "input": 66273,
+              "cachedInput": 436698,
+              "cacheWrite": 0,
+              "output": 7806
+            }
           },
           "on": {
             "status": "valid",
@@ -2556,7 +3636,13 @@
             "execs": 13,
             "tools": 13,
             "errors": 0,
-            "patchBytes": 1940
+            "patchBytes": 1940,
+            "usage": {
+              "input": 51819,
+              "cachedInput": 304136,
+              "cacheWrite": 0,
+              "output": 7122
+            }
           }
         },
         {
@@ -2578,7 +3664,13 @@
             "execs": 0,
             "tools": 25,
             "errors": 0,
-            "patchBytes": 1078
+            "patchBytes": 1078,
+            "usage": {
+              "input": 84279,
+              "cachedInput": 517728,
+              "cacheWrite": 0,
+              "output": 10945
+            }
           },
           "on": {
             "status": "valid",
@@ -2592,7 +3684,13 @@
             "execs": 18,
             "tools": 18,
             "errors": 0,
-            "patchBytes": 1078
+            "patchBytes": 1078,
+            "usage": {
+              "input": 66812,
+              "cachedInput": 452384,
+              "cacheWrite": 0,
+              "output": 10246
+            }
           }
         },
         {
@@ -2614,7 +3712,13 @@
             "execs": 0,
             "tools": 31,
             "errors": 0,
-            "patchBytes": 1754
+            "patchBytes": 1754,
+            "usage": {
+              "input": 103560,
+              "cachedInput": 1031361,
+              "cacheWrite": 0,
+              "output": 15684
+            }
           },
           "on": {
             "status": "valid",
@@ -2628,7 +3732,13 @@
             "execs": 16,
             "tools": 23,
             "errors": 0,
-            "patchBytes": 1728
+            "patchBytes": 1728,
+            "usage": {
+              "input": 94084,
+              "cachedInput": 976272,
+              "cacheWrite": 0,
+              "output": 16776
+            }
           }
         },
         {
@@ -2650,7 +3760,13 @@
             "execs": 0,
             "tools": 23,
             "errors": 0,
-            "patchBytes": 3677
+            "patchBytes": 3677,
+            "usage": {
+              "input": 79763,
+              "cachedInput": 728597,
+              "cacheWrite": 0,
+              "output": 22888
+            }
           },
           "on": {
             "status": "valid",
@@ -2664,7 +3780,13 @@
             "execs": 23,
             "tools": 23,
             "errors": 0,
-            "patchBytes": 2928
+            "patchBytes": 2928,
+            "usage": {
+              "input": 84656,
+              "cachedInput": 844452,
+              "cacheWrite": 0,
+              "output": 18792
+            }
           }
         },
         {
@@ -2686,7 +3808,13 @@
             "execs": 0,
             "tools": 15,
             "errors": 0,
-            "patchBytes": 1607
+            "patchBytes": 1607,
+            "usage": {
+              "input": 61712,
+              "cachedInput": 335610,
+              "cacheWrite": 0,
+              "output": 23612
+            }
           },
           "on": {
             "status": "valid",
@@ -2700,7 +3828,13 @@
             "execs": 10,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 2399
+            "patchBytes": 2399,
+            "usage": {
+              "input": 48178,
+              "cachedInput": 238321,
+              "cacheWrite": 0,
+              "output": 17346
+            }
           }
         },
         {
@@ -2722,7 +3856,13 @@
             "execs": 0,
             "tools": 16,
             "errors": 0,
-            "patchBytes": 1816
+            "patchBytes": 1816,
+            "usage": {
+              "input": 58783,
+              "cachedInput": 354411,
+              "cacheWrite": 0,
+              "output": 11004
+            }
           },
           "on": {
             "status": "valid",
@@ -2736,7 +3876,13 @@
             "execs": 12,
             "tools": 13,
             "errors": 0,
-            "patchBytes": 1816
+            "patchBytes": 1816,
+            "usage": {
+              "input": 55802,
+              "cachedInput": 281199,
+              "cacheWrite": 0,
+              "output": 10156
+            }
           }
         },
         {
@@ -2758,7 +3904,13 @@
             "execs": 0,
             "tools": 23,
             "errors": 0,
-            "patchBytes": 729
+            "patchBytes": 729,
+            "usage": {
+              "input": 73253,
+              "cachedInput": 589285,
+              "cacheWrite": 0,
+              "output": 7742
+            }
           },
           "on": {
             "status": "valid",
@@ -2772,7 +3924,13 @@
             "execs": 13,
             "tools": 13,
             "errors": 0,
-            "patchBytes": 729
+            "patchBytes": 729,
+            "usage": {
+              "input": 49213,
+              "cachedInput": 273351,
+              "cacheWrite": 0,
+              "output": 7336
+            }
           }
         }
       ]
@@ -2805,7 +3963,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 2120
+            "patchBytes": 2120,
+            "usage": {
+              "input": 23562,
+              "cachedInput": 40636,
+              "cacheWrite": 0,
+              "output": 2958
+            }
           },
           "on": {
             "status": "valid",
@@ -2819,7 +3983,13 @@
             "execs": 1,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 2110
+            "patchBytes": 2110,
+            "usage": {
+              "input": 21671,
+              "cachedInput": 55070,
+              "cacheWrite": 0,
+              "output": 3712
+            }
           }
         },
         {
@@ -2841,7 +4011,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 2204
+            "patchBytes": 2204,
+            "usage": {
+              "input": 21806,
+              "cachedInput": 46792,
+              "cacheWrite": 0,
+              "output": 4039
+            }
           },
           "on": {
             "status": "valid",
@@ -2855,7 +4031,13 @@
             "execs": 1,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 2118
+            "patchBytes": 2118,
+            "usage": {
+              "input": 18881,
+              "cachedInput": 25542,
+              "cacheWrite": 0,
+              "output": 2470
+            }
           }
         },
         {
@@ -2877,7 +4059,13 @@
             "execs": 0,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 1688
+            "patchBytes": 1688,
+            "usage": {
+              "input": 15582,
+              "cachedInput": 20071,
+              "cacheWrite": 0,
+              "output": 1988
+            }
           },
           "on": {
             "status": "valid",
@@ -2891,7 +4079,13 @@
             "execs": 1,
             "tools": 3,
             "errors": 0,
-            "patchBytes": 1848
+            "patchBytes": 1848,
+            "usage": {
+              "input": 20431,
+              "cachedInput": 15432,
+              "cacheWrite": 0,
+              "output": 2029
+            }
           }
         },
         {
@@ -2913,7 +4107,13 @@
             "execs": 0,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 2451
+            "patchBytes": 2451,
+            "usage": {
+              "input": 32634,
+              "cachedInput": 78438,
+              "cacheWrite": 0,
+              "output": 2532
+            }
           },
           "on": {
             "status": "valid",
@@ -2927,7 +4127,13 @@
             "execs": 7,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2041
+            "patchBytes": 2041,
+            "usage": {
+              "input": 28652,
+              "cachedInput": 62380,
+              "cacheWrite": 0,
+              "output": 3223
+            }
           }
         },
         {
@@ -2949,7 +4155,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1483
+            "patchBytes": 1483,
+            "usage": {
+              "input": 23380,
+              "cachedInput": 45400,
+              "cacheWrite": 0,
+              "output": 3255
+            }
           },
           "on": {
             "status": "valid",
@@ -2963,7 +4175,13 @@
             "execs": 1,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1255
+            "patchBytes": 1255,
+            "usage": {
+              "input": 26262,
+              "cachedInput": 50917,
+              "cacheWrite": 0,
+              "output": 2919
+            }
           }
         },
         {
@@ -2985,7 +4203,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 4150
+            "patchBytes": 4150,
+            "usage": {
+              "input": 20911,
+              "cachedInput": 33393,
+              "cacheWrite": 0,
+              "output": 4100
+            }
           },
           "on": {
             "status": "valid",
@@ -2999,7 +4223,13 @@
             "execs": 1,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 3950
+            "patchBytes": 3950,
+            "usage": {
+              "input": 20440,
+              "cachedInput": 41134,
+              "cacheWrite": 0,
+              "output": 5205
+            }
           }
         },
         {
@@ -3021,7 +4251,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 3474
+            "patchBytes": 3474,
+            "usage": {
+              "input": 18341,
+              "cachedInput": 27006,
+              "cacheWrite": 0,
+              "output": 3557
+            }
           },
           "on": {
             "status": "valid",
@@ -3035,7 +4271,13 @@
             "execs": 5,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 3073
+            "patchBytes": 3073,
+            "usage": {
+              "input": 24954,
+              "cachedInput": 43068,
+              "cacheWrite": 0,
+              "output": 3743
+            }
           }
         },
         {
@@ -3057,7 +4299,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 2884
+            "patchBytes": 2884,
+            "usage": {
+              "input": 25892,
+              "cachedInput": 25930,
+              "cacheWrite": 0,
+              "output": 2753
+            }
           },
           "on": {
             "status": "valid",
@@ -3071,7 +4319,13 @@
             "execs": 1,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 2730
+            "patchBytes": 2730,
+            "usage": {
+              "input": 24340,
+              "cachedInput": 27129,
+              "cacheWrite": 0,
+              "output": 3348
+            }
           }
         },
         {
@@ -3093,7 +4347,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 2328
+            "patchBytes": 2328,
+            "usage": {
+              "input": 27130,
+              "cachedInput": 46386,
+              "cacheWrite": 0,
+              "output": 3538
+            }
           },
           "on": {
             "status": "valid",
@@ -3107,7 +4367,13 @@
             "execs": 3,
             "tools": 3,
             "errors": 0,
-            "patchBytes": 2258
+            "patchBytes": 2258,
+            "usage": {
+              "input": 15777,
+              "cachedInput": 25658,
+              "cacheWrite": 0,
+              "output": 3188
+            }
           }
         },
         {
@@ -3129,7 +4395,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 3197
+            "patchBytes": 3197,
+            "usage": {
+              "input": 27440,
+              "cachedInput": 68602,
+              "cacheWrite": 0,
+              "output": 3407
+            }
           },
           "on": {
             "status": "primary",
@@ -3143,7 +4415,13 @@
             "execs": 2,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 2717
+            "patchBytes": 2717,
+            "usage": {
+              "input": 32041,
+              "cachedInput": 91096,
+              "cacheWrite": 0,
+              "output": 4455
+            }
           }
         },
         {
@@ -3165,7 +4443,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1040
+            "patchBytes": 1040,
+            "usage": {
+              "input": 19258,
+              "cachedInput": 23881,
+              "cacheWrite": 0,
+              "output": 1429
+            }
           },
           "on": {
             "status": "valid",
@@ -3179,7 +4463,13 @@
             "execs": 1,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1040
+            "patchBytes": 1040,
+            "usage": {
+              "input": 19641,
+              "cachedInput": 32232,
+              "cacheWrite": 0,
+              "output": 1661
+            }
           }
         },
         {
@@ -3201,7 +4491,13 @@
             "execs": 0,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 3512
+            "patchBytes": 3512,
+            "usage": {
+              "input": 32278,
+              "cachedInput": 81752,
+              "cacheWrite": 0,
+              "output": 3942
+            }
           },
           "on": {
             "status": "valid",
@@ -3215,7 +4511,13 @@
             "execs": 12,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 3613
+            "patchBytes": 3613,
+            "usage": {
+              "input": 43168,
+              "cachedInput": 153965,
+              "cacheWrite": 0,
+              "output": 4672
+            }
           }
         },
         {
@@ -3237,7 +4539,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1777
+            "patchBytes": 1777,
+            "usage": {
+              "input": 26020,
+              "cachedInput": 18266,
+              "cacheWrite": 0,
+              "output": 1777
+            }
           },
           "on": {
             "status": "valid",
@@ -3251,7 +4559,13 @@
             "execs": 2,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 1707
+            "patchBytes": 1707,
+            "usage": {
+              "input": 28035,
+              "cachedInput": 48924,
+              "cacheWrite": 0,
+              "output": 1922
+            }
           }
         },
         {
@@ -3273,7 +4587,13 @@
             "execs": 0,
             "tools": 11,
             "errors": 1,
-            "patchBytes": 2209
+            "patchBytes": 2209,
+            "usage": {
+              "input": 46510,
+              "cachedInput": 77135,
+              "cacheWrite": 0,
+              "output": 3306
+            }
           },
           "on": {
             "status": "valid",
@@ -3287,7 +4607,13 @@
             "execs": 1,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 2179
+            "patchBytes": 2179,
+            "usage": {
+              "input": 21533,
+              "cachedInput": 32751,
+              "cacheWrite": 0,
+              "output": 2398
+            }
           }
         },
         {
@@ -3309,7 +4635,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1738
+            "patchBytes": 1738,
+            "usage": {
+              "input": 26878,
+              "cachedInput": 59649,
+              "cacheWrite": 0,
+              "output": 2472
+            }
           },
           "on": {
             "status": "valid",
@@ -3323,7 +4655,13 @@
             "execs": 6,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1707
+            "patchBytes": 1707,
+            "usage": {
+              "input": 23508,
+              "cachedInput": 48294,
+              "cacheWrite": 0,
+              "output": 2053
+            }
           }
         },
         {
@@ -3345,7 +4683,13 @@
             "execs": 0,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 1363
+            "patchBytes": 1363,
+            "usage": {
+              "input": 19266,
+              "cachedInput": 22433,
+              "cacheWrite": 0,
+              "output": 2410
+            }
           },
           "on": {
             "status": "valid",
@@ -3359,7 +4703,13 @@
             "execs": 1,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 1438
+            "patchBytes": 1438,
+            "usage": {
+              "input": 22646,
+              "cachedInput": 27087,
+              "cacheWrite": 0,
+              "output": 2044
+            }
           }
         },
         {
@@ -3381,7 +4731,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1224
+            "patchBytes": 1224,
+            "usage": {
+              "input": 23043,
+              "cachedInput": 37110,
+              "cacheWrite": 0,
+              "output": 1855
+            }
           },
           "on": {
             "status": "valid",
@@ -3395,7 +4751,13 @@
             "execs": 1,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1166
+            "patchBytes": 1166,
+            "usage": {
+              "input": 22943,
+              "cachedInput": 35339,
+              "cacheWrite": 0,
+              "output": 1842
+            }
           }
         },
         {
@@ -3417,7 +4779,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1928
+            "patchBytes": 1928,
+            "usage": {
+              "input": 24143,
+              "cachedInput": 48638,
+              "cacheWrite": 0,
+              "output": 2623
+            }
           },
           "on": {
             "status": "valid",
@@ -3431,7 +4799,13 @@
             "execs": 2,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1832
+            "patchBytes": 1832,
+            "usage": {
+              "input": 22976,
+              "cachedInput": 49540,
+              "cacheWrite": 0,
+              "output": 2189
+            }
           }
         },
         {
@@ -3453,7 +4827,13 @@
             "execs": 0,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 1851
+            "patchBytes": 1851,
+            "usage": {
+              "input": 21914,
+              "cachedInput": 19437,
+              "cacheWrite": 0,
+              "output": 2709
+            }
           },
           "on": {
             "status": "valid",
@@ -3467,7 +4847,13 @@
             "execs": 2,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2061
+            "patchBytes": 2061,
+            "usage": {
+              "input": 23540,
+              "cachedInput": 41856,
+              "cacheWrite": 0,
+              "output": 2833
+            }
           }
         },
         {
@@ -3489,7 +4875,13 @@
             "execs": 0,
             "tools": 13,
             "errors": 0,
-            "patchBytes": 1596
+            "patchBytes": 1596,
+            "usage": {
+              "input": 42657,
+              "cachedInput": 170082,
+              "cacheWrite": 0,
+              "output": 3993
+            }
           },
           "on": {
             "status": "valid",
@@ -3503,7 +4895,13 @@
             "execs": 0,
             "tools": 14,
             "errors": 0,
-            "patchBytes": 1368
+            "patchBytes": 1368,
+            "usage": {
+              "input": 42516,
+              "cachedInput": 140036,
+              "cacheWrite": 0,
+              "output": 3148
+            }
           }
         },
         {
@@ -3525,7 +4923,13 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 2097
+            "patchBytes": 2097,
+            "usage": {
+              "input": 25597,
+              "cachedInput": 57101,
+              "cacheWrite": 0,
+              "output": 3223
+            }
           },
           "on": {
             "status": "valid",
@@ -3539,7 +4943,13 @@
             "execs": 2,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1945
+            "patchBytes": 1945,
+            "usage": {
+              "input": 25243,
+              "cachedInput": 51895,
+              "cacheWrite": 0,
+              "output": 2865
+            }
           }
         },
         {
@@ -3561,7 +4971,13 @@
             "execs": 0,
             "tools": 17,
             "errors": 0,
-            "patchBytes": 2592
+            "patchBytes": 2592,
+            "usage": {
+              "input": 48558,
+              "cachedInput": 157714,
+              "cacheWrite": 0,
+              "output": 3983
+            }
           },
           "on": {
             "status": "valid",
@@ -3575,7 +4991,13 @@
             "execs": 5,
             "tools": 11,
             "errors": 0,
-            "patchBytes": 2589
+            "patchBytes": 2589,
+            "usage": {
+              "input": 43777,
+              "cachedInput": 127701,
+              "cacheWrite": 0,
+              "output": 3708
+            }
           }
         },
         {
@@ -3597,7 +5019,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1092
+            "patchBytes": 1092,
+            "usage": {
+              "input": 22972,
+              "cachedInput": 29539,
+              "cacheWrite": 0,
+              "output": 2328
+            }
           },
           "on": {
             "status": "valid",
@@ -3611,7 +5039,13 @@
             "execs": 2,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1205
+            "patchBytes": 1205,
+            "usage": {
+              "input": 28471,
+              "cachedInput": 35825,
+              "cacheWrite": 0,
+              "output": 2333
+            }
           }
         },
         {
@@ -3633,7 +5067,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1426
+            "patchBytes": 1426,
+            "usage": {
+              "input": 25209,
+              "cachedInput": 54131,
+              "cacheWrite": 0,
+              "output": 2159
+            }
           },
           "on": {
             "status": "valid",
@@ -3647,7 +5087,13 @@
             "execs": 1,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1440
+            "patchBytes": 1440,
+            "usage": {
+              "input": 28911,
+              "cachedInput": 57122,
+              "cacheWrite": 0,
+              "output": 2105
+            }
           }
         }
       ]
@@ -3680,7 +5126,13 @@
             "execs": 0,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 2315
+            "patchBytes": 2315,
+            "usage": {
+              "input": 32299,
+              "cachedInput": 92132,
+              "cacheWrite": 0,
+              "output": 3693
+            }
           },
           "on": {
             "status": "valid",
@@ -3694,7 +5146,13 @@
             "execs": 2,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 2120
+            "patchBytes": 2120,
+            "usage": {
+              "input": 23442,
+              "cachedInput": 52295,
+              "cacheWrite": 0,
+              "output": 2316
+            }
           }
         },
         {
@@ -3716,7 +5174,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 5474
+            "patchBytes": 5474,
+            "usage": {
+              "input": 20636,
+              "cachedInput": 47473,
+              "cacheWrite": 0,
+              "output": 3570
+            }
           },
           "on": {
             "status": "primary",
@@ -3730,7 +5194,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 5479
+            "patchBytes": 5479,
+            "usage": {
+              "input": 24624,
+              "cachedInput": 36096,
+              "cacheWrite": 0,
+              "output": 3856
+            }
           }
         },
         {
@@ -3752,7 +5222,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2711
+            "patchBytes": 2711,
+            "usage": {
+              "input": 26689,
+              "cachedInput": 58994,
+              "cacheWrite": 0,
+              "output": 3780
+            }
           },
           "on": {
             "status": "valid",
@@ -3766,7 +5242,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 3040
+            "patchBytes": 3040,
+            "usage": {
+              "input": 28131,
+              "cachedInput": 46676,
+              "cacheWrite": 0,
+              "output": 3612
+            }
           }
         },
         {
@@ -3788,7 +5270,13 @@
             "execs": 0,
             "tools": 13,
             "errors": 0,
-            "patchBytes": 5152
+            "patchBytes": 5152,
+            "usage": {
+              "input": 45196,
+              "cachedInput": 176421,
+              "cacheWrite": 0,
+              "output": 4863
+            }
           },
           "on": {
             "status": "valid",
@@ -3802,7 +5290,13 @@
             "execs": 4,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 4648
+            "patchBytes": 4648,
+            "usage": {
+              "input": 39370,
+              "cachedInput": 165929,
+              "cacheWrite": 0,
+              "output": 4300
+            }
           }
         },
         {
@@ -3824,7 +5318,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 1,
-            "patchBytes": 5693
+            "patchBytes": 5693,
+            "usage": {
+              "input": 24050,
+              "cachedInput": 53499,
+              "cacheWrite": 0,
+              "output": 5795
+            }
           },
           "on": {
             "status": "valid",
@@ -3838,7 +5338,13 @@
             "execs": 1,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 6852
+            "patchBytes": 6852,
+            "usage": {
+              "input": 21943,
+              "cachedInput": 39188,
+              "cacheWrite": 0,
+              "output": 5100
+            }
           }
         },
         {
@@ -3860,7 +5366,13 @@
             "execs": 0,
             "tools": 12,
             "errors": 0,
-            "patchBytes": 3016
+            "patchBytes": 3016,
+            "usage": {
+              "input": 39352,
+              "cachedInput": 146785,
+              "cacheWrite": 0,
+              "output": 4581
+            }
           },
           "on": {
             "status": "valid",
@@ -3874,7 +5386,13 @@
             "execs": 0,
             "tools": 10,
             "errors": 1,
-            "patchBytes": 3597
+            "patchBytes": 3597,
+            "usage": {
+              "input": 35173,
+              "cachedInput": 113126,
+              "cacheWrite": 0,
+              "output": 4743
+            }
           }
         },
         {
@@ -3896,7 +5414,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 2033
+            "patchBytes": 2033,
+            "usage": {
+              "input": 20463,
+              "cachedInput": 29309,
+              "cacheWrite": 0,
+              "output": 2404
+            }
           },
           "on": {
             "status": "valid",
@@ -3910,7 +5434,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1719
+            "patchBytes": 1719,
+            "usage": {
+              "input": 30301,
+              "cachedInput": 30323,
+              "cacheWrite": 0,
+              "output": 2101
+            }
           }
         },
         {
@@ -3932,7 +5462,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1530
+            "patchBytes": 1530,
+            "usage": {
+              "input": 22855,
+              "cachedInput": 33160,
+              "cacheWrite": 0,
+              "output": 2045
+            }
           },
           "on": {
             "status": "valid",
@@ -3946,7 +5482,13 @@
             "execs": 2,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 1537
+            "patchBytes": 1537,
+            "usage": {
+              "input": 22887,
+              "cachedInput": 27268,
+              "cacheWrite": 0,
+              "output": 1921
+            }
           }
         },
         {
@@ -3968,7 +5510,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1620
+            "patchBytes": 1620,
+            "usage": {
+              "input": 19327,
+              "cachedInput": 30704,
+              "cacheWrite": 0,
+              "output": 1927
+            }
           },
           "on": {
             "status": "valid",
@@ -3982,7 +5530,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1630
+            "patchBytes": 1630,
+            "usage": {
+              "input": 19342,
+              "cachedInput": 30279,
+              "cacheWrite": 0,
+              "output": 1996
+            }
           }
         },
         {
@@ -4004,7 +5558,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1898
+            "patchBytes": 1898,
+            "usage": {
+              "input": 22139,
+              "cachedInput": 33214,
+              "cacheWrite": 0,
+              "output": 2388
+            }
           },
           "on": {
             "status": "valid",
@@ -4018,7 +5578,13 @@
             "execs": 1,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 2221
+            "patchBytes": 2221,
+            "usage": {
+              "input": 20243,
+              "cachedInput": 36960,
+              "cacheWrite": 0,
+              "output": 2443
+            }
           }
         },
         {
@@ -4040,7 +5606,13 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 2639
+            "patchBytes": 2639,
+            "usage": {
+              "input": 28425,
+              "cachedInput": 49336,
+              "cacheWrite": 0,
+              "output": 3007
+            }
           },
           "on": {
             "status": "valid",
@@ -4054,7 +5626,13 @@
             "execs": 1,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2610
+            "patchBytes": 2610,
+            "usage": {
+              "input": 29496,
+              "cachedInput": 32576,
+              "cacheWrite": 0,
+              "output": 2871
+            }
           }
         },
         {
@@ -4076,7 +5654,13 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 1637
+            "patchBytes": 1637,
+            "usage": {
+              "input": 25399,
+              "cachedInput": 44533,
+              "cacheWrite": 0,
+              "output": 2470
+            }
           },
           "on": {
             "status": "valid",
@@ -4090,7 +5674,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1618
+            "patchBytes": 1618,
+            "usage": {
+              "input": 21150,
+              "cachedInput": 34410,
+              "cacheWrite": 0,
+              "output": 2973
+            }
           }
         }
       ]
@@ -4123,7 +5713,17 @@
             "execs": 0,
             "tools": 10,
             "errors": 1,
-            "patchBytes": 2354
+            "patchBytes": 2354,
+            "usage": {
+              "input": 26328,
+              "cachedInput": 126870,
+              "cacheWrite": 0,
+              "output": 5995
+            },
+            "cost": {
+              "usd": 0.125293,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4137,7 +5737,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1971
+            "patchBytes": 1971,
+            "usage": {
+              "input": 25802,
+              "cachedInput": 95550,
+              "cacheWrite": 0,
+              "output": 3149
+            },
+            "cost": {
+              "usd": 0.092649,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4159,7 +5769,17 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 4584
+            "patchBytes": 4584,
+            "usage": {
+              "input": 22149,
+              "cachedInput": 55582,
+              "cacheWrite": 0,
+              "output": 6121
+            },
+            "cost": {
+              "usd": 0.1110662,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "primary",
@@ -4173,7 +5793,17 @@
             "execs": 2,
             "tools": 9,
             "errors": 1,
-            "patchBytes": 2898
+            "patchBytes": 2898,
+            "usage": {
+              "input": 21980,
+              "cachedInput": 127778,
+              "cacheWrite": 0,
+              "output": 5659
+            },
+            "cost": {
+              "usd": 0.1133278,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4195,7 +5825,17 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 3615
+            "patchBytes": 3615,
+            "usage": {
+              "input": 24191,
+              "cachedInput": 97142,
+              "cacheWrite": 0,
+              "output": 6096
+            },
+            "cost": {
+              "usd": 0.1190562,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4209,7 +5849,17 @@
             "execs": 1,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 3326
+            "patchBytes": 3326,
+            "usage": {
+              "input": 29719,
+              "cachedInput": 103264,
+              "cacheWrite": 0,
+              "output": 5965
+            },
+            "cost": {
+              "usd": 0.1294144,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4231,7 +5881,17 @@
             "execs": 0,
             "tools": 12,
             "errors": 1,
-            "patchBytes": 5083
+            "patchBytes": 5083,
+            "usage": {
+              "input": 40509,
+              "cachedInput": 245492,
+              "cacheWrite": 0,
+              "output": 6202
+            },
+            "cost": {
+              "usd": 0.1675872,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4245,7 +5905,17 @@
             "execs": 9,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 5175
+            "patchBytes": 5175,
+            "usage": {
+              "input": 35071,
+              "cachedInput": 128407,
+              "cacheWrite": 0,
+              "output": 4603
+            },
+            "cost": {
+              "usd": 0.1290127,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4267,7 +5937,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 3601
+            "patchBytes": 3601,
+            "usage": {
+              "input": 15173,
+              "cachedInput": 82024,
+              "cacheWrite": 0,
+              "output": 4282
+            },
+            "cost": {
+              "usd": 0.0813684,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4281,7 +5961,17 @@
             "execs": 2,
             "tools": 7,
             "errors": 2,
-            "patchBytes": 3596
+            "patchBytes": 3596,
+            "usage": {
+              "input": 18462,
+              "cachedInput": 72927,
+              "cacheWrite": 0,
+              "output": 4927
+            },
+            "cost": {
+              "usd": 0.0934867,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4303,7 +5993,17 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 3379
+            "patchBytes": 3379,
+            "usage": {
+              "input": 35762,
+              "cachedInput": 119014,
+              "cacheWrite": 0,
+              "output": 6376
+            },
+            "cost": {
+              "usd": 0.1471854,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4317,7 +6017,17 @@
             "execs": 2,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2975
+            "patchBytes": 2975,
+            "usage": {
+              "input": 27407,
+              "cachedInput": 80865,
+              "cacheWrite": 0,
+              "output": 5821
+            },
+            "cost": {
+              "usd": 0.1211105,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4339,7 +6049,17 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1759
+            "patchBytes": 1759,
+            "usage": {
+              "input": 15647,
+              "cachedInput": 67967,
+              "cacheWrite": 0,
+              "output": 2821
+            },
+            "cost": {
+              "usd": 0.0663007,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4353,7 +6073,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2055
+            "patchBytes": 2055,
+            "usage": {
+              "input": 18786,
+              "cachedInput": 71869,
+              "cacheWrite": 0,
+              "output": 3499
+            },
+            "cost": {
+              "usd": 0.0797489,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4375,7 +6105,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1636
+            "patchBytes": 1636,
+            "usage": {
+              "input": 22076,
+              "cachedInput": 78088,
+              "cacheWrite": 0,
+              "output": 3151
+            },
+            "cost": {
+              "usd": 0.0834708,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4389,7 +6129,17 @@
             "execs": 2,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1604
+            "patchBytes": 1604,
+            "usage": {
+              "input": 19025,
+              "cachedInput": 75174,
+              "cacheWrite": 0,
+              "output": 2972
+            },
+            "cost": {
+              "usd": 0.0752874,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4411,7 +6161,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1588
+            "patchBytes": 1588,
+            "usage": {
+              "input": 16319,
+              "cachedInput": 70853,
+              "cacheWrite": 0,
+              "output": 4491
+            },
+            "cost": {
+              "usd": 0.0846333,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4425,7 +6185,17 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1589
+            "patchBytes": 1589,
+            "usage": {
+              "input": 15213,
+              "cachedInput": 42295,
+              "cacheWrite": 0,
+              "output": 2849
+            },
+            "cost": {
+              "usd": 0.0631455,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4447,7 +6217,17 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 2409
+            "patchBytes": 2409,
+            "usage": {
+              "input": 13317,
+              "cachedInput": 41666,
+              "cacheWrite": 0,
+              "output": 3402
+            },
+            "cost": {
+              "usd": 0.0648206,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4461,7 +6241,17 @@
             "execs": 2,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2026
+            "patchBytes": 2026,
+            "usage": {
+              "input": 14863,
+              "cachedInput": 58264,
+              "cacheWrite": 0,
+              "output": 3976
+            },
+            "cost": {
+              "usd": 0.0753124,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4483,7 +6273,17 @@
             "execs": 0,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 2615
+            "patchBytes": 2615,
+            "usage": {
+              "input": 31043,
+              "cachedInput": 131379,
+              "cacheWrite": 0,
+              "output": 7954
+            },
+            "cost": {
+              "usd": 0.1547639,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4497,7 +6297,17 @@
             "execs": 2,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2175
+            "patchBytes": 2175,
+            "usage": {
+              "input": 20170,
+              "cachedInput": 75662,
+              "cacheWrite": 0,
+              "output": 5838
+            },
+            "cost": {
+              "usd": 0.1062862,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4519,7 +6329,17 @@
             "execs": 0,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 1987
+            "patchBytes": 1987,
+            "usage": {
+              "input": 13922,
+              "cachedInput": 94324,
+              "cacheWrite": 0,
+              "output": 4746
+            },
+            "cost": {
+              "usd": 0.0847364,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "build",
@@ -4533,7 +6353,17 @@
             "execs": 2,
             "tools": 5,
             "errors": 1,
-            "patchBytes": 1305
+            "patchBytes": 1305,
+            "usage": {
+              "input": 9639,
+              "cachedInput": 52636,
+              "cacheWrite": 0,
+              "output": 2667
+            },
+            "cost": {
+              "usd": 0.0512116,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -4567,7 +6397,13 @@
             "execs": 0,
             "tools": 9,
             "errors": 1,
-            "patchBytes": 7873
+            "patchBytes": 7873,
+            "usage": {
+              "input": 30911,
+              "cachedInput": 73481,
+              "cacheWrite": 0,
+              "output": 5392
+            }
           },
           "on": {
             "status": "valid",
@@ -4581,7 +6417,13 @@
             "execs": 2,
             "tools": 11,
             "errors": 2,
-            "patchBytes": 8379
+            "patchBytes": 8379,
+            "usage": {
+              "input": 36421,
+              "cachedInput": 110328,
+              "cacheWrite": 0,
+              "output": 7723
+            }
           }
         },
         {
@@ -4604,7 +6446,13 @@
             "execs": 0,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 4002
+            "patchBytes": 4002,
+            "usage": {
+              "input": 31589,
+              "cachedInput": 75709,
+              "cacheWrite": 0,
+              "output": 5320
+            }
           },
           "on": {
             "status": "valid",
@@ -4618,7 +6466,13 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 4237
+            "patchBytes": 4237,
+            "usage": {
+              "input": 28796,
+              "cachedInput": 63791,
+              "cacheWrite": 0,
+              "output": 3739
+            }
           }
         },
         {
@@ -4641,7 +6495,13 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 668
+            "patchBytes": 668,
+            "usage": {
+              "input": 21698,
+              "cachedInput": 37776,
+              "cacheWrite": 0,
+              "output": 2139
+            }
           },
           "on": {
             "status": "valid",
@@ -4655,7 +6515,13 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 668
+            "patchBytes": 668,
+            "usage": {
+              "input": 18711,
+              "cachedInput": 29211,
+              "cacheWrite": 0,
+              "output": 1291
+            }
           }
         },
         {
@@ -4678,7 +6544,13 @@
             "execs": 0,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 4057
+            "patchBytes": 4057,
+            "usage": {
+              "input": 33780,
+              "cachedInput": 99777,
+              "cacheWrite": 0,
+              "output": 3283
+            }
           },
           "on": {
             "status": "valid",
@@ -4692,7 +6564,13 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 4081
+            "patchBytes": 4081,
+            "usage": {
+              "input": 36305,
+              "cachedInput": 103798,
+              "cacheWrite": 0,
+              "output": 3518
+            }
           }
         }
       ]
@@ -4725,7 +6603,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 8086,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 378
+            }
           },
           "on": {
             "status": "scope",
@@ -4739,7 +6623,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 8695,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 375
+            }
           }
         },
         {
@@ -4761,7 +6651,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 7969,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 347
+            }
           },
           "on": {
             "status": "scope",
@@ -4775,7 +6671,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 8541,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 375
+            }
           }
         },
         {
@@ -4797,7 +6699,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 5460,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 281
+            }
           },
           "on": {
             "status": "scope",
@@ -4811,7 +6719,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 6023,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 297
+            }
           }
         },
         {
@@ -4833,7 +6747,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 5618,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 412
+            }
           },
           "on": {
             "status": "scope",
@@ -4847,7 +6767,13 @@
             "execs": 0,
             "tools": 0,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 6252,
+              "cachedInput": 0,
+              "cacheWrite": 0,
+              "output": 411
+            }
           }
         }
       ]
@@ -4880,7 +6806,17 @@
             "execs": 0,
             "tools": 34,
             "errors": 0,
-            "patchBytes": 0
+            "patchBytes": 0,
+            "usage": {
+              "input": 150457,
+              "cachedInput": 1683526,
+              "cacheWrite": 0,
+              "output": 53750
+            },
+            "cost": {
+              "usd": 2.0135332,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4894,7 +6830,17 @@
             "execs": 32,
             "tools": 34,
             "errors": 1,
-            "patchBytes": 20526
+            "patchBytes": 20526,
+            "usage": {
+              "input": 163743,
+              "cachedInput": 2300425,
+              "cacheWrite": 0,
+              "output": 84186
+            },
+            "cost": {
+              "usd": 2.798777,
+              "source": "reference"
+            }
           }
         }
       ]
@@ -4927,7 +6873,17 @@
             "execs": 0,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 823
+            "patchBytes": 823,
+            "usage": {
+              "input": 16048,
+              "cachedInput": 57399,
+              "cacheWrite": 0,
+              "output": 1305
+            },
+            "cost": {
+              "usd": 0.0508859,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4941,7 +6897,17 @@
             "execs": 4,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 804
+            "patchBytes": 804,
+            "usage": {
+              "input": 15759,
+              "cachedInput": 60025,
+              "cacheWrite": 0,
+              "output": 1419
+            },
+            "cost": {
+              "usd": 0.0517105,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4963,7 +6929,17 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 2858
+            "patchBytes": 2858,
+            "usage": {
+              "input": 28263,
+              "cachedInput": 122321,
+              "cacheWrite": 0,
+              "output": 3884
+            },
+            "cost": {
+              "usd": 0.1075981,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -4977,7 +6953,17 @@
             "execs": 4,
             "tools": 7,
             "errors": 1,
-            "patchBytes": 2607
+            "patchBytes": 2607,
+            "usage": {
+              "input": 28114,
+              "cachedInput": 128828,
+              "cacheWrite": 0,
+              "output": 2603
+            },
+            "cost": {
+              "usd": 0.0951408,
+              "source": "reference"
+            }
           }
         },
         {
@@ -4999,7 +6985,17 @@
             "execs": 0,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 10127
+            "patchBytes": 10127,
+            "usage": {
+              "input": 47535,
+              "cachedInput": 238569,
+              "cacheWrite": 0,
+              "output": 10367
+            },
+            "cost": {
+              "usd": 0.2225969,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5013,7 +7009,17 @@
             "execs": 7,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 8157
+            "patchBytes": 8157,
+            "usage": {
+              "input": 47941,
+              "cachedInput": 223905,
+              "cacheWrite": 0,
+              "output": 12352
+            },
+            "cost": {
+              "usd": 0.2417925,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5035,7 +7041,17 @@
             "execs": 0,
             "tools": 11,
             "errors": 0,
-            "patchBytes": 2826
+            "patchBytes": 2826,
+            "usage": {
+              "input": 27958,
+              "cachedInput": 183656,
+              "cacheWrite": 0,
+              "output": 5432
+            },
+            "cost": {
+              "usd": 0.1286016,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5049,7 +7065,17 @@
             "execs": 8,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 2639
+            "patchBytes": 2639,
+            "usage": {
+              "input": 27806,
+              "cachedInput": 134176,
+              "cacheWrite": 0,
+              "output": 3470
+            },
+            "cost": {
+              "usd": 0.1037296,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5071,7 +7097,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 882
+            "patchBytes": 882,
+            "usage": {
+              "input": 22411,
+              "cachedInput": 95307,
+              "cacheWrite": 0,
+              "output": 2481
+            },
+            "cost": {
+              "usd": 0.0791627,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5085,7 +7121,17 @@
             "execs": 5,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 889
+            "patchBytes": 889,
+            "usage": {
+              "input": 27622,
+              "cachedInput": 80129,
+              "cacheWrite": 0,
+              "output": 1924
+            },
+            "cost": {
+              "usd": 0.0824969,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5107,7 +7153,17 @@
             "execs": 0,
             "tools": 9,
             "errors": 2,
-            "patchBytes": 1958
+            "patchBytes": 1958,
+            "usage": {
+              "input": 38543,
+              "cachedInput": 161116,
+              "cacheWrite": 0,
+              "output": 5868
+            },
+            "cost": {
+              "usd": 0.1518776,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5121,7 +7177,17 @@
             "execs": 8,
             "tools": 8,
             "errors": 1,
-            "patchBytes": 1875
+            "patchBytes": 1875,
+            "usage": {
+              "input": 39360,
+              "cachedInput": 159258,
+              "cacheWrite": 0,
+              "output": 5365
+            },
+            "cost": {
+              "usd": 0.1482958,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5143,7 +7209,17 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 5191
+            "patchBytes": 5191,
+            "usage": {
+              "input": 23427,
+              "cachedInput": 107875,
+              "cacheWrite": 0,
+              "output": 6812
+            },
+            "cost": {
+              "usd": 0.1257615,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5157,7 +7233,17 @@
             "execs": 3,
             "tools": 3,
             "errors": 1,
-            "patchBytes": 5269
+            "patchBytes": 5269,
+            "usage": {
+              "input": 24621,
+              "cachedInput": 49621,
+              "cacheWrite": 0,
+              "output": 6206
+            },
+            "cost": {
+              "usd": 0.1162641,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5179,7 +7265,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 1,
-            "patchBytes": 3671
+            "patchBytes": 3671,
+            "usage": {
+              "input": 30767,
+              "cachedInput": 113864,
+              "cacheWrite": 0,
+              "output": 8871
+            },
+            "cost": {
+              "usd": 0.1616304,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5193,7 +7289,17 @@
             "execs": 3,
             "tools": 3,
             "errors": 0,
-            "patchBytes": 4185
+            "patchBytes": 4185,
+            "usage": {
+              "input": 23388,
+              "cachedInput": 46866,
+              "cacheWrite": 0,
+              "output": 4906
+            },
+            "cost": {
+              "usd": 0.1005226,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5215,7 +7321,17 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1862
+            "patchBytes": 1862,
+            "usage": {
+              "input": 18809,
+              "cachedInput": 69596,
+              "cacheWrite": 0,
+              "output": 2915
+            },
+            "cost": {
+              "usd": 0.0737276,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5229,7 +7345,17 @@
             "execs": 6,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1851
+            "patchBytes": 1851,
+            "usage": {
+              "input": 17437,
+              "cachedInput": 73886,
+              "cacheWrite": 0,
+              "output": 3216
+            },
+            "cost": {
+              "usd": 0.0744226,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5251,7 +7377,17 @@
             "execs": 0,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 7160
+            "patchBytes": 7160,
+            "usage": {
+              "input": 38474,
+              "cachedInput": 216754,
+              "cacheWrite": 0,
+              "output": 5169
+            },
+            "cost": {
+              "usd": 0.1503134,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5265,7 +7401,17 @@
             "execs": 10,
             "tools": 10,
             "errors": 0,
-            "patchBytes": 7203
+            "patchBytes": 7203,
+            "usage": {
+              "input": 34036,
+              "cachedInput": 193468,
+              "cacheWrite": 0,
+              "output": 4548
+            },
+            "cost": {
+              "usd": 0.1328988,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5287,7 +7433,17 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 3394
+            "patchBytes": 3394,
+            "usage": {
+              "input": 20903,
+              "cachedInput": 78693,
+              "cacheWrite": 0,
+              "output": 4352
+            },
+            "cost": {
+              "usd": 0.0931953,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5301,7 +7457,17 @@
             "execs": 3,
             "tools": 3,
             "errors": 0,
-            "patchBytes": 3380
+            "patchBytes": 3380,
+            "usage": {
+              "input": 18498,
+              "cachedInput": 43523,
+              "cacheWrite": 0,
+              "output": 2625
+            },
+            "cost": {
+              "usd": 0.0675983,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5323,7 +7489,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1693
+            "patchBytes": 1693,
+            "usage": {
+              "input": 23497,
+              "cachedInput": 92610,
+              "cacheWrite": 0,
+              "output": 2722
+            },
+            "cost": {
+              "usd": 0.083475,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5337,7 +7513,17 @@
             "execs": 5,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1693
+            "patchBytes": 1693,
+            "usage": {
+              "input": 21305,
+              "cachedInput": 77231,
+              "cacheWrite": 0,
+              "output": 1803
+            },
+            "cost": {
+              "usd": 0.0683631,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5359,7 +7545,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 1,
-            "patchBytes": 2138
+            "patchBytes": 2138,
+            "usage": {
+              "input": 14913,
+              "cachedInput": 70535,
+              "cacheWrite": 0,
+              "output": 3239
+            },
+            "cost": {
+              "usd": 0.0692695,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5373,7 +7569,17 @@
             "execs": 5,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1984
+            "patchBytes": 1984,
+            "usage": {
+              "input": 11528,
+              "cachedInput": 56507,
+              "cacheWrite": 0,
+              "output": 1857
+            },
+            "cost": {
+              "usd": 0.0472767,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5395,7 +7601,17 @@
             "execs": 0,
             "tools": 8,
             "errors": 0,
-            "patchBytes": 4112
+            "patchBytes": 4112,
+            "usage": {
+              "input": 24328,
+              "cachedInput": 99392,
+              "cacheWrite": 0,
+              "output": 5748
+            },
+            "cost": {
+              "usd": 0.1160752,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5409,7 +7625,17 @@
             "execs": 5,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 4096
+            "patchBytes": 4096,
+            "usage": {
+              "input": 22988,
+              "cachedInput": 66983,
+              "cacheWrite": 0,
+              "output": 3642
+            },
+            "cost": {
+              "usd": 0.0890943,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5431,7 +7657,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 1,
-            "patchBytes": 735
+            "patchBytes": 735,
+            "usage": {
+              "input": 14103,
+              "cachedInput": 67173,
+              "cacheWrite": 0,
+              "output": 2424
+            },
+            "cost": {
+              "usd": 0.0591633,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5445,7 +7681,17 @@
             "execs": 5,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 755
+            "patchBytes": 755,
+            "usage": {
+              "input": 16352,
+              "cachedInput": 58983,
+              "cacheWrite": 0,
+              "output": 2191
+            },
+            "cost": {
+              "usd": 0.0605123,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5467,7 +7713,17 @@
             "execs": 0,
             "tools": 11,
             "errors": 1,
-            "patchBytes": 5079
+            "patchBytes": 5079,
+            "usage": {
+              "input": 46492,
+              "cachedInput": 211158,
+              "cacheWrite": 0,
+              "output": 7653
+            },
+            "cost": {
+              "usd": 0.1906298,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5481,7 +7737,17 @@
             "execs": 8,
             "tools": 8,
             "errors": 1,
-            "patchBytes": 5667
+            "patchBytes": 5667,
+            "usage": {
+              "input": 43814,
+              "cachedInput": 149726,
+              "cacheWrite": 0,
+              "output": 5761
+            },
+            "cost": {
+              "usd": 0.1602106,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5503,7 +7769,17 @@
             "execs": 0,
             "tools": 9,
             "errors": 0,
-            "patchBytes": 2493
+            "patchBytes": 2493,
+            "usage": {
+              "input": 29584,
+              "cachedInput": 145211,
+              "cacheWrite": 0,
+              "output": 4566
+            },
+            "cost": {
+              "usd": 0.1193491,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5517,7 +7793,17 @@
             "execs": 7,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 2351
+            "patchBytes": 2351,
+            "usage": {
+              "input": 25219,
+              "cachedInput": 107104,
+              "cacheWrite": 0,
+              "output": 3510
+            },
+            "cost": {
+              "usd": 0.0962484,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5539,7 +7825,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1258
+            "patchBytes": 1258,
+            "usage": {
+              "input": 18609,
+              "cachedInput": 79003,
+              "cacheWrite": 0,
+              "output": 2801
+            },
+            "cost": {
+              "usd": 0.0731283,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5553,7 +7849,17 @@
             "execs": 7,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 1295
+            "patchBytes": 1295,
+            "usage": {
+              "input": 23720,
+              "cachedInput": 103071,
+              "cacheWrite": 0,
+              "output": 2486
+            },
+            "cost": {
+              "usd": 0.0826071,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5575,7 +7881,17 @@
             "execs": 0,
             "tools": 8,
             "errors": 2,
-            "patchBytes": 3199
+            "patchBytes": 3199,
+            "usage": {
+              "input": 14945,
+              "cachedInput": 87287,
+              "cacheWrite": 0,
+              "output": 5227
+            },
+            "cost": {
+              "usd": 0.0908887,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5589,7 +7905,17 @@
             "execs": 4,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 3447
+            "patchBytes": 3447,
+            "usage": {
+              "input": 12515,
+              "cachedInput": 47836,
+              "cacheWrite": 0,
+              "output": 3378
+            },
+            "cost": {
+              "usd": 0.0635936,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5611,7 +7937,17 @@
             "execs": 0,
             "tools": 11,
             "errors": 2,
-            "patchBytes": 4075
+            "patchBytes": 4075,
+            "usage": {
+              "input": 43257,
+              "cachedInput": 202857,
+              "cacheWrite": 0,
+              "output": 7498
+            },
+            "cost": {
+              "usd": 0.1817797,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5625,7 +7961,17 @@
             "execs": 7,
             "tools": 8,
             "errors": 1,
-            "patchBytes": 3856
+            "patchBytes": 3856,
+            "usage": {
+              "input": 29646,
+              "cachedInput": 129812,
+              "cacheWrite": 0,
+              "output": 4388
+            },
+            "cost": {
+              "usd": 0.1161532,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5647,7 +7993,17 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 3183
+            "patchBytes": 3183,
+            "usage": {
+              "input": 18191,
+              "cachedInput": 64094,
+              "cacheWrite": 0,
+              "output": 4197
+            },
+            "cost": {
+              "usd": 0.0847614,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5661,7 +8017,17 @@
             "execs": 4,
             "tools": 4,
             "errors": 0,
-            "patchBytes": 3322
+            "patchBytes": 3322,
+            "usage": {
+              "input": 16543,
+              "cachedInput": 49941,
+              "cacheWrite": 0,
+              "output": 3054
+            },
+            "cost": {
+              "usd": 0.0686201,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5683,7 +8049,17 @@
             "execs": 0,
             "tools": 6,
             "errors": 0,
-            "patchBytes": 1516
+            "patchBytes": 1516,
+            "usage": {
+              "input": 11817,
+              "cachedInput": 53864,
+              "cacheWrite": 0,
+              "output": 3428
+            },
+            "cost": {
+              "usd": 0.0633004,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5697,7 +8073,17 @@
             "execs": 2,
             "tools": 2,
             "errors": 0,
-            "patchBytes": 1527
+            "patchBytes": 1527,
+            "usage": {
+              "input": 6908,
+              "cachedInput": 23601,
+              "cacheWrite": 0,
+              "output": 1588
+            },
+            "cost": {
+              "usd": 0.0320561,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5719,7 +8105,17 @@
             "execs": 0,
             "tools": 5,
             "errors": 0,
-            "patchBytes": 1502
+            "patchBytes": 1502,
+            "usage": {
+              "input": 15250,
+              "cachedInput": 59626,
+              "cacheWrite": 0,
+              "output": 3030
+            },
+            "cost": {
+              "usd": 0.0667626,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5733,7 +8129,17 @@
             "execs": 4,
             "tools": 4,
             "errors": 1,
-            "patchBytes": 1833
+            "patchBytes": 1833,
+            "usage": {
+              "input": 13838,
+              "cachedInput": 49599,
+              "cacheWrite": 0,
+              "output": 2624
+            },
+            "cost": {
+              "usd": 0.0588759,
+              "source": "reference"
+            }
           }
         },
         {
@@ -5755,7 +8161,17 @@
             "execs": 0,
             "tools": 7,
             "errors": 0,
-            "patchBytes": 6507
+            "patchBytes": 6507,
+            "usage": {
+              "input": 25670,
+              "cachedInput": 86715,
+              "cacheWrite": 0,
+              "output": 6245
+            },
+            "cost": {
+              "usd": 0.1224615,
+              "source": "reference"
+            }
           },
           "on": {
             "status": "valid",
@@ -5769,7 +8185,17 @@
             "execs": 9,
             "tools": 9,
             "errors": 1,
-            "patchBytes": 6551
+            "patchBytes": 6551,
+            "usage": {
+              "input": 36221,
+              "cachedInput": 178944,
+              "cacheWrite": 0,
+              "output": 7322
+            },
+            "cost": {
+              "usd": 0.1635564,
+              "source": "reference"
+            }
           }
         }
       ]

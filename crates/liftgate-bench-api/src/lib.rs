@@ -3,6 +3,7 @@ mod routes;
 
 use liftgate_bench_core::{HISTORY, Invalid, PlanRequest, Report, Run, Summary};
 use liftgate_bench_runner::Job;
+use liftgate_bench_settings::Manager;
 use liftgate_bench_store::Store;
 use liftgate_bench_tasks::Settings;
 use std::{
@@ -11,7 +12,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 use thiserror::Error;
-use tokio::{net::TcpListener, sync::oneshot};
+use tokio::{
+    net::TcpListener,
+    sync::{RwLock, oneshot},
+};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
@@ -26,6 +30,10 @@ pub enum Error {
     #[error(transparent)]
     Store(#[from] liftgate_bench_store::Error),
     #[error(transparent)]
+    Settings(#[from] liftgate_bench_settings::Error),
+    #[error("Storage is disconnected. Check the connection in storage settings")]
+    Disconnected,
+    #[error(transparent)]
     Runner(#[from] liftgate_bench_runner::Error),
     #[error("Malformed JSON or unsupported fields. See /openapi.json")]
     Body,
@@ -33,7 +41,7 @@ pub enum Error {
     Disabled,
     #[error("No matching run or trace")]
     Missing,
-    #[error("A benchmark is already running")]
+    #[error("A benchmark or storage operation is already running")]
     Busy,
     #[error("The job worker stopped")]
     Worker,
@@ -64,12 +72,52 @@ pub fn history() -> Result<Report> {
     Ok(report)
 }
 
+/// Only the explicitly selected additional cohort participates. A missing ID
+/// cannot fall through to a different run with a similar title.
+pub async fn include_cohort(
+    store: &Store,
+    report: &mut Report,
+    filter: &liftgate_bench_compare::Filter,
+) -> Result<()> {
+    if let Some(id) = filter.with_run {
+        let name = filter
+            .with
+            .as_deref()
+            .ok_or(Invalid("Specify the additional cohort"))?;
+        if report.cohorts.iter().any(|c| c.id == name) {
+            return Err(Invalid("Additional cohort already exists in the primary report").into());
+        }
+        let extra = store.get(id).await?.ok_or(Error::Missing)?;
+        if extra.report.base != report.base {
+            return Err(Invalid("Source revisions differ").into());
+        }
+        report.cohorts.push(
+            extra
+                .report
+                .cohorts
+                .into_iter()
+                .find(|c| c.id == name)
+                .ok_or(Error::Missing)?,
+        );
+    }
+    Ok(())
+}
+
 pub struct Options {
-    pub store: Arc<Store>,
+    pub storage: RwLock<Database>,
     pub settings: Settings,
     pub state_dir: PathBuf,
     pub gateway: Option<NonZeroU16>,
     pub html: &'static str,
+}
+pub struct Database {
+    pub manager: Manager,
+    pub store: Option<Arc<Store>>,
+}
+impl Database {
+    fn store(&self) -> Result<&Arc<Store>> {
+        self.store.as_ref().ok_or(Error::Disconnected)
+    }
 }
 
 struct Active {
@@ -95,6 +143,9 @@ impl Drop for Reservation {
     }
 }
 impl Server {
+    async fn store(&self) -> Result<Arc<Store>> {
+        Ok(self.options.storage.read().await.store()?.clone())
+    }
     fn active(&self) -> Option<Uuid> {
         self.active
             .lock()
@@ -112,8 +163,10 @@ impl Server {
     }
     async fn launch(self: &Arc<Self>, params: PlanRequest) -> Result<Summary> {
         let port = self.options.gateway.ok_or(Error::Disabled)?;
+        // Pin the backend until the active job reservation becomes visible.
+        let db = self.options.storage.read().await;
         let job = Job::create(
-            self.options.store.clone(),
+            db.store()?.clone(),
             self.options.settings.clone(),
             &self.options.state_dir,
             port,
@@ -121,6 +174,7 @@ impl Server {
         )?;
         let token = self.stop.child_token();
         let guard = self.reserve(job.id(), token.clone())?;
+        drop(db);
         let (tx, rx) = oneshot::channel();
         self.jobs.spawn(async move {
             let _guard = guard;

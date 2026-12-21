@@ -1,5 +1,6 @@
 //! lg-bench is independent of the lg executable and communicates with it over loopback.
 mod cli;
+mod management;
 use clap::Parser;
 use cli::{Action, Cli};
 use liftgate_bench_api as api;
@@ -7,7 +8,7 @@ use liftgate_bench_core::{
     CATALOG, HARNESSES, Invalid, MAX_REPORT_BYTES, Report, State, now_ms, select, task,
 };
 use liftgate_bench_runner::{Job, bridge};
-use liftgate_bench_store::Store;
+use liftgate_bench_settings::Manager;
 use liftgate_bench_tasks::{Settings, Source, pack, write_results};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -17,7 +18,6 @@ use std::{
     num::NonZeroU16,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
 };
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -36,6 +36,12 @@ enum Error {
     Task(#[from] liftgate_bench_tasks::Error),
     #[error(transparent)]
     Storage(#[from] liftgate_bench_store::Error),
+    #[error(transparent)]
+    Settings(#[from] liftgate_bench_settings::Error),
+    #[error("Could not contact the local Bench server. Check --port")]
+    Transport(#[from] liftgate_http_transport::error::PlatformApiError),
+    #[error("Bench returned HTTP {0}. Check the target, storage credentials or current job")]
+    Remote(u16),
     #[error("I/O error. Check paths, access permissions and listening port")]
     Io(#[from] io::Error),
     #[error("Invalid Bench configuration. See bench/config.example.toml")]
@@ -50,10 +56,20 @@ impl Error {
         use liftgate_bench_runner::Error as Worker;
         match self {
             Self::Bench(e) => e.kind(),
-            Self::Invalid(_) | Self::Json(_) => "invalid_request",
+            Self::Invalid(_)
+            | Self::Json(_)
+            | Self::Settings(
+                liftgate_bench_settings::Error::Credentials
+                | liftgate_bench_settings::Error::Store(liftgate_bench_store::Error::Config),
+            ) => "invalid_request",
             Self::Config(_) => "config",
             Self::Storage(liftgate_bench_store::Error::Disabled) => "disabled",
-            Self::Storage(_) | Self::Runner(Worker::Storage(_)) => "storage",
+            Self::Settings(liftgate_bench_settings::Error::Conflict) => "stale_settings",
+            Self::Settings(_)
+            | Self::Transport(_)
+            | Self::Remote(_)
+            | Self::Storage(_)
+            | Self::Runner(Worker::Storage(_)) => "storage",
             Self::Io(_) => "io",
             Self::Runner(Worker::Busy) => "busy",
             Self::Runner(Worker::Cancelled) => "cancelled",
@@ -94,6 +110,12 @@ fn emit(pretty: bool, value: &impl Serialize) -> Result<bool> {
     out.write_all(b"\n")?;
     Ok(true)
 }
+fn emit_bundled(pretty: bool, document: &str) -> Result<bool> {
+    emit(
+        pretty,
+        &serde_json::from_str::<serde_json::Value>(document)?,
+    )
+}
 fn read_report(reader: impl Read) -> Result<Report> {
     let mut data = Vec::new();
     reader
@@ -118,13 +140,23 @@ async fn start(cli: Cli) -> Result<bool> {
     let pretty = cli.pretty;
     // Offline exploration never needs a configured database, checkout or provider.
     match &cli.action {
-        Action::Api => {
-            println!("{}", api::OPENAPI);
-            return Ok(true);
+        Action::Storage {
+            port: Some(port),
+            command,
+        } => {
+            return management::remote(*command, *port, pretty).await;
         }
+        Action::Cancel { id, port } => return management::cancel(*port, *id, pretty).await,
+        Action::Api => return emit_bundled(pretty, api::OPENAPI),
         Action::Task { id } => return emit(pretty, task(id)?),
+        Action::Categories => return emit(pretty, &liftgate_bench_core::categories()),
         Action::Tasks { tasks } => return emit(pretty, &select(tasks)?),
         Action::Harnesses => return emit(pretty, &*HARNESSES),
+        Action::Modes => return emit_bundled(pretty, liftgate_bench_core::MODES),
+        Action::Rubric => return emit(pretty, &CATALOG.rubric),
+        Action::Compare(args) if args.run_id.is_none() && args.with_run.is_none() => {
+            return emit(pretty, &args.filter().compare(&api::history()?)?);
+        }
         Action::Search(args) => {
             if let Some(hits) = args.query()?.builtin() {
                 return emit(pretty, &hits);
@@ -156,7 +188,6 @@ async fn start(cli: Cli) -> Result<bool> {
             .ok_or(Invalid("Provide --state-dir"))?,
     )?;
     let cfg = config(&cli, &root)?;
-    let capture = !cli.no_traces && (cli.capture_traces || cfg.capture_traces);
     let gateway = cli.lg_port.or(cfg.lg_port);
     if matches!(cli.action, Action::Models) {
         let catalog = liftgate_bench_runner::models(gateway.ok_or(api::Error::Disabled)?).await?;
@@ -203,52 +234,67 @@ async fn start(cli: Cli) -> Result<bool> {
             emit(
                 pretty,
                 &json!({"task":t.id,"build":result.build,"scope_ok":result.scope_ok,"checks":result.checks,
-                "resolved":result.resolved(),"patchBytes":result.patch_bytes}),
+                "resolved":result.resolved(),"patchBytes":result.patch_bytes,
+                "capability":result.checks.grade(t, result.scope_ok && result.build)}),
             )?;
             return Ok(result.resolved());
         }
-        Action::History { traces: true, .. } => {
-            if !capture {
-                return Err(liftgate_bench_store::Error::Disabled.into());
-            }
-            println!("{}", api::ARCHIVE);
-            return Ok(true);
-        }
         _ => {}
     }
-    let store = Arc::new(Store::open(cfg.storage, &root, capture).await?);
-    let storage = store.settings();
-    if storage.recommend_traces {
+    let config_path = cli.config.map(std::path::absolute).transpose()?;
+    let manager = Manager::load(
+        &root,
+        config_path.as_deref(),
+        cfg.storage,
+        cfg.capture_traces,
+        (cli.no_traces || cli.capture_traces).then_some(!cli.no_traces),
+    )?;
+    let storage = manager.settings();
+    if let Action::Storage { command, .. } = cli.action {
+        return management::local(command, manager, pretty).await;
+    }
+    if matches!(cli.action, Action::History { traces: true, .. }) {
+        if !storage.capture_traces {
+            return Err(liftgate_bench_store::Error::Disabled.into());
+        }
+        return emit_bundled(pretty, api::ARCHIVE);
+    }
+    let connection = manager.open().await;
+    if storage.recommend_traces && connection.is_ok() {
         eprintln!(
             "ClickHouse connected. Trace capture is OFF. Consider --capture-traces for route and tool diagnostics."
         );
     }
+    if let Action::Serve { port } = cli.action {
+        // Keep the settings UI reachable when a previously saved database is offline.
+        let store = connection
+            .map_err(|e| eprintln!("Storage disconnected. {e}"))
+            .ok();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        emit(
+            pretty,
+            &json!({"url":format!("http://{}/",listener.local_addr()?),"storage":storage,"storage_connected":store.is_some(),"lg_port":gateway,"embedded_web":!WEB.is_empty()}),
+        )?;
+        let opts = api::Options {
+            storage: tokio::sync::RwLock::new(api::Database { manager, store }),
+            settings,
+            state_dir: root,
+            gateway,
+            html: WEB,
+        };
+        let stop = CancellationToken::new();
+        let server = api::serve(listener, opts, stop.clone());
+        tokio::pin!(server);
+        tokio::select! {r=&mut server=>r?,()=interrupt()=>{stop.cancel();server.await?;}}
+        return Ok(true);
+    }
+    let store = connection?;
     match cli.action {
         Action::Status => emit(
             pretty,
             &json!({"version":env!("CARGO_PKG_VERSION"),"storage":storage,"base":CATALOG.base,
             "lg_port":gateway,"embedded_web":!WEB.is_empty()}),
         ),
-        Action::Serve { port } => {
-            let listener =
-                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-            emit(
-                pretty,
-                &json!({"url":format!("http://{}/",listener.local_addr()?),"storage":storage,"lg_port":gateway,"embedded_web":!WEB.is_empty()}),
-            )?;
-            let opts = api::Options {
-                store,
-                settings,
-                state_dir: root,
-                gateway,
-                html: WEB,
-            };
-            let stop = CancellationToken::new();
-            let server = api::serve(listener, opts, stop.clone());
-            tokio::pin!(server);
-            tokio::select! {r=&mut server=>r?,()=interrupt()=>{stop.cancel();server.await?;}}
-            Ok(true)
-        }
         Action::Run(args) => {
             let plan = args.request()?.plan()?;
             let job = Job::create(
@@ -269,6 +315,15 @@ async fn start(cli: Cli) -> Result<bool> {
             Ok(summary.state == State::Completed)
         }
         Action::Runs { limit, offset } => emit(pretty, &store.list(limit, offset).await?),
+        Action::Compare(args) => {
+            let mut report = match args.run_id {
+                Some(id) => store.get(id).await?.ok_or(api::Error::Missing)?.report,
+                None => api::history()?,
+            };
+            let filter = args.filter();
+            api::include_cohort(&store, &mut report, &filter).await?;
+            emit(pretty, &filter.compare(&report)?)
+        }
         Action::Search(args) => emit(pretty, &store.search(args.query()?).await?),
         Action::Show { id } => emit(pretty, &store.get(id).await?.ok_or(api::Error::Missing)?),
         Action::Scores { id } => emit(

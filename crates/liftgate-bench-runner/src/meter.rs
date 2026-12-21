@@ -1,7 +1,8 @@
 //! Read just the ledger and registration metadata by default. No previews or payloads.
 use super::{Error, Result};
 use liftgate_bench_core::{
-    Arm, Entry, Issue, RequestTrace, Route, Side, Status, ToolTrace, Trace, harness,
+    Arm, Cost, CostSource, Entry, Issue, RequestTrace, Route, Side, Status, ToolTrace, Trace,
+    Usage, Usd, harness,
 };
 use liftgate_http_transport::{DefaultHttpTransport, HttpRequestSpec};
 use serde::{Deserialize, de::DeserializeOwned, de::IgnoredAny};
@@ -13,7 +14,7 @@ pub struct Snapshot {
     pub gateway_version: String,
     active_tasks: Vec<IgnoredAny>,
     metrics: Metrics,
-    usage: Usage,
+    usage: Ledger,
     tool_call_telemetry: ToolTotals,
     recent_tasks: Vec<Request>,
 }
@@ -22,7 +23,7 @@ struct Metrics {
     total_requests: u64,
 }
 #[derive(Deserialize)]
-struct Usage {
+struct Ledger {
     calls: u64,
     tokens: Tokens,
 }
@@ -53,6 +54,7 @@ struct Request {
     ttft_ms: Option<u64>,
     route_trace: Option<String>,
     usage: Option<RequestUsage>,
+    cost_usd: Option<f64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +74,25 @@ impl Request {
                     && u.cached_write_tokens == 0
             })
     }
+}
+
+// The gateway prices each request with its own resolved model and price period.
+// Only keep a complete sum, including auxiliary calls, reconciled to the ledger.
+fn cost(tasks: &[Request], ledger: Usage) -> Option<Cost> {
+    let mut accounted = Usage::default();
+    let mut sum = 0.0;
+    for t in tasks {
+        let u = t.usage.as_ref()?;
+        accounted.input = accounted.input.checked_add(u.input_tokens)?;
+        accounted.cached_input = accounted.cached_input.checked_add(u.cached_read_tokens)?;
+        accounted.cache_write = accounted.cache_write.checked_add(u.cached_write_tokens)?;
+        accounted.output = accounted.output.checked_add(u.output_tokens)?;
+        sum += Usd::try_from(t.cost_usd?).ok()?.amount();
+    }
+    (accounted == ledger).then_some(Cost {
+        usd: Usd::try_from(sum).ok()?,
+        source: CostSource::Gateway,
+    })
 }
 #[derive(Deserialize)]
 struct Calls {
@@ -137,8 +158,8 @@ pub struct Window {
     tools: ToolTotals,
     old_revision: u64,
     tools_count: u64,
-    tokens: Option<u64>,
-    net: Option<u64>,
+    usage: Option<Usage>,
+    cost: Option<Cost>,
 }
 impl Snapshot {
     pub fn window(self, after: Self) -> Result<Window> {
@@ -166,21 +187,18 @@ impl Snapshot {
             return Err(Error::Ledger);
         }
         let (a, b) = (self.usage.tokens, after.usage.tokens);
-        let cache = delta(a.cached_input, b.cached_input)?;
-        let total = [
-            delta(a.input, b.input)?,
-            cache,
-            delta(a.cache_write, b.cache_write)?,
-            delta(a.output, b.output)?,
-        ]
-        .into_iter()
-        .try_fold(0u64, u64::checked_add)
-        .ok_or(Error::Ledger)?;
-        let tokens = (total > 0 && !tasks.iter().any(Request::missing_usage)).then_some(total);
+        let ledger = Usage {
+            input: delta(a.input, b.input)?,
+            cached_input: delta(a.cached_input, b.cached_input)?,
+            cache_write: delta(a.cache_write, b.cache_write)?,
+            output: delta(a.output, b.output)?,
+        };
+        let total = ledger.total().ok_or(Error::Ledger)?;
+        let usage = (total > 0 && !tasks.iter().any(Request::missing_usage)).then_some(ledger);
         Ok(Window {
+            cost: usage.and_then(|u| cost(&tasks, u)),
             tasks,
-            tokens,
-            net: tokens.map(|n| n - cache),
+            usage,
             old_revision: old.revision,
             tools_count: delta(old.total_recorded, tools.total_recorded)?,
             tools,
@@ -261,8 +279,10 @@ impl Window {
             errors: None,
             first_request: first
                 .map(|t| t.started_at_unix_ms.saturating_sub(started) as f64 / 1000.0),
-            tokens: self.tokens,
-            net: self.net,
+            usage: self.usage,
+            cost: self.cost,
+            tokens: self.usage.and_then(Usage::total),
+            net: self.usage.and_then(|u| Some(u.total()? - u.cached_input)),
         })
     }
 

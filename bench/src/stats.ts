@@ -1,10 +1,12 @@
-import { type Arm, type Pair, type Side } from "./data";
+import { byId, rubric, type Arm, type Pair, type Side } from "./data";
 
 type Complete = Pair & { on: Arm; off: Arm };
 export type Values = [number, number];
-export type Metric = "score" | "seconds" | "tokens" | "net" | "rate";
+export type Metric = "capability" | "score" | "cost" | "seconds" | "tokens" | "net" | "rate";
 export const metrics: Record<Metric, string> = {
-  score: "综合分",
+  capability: "能力分",
+  score: "开关综合分",
+  cost: "平均费用 / USD",
   seconds: "用时",
   tokens: "Token",
   net: "扣除缓存读取",
@@ -20,6 +22,25 @@ export function reason(p: Pair) {
 }
 export function quality(a: Arm) {
   return a.status === "valid" ? 45 + 3 * [...a.checks.slice(1)].filter((b) => b === "1").length : 0;
+}
+
+// Absolute task credit has no dependency on another arm, speed or price.
+export function capability(task: string, a?: Arm) {
+  if (!a || a.status === "unverified") return null;
+  const initial = byId.get(task)!.initial;
+  const eligible =
+    (a.status === "valid" || a.status === "primary") &&
+    a.build !== false &&
+    a.patchBytes !== 0 &&
+    [...a.checks].some((bit, i) => bit === "1" && initial[i] === "0");
+  const points = rubric.points.map((n, i) => (eligible && a.checks[i] === "1" ? n : 0));
+  return { points, total: points.reduce((sum, v) => sum + v, 0) };
+}
+
+export function usd(value?: number | null) {
+  if (value == null) return "—";
+  if (value > 0 && value < 0.0001) return "<$0.0001";
+  return "$" + fmt(value, value < 0.1 ? 4 : 3);
 }
 
 export function score(p: Pair, side: Side): number | null {
@@ -48,6 +69,9 @@ export function summarize(rows: Pair[]) {
   const paired = rows.filter((p): p is Complete => !reason(p));
   const metered = paired.filter((p) => p.on.tokens && p.off.tokens);
   const net = metered.filter((p) => p.on.net !== undefined && p.off.net !== undefined);
+  const source = paired[0]?.off.cost?.source;
+  const priced =
+    source && paired.every((p) => p.on.cost?.source === source && p.off.cost?.source === source);
   const deltas = metered.map((p) => score(p, "on")! - score(p, "off")!);
   const wins = deltas.filter((n) => n > 1e-7).length;
   const losses = deltas.filter((n) => n < -1e-7).length;
@@ -57,10 +81,12 @@ export function summarize(rows: Pair[]) {
     netCount: net.length,
     attempts: rows.reduce((n, p) => n + Number(!!p.off) + Number(!!p.on), 0),
     score: total(metered, (_, p, s) => score(p, s)!, true),
+    cost: priced ? total(paired, (a) => a.cost!.usd, true) : null,
     seconds: total(paired, (a) => a.seconds),
     tokens: total(metered, (a) => a.tokens!),
     net: total(net, (a) => a.net!),
     quality: total(paired, quality, true),
+    capability: total(paired, (a, p) => capability(p.task, a)!.total, true),
     rate: total(paired, (a) => (quality(a) === 60 ? 100 : 0), true),
     passed: total(paired, (a) => Number(quality(a) === 60)),
     both: metered.filter(
@@ -102,6 +128,7 @@ export function compact(n?: number | null) {
   return n >= 1000 ? fmt(n / 1000, 1) + "K" : fmt(n);
 }
 export function display(metric: Metric, n: number) {
+  if (metric === "cost") return usd(n);
   if (metric === "tokens" || metric === "net") return compact(n);
   if (metric === "seconds") return fmt(n, 1) + " s";
   return fmt(n, 1) + (metric === "rate" ? "%" : "");

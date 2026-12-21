@@ -7,7 +7,8 @@ import {
   Timer,
   type LucideIcon,
 } from "lucide-react";
-import { base } from "./data";
+import { base, rubric } from "./data";
+import { ModeGuide } from "./Modes";
 import { Segments } from "./ui";
 
 function Step({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: string }) {
@@ -39,7 +40,33 @@ function Protocol() {
         </Step>
       </div>
       <article className="card prose">
-        <h2>如何计分</h2>
+        <h2>模型能力分 · 每题 100 分</h2>
+        <p>
+          按题目列出的六个行为独立给分。第一项是核心行为，值 {rubric.points[0]} 分。其余五项各{" "}
+          {rubric.points[1]} 分，首项未通过也能拿到其他项的分数。比如 R34 通过后五项可得 60 分。
+        </p>
+        <p>
+          按时交付范围内的可构建改动，且至少修复一个起始版本未通过的检查，才累计各项分值。超时、越界、没有交付和构建失败均为
+          0 分。实验环境异常不参加均分。完整通过需要 100 分。
+        </p>
+        <h3>同条件比较</h3>
+        <p>
+          固定源码、构建、Harness、推理档位、时限、编排模式和并行方式。在所选模型间按题号、实际题面及入口取交集，每个题目与入口组合等权。按计划交替的开关先后顺序不拆组。
+          <a href="#/models">打开模型对比</a>
+        </p>
+        <h3>费用从哪里来</h3>
+        <p>
+          网关按请求的实际模型和生效单价估算费用，覆盖主请求和辅助请求。历史参考价来自 Liftgate 2026-11-27
+          价目表，以评测日生效的单价乘以已入账的新输入、缓存读取、缓存写入和输出
+          Token。两种估算都不代表订阅账单。导入者提供的实付金额单独标注。
+        </p>
+        <p>
+          均价包含未得分和部分得分的尝试。用量缺失、单价未知或同一模型的费用来源混杂时，不列整组均价。费用、时间和
+          Token 均不改变能力分。
+        </p>
+      </article>
+      <article className="card prose">
+        <h2>开关综合分 · 沿用历史配对规则</h2>
         <div className="weights">
           <span>质量 60</span>
           <span>用时 20</span>
@@ -252,7 +279,7 @@ function OtherMethods() {
   );
 }
 export function Methods() {
-  const [tab, setTab] = useState<"protocol" | "diagnostics" | "other">("protocol");
+  const [tab, setTab] = useState<"protocol" | "modes" | "diagnostics" | "other">("protocol");
   return (
     <>
       <div className="page-title">
@@ -265,9 +292,24 @@ export function Methods() {
         label="评测方法"
         value={tab}
         change={setTab}
-        labels={{ protocol: "编程对照", diagnostics: "调用分析与回放", other: "界面与媒体任务" }}
+        labels={{
+          protocol: "编程对照",
+          modes: "模式说明",
+          diagnostics: "调用分析与回放",
+          other: "界面与媒体任务",
+        }}
       />
-      {tab === "protocol" ? <Protocol /> : tab === "other" ? <OtherMethods /> : <Diagnostics />}
+      {tab === "protocol" ? (
+        <Protocol />
+      ) : tab === "modes" ? (
+        <article className="card prose stack">
+          <ModeGuide />
+        </article>
+      ) : tab === "other" ? (
+        <OtherMethods />
+      ) : (
+        <Diagnostics />
+      )}
     </>
   );
 }

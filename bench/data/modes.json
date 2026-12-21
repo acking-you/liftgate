@@ -1,0 +1,26 @@
+{
+  "off": {
+    "name": "关闭 · 直连工具",
+    "applies": "全部 Harness",
+    "flag": "--no-code-mode",
+    "description": "模型直接调用客户端提供的读写、检索或命令工具。仍然可以编写代码和执行脚本。这一侧是配对评测的基线。"
+  },
+  "hybrid": {
+    "name": "混合",
+    "applies": "Codex CLI / App Server",
+    "flag": "--code-mode",
+    "description": "直连工具与 exec、wait 同时可用。模型可以用 JavaScript 串联多次调用、筛选结果，也可以直接用单个工具。"
+  },
+  "strict": {
+    "name": "严格",
+    "applies": "Codex CLI / App Server",
+    "flag": "--code-mode-only",
+    "description": "读写文件、执行命令等工作区操作经由 exec 编排，耗时任务可用 wait 接续。协作等宿主工具仍可能单独提供。"
+  },
+  "native": {
+    "name": "原生",
+    "applies": "其他 Harness",
+    "flag": "客户端默认开关",
+    "description": "开启侧使用对应客户端支持的编排机制，例如 OpenCode 的 execute 或 Pi 的 QuickJS。覆盖的工具范围取决于客户端和版本。"
+  }
+}

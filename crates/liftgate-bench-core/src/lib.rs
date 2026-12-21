@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 pub const SCHEMA: &str = "liftgate.bench/1";
 pub const HISTORY: &str = include_str!("../../../bench/data/history.json");
+pub const MODES: &str = include_str!("../../../bench/data/modes.json");
 pub const MAX_REPORT_BYTES: usize = 8_000_000;
 
 #[derive(Debug, Error)]
@@ -21,6 +22,14 @@ pub struct Invalid(pub &'static str);
 pub struct Catalog {
     pub base: String,
     pub tasks: Vec<Task>,
+    pub rubric: Rubric,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Rubric {
+    pub id: String,
+    pub points: [u8; 6],
+    pub rule: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -28,6 +37,7 @@ pub struct Task {
     pub id: String,
     pub title: String,
     pub suite: String,
+    pub category: String,
     pub instruction: String,
     pub scope: String,
     pub initial: String,
@@ -56,8 +66,18 @@ pub struct Harness {
     pub modes: Vec<String>,
 }
 pub static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../bench/tasks/catalog.json"))
-        .expect("bundled task catalog matches the schema")
+    let catalog: Catalog = serde_json::from_str(include_str!("../../../bench/tasks/catalog.json"))
+        .expect("bundled task catalog matches the schema");
+    assert_eq!(
+        catalog
+            .rubric
+            .points
+            .map(u16::from)
+            .into_iter()
+            .sum::<u16>(),
+        100
+    );
+    catalog
 });
 pub static HARNESSES: LazyLock<Vec<Harness>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../bench/data/harnesses.json"))
@@ -70,6 +90,16 @@ pub fn task(id: &str) -> Result<&'static Task, Invalid> {
         .iter()
         .find(|t| t.id.eq_ignore_ascii_case(id))
         .ok_or(Invalid("Unknown task ID"))
+}
+pub fn categories() -> std::collections::BTreeMap<&'static str, Vec<&'static str>> {
+    let mut groups = std::collections::BTreeMap::new();
+    for t in &CATALOG.tasks {
+        groups
+            .entry(t.category.as_str())
+            .or_insert_with(Vec::new)
+            .push(t.id.as_str());
+    }
+    groups
 }
 pub fn harness(id: &str) -> Result<&'static Harness, Invalid> {
     HARNESSES

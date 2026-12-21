@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Liftgate Bench",
-    "version": "1.0.0",
-    "description": "Read status, preview a plan, then submit the same matrix to runs. Poll the returned ID and inspect scores and exclusions. Use application/json for every POST."
+    "version": "1.1.0",
+    "description": "Use status and storage to inspect the local runner. Compare matched model scores and per-attempt cost via history/compare or runs/{id}/compare. Preview each plan before launching. POST bodies use application/json."
   },
   "servers": [
     {
@@ -35,7 +35,7 @@
     "/tasks": {
       "get": {
         "operationId": "listTasks",
-        "summary": "Select a suite or comma-separated task IDs",
+        "summary": "Select all, quick, a suite, category name or comma-separated task IDs",
         "parameters": [
           {
             "name": "tasks",
@@ -630,6 +630,451 @@
           }
         }
       }
+    },
+    "/modes": {
+      "get": {
+        "operationId": "listModes",
+        "summary": "Explain the baseline and three enabled modes",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Modes"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/rubric": {
+      "get": {
+        "operationId": "getRubric",
+        "summary": "Read independent criteria weights and grading conditions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rubric"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/categories": {
+      "get": {
+        "operationId": "listCategories",
+        "summary": "List task IDs by category",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/history/compare": {
+      "get": {
+        "operationId": "compareHistory",
+        "summary": "Compare models in historical cohorts",
+        "parameters": [
+          {
+            "name": "cohort",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Evaluate this cohort. By default each cohort stays separate."
+          },
+          {
+            "name": "with",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional compatible cohort ID with other models. Requires cohort."
+          },
+          {
+            "name": "with_run",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "A saved run containing the additional cohort. Requires with."
+          },
+          {
+            "name": "side",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "default": "on"
+            }
+          },
+          {
+            "name": "models",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated model IDs, default all models in the condition group."
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "effort",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ModelComparison"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs/{id}/compare": {
+      "get": {
+        "operationId": "compareRun",
+        "summary": "Compare models in a saved run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cohort",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Evaluate this cohort. By default each cohort stays separate."
+          },
+          {
+            "name": "with",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional compatible cohort ID with other models. Requires cohort."
+          },
+          {
+            "name": "with_run",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "A saved run containing the additional cohort. Requires with."
+          },
+          {
+            "name": "side",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "default": "on"
+            }
+          },
+          {
+            "name": "models",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated model IDs, default all models in the condition group."
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "effort",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ModelComparison"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage": {
+      "get": {
+        "operationId": "getStorage",
+        "summary": "Read storage selection and trace policy without secrets",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      },
+      "post": {
+        "operationId": "setStorage",
+        "summary": "Check, initialize and switch backend without moving data. Returns 409 during active jobs or on stale revision.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage/test": {
+      "post": {
+        "operationId": "testStorage",
+        "summary": "Probe a target without activating it or creating tables. Send null to test the current target.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StorageChange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage/reset": {
+      "post": {
+        "operationId": "resetStorage",
+        "summary": "Restore the initial TOML or built-in target and remove the local selection",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage/reload": {
+      "post": {
+        "operationId": "reloadStorage",
+        "summary": "Reconnect using the last locally persisted selection",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -683,6 +1128,13 @@
           },
           "embedded_web": {
             "type": "boolean"
+          },
+          "storage_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storage_connected": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -691,7 +1143,9 @@
           "storage",
           "lg_port",
           "active",
-          "embedded_web"
+          "embedded_web",
+          "storage_revision",
+          "storage_connected"
         ]
       },
       "Task": {
@@ -713,7 +1167,8 @@
             "type": "string"
           },
           "initial": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[01]{6}$"
           },
           "build": {
             "type": "boolean"
@@ -722,7 +1177,12 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "category": {
+            "type": "string"
           }
         },
         "required": [
@@ -733,7 +1193,8 @@
           "instruction",
           "initial",
           "build",
-          "labels"
+          "labels",
+          "category"
         ]
       },
       "Harness": {
@@ -786,7 +1247,7 @@
           "tasks": {
             "type": "string",
             "default": "quick",
-            "description": "Suite ID, all, or comma-separated task IDs."
+            "description": "Category name from /categories, suite ID, quick, all or comma-separated task IDs."
           },
           "harnesses": {
             "type": "array",
@@ -987,6 +1448,12 @@
           "traceOrdinal": {
             "type": "integer",
             "description": "One-based position in this run. Only set when tracing is enabled."
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Cost"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
           }
         },
         "required": [
@@ -1205,6 +1672,49 @@
               "string",
               "null"
             ]
+          },
+          "category": {
+            "type": "string"
+          },
+          "onCapability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Capability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offCapability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Capability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "onCost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Cost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offCost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Cost"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1216,8 +1726,14 @@
           "effort",
           "on",
           "off",
-          "reason"
-        ]
+          "reason",
+          "category",
+          "onCapability",
+          "offCapability",
+          "onCost",
+          "offCost"
+        ],
+        "description": "off/on are legacy paired scores. Each side has independent criterion credit and optional USD cost."
       },
       "Run": {
         "type": "object",
@@ -1561,6 +2077,527 @@
           "client",
           "ordinal",
           "side"
+        ]
+      },
+      "ModeInfo": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "flag": {
+            "type": "string"
+          },
+          "applies": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "flag",
+          "applies"
+        ]
+      },
+      "Modes": {
+        "type": "object",
+        "properties": {
+          "off": {
+            "$ref": "#/components/schemas/ModeInfo"
+          },
+          "hybrid": {
+            "$ref": "#/components/schemas/ModeInfo"
+          },
+          "strict": {
+            "$ref": "#/components/schemas/ModeInfo"
+          },
+          "native": {
+            "$ref": "#/components/schemas/ModeInfo"
+          }
+        },
+        "required": [
+          "off",
+          "hybrid",
+          "strict",
+          "native"
+        ]
+      },
+      "Rubric": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "rule": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "points",
+          "rule"
+        ]
+      },
+      "Capability": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "minItems": 6,
+            "maxItems": 6
+          }
+        },
+        "required": [
+          "total",
+          "points"
+        ]
+      },
+      "Usage": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cachedInput": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheWrite": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "input",
+          "cachedInput",
+          "cacheWrite",
+          "output"
+        ],
+        "additionalProperties": false,
+        "description": "Four disjoint token counts. Sum must equal tokens. Subtract cachedInput to obtain net."
+      },
+      "CostSource": {
+        "type": "string",
+        "enum": [
+          "reference",
+          "gateway",
+          "reported"
+        ]
+      },
+      "Cost": {
+        "type": "object",
+        "properties": {
+          "usd": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMaximum": 1000000000000.0
+          },
+          "source": {
+            "$ref": "#/components/schemas/CostSource"
+          }
+        },
+        "required": [
+          "usd",
+          "source"
+        ],
+        "additionalProperties": false,
+        "description": "USD per attempt. Gateway and historical reference estimates require a usage breakdown. Reported actual charges can stand alone. Omit unknown costs."
+      },
+      "ModelSample": {
+        "type": "object",
+        "properties": {
+          "cohort": {
+            "type": "string"
+          },
+          "pair": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "task": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "capability": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "arm": {
+            "$ref": "#/components/schemas/Arm"
+          }
+        },
+        "required": [
+          "cohort",
+          "pair",
+          "task",
+          "client",
+          "capability",
+          "arm"
+        ]
+      },
+      "ModelRow": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number"
+          },
+          "meanPoints": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "full": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "partial": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "meanSeconds": {
+            "type": "number"
+          },
+          "meanTokens": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meanOutput": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meanRequests": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priced": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "costSource": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CostSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costUsd": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meanCostUsd": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelSample"
+            }
+          }
+        },
+        "required": [
+          "model",
+          "score",
+          "meanPoints",
+          "full",
+          "partial",
+          "meanSeconds",
+          "meanTokens",
+          "meanOutput",
+          "meanRequests",
+          "priced",
+          "costSource",
+          "costUsd",
+          "meanCostUsd",
+          "samples"
+        ]
+      },
+      "ModelComparison": {
+        "type": "object",
+        "properties": {
+          "cohort": {
+            "type": "string"
+          },
+          "with": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "build": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "hybrid",
+              "strict",
+              "native"
+            ]
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off"
+            ]
+          },
+          "harness": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "parallel": {
+            "type": "boolean"
+          },
+          "candidates": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "matched": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelRow"
+            }
+          }
+        },
+        "required": [
+          "cohort",
+          "with",
+          "build",
+          "limit",
+          "mode",
+          "side",
+          "harness",
+          "effort",
+          "parallel",
+          "candidates",
+          "matched",
+          "rows"
+        ],
+        "description": "Each row uses the same question, prompt and client tuples. Unavailable or mixed price sources make the corresponding aggregate null. Missing usage never creates free tasks."
+      },
+      "StorageTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "local"
+                ]
+              },
+              "directory": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "backend"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "clickhouse"
+                ]
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "description": "HTTP loopback or HTTPS origin without credentials, path, query or fragment."
+              },
+              "database": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "user": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "backend",
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "StorageChange": {
+        "type": "object",
+        "properties": {
+          "storage": {
+            "$ref": "#/components/schemas/StorageTarget"
+          },
+          "capture_traces": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true,
+            "format": "password",
+            "description": "Only for ClickHouse. Omit to retain the current credential for an unchanged target. Send an empty string to clear. Stored in an owner-private local file on save."
+          }
+        },
+        "required": [
+          "storage"
+        ],
+        "additionalProperties": false,
+        "description": "Send the revision from GET /storage to reject stale changes. A new target defaults to trace collection off. The operator may force a trace setting at launch."
+      },
+      "StorageView": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageTarget"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "capture_traces": {
+            "type": "boolean"
+          },
+          "trace_locked": {
+            "type": "boolean"
+          },
+          "configured_traces": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "storage",
+          "overridden",
+          "has_password",
+          "capture_traces",
+          "trace_locked",
+          "configured_traces"
         ]
       }
     },

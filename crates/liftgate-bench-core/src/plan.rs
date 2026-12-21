@@ -6,7 +6,7 @@ pub fn select(query: &str) -> Result<Vec<&'static Task>, Invalid> {
     let suite: Vec<_> = CATALOG
         .tasks
         .iter()
-        .filter(|t| query == "all" || t.suite == query)
+        .filter(|t| query == "all" || t.suite == query || t.category == query)
         .collect();
     if !suite.is_empty() {
         return Ok(suite);
@@ -78,6 +78,16 @@ impl FromStr for Client {
 pub enum Side {
     Off,
     On,
+}
+impl FromStr for Side {
+    type Err = Invalid;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "off" => Ok(Self::Off),
+            "on" => Ok(Self::On),
+            _ => Err(Invalid("Expected off or on")),
+        }
+    }
 }
 impl Side {
     pub fn other(self) -> Self {

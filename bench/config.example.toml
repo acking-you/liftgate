@@ -1,4 +1,6 @@
 # Copy to ~/.liftgate/bench/config.toml or pass --config PATH.
+# A selection saved in the Web UI or via `lg-bench storage set` overrides the
+# storage and capture settings here. Use `lg-bench storage reset` to restore them.
 # The server can browse, import, search and plan without an lg gateway.
 # Only provide a port dedicated to this benchmark to enable model jobs.
 # lg_port = 28721

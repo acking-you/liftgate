@@ -14,6 +14,7 @@ liftgate-http-transport.workspace = true
 liftgate-state-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "rt"] }
 url.workspace = true

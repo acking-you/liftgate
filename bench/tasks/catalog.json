@@ -4,6 +4,7 @@
     {
       "id": "r01",
       "suite": "original",
+      "category": "用量与计费",
       "title": "额度时间窗新旧线协议",
       "scope": "liftgate-types",
       "instruction": "部分定价的服务端和面板已经升级，liftgate-types 的每个配额 meter 仍会丢掉三项估算信息。请恢复 QuotaMeterEstimate 独立的 lookback_ms (u64)、mixed_intervals (u32)、last_hour_unpriced_calls (u64)，字段公开，缺省为 0，写出时包括零值，兼容已有估算、未知 confidence、旧的 report 以及没提供价格的实例，不改变上层 report 的 lookback_ms。 范围限 liftgate-types。",
@@ -21,6 +22,7 @@
     {
       "id": "r02",
       "suite": "original",
+      "category": "协议与网络",
       "title": "ACP 上游错误分类与优先级",
       "scope": "liftgate-acp-banners",
       "instruction": "为 ACP 错误横幅增加 ContentPolicyRejected，供已有服务层明确区分上游内容策略拒绝。识别 PROHIBITED_CONTENT、A response attempt was blocked by content safety filters、The prompt contains sensitive words that violate，或同时含 The prompt could not be submitted 和 Prohibited Use Policy 的文本，英文短语忽略大小写。额度和上下文超限仍优先于拒绝，拒绝优先于限速。AcpBannerFilter 合并信号时保留首条具体信号，任何具体信号可替代泛化的 FatalAgentError，额度耗尽始终优先。保留输出清理和已有调用方约定。 范围限 liftgate-acp-banners。",
@@ -38,6 +40,7 @@
     {
       "id": "r03",
       "suite": "original",
+      "category": "工具与编排",
       "title": "CodeMode 静态嵌套调用统计",
       "scope": "liftgate-codemode-js",
       "instruction": "恢复 liftgate-codemode-js 遗失的 for_each_tool_call 实现，供现有遥测调用。按源代码出现顺序枚举 tools 或 globalThis.tools 的静态调用点，支持点号、单/双引号方括号、可选链和模板插值表达式。只上报非空、至多 128 字节、由 ASCII 字母数字及 _ - . $ : 组成的原始工具名。保留重复调用点，每个语法位置只算一次。不要把普通属性读取、动态下标、其他对象的 tools、注释、正则及字符串里的示例算入。复用既有词法机制，保留 mcp_lg_ 前缀修复和虚拟工具例外，无新依赖。 范围限 liftgate-codemode-js。",
@@ -55,6 +58,7 @@
     {
       "id": "r04",
       "suite": "original",
+      "category": "会话与记忆",
       "title": "Codex 子代理信箱归一化",
       "scope": "liftgate-types",
       "instruction": "Responses 归一化已开始处理 Codex V2 agent_message，但 input_tools 的 agent_mail 还没接上，导致编译失败。按现有签名补齐。文本以 <agent_message> 起行，若有 author、recipient 则依次写成双引号属性（&、双引号和 < 做 XML 属性转义）。非空白正文原样放下一行，分段内容中每个有文本的非空白部分独占一行，再另起一行 </agent_message>。任何部分是 encrypted_content 时，整条正文只能是 [Encrypted agent message unavailable.]，不能暴露混合正文。无内容或全空白不产生消息。保留 tool output 的转义及普通用户输入的原有行为。 范围限 liftgate-types。",
@@ -72,6 +76,7 @@
     {
       "id": "r05",
       "suite": "original",
+      "category": "调度与诊断",
       "title": "路由追踪中保留溢出信息",
       "scope": "liftgate-route-graph",
       "instruction": "路由追踪 TraceStep 丢掉了上下文溢出记录。按现有服务端调用恢复 Spill 变体。线格式沿用 snake_case 的 step 标签，包含 instance 字符串、现有类型化的 SpillEvent 和可选的 occurrences (u64)。次数缺失或 null 可以读取，未设置时省略，保留现有步骤和嵌套枚举对未知值的兼容行为。这个步骤不应保留请求、工具正文或文件路径。 范围限 liftgate-route-graph。",
@@ -89,6 +94,7 @@
     {
       "id": "r06",
       "suite": "original",
+      "category": "工具与编排",
       "title": "裸 exec 的增量透传",
       "scope": "liftgate-tool-parser",
       "instruction": "修复增量解析器的裸 exec 流式输出。工具标签内首行为 exec（LF 或 CRLF）且后面已收到普通源码时，不等闭合标签，立即发出一次 raw 的 ToolCallStart 及增量，拼接必须等于终态代码，去掉标题与源码之前的空白。支持任意切块，包括标题、换行与关闭标签跨块。若首个非空字符为反引号则等到结束再交给已有解码器。不得提前把其他名称、空体或只有前缀的输入识别为 exec，保留 // @exec: 等现有格式。移除过时的 RawToolCallEnvelope 定义。 范围限 liftgate-tool-parser。",
@@ -106,6 +112,7 @@
     {
       "id": "r07",
       "suite": "original",
+      "category": "模型与路由",
       "title": "Oh My Pi 的模型与推理级别",
       "scope": "liftgate-pi-catalog",
       "instruction": "让 models.rs 恢复与 liftgate-pi-catalog 当前公开接口兼容。兼容 Pi 与 Oh My Pi 的目录及 RPC。PiRpcModelDescriptor 应支持可选 kind、thinkingLevelMap（字符串值或 null）和 thinking。导出的 Thinking 支持 Listing 字符串数组或 Session 对象（efforts、defaultLevel 可缺省），contextWindow 和 maxTokens 为空时返回 0。supports_level(&str) 仅 reasoning 时为真，显式数组或 efforts 的优先级最高，否则按映射，null 禁止，未指定默认只支持 off/minimal/low/medium/high。default_level() 返回 session 的 Option<&str>。routable_models_ranked 接收列表及 provider 到 usize 的排名函数，按排名、provider、id 排序。它、routable_models 及 select_pi_rpc_model 都要排除网关自身和非聊天 kind，kind 缺省视为聊天，忽略 ASCII 大小写。保持原有名字解析。 范围限 liftgate-pi-catalog。",
@@ -123,6 +130,7 @@
     {
       "id": "r08",
       "suite": "original",
+      "category": "用量与计费",
       "title": "预计算额度历史区间",
       "scope": "liftgate-usage-ledger",
       "instruction": "仪表盘会针对同一组模型查询大量历史区间，当前每次 spend_between 都扫描全部模型。为 UsageLedger 增加 spend_history(&self, prices: &PriceBook, provider_id: &str, from: u64, now: u64, takes: impl Fn(&str) -> bool) -> impl Fn(u64, u64) -> Spend。构建时一次过滤并按现有规则定价，返回闭包按区间读已聚合的 15 分钟桶，范围内重复采样不能重新扫描模型。区间外回退 spend_between，保持半开区间、部分重叠、当前未完桶及未定价调用数的口径，空区间返回默认值。超长时间范围也要限制内存，最多按已有历史上限分配。保留原接口。 范围限 liftgate-usage-ledger。",
@@ -140,6 +148,7 @@
     {
       "id": "r09",
       "suite": "original",
+      "category": "工具与编排",
       "title": "审批请求与实际拒绝分类",
       "scope": "liftgate-tool-failures",
       "instruction": "修正 reports_command_launch_or_rejection 对没有错误位的 CLI 输出的误判。Codex 整段（去掉首尾空白）为 approval request failed 时记 ToolError。OMP 表示无交互界面无法确认时记 SandboxRejected，仅匹配忽略开头空白和可选 Error: 前缀的首行，格式为 Tool \"名字\" 或 Eval prelude \"名字\" 加空格，再接 requires approval but no interactive UI available. 或 requires approval but no interactive UI is available. 或 has pending provider safety checks but no interactive UI is available.。引号内名称非空且不能跨行，可有后续说明。不要误判正文引用和空名，保持现有命令错误分类。 范围限 liftgate-tool-failures。",
@@ -157,6 +166,7 @@
     {
       "id": "r10",
       "suite": "original",
+      "category": "工具与编排",
       "title": "上下文分页工具名一致性",
       "scope": "liftgate-spill",
       "instruction": "修复使用本地工具名的会话在读取溢出文本后，继续分页时被提示调用错误工具的问题。给 SpillStore 增加链式 with_reader_name(SpillReaderName)，使用它的 TruncationSpillSink::spill_reader 和 read_slice 各种翻页提示都要一致，包括超长单行、行数或字节上限及 query 匹配窗口。沿用已有 SpillReaderName 类型，默认构造及独立 read_slice_from 仍使用原限定名，原有函数参数、路径校验、游标和 UTF-8 处理保持不变。 范围限 liftgate-spill。",
@@ -174,6 +184,7 @@
     {
       "id": "r11",
       "suite": "original",
+      "category": "协议与网络",
       "title": "OpenAPI 中的会话与终端声明",
       "scope": "liftgate-api-catalog",
       "instruction": "补齐 API 目录对 openapi_with_auth(version: &str, base_url: &str, keyed: bool) 的公开导出，返回 OpenAPI JSON。普通无密钥 HTTP 声明无需认证，有密钥的 HTTP 支持 bearer 或 x-api-key，HTTPS 无论 keyed 与否都支持 bearer 或 __Host-lg_session cookie。所有 Tag::Terminal 操作对每种选项再同时要求 x-liftgate-terminal-key 请求头。方案名依次用 bearer、apiKey、webDevice、terminalGrant。保持 openapi(version, base_url) 等价于 keyed=false，不改变其他路径和请求体。 范围限 liftgate-api-catalog。",
@@ -191,6 +202,7 @@
     {
       "id": "r12",
       "suite": "original",
+      "category": "多模态与附件",
       "title": "实时会话中的图片声明与预算",
       "scope": "liftgate-live-conversations",
       "instruction": "让实时会话历史适配新的 CanonicalPart::ImageBase64 和 CapturedFullPart::Image。保留原声明的 declared_media_type（可无），实际预览仍按校正后的 media_type 且遵守原始内容校验与图片上限。复制前计算元数据预算时，需要把原声明的字节长度一并计入，沿用原本的元数据预算上限，避免多张图的声明漏计。不要更改其他 part 的处理。 范围限 liftgate-live-conversations。",
@@ -208,6 +220,7 @@
     {
       "id": "r13",
       "suite": "followup",
+      "category": "模型与路由",
       "title": "模型后缀与原生推理级别",
       "scope": "liftgate-types",
       "instruction": "修复 liftgate-types 的模型后缀解析。resolve_effort_family 和 resolve_model_id 支持完整 ReasoningEffort 对应的四档 variant 语义。后缀仅认 low、medium、high、xhigh，忽略大小写，基础名非空。保留精确模型不自动升档、显式降档、同家族回退顺序和枚举序列化。交付限该范围的生产源码。",
@@ -225,6 +238,7 @@
     {
       "id": "r14",
       "suite": "followup",
+      "category": "模型与路由",
       "title": "Gemini 推理档位与请求生成",
       "scope": "liftgate-provider-http",
       "instruction": "在 liftgate-provider-http 补齐 Gemini 的 ReasoningEffort 支持。Off、Minimal 同 Low，Max、Ultra、Persistent 同 XHigh。公开 gemini_reasoning_levels(model: &str) 返回可区分的 low、medium、high 静态切片，旧 3-pro 无中档，不支持的模型返回空。兼容 models/、大小写和首尾空白，保留各模型预算和 includeThoughts 默认值。交付限该范围的生产源码。",
@@ -242,6 +256,7 @@
     {
       "id": "r15",
       "suite": "followup",
+      "category": "用量与计费",
       "title": "按共享额度池构造消费索引",
       "scope": "liftgate-quota-ledger",
       "instruction": "给 liftgate-quota-ledger 的 QuotaLedger 增加 estimate_with_history(instance, now_ms, lookback_ms: Option<u64>, history)，返回类型同 estimate。history: Fn(u64, GroupModels) -> F，每个可归属分组调用一次，组内共用 F: Fn(u64, u64) -> Spend。起点为 now 饱和减去指定窗口（缺省 RETENTION_MS）、一小时和组内最长实际窗口的最大值。保留原有可选窗口、默认回退、顺序和旧接口行为。交付限该范围的生产源码。",
@@ -259,6 +274,7 @@
     {
       "id": "r16",
       "suite": "followup",
+      "category": "模型与路由",
       "title": "路由图编辑的模型组与展示规则",
       "scope": "liftgate-route-graph",
       "instruction": "为 liftgate-route-graph 增加 set_model_group、remove_model_group，支持指定路由和配置的默认路由。组名去空白，同名替换，成员 model 去空白后为空或同组名时存 None，其他属性保留。删除不存在的组报 UnknownModelGroup。set_route 支持 listing 与 clear listing。旧 qualified 清空 listing，显式 listing 优先且重置 qualified，clear 优先级最高并恢复两者默认值。交付限该范围的生产源码。",
@@ -276,6 +292,7 @@
     {
       "id": "r17",
       "suite": "followup",
+      "category": "协议与网络",
       "title": "HTTP 错误的结构化分类",
       "scope": "liftgate-http-transport",
       "instruction": "修复 liftgate-http-transport 的 HTTP 错误分类。支持顶层、error 和数组首元素的 error 中的字符串 code、去空白的 message。429 的 insufficient_quota 优先判 QuotaExhausted，其他 429 和 529 保留重试语义。无专门分类的 4xx 若 code 为 context_length_exceeded，返回不可重试的 ContextLengthExceeded { message }。保留原有优先级和空响应、长原文兜底，不因正文提及代码而误判。交付限该范围的生产源码。",
@@ -293,6 +310,7 @@
     {
       "id": "r18",
       "suite": "followup",
+      "category": "工具与编排",
       "title": "CodeMode 模板文本的字面量修复",
       "scope": "liftgate-codemode-js",
       "instruction": "补齐 liftgate-codemode-js 的 escape_template_body(body, raw)。保留普通模板及 V4A 的反引号转义。String.raw 修复不多加反斜杠，字面反引号转成插入单个反引号的插值，空或未闭合插值只把 $ 换成单个美元符号插值。插值内用双引号。保留有效插值、转义、合法脚本、深度限制和重复规范化稳定性。交付限该范围的生产源码。",
@@ -310,6 +328,7 @@
     {
       "id": "r19",
       "suite": "reserve",
+      "category": "工具与编排",
       "title": "MCP 批次与借用消息",
       "scope": "liftgate-mcp-gateway",
       "instruction": "在 liftgate-mcp-gateway 恢复 decode 和 bridge_batch 共用的批次解析。消息数上限可达但不能超过，超出时返回 TooManyMessages，不能接受多余尾部数据。空批次、嵌套值、单包和工具列表识别保持有效。桥接上限 4096，返回消息应借用原输入并保留原文。 交付限该 crate 的生产源码。",
@@ -327,6 +346,7 @@
     {
       "id": "r20",
       "suite": "reserve",
+      "category": "调度与诊断",
       "title": "捕获内容按指针分页",
       "scope": "liftgate-assistant-inspection",
       "instruction": "在 liftgate-assistant-inspection 补齐公开 page(bytes: &[u8], pointer: &str, offset: usize) -> Option<Value>。空指针选完整 UTF-8 原文，非空 JSON Pointer 最长 512 字节，支持对象、数组与 ~1 和 ~0。切片保留原始表示。按所选内容的字节偏移分页，单页不超过 PAGE_BYTES 且不拆开字符。结果包括 path、offset、bytes（所选内容总字节数）、next_offset 和 text，末页 next_offset 为 null。非法路径或偏移返回 None。 交付限该 crate 的生产源码。",
@@ -344,6 +364,7 @@
     {
       "id": "r21",
       "suite": "reserve",
+      "category": "命令行与安装",
       "title": "终端时间显示",
       "scope": "liftgate-display-format",
       "instruction": "在 liftgate-display-format 恢复公开的 format_relative_ms(timestamp_ms, now_ms)、format_elapsed_ms(timestamp_ms, now_ms)、format_utc_hms(timestamp_ms)，均为 u64 毫秒输入和 String 返回。相对时间向下取整，未来与不足 5 秒显示 just now，其余以最大整单位显示如 5s ago、1m ago、1h ago、1d ago。relative 对零时间戳显示 —，elapsed 将零当作纪元。UTC 输出 24 小时制 HH:MM:SSZ。 交付限该 crate 的生产源码。",
@@ -361,6 +382,7 @@
     {
       "id": "r22",
       "suite": "reserve",
+      "category": "模型与路由",
       "title": "显式供应商与路由选择器",
       "scope": "liftgate-types",
       "instruction": "在 liftgate-types 恢复 ProviderRouteSpec 的 parse、provider、to_route_segment。支持显式供应商、route: 路由（前缀不区分大小写）、后接 @优化模式和单独 @模式。两段分别忽略首尾空格。空输入、非法目标、空模式与未知模式返回 None。provider 只对显式供应商返回引用，序列化路径段沿用已有规范格式。 交付限该 crate 的生产源码。",
@@ -378,6 +400,7 @@
     {
       "id": "r23",
       "suite": "reserve",
+      "category": "工具与编排",
       "title": "流式工具调用预览",
       "scope": "liftgate-tool-parser",
       "instruction": "在 liftgate-tool-parser 补齐 IncrementalToolParser::preview_prefix，借用并返回累积预览里稳定的正文。出现 <agy_tool_call 或 </agy_tool_call 时只保留最早标记前的内容，末尾疑似未完标签的前缀也不能提前显示。已有待解析的标签、半截前缀或中止帧时返回空。其余 UTF-8 正文保持原样。 交付限该 crate 的生产源码。",
@@ -395,6 +418,7 @@
     {
       "id": "r24",
       "suite": "reserve",
+      "category": "工具与编排",
       "title": "补丁输入中的转义兼容",
       "scope": "liftgate-v4a",
       "instruction": "在 liftgate-v4a 恢复公开 unescape_lenient_json_string(raw: &str) -> String。输入是无外层引号的正文，兼容 JSON 的短转义、四位 Unicode 转义和 UTF-16 代理对。未知、残缺或非法转义保留原文，不能吞掉后面的有效字符或转义。普通文本和已有补丁处理接口保持不变。 交付限该 crate 的生产源码。",
@@ -412,6 +436,7 @@
     {
       "id": "r25",
       "suite": "reserve",
+      "category": "会话与记忆",
       "title": "会话命令行别名",
       "scope": "liftgate-session-aliases",
       "instruction": "在 liftgate-session-aliases 恢复 Claude、Oh My Pi、Pi、OpenCode 的会话别名。只处理开头的 resume、continue 和 Claude fork。紧随的帮助选项只去掉别名。continue 或 resume --last 走 --continue。resume 默认 --resume，OpenCode 默认 --continue，指定目标时 Pi 和 OpenCode 用 --session。Claude fork 跟随 --resume 或 --last 对应的 --continue，--fork-session 接在目标或选项后。保留其余原生参数。 交付限该 crate 的生产源码。",
@@ -429,6 +454,7 @@
     {
       "id": "r26",
       "suite": "reserve",
+      "category": "命令行与安装",
       "title": "下载速率与剩余时间",
       "scope": "liftgate-transfer-progress",
       "instruction": "在 liftgate-transfer-progress 恢复 SpeedTracker::new(起始 Instant)、record(now: Instant, downloaded_bytes: u64) -> f64 和 estimate_eta_secs(downloaded: u64, total: Option<u64>, rate_bps: f64) -> Option<u64>。速率按最近 2 秒累计差计算，样本间隔至少 80 毫秒，至少留两次采样。跨度小于 150 毫秒时用全程均速，起步不超过 10 毫秒为零，字节回退不下溢。剩余秒数向上取整，未知总量、非有限或不足 1 B/s 时无估算，已完成优先返回 0。 交付限该 crate 的生产源码。",
@@ -446,6 +472,7 @@
     {
       "id": "r27",
       "suite": "reserve",
+      "category": "调度与诊断",
       "title": "定时器持有与续期",
       "scope": "liftgate-timing-wheel",
       "instruction": "在 liftgate-timing-wheel 恢复 TimingWheel 的 new(slots, cursor) -> Option<Self>、after、renew、cancel 和 advance_to。after 接收延时和一次性回调，返回 Option<Weak<Timer>>。零延时到下一刻，无法排期时不触发回调。续期不会提前触发。只有原轮可续期或取消，失效和重复取消返回 false。最后一份强引用释放后仅触发一次，销毁轮时不触发。 交付限该 crate 的生产源码。",
@@ -463,6 +490,7 @@
     {
       "id": "r28",
       "suite": "reserve",
+      "category": "工具与编排",
       "title": "工具失败识别",
       "scope": "liftgate-tool-failures",
       "instruction": "在 liftgate-tool-failures 补齐 reports_script_failure、reports_wire_prefixed_nested_call、reports_apply_patch_failure。去开头空白后按现有错误封装识别脚本失败、前 400 字节内独立行的 Script error 和补丁校验、解析、非零退出码。带 mcp_lg_ 前缀又出现缺失函数、找不到工具、未知工具、ToolCallError 或 AttributeError 才判定为嵌套工具名错误。保留成功输出。 交付限该 crate 的生产源码。",
@@ -480,6 +508,7 @@
     {
       "id": "r29",
       "suite": "reserve",
+      "category": "工具与编排",
       "title": "XML 工具恢复策略",
       "scope": "liftgate-xml-tools",
       "instruction": "在 liftgate-xml-tools 恢复 XmlIssue::recovery(self, delivery: Delivery) -> Recovery，保持可在 const 中调用。只有流式干净结束、已经投递、没有未完的可见输出且尾部截断时保留已投递内容。已稳定、尚未修正的验证批次可请求修正。其他情况均中止。 交付限该 crate 的生产源码。",
@@ -497,6 +526,7 @@
     {
       "id": "r30",
       "suite": "reserve",
+      "category": "协议与网络",
       "title": "系统标签提取与替换",
       "scope": "liftgate-prompt-compact",
       "instruction": "在 liftgate-prompt-compact 恢复 extract_all_tag_blocks、extract_all_tag_inners 和 transform_tag_blocks。按原顺序借用所有匹配的顶层整块或内部文本，支持同名嵌套，忽略代码围栏和行内代码中的标签。转换回调收到内部文本，Some 替换整块，None 删除整块。保留外围文本及未闭合尾段，空标签不能卡住。既有辅助接口继续可用。 交付限该 crate 的生产源码。",
@@ -514,6 +544,7 @@
     {
       "id": "r31",
       "suite": "regression",
+      "category": "用量与计费",
       "title": "模型档位与过期通知",
       "scope": "liftgate-acp-catalog",
       "instruction": "在 liftgate-acp-catalog 中修复推理档位串到其他模型的问题。按 id（缺失时用 configId）识别 reasoning_effort 和 thought_level。档位去重，显式默认优先于当前值。切换后的过期通知应返回 false，不能改动当前目录，匹配不区分大小写。固定档位保持空列表。 交付限该 crate 的生产源码。",
@@ -531,6 +562,7 @@
     {
       "id": "r32",
       "suite": "regression",
+      "category": "协议与网络",
       "title": "SDK 压缩与字面值",
       "scope": "liftgate-ts-sdk-compact",
       "instruction": "在 liftgate-ts-sdk-compact 中修复 TypeScript 工具声明压缩损坏字面值的问题。冗余的 & Record<string, JsonValue> 只在字符串外移除，单双引号和反引号中的文本、转义和非英文字符保持原样。去掉普通注释，保留 Script-body hooks: 的说明。 交付限该 crate 的生产源码。",
@@ -548,6 +580,7 @@
     {
       "id": "r33",
       "suite": "regression",
+      "category": "工具与编排",
       "title": "托管工具的结束状态",
       "scope": "liftgate-provider-activity",
       "instruction": "在 liftgate-provider-activity 中修复托管工具把中间结果误算为成功的问题。状态忽略大小写与两侧空白。未知状态下有输出为进度，无输出为等待。取消、拒绝和未完成都计失败。非空错误优先于状态，未结束时没有调用标识就不建记录。普通函数和自定义工具留给调用方。 交付限该 crate 的生产源码。",
@@ -565,6 +598,7 @@
     {
       "id": "r34",
       "suite": "regression",
+      "category": "模型与路由",
       "title": "Codex 选项名称与路由",
       "scope": "liftgate-codex-models",
       "instruction": "在 liftgate-codex-models 中修复档位解析和显示。仅识别非空型号末尾的四种档位，忽略大小写。显式档位优先于名称后缀，只在同系列已列出的 ID 里回退。低档从低到高，中档先高再低，最高档从高向低，缺省优先 high、medium、low、xhigh。去掉标题的档位标签时保留中点后的供应商说明及其他版本信息。 交付限该 crate 的生产源码。",
@@ -582,6 +616,7 @@
     {
       "id": "r35",
       "suite": "regression",
+      "category": "多模态与附件",
       "title": "图片接续和失败元数据",
       "scope": "liftgate-response-images",
       "instruction": "在 liftgate-response-images 中修复连续图像编辑误取旧结果的问题。previous_image 只看 output 中最后一次 image_generation_call，其他条目跳过。最后一次没有结果就返回 None。对非法输入不崩溃。失败条目保留原 ID 和 failed 状态，不含图像和输出参数。 交付限该 crate 的生产源码。",
@@ -599,6 +634,7 @@
     {
       "id": "r36",
       "suite": "regression",
+      "category": "调度与诊断",
       "title": "作业覆盖与调度边界",
       "scope": "liftgate-scheduler",
       "instruction": "在 liftgate-scheduler 中修复作业覆盖不生效和错误配置被接受的问题。作业策略优先于组默认，重置后恢复默认。编辑未知组、重置不存在的覆盖或违反已有范围时均应失败，不修改原配置。抖动上限还要受周期限制。覆盖也要校验。 交付限该 crate 的生产源码。",
@@ -616,6 +652,7 @@
     {
       "id": "r37",
       "suite": "regression",
+      "category": "多模态与附件",
       "title": "多条消息中的图片保留",
       "scope": "liftgate-media-retention",
       "instruction": "在 liftgate-media-retention 中修复图片保留策略。跨消息只保留最后 keep 个媒体部分，其余就地替换成已有省略提示，普通文字与角色顺序保持不变。借用和自有输入结果一致，无须移除时保持借用。报告统计所有图片、移除数量以及移除的载荷字节。 交付限该 crate 的生产源码。",
@@ -633,6 +670,7 @@
     {
       "id": "r38",
       "suite": "regression",
+      "category": "模型与路由",
       "title": "会话模型槽位的稳定性",
       "scope": "liftgate-desktop-catalog",
       "instruction": "在 liftgate-desktop-catalog 中修复客户端模型槽位错配。已绑定槽位不能被后续目录刷新覆盖。匹配槽位时忽略大小写、首尾空白和受支持的上下文后缀。空计划无编码，非空计划应能往返，重复槽、非规范索引、无效模型名和未知版本均拒绝。 交付限该 crate 的生产源码。",
@@ -650,6 +688,7 @@
     {
       "id": "r39",
       "suite": "regression",
+      "category": "命令行与安装",
       "title": "全局目录和安装命令",
       "scope": "liftgate-package-manager",
       "instruction": "在 liftgate-package-manager 中修复 npm、pnpm 和 Bun 的全局安装识别。npm 系列取输出中最后一个非空行。Bun 从带 node_modules 标记的行重建目录，保留带空格路径，忽略相似名称。pnpm 全局安装用 add，其他用 install。探测用 root -g，Bun 用 pm ls -g。 交付限该 crate 的生产源码。",
@@ -667,6 +706,7 @@
     {
       "id": "r40",
       "suite": "regression",
+      "category": "命令行与安装",
       "title": "Codex 入口判断",
       "scope": "liftgate-harness",
       "instruction": "在 liftgate-harness 中修复 Codex 子命令分流。带值的根选项不能干扰识别，双横线后的内容属于输入。exec 和 e 进入非交互会话，帮助直通。app-server 仅本地管理、生成和帮助命令直通，服务进程使用网关配置。保留原生更新、agents 和普通交互入口。 交付限该 crate 的生产源码。",
@@ -684,6 +724,7 @@
     {
       "id": "r41",
       "suite": "regression",
+      "category": "会话与记忆",
       "title": "跨窗口消息投影",
       "scope": "liftgate-codex-history",
       "instruction": "在 liftgate-codex-history 中修复桌面版历史回放。只保留用户与助手可见消息，用户的文字片段用换行连接，逐个统计跳过的附件。保留助手 commentary 和 final_answer 阶段，未知阶段置空。未记录完成时间的 interrupted 轮次显示为 delivered，已完成的保留原状态。缺少必填字段时拒绝此轮。 交付限该 crate 的生产源码。",
@@ -701,6 +742,7 @@
     {
       "id": "r42",
       "suite": "regression",
+      "category": "协议与网络",
       "title": "端点主机名与本地地址",
       "scope": "liftgate-proxy-env",
       "instruction": "在 liftgate-proxy-env 中修复代理环境变量的地址格式。解析 URL 或主机端口时只取主机名，支持带方括号的 IPv6 和裸 IPv6，不接受空或缺少闭括号的主机。合并 NO_PROXY 时保留非空现有条目，补齐回环地址和端点主机，忽略大小写避免重复添加。IPv6 端点同时保留有无括号两种形式。 交付限该 crate 的生产源码。",
@@ -718,6 +760,7 @@
     {
       "id": "r51",
       "suite": "feature",
+      "category": "命令行与安装",
       "title": "终端大容量和速率",
       "scope": "liftgate-display-format",
       "instruction": "让终端的字节数和传输速率支持 TiB、PiB、EiB，按 1024 进位并保留两位小数，速率仍带 /s。EiB 为最高单位，其他显示不变。 交付范围限 liftgate-display-format 的生产代码。",
@@ -735,6 +778,7 @@
     {
       "id": "r52",
       "suite": "feature",
+      "category": "工具与编排",
       "title": "工具状态与网关活动",
       "scope": "liftgate-provider-activity",
       "instruction": "工具活动报告还需要识别 ok 和 finished 为成功，timeout、timed_out、timed-out、aborted、denied、expired 为失败。大小写和前后空白不影响识别，保留原结果和未知状态的行为。 交付范围限 liftgate-provider-activity 的生产代码。",
@@ -752,6 +796,7 @@
     {
       "id": "r53",
       "suite": "feature",
+      "category": "协议与网络",
       "title": "Chat 输出上限的兼容输入",
       "scope": "liftgate-chat-completions",
       "instruction": "Chat Completions 的 max_tokens 和 max_completion_tokens 还需接受纯 ASCII 十进制数字字符串，允许前导零。仍只接受非零 u64，拒绝同时提供两个字段。原来的数字、null 和缺省行为保持不变。 交付范围限 liftgate-chat-completions 的生产代码。",
@@ -769,6 +814,7 @@
     {
       "id": "r54",
       "suite": "feature",
+      "category": "工具与编排",
       "title": "组合 Schema 下的工具参数识别",
       "scope": "liftgate-types",
       "instruction": "让 json_schema_declares_property 也识别 allOf、anyOf、oneOf 分支里声明的同级属性，可多层组合。只看 properties 的直接键和组合分支，不追踪引用或子对象，忽略无效分支。 交付范围限 liftgate-types 的生产代码。",
@@ -786,6 +832,7 @@
     {
       "id": "r55",
       "suite": "feature",
+      "category": "工具与编排",
       "title": "MCP 数据包的 UTF-8 签名",
       "scope": "liftgate-mcp-gateway",
       "instruction": "decode、bridge_batch 和 bridge_error 兼容报文开头的一个 UTF-8 BOM。签名只能在起始字节出现一次，保留批量限制、借用数据、消息关联和对尾随垃圾的拒绝。 交付范围限 liftgate-mcp-gateway 的生产代码。",
@@ -803,6 +850,7 @@
     {
       "id": "r56",
       "suite": "feature",
+      "category": "协议与网络",
       "title": "SDK 提取兼容长围栏",
       "scope": "liftgate-prompt-compact",
       "instruction": "extract_dsh_ptc_ts_fence 支持波浪号及长反引号围栏。开头至少三个，闭合必须同字符且不短于开头。完整去除闭合行，保留正文里的短围栏。多个相邻块中只提取含 declare const tools 的第一个块，字节范围仍含缩进和闭合行换行。 交付范围限 liftgate-prompt-compact 的生产代码。",
@@ -820,6 +868,7 @@
     {
       "id": "r57",
       "suite": "feature",
+      "category": "命令行与安装",
       "title": "彩色包管理器输出",
       "scope": "liftgate-package-manager",
       "instruction": "NodePackageManager 解析全局目录时兼容终端 ANSI SGR 颜色样式，涵盖 npm、pnpm 和 Bun。嵌在路径或 Bun 标记中的颜色码、独立复位行都不影响结果。保留空格、Unicode、原本的行选择和无结果行为。 交付范围限 liftgate-package-manager 的生产代码。",
@@ -837,6 +886,7 @@
     {
       "id": "r58",
       "suite": "feature",
+      "category": "工具与编排",
       "title": "工具失败中的运行时崩溃",
       "scope": "liftgate-tool-failures",
       "instruction": "looks_like_exception 也要识别行首的 Rust panic（thread '…' panicked at 或 panicked at）和 Go 的 panic:、fatal error:。允许缩进，限现有前六行和字节预算，普通描述不算。保留分类器对 wire 错误和编排工具的要求。 交付范围限 liftgate-tool-failures 的生产代码。",
@@ -854,6 +904,7 @@
     {
       "id": "r59",
       "suite": "feature",
+      "category": "命令行与安装",
       "title": "配置字符串的 YAML 类型保真",
       "scope": "liftgate-harness",
       "instruction": "配置导出 yaml_quote_scalar 要给形如 YYYY-MM-DD 的字符串及 0x 十六进制、0o 八进制、0b 二进制字符串加双引号。日期只看形状，进制前缀大小写不敏感且后面必须有合法数字。不影响普通标识、旧保留字及字符串往返。 交付范围限 liftgate-harness 的生产代码。",
@@ -871,6 +922,7 @@
     {
       "id": "r60",
       "suite": "feature",
+      "category": "会话与记忆",
       "title": "统一的显式恢复目标",
       "scope": "liftgate-session-aliases",
       "instruction": "给 Claude、Pi、Oh My Pi、OpenCode 的恢复别名增加 resume --id=目标 和 resume --id 目标，效果与 resume 目标相同，包括后续参数。仅认紧跟 resume 的非空、不以 - 开头的目标。缺失或非法目标整串保持不变。其他别名不变。 交付范围限 liftgate-session-aliases 的生产代码。",
@@ -888,6 +940,7 @@
     {
       "id": "r61",
       "suite": "feature",
+      "category": "模型与路由",
       "title": "显式模型参数覆盖顺序",
       "scope": "liftgate-harness",
       "instruction": "extract_explicit_model_arg 采用 -- 之前最后一个有效模型参数，新增紧凑短写 -m模型名。保留原四种写法和首尾去空白。空值、缺值和以 - 开头的值不生效，也不能吞掉下一个选项。 交付范围限 liftgate-harness 的生产代码。",
@@ -905,6 +958,7 @@
     {
       "id": "r62",
       "suite": "feature",
+      "category": "工具与编排",
       "title": "CodeMode 间接工具调用统计",
       "scope": "liftgate-codemode-js",
       "instruction": "for_each_tool_call 的静态统计补上 tools 上经 .call(...) 或 .apply(...) 实际调用的工具，含方括号名称、空格、可选链及模板插值，仍按出现顺序。只引用函数、.bind、动态键、注释、字符串或其他对象都不计。 交付范围限 liftgate-codemode-js 的生产代码。",
@@ -922,6 +976,7 @@
     {
       "id": "w01",
       "suite": "original",
+      "category": "会话与记忆",
       "title": "聊天搜索词和来源事件",
       "scope": "web",
       "instruction": "Web 聊天目前能看到搜索来源，但看不到实时查询词。请调整 chatEvents，在 output_item.added 和 done，以及完成或未完成的 response 里的 web_search_call 中，按遇到的顺序收集 action.query 和 action.queries 前 16 个元素，忽略非字符串和空白，去首尾空白后截到 512 个字符。每批按截断后结果去重，最多 16 条，非空时作为现有 web 事件的 queries 字段传递。无查询兼容原有结构，保留来源筛选、引用、用量及结束事件顺序。 范围限 web/src。",
@@ -939,6 +994,7 @@
     {
       "id": "w02",
       "suite": "original",
+      "category": "协议与网络",
       "title": "Chat Completions 探针全链路",
       "scope": "web",
       "instruction": "仪表盘与类型已经接入 Chat Completions，请补齐 web 的 probe-sse 模块供现有调用方使用。按现有调用契约提供 chatCompletionsUrls、probePath 和 probeBody，支持 /p/<编码后的实例> 路由，只有指定实例的 Chat Completions 直通才加 @passthrough。所有请求打开 stream，Chat 的 user 消息按原顺序带图片再带文本，无图直接用字符串，max_completion_tokens 为 1024。Responses 用 input，Messages 用 user 文本消息和 max_tokens=1024。probeEvents 兼容 Chat SSE，从第一项选择增量取文本，assistant 起始块把 chatcmpl- 前缀换成 resp_ 作为 task 先发出，length 或 content_filter 标记 incomplete，只有 [DONE] 结束，保留 error、旧协议和分帧行为。 范围限 web/src。",
@@ -956,6 +1012,7 @@
     {
       "id": "w03",
       "suite": "original",
+      "category": "界面与可视化",
       "title": "上下文差异的替换行顺序",
       "scope": "web",
       "instruction": "在 Web 上下文 diff 中，旧行被新行替换时，当前会把新行排到旧行之前。修复 diffLines，让替换块先列删除再列新增，不丢失最优公共行。保留原来的行号、统计、尾部换行、长文本降级和折叠契约。 范围限 web/src。",
@@ -973,6 +1030,7 @@
     {
       "id": "w04",
       "suite": "original",
+      "category": "工具与编排",
       "title": "工具账本与会话标题",
       "scope": "web",
       "instruction": "Dashboard 已升级，但工具账本和会话列表两个实现仍缺接口。按现有 UI 调用补齐 taskToolCount 及 provider 路由分组、providerOnly 筛选、toolOutcomesByTask 的 incomplete 字段（abandoned 为 incomplete，只有 error 计入 failed）。任务工具数取观测记录数与 client_tool_calls.length + native_web_searches + native_web_fetches + 可选 zero_rtt_mcp_ops 的较大者，不能再加静态调用点。补 isToolPreview 识别大小写无关的 tool result/output（允许 _、空格、连字符或拼写紧邻）及 function_call_output 前缀，允许前导空白和一个 [ 或 <，注意词边界。threadTitle 取时间上第一条非上下文、非工具的 prompt_preview 并去首尾空白，找不到返回空串，不改变 turns。 范围限 web/src。",
@@ -990,6 +1048,7 @@
     {
       "id": "w05",
       "suite": "original",
+      "category": "模型与路由",
       "title": "路由编辑器断流回填",
       "scope": "web",
       "instruction": "修复 RoutingApi 在标签页恢复后漏掉路由图事件和 trace 的问题，保持已有 Web 调用方式。events 支持把可选 onResume 回调传给底层订阅器。traceStream 接收 route 和批次回调，实时 trace 按单元素数组交付，底层 backfill(signal) 用 traces 请求该 route 最近 100 条，传下 AbortSignal，结果回来时若已中止则丢弃，否则整批交付。保留路径及 filter 编码，传递原取消函数，无订阅器时返回安全的空操作。 范围限 web/src。",
@@ -1007,6 +1066,7 @@
     {
       "id": "w06",
       "suite": "original",
+      "category": "用量与计费",
       "title": "多页面缓存指标一致性",
       "scope": "web",
       "instruction": "Web 面板 Overview 和 Cache 页要共享同一套缓存指标，调用方已更新。请补齐 stats 的 CacheKpi 类型和 cacheKpi 接口，stats 使用现有 cacheStats 语义，thresholdBps、storedLow 以网关汇总为准，缺失时分别回退到 5000 和当前记录数，显式 0 也有效。warmMisses 只统计保留记录的 warm_cache_miss。保持旧指标回退，不改变输入。 范围限 web/src。",
@@ -1024,6 +1084,7 @@
     {
       "id": "w07",
       "suite": "original",
+      "category": "多模态与附件",
       "title": "聊天图片按格式签名纠正 MIME",
       "scope": "web",
       "instruction": "一些剪贴板把 JPEG 内容标成 PNG。修复聊天附件的 readChatImage，用文件开头最多 12 字节识别 JPEG、PNG、GIF87a/89a 与 WebP，无法识别时回退声明类型。预览 data URL 和上传 mediaType 要一致，保留 GIF 大小阈值、PNG 压缩决策以及无 canvas 时回退的行为，只在 MIME 确实不同时更正原始 blob。保留现有入口、文件名和尺寸，不额外读取整个文件做识别。 范围限 web/src。",
@@ -1041,6 +1102,7 @@
     {
       "id": "w08",
       "suite": "original",
+      "category": "命令行与安装",
       "title": "Oh My Pi 与 CodeBuddy 面板指令",
       "scope": "web",
       "instruction": "Web 的 provider 辅助逻辑未跟上 Oh My Pi 与 CodeBuddy 支持。恢复 omp 为内建实例，driver 为 omp_rpc，名称 Oh My Pi，短名 omp，实例在 pi 前，驱动排序紧随 pi_rpc，支持打开登录终端。loginCommand 和 signInCommand 以 Pi 为参照，用 --omp-provider 选择上游，共用 --pi-api-key 和 --no-browser 等开关。在 CodeBuddy 的 CLI 登录命令上按需补上 --codebuddy-site，忽略 internal 和空站点。不要实际执行登录命令。 范围限 web/src。",
@@ -1058,6 +1120,7 @@
     {
       "id": "w09",
       "suite": "original",
+      "category": "会话与记忆",
       "title": "搜索活动摘要及来源卡片去重",
       "scope": "web",
       "instruction": "完善 webtools 的活动预览及来源卡片。补 activityPreview，沿用 parseWebInput，prompt 和 URL 同时存在时输出“prompt · URL”，否则取查询或 URL。对其他对象按 message、error_code、title、code、path、file_path、filePath、filename 的顺序找首个有效字符串，空对象 {} 返回空串，无匹配时保留原文。hostOf 应排除带用户信息的地址。parseWebOutput 遇到仅含 sources 数组的 JSON，只有非空且每条都是有效、无重复、能完整落为卡片且仅含 url 或 url 加 title 时才清空正文；存在额外字段、重复、无效项或长摘要时必须保留原文。 范围限 web/src。",
@@ -1075,6 +1138,7 @@
     {
       "id": "w10",
       "suite": "original",
+      "category": "用量与计费",
       "title": "使用量页的额度刷新时机",
       "scope": "web",
       "instruction": "为使用量页面实现 quota-turns.ts 余下的导出。nextQuotaRead(state, onlyId?) 返回最早的待刷新时间戳或 null，不修改状态。各实例在最后一轮后 6 秒刷新，连续对话最迟第一轮后 60 秒尝试，同一实例距离上次读取最少 60 秒。takeDueQuotaReads(state, now, onlyId?) 返回此刻应读取的实例 ID Set 并记录 lastRead。已过宽限期的移出 unread，仍有最近一轮的把 first 改为 now，保留 last。传 onlyId 时只处理该实例，不改其他记录。时间单位毫秒。 范围限 web/src。",
@@ -1092,6 +1156,7 @@
     {
       "id": "w11",
       "suite": "original",
+      "category": "会话与记忆",
       "title": "历史记录串行回填与重连",
       "scope": "web",
       "instruction": "补齐 liveUpdates.ts 的 backfillReader(update: UpdateWindow, read: (signal: AbortSignal) => Promise<void>): () => void。返回触发回填的函数，首次调用时开始读取。只允许一个在途请求，读取中重连任意多次，应等待读取结束后额外补一次。失败可恢复。流式模式等待手动触发，非流式在读完（含补读）后 3000ms 安排下一次，不能积压慢轮询。中止清理定时器并阻止重试、补读和后续触发，read 复用订阅的 signal。 范围限 web/src。",
@@ -1109,6 +1174,7 @@
     {
       "id": "w12",
       "suite": "original",
+      "category": "用量与计费",
       "title": "低缓存分析的本地化",
       "scope": "web",
       "instruction": "把 lowcache.ts 的硬编码中文迁移到已存在的 msg().cache 本地化目录，支持运行时切换。REASON_LABEL 替换为 reasonLabel(reason)，保留 REASON_TONE。原因、路由及 explainLowCache 的说明沿用现有条件、数值与缺省处理，使用目录对应的模板。新增 persisted_session_resume 的路由名称，未知 cause 返回 null，未知 routing 返回破折号。 范围限 web/src。",
@@ -1126,6 +1192,7 @@
     {
       "id": "w13",
       "suite": "followup",
+      "category": "会话与记忆",
       "title": "聊天历史的保留与淘汰",
       "scope": "web",
       "instruction": "恢复 web/src 的 retainConversations(conversations, settings, running)。按 updatedAt 降序保留前 maxConversations 个及所有运行中会话。所有会话只留最近 maxMessages 条，开头若为助手回复则跳过，但至少保留末条，累计 dropped。返回 kept 会话、evicted 与 trimmedIds 两组 ID，均按相同顺序。保持输入不变，未裁剪的会话保留对象身份。交付限该范围的生产源码。",
@@ -1143,6 +1210,7 @@
     {
       "id": "w14",
       "suite": "followup",
+      "category": "用量与计费",
       "title": "上下文分段与消息类型的统计",
       "scope": "web",
       "instruction": "补全 web/src 的 partKindOf、partBytes、PART_KIND_ORDER、messagePartComposition。带 is_developer_instructions 的文本属 instructions，图片用 base64_bytes，其他用 bytes。按 instructions、text、reasoning、tool_call、tool_result、image 顺序输出跨消息字节统计 SegmentPart[]，缺项为零，沿用现有标签和样式。交付限该范围的生产源码。",
@@ -1160,6 +1228,7 @@
     {
       "id": "w15",
       "suite": "followup",
+      "category": "协议与网络",
       "title": "探测流状态与输出裁剪",
       "scope": "web",
       "instruction": "恢复 web/src 的纯函数 applyProbeEvent(run, event, at)。非 running 或重复 task ID 不变。首个 text 或 thinking 记录 firstTokenAt。累计文本码点和思考 chars，文本只留最后 MAX_TEXT_CHARS 个 UTF-16 码元，裁剪后 clipped 保持为真。incomplete 记录原因但不终止。done、error 记录结束时间，错误保留消息并标为 failed。交付限该范围的生产源码。",
@@ -1177,6 +1246,7 @@
     {
       "id": "w16",
       "suite": "followup",
+      "category": "会话与记忆",
       "title": "助手工作区的并发存储",
       "scope": "web",
       "instruction": "恢复 web/src 助手工作区 save(gateway, data)。上限为 40 主题、每主题 300 轮、120 条记忆、24 份 archives 和 12 MiB UTF-8 JSON，超限在写库前报 workspace_full。按 gateway 原子校验 revision（缺省 0），冲突报 workspace_changed。成功提交后返回 revision 加一的副本，输入不变。事务失败报 assistant_storage，数据库连接均需关闭。交付限该范围的生产源码。",
@@ -1194,6 +1264,7 @@
     {
       "id": "w17",
       "suite": "followup",
+      "category": "命令行与安装",
       "title": "接入手册中的客户端示例",
       "scope": "web",
       "instruction": "恢复 web/src 的 connectSnippets(base, keyed)。launcher 覆盖 MCP_LAUNCHERS 的 lg 子命令及 --mcp，codex 配置路径为 ~/.codex/config.toml，claude 命令和 JSON 含两种传输，opencode.json 用本地配置。stdio 用 lg mcp，HTTP 指向 base/mcp，keyed 时才用 LIFTGATE_API_KEY 环境变量引用生成 Bearer 头，JSON 用花括号。rest 含 guide、guide/changesets、routing、telemetry/quota/estimates 四个 /api 请求，后两者带 X-Liftgate-Client: agent。不得读取密钥。交付限该范围的生产源码。",
@@ -1211,6 +1282,7 @@
     {
       "id": "w18",
       "suite": "followup",
+      "category": "界面与可视化",
       "title": "旧版仪表盘链接的迁移",
       "scope": "web",
       "instruction": "修复 web/src 的 hashOf 和 readRoute。支持 #/小写视图名 和可选非空参数，参数只解码一次，非法转义保留。未知视图回到 overview 并保留有效参数，格式错误回到无参 overview。按 MOVED、keepArg、defaultArg 迁移旧链接，仅迁移时替换当前历史项。导航编码一致，空参数没有尾斜杠。交付限该范围的生产源码。",
@@ -1228,6 +1300,7 @@
     {
       "id": "w19",
       "suite": "reserve",
+      "category": "用量与计费",
       "title": "面板工具与上下文汇总",
       "scope": "web",
       "instruction": "恢复 elasticStats 的全部指标。编排率按转发调用，单轮调用量按用工具的轮数，内联率按未溢出结果占比且不低于零。三者分母非正时为 null。零往返计数合并搜索、溢出读取和预检修复。其余明细、补丁和会话计数保持原值。 交付范围为 web/src 生产源码。",
@@ -1245,6 +1318,7 @@
     {
       "id": "w20",
       "suite": "reserve",
+      "category": "模型与路由",
       "title": "路由剪贴板互通",
       "scope": "web",
       "instruction": "恢复路由剪贴板的 fragmentOf、withoutIds、fragmentSummary 和 parseFragment。片段标志 liftgate 为 route-fragment，版本 1，节点深拷贝。粘贴支持带此标志的片段（可缺少版本、节点数组可空）、单节点、非空节点数组及带 root 的图，节点的 kind 必须是字符串，非法输入返回 null。只清除顶层节点 id。摘要优先描述，否则按 instance、route、kind 取值并以逗号空格相连。 交付范围为 web/src 生产源码。",
@@ -1262,6 +1336,7 @@
     {
       "id": "w21",
       "suite": "reserve",
+      "category": "模型与路由",
       "title": "仪表盘供应商排序与就绪态",
       "scope": "web",
       "instruction": "恢复 isBuiltinProvider、sortProviders 和 providerReadiness。显式 is_builtin 优先于旧版 builtin，再按内建 ID 推断。按现有驱动顺序排列，未知驱动排末尾并按名排序；同驱动内建在前，再优先活动实例，再按 ID。输入不变。有 status 时直接沿用，旧版区分 disabled、ready、missing_credentials。 交付范围为 web/src 生产源码。",
@@ -1279,6 +1354,7 @@
     {
       "id": "w22",
       "suite": "reserve",
+      "category": "用量与计费",
       "title": "界面费用精度",
       "scope": "web",
       "instruction": "恢复 formatUsd 和 formatPrice，非有限值和缺省值显示 —。金额零显示 $0.00，绝对值不足 0.0001 显示 <$0.0001，不足 0.01 和不足 1 分别保留 4 位和 3 位，其余金额以美式千分位保留 2 位，负号 − 放最前。单价以 $ 开头，4 位小数去掉尾零但至少留 2 位。 交付范围为 web/src 生产源码。",
@@ -1296,6 +1372,7 @@
     {
       "id": "w23",
       "suite": "reserve",
+      "category": "多模态与附件",
       "title": "捕获图片预览",
       "scope": "web",
       "instruction": "恢复遥测图片的 imageDataUrl、decodedBytes、imageExtension。仅支持现有允许列表里的栅格图片，MIME 去空格忽略大小写，合规的非空 Base64 数据去掉换行后生成 data URL，其余返回 null。字节数按字符数的四分之三向下取整。扩展名取小写子类型，jpeg 对应 jpg，过滤非字母数字，空值用 img。 交付范围为 web/src 生产源码。",
@@ -1313,6 +1390,7 @@
     {
       "id": "w24",
       "suite": "reserve",
+      "category": "界面与可视化",
       "title": "任务筛选条件联动",
       "scope": "web",
       "instruction": "恢复 isTaskFilterActive 和 matchesTaskFilter。所有启用的筛选条件同时成立才命中。纯空白搜索不激活，搜索忽略首尾空白和大小写。按实际模型、会话和协议匹配，沿用传输、供应商和客户端的默认规则。问题筛选含工具异常，低缓存筛选按上下文阈值。 交付范围为 web/src 生产源码。",
@@ -1330,6 +1408,7 @@
     {
       "id": "w25",
       "suite": "reserve",
+      "category": "会话与记忆",
       "title": "会话文档分段与标题",
       "scope": "web",
       "instruction": "恢复 splitDocBlocks 和 blockLabel。按现有文档语法拆出顶层块和非空正文，保留属性顺序和同名嵌套。正文去开头换行和尾部空白，块内容只剥边界换行。无完整块或超过扫描上限返回 null。标题取首个非空属性，优先级 path、file_path、file、name、url、title、id、source。 交付限 web/src 生产源码。",
@@ -1347,6 +1426,7 @@
     {
       "id": "w26",
       "suite": "reserve",
+      "category": "工具与编排",
       "title": "客户端身份和工具模式",
       "scope": "web",
       "instruction": "恢复 harnessMeta、sortHarnessIds 和 orchestratorModeLabel。沿用内建身份和顺序，未知项按 ID 排末尾，去重且不改输入。缺省客户端用本地化未知名，陌生 ID 原样配中性颜色。模式标签包括 exec、REPL、execute · Full、execute · JS、eval、codemode、codemode · only、run_code，直接模式和 Bash 优先按现有翻译。未知模式原样保留。 交付限 web/src 生产源码。",
@@ -1364,6 +1444,7 @@
     {
       "id": "w27",
       "suite": "reserve",
+      "category": "界面与可视化",
       "title": "代码高亮与多行输出",
       "scope": "web",
       "instruction": "恢复 tokenize 和 tokenizeLines。按已有语法给匹配段分类，保留所有间隙、缩进和尾部字符。text 和超限输入整体按普通文本显示。分行时跨行 token 保持类别，空行和尾换行都保留，不产生空 token。 交付限 web/src 生产源码。",
@@ -1381,6 +1462,7 @@
     {
       "id": "w28",
       "suite": "reserve",
+      "category": "会话与记忆",
       "title": "助手对话记录提取",
       "scope": "web",
       "instruction": "恢复 liveTranscript 和 captureTranscript。标题用任务或捕获 ID，客户端缺省 Liftgate。只收录可见的用户、助手、工具消息，工具调用按名称换行接参数，失败结果标为 error，最后附上回答。实时记录包含历史，遗漏、截断或未完成时标记 partial。捕获记录缺少完整回答时用预览，缺失或截断也标记 partial。 交付限 web/src 生产源码。",
@@ -1398,6 +1480,7 @@
     {
       "id": "w29",
       "suite": "reserve",
+      "category": "界面与可视化",
       "title": "延迟色带和阈值",
       "scope": "web",
       "instruction": "恢复延迟色带。TTFT_SCALE、ELAPSED_SCALE、TOOL_SCALE 的三个阈值分别为 3/10/30 秒、15/60/180 秒、2/30/120 秒。LATENCY_SCALES 按种类引用对应配置，latencyTone 接受毫秒数与自定义阈值，依次返回 ok、neutral、warn、err，等于阈值时进入下一档。保留现有类型契约。 交付限 web/src 生产源码。",
@@ -1415,6 +1498,7 @@
     {
       "id": "w30",
       "suite": "reserve",
+      "category": "调度与诊断",
       "title": "证据预览和连接切换",
       "scope": "web",
       "instruction": "恢复 evidence、onEvidence、previewEvidence。附件标题和内容沿用现有脱敏，非字符串使用两空格缩进的 JSON。标题最多 160 字符，超长正文用换行加省略号收尾并计入 maxAttachment。预览按连接对象隔离，后注册覆盖前者，旧的取消函数不能清除新监听。命中预览时返回 true，无监听时返回 false。 交付限 web/src 生产源码。",
@@ -1432,6 +1516,7 @@
     {
       "id": "w31",
       "suite": "regression",
+      "category": "调度与诊断",
       "title": "调度历史与运行耗时",
       "scope": "web",
       "instruction": "调度页漏记历史且并发作业的耗时错乱。每个结果按本作业最近一次尚未使用的 running 事件计算毫秒耗时，用结果序号索引。完成记录排除空作业和调度事件，补齐滚出历史的最近结果与详情。同一作业时间差小于一秒才算重复。按时间升序显示。 交付范围为 web/src 生产源码。",
@@ -1449,6 +1534,7 @@
     {
       "id": "w32",
       "suite": "regression",
+      "category": "协议与网络",
       "title": "实例流量与客户端连接",
       "scope": "web",
       "instruction": "供应商流量图会把辅助调用算进去，还会合并不同客户端。按任务 ID 合并活跃与最近请求，优先活跃的有效记录，忽略未路由和辅助请求，最新在前。每对客户端和实例独立统计连接次数、最新请求和任一任务是否仍在运行。未知客户端归空串。 交付范围为 web/src 生产源码。",
@@ -1466,6 +1552,7 @@
     {
       "id": "w33",
       "suite": "regression",
+      "category": "模型与路由",
       "title": "路由页深链接往返",
       "scope": "web",
       "instruction": "路由页分享链接应保留完整子路径。解析时只用第一段选择页签，未知页签回到 overview，剩余段原样保留，无后缀为 null。生成时只省略无子路径的 overview，子路径不编码，保持 #/routing 前缀。 交付范围为 web/src 生产源码。",
@@ -1483,6 +1570,7 @@
     {
       "id": "w34",
       "suite": "regression",
+      "category": "命令行与安装",
       "title": "面板自动更新设置",
       "scope": "web",
       "instruction": "修复自动更新设置里的频率和客户端映射。选项保留现有预设和当前合法值，分钟数只取 5 到 1440 的整数，去重后升序返回。托管的 codex、claude、opencode、omp、pi 和 dsh 映射到各自的客户端，其中 claude 对应 claude-code。其他目标没有客户端标识。 交付范围为 web/src 生产源码。",
@@ -1500,6 +1588,7 @@
     {
       "id": "w35",
       "suite": "regression",
+      "category": "协议与网络",
       "title": "长上下文与压缩上限",
       "scope": "web",
       "instruction": "修复模型限制编辑器的客户端推导。公开窗口至少一百万时默认取 50 万和 42.5 万。有效窗口覆盖受已知公开窗口限制，并重算压缩为 85% 向下取整。小窗口无覆盖时优先用公开压缩值，否则同样取 85%。正数压缩覆盖优先且结果不得超过实际窗口。忽略非正覆盖。 交付范围为 web/src 生产源码。",
@@ -1517,6 +1606,7 @@
     {
       "id": "w36",
       "suite": "regression",
+      "category": "用量与计费",
       "title": "使用量分组与缓存费用",
       "scope": "web",
       "instruction": "用量表分组与 token 统计不一致。仅在至少一个实例列出模型时显示交叉分组，有实例才有实例分组，有模型或没有其他分组时显示模型分组，顺序为 pair、provider、model。提示量只计普通输入、缓存读取与写入，总量另计输出，无提示量时命中率为空。 交付范围为 web/src 生产源码。",
@@ -1534,6 +1624,7 @@
     {
       "id": "w37",
       "suite": "regression",
+      "category": "模型与路由",
       "title": "请求轨迹与候选节点",
       "scope": "web",
       "instruction": "路由轨迹要准确标记尝试和跳过原因。候选中未选中、不可用且还没有标记的节点才显示中性提示，使用本地化的原因或原状态。实际尝试结果优先，成功绿色，失败红色并在有错误类型时展示对应文案。后一次尝试更新同一节点。 交付范围为 web/src 生产源码。",
@@ -1551,6 +1642,7 @@
     {
       "id": "w38",
       "suite": "regression",
+      "category": "工具与编排",
       "title": "工具结果与任务状态",
       "scope": "web",
       "instruction": "修复任务列表和详情页的告警统计。逐任务分别统计总调用数、明确报错、预检拒绝、中途放弃与等待。失败任务始终红色，取消或有工具报错、拒绝、放弃的任务黄色。仅等待和正常任务不应标警。 交付范围为 web/src 生产源码。",
@@ -1568,6 +1660,7 @@
     {
       "id": "w39",
       "suite": "regression",
+      "category": "模型与路由",
       "title": "自定义端点的图标和缩写",
       "scope": "web",
       "instruction": "面板把兼容站点误标成官方服务。默认 API 地址或官方根域和子域才使用厂商标识，其他与无效地址都不显示。CLI 的品牌保持固定。图标缺失时，缩写按 Unicode 字母或数字分词，多词取前两词大写首字，单词取前两字并大写首字，无字时用问号。 交付范围为 web/src 生产源码。",
@@ -1585,6 +1678,7 @@
     {
       "id": "w40",
       "suite": "regression",
+      "category": "多模态与附件",
       "title": "助手附件地址与字数",
       "scope": "web",
       "instruction": "修复助手的页面附件。按顺序用空行拼接非空标题、当前页面地址、ISO 时间、上下文正文和可选页面摘要。地址只保留站点和路径，按当前视图重建哈希，路由参数先脱敏再整体编码。禁止采集时不读页面内容，超出附件上限时结尾保留换行和省略号。 交付范围为 web/src 生产源码。",
@@ -1602,6 +1696,7 @@
     {
       "id": "w41",
       "suite": "regression",
+      "category": "调度与诊断",
       "title": "调度时间线与密度控制",
       "scope": "web",
       "instruction": "修复调度页的时间线。事件从序号 1 之后才开始时提示截断并以首事件定起点；运行中任务显示本作业最近开始时间。预测从到期时刻开始，周期秒数最低取 1，包含结束边界，停用或无截止时间时为空。预计跨度除以周期加一超过上限时返回 null，默认上限为 48。 交付范围为 web/src 生产源码。",
@@ -1619,6 +1714,7 @@
     {
       "id": "w42",
       "suite": "regression",
+      "category": "模型与路由",
       "title": "代理面板的有效路由",
       "scope": "web",
       "instruction": "实例的代理归属应与实际有效路由一致。强制直连优先，返回 null。其次使用仍然存在的指定代理；否则若有实例自定义地址或启动代理，返回 undefined。其余使用默认代理，允许默认为 null。 交付范围为 web/src 生产源码。",
@@ -1636,6 +1732,7 @@
     {
       "id": "w51",
       "suite": "feature",
+      "category": "界面与可视化",
       "title": "长耗时的日时分显示",
       "scope": "web",
       "instruction": "面板 formatDurationMs 支持长任务。满分钟起四舍五入到秒，按最高两级显示为 1m 0s、2h 5m、1d 3h，进位不能出现 60 s 或 60s。负数和无效输入显示 —，其余显示保留。 交付限 web/src 生产代码。",
@@ -1653,6 +1750,7 @@
     {
       "id": "w52",
       "suite": "feature",
+      "category": "界面与可视化",
       "title": "差异视图的不可见字符",
       "scope": "web",
       "instruction": "差异视图的 revealControls 需显式标出 U+200B、U+200E、U+200F、U+202A 到 U+202E、U+2066 到 U+2069 及 U+FEFF，格式为大写 [U+200B]。保留已有控制字符显示、普通文本和 emoji 组合。 交付限 web/src 生产代码。",
@@ -1670,6 +1768,7 @@
     {
       "id": "w53",
       "suite": "feature",
+      "category": "界面与可视化",
       "title": "ISO 周日期导入",
       "scope": "web",
       "instruction": "parseDayKey 兼容严格的 ISO 周日期 YYYY-Www-D（周一为 1），支持跨年，拒绝不存在的第 53 周。返回当地零点，原日历日期格式和 dayKey 输出不变。 交付限 web/src 生产代码。",
@@ -1687,6 +1786,7 @@
     {
       "id": "w54",
       "suite": "feature",
+      "category": "多模态与附件",
       "title": "聊天文档的带空格附件标签",
       "scope": "web",
       "instruction": "聊天 splitDocBlocks 中无引号的方括号属性值如 name=[Image #1] 要整体保留（含括号）。允许等号两侧有空格或制表符，空括号有效。标题、其他属性、裸标志和嵌套正文都要正确。 交付限 web/src 生产代码。",
@@ -1704,6 +1804,7 @@
     {
       "id": "w55",
       "suite": "feature",
+      "category": "模型与路由",
       "title": "路由编辑器粘贴代码围栏",
       "scope": "web",
       "instruction": "路由 parseFragment 粘贴时也接受整个输入为三反引号或三波浪号包围的 Markdown 代码块。围栏各占一行，首行语言只允许 json（忽略大小写）或留空，首尾空白、CRLF 均可。拒绝混杂说明、多块及不匹配围栏。保留原 JSON 行为。 交付限 web/src 生产代码。",
@@ -1721,6 +1822,7 @@
     {
       "id": "w56",
       "suite": "feature",
+      "category": "会话与记忆",
       "title": "搜索活动的多查询摘要",
       "scope": "web",
       "instruction": "搜索活动 parseWebInput 和 activityPreview 增加 search_query 数组支持。数组元素可为字符串或带 q、query 的对象（优先 q），去首尾空白、跳过空项和无效项、按首次顺序去重后以「 · 」拼接。现有单值或 queries 优先，参数里不重复显示 search_query 数组。 交付限 web/src 生产代码。",
@@ -1738,6 +1840,7 @@
     {
       "id": "w57",
       "suite": "feature",
+      "category": "模型与路由",
       "title": "聊天模型列表档位兼容",
       "scope": "web",
       "instruction": "chatModelsOf 的 supported_reasoning_levels 兼容字符串和 effort 对象混排，去掉首尾空白、空项、重复项。已知档位忽略大小写且按现有顺序输出小写，未知档位保持原大小写和首次顺序排末尾。默认档位同样规范化，空白为 null。 交付限 web/src 生产代码。",
@@ -1755,6 +1858,7 @@
     {
       "id": "w58",
       "suite": "feature",
+      "category": "协议与网络",
       "title": "流式事件的断线续传元数据",
       "scope": "web",
       "instruction": "splitSseFrames 每帧可选返回 id 字符串和 retry 毫秒数。含 NUL 的 id 跳过，允许空 id；retry 只认 ASCII 十进制非负安全整数。冒号后只去一个空格，重复取最后有效值，不跨帧继承。无 data 不产生帧，原有分包逻辑保留。 交付限 web/src 生产代码。",
@@ -1772,6 +1876,7 @@
     {
       "id": "w59",
       "suite": "feature",
+      "category": "用量与计费",
       "title": "配额刷新批量上限",
       "scope": "web",
       "instruction": "给 takeDueQuotaReads 增加可选第四参数 limit。给定上限时只取最早到期的实例，同刻按原顺序，向下取整，零或负数不取。未选中项的状态不能变化，onlyId 和未给上限时的旧行为不变。 交付限 web/src 生产代码。",
@@ -1789,6 +1894,7 @@
     {
       "id": "w60",
       "suite": "feature",
+      "category": "多模态与附件",
       "title": "AVIF 附件和捕获预览",
       "scope": "web",
       "instruction": "聊天的文件选择器和 isChatImage、捕获预览 imageDataUrl、下载扩展名 imageExtension 统一兼容 AVIF。识别 MIME 时忽略大小写、首尾空白和分号参数，预览只输出干净的小写类型。保留原白名单与 base64 校验，不引入 SVG。 交付限 web/src 生产代码。",
@@ -1806,6 +1912,7 @@
     {
       "id": "w61",
       "suite": "feature",
+      "category": "界面与可视化",
       "title": "独立统一差异的文件统计",
       "scope": "web",
       "instruction": "工具详情 parsePatch 应识别没有 diff --git 前缀的标准 unified diff。连续的 --- 旧路径 / +++ 新路径算一个文件，路径可带空格或为 /dev/null，两行均标为 file 且不计增删。多文件、Git 和 V4A 统计仍须准确，保留原行文本。 交付限 web/src 生产代码。",
@@ -1823,6 +1930,7 @@
     {
       "id": "w62",
       "suite": "feature",
+      "category": "命令行与安装",
       "title": "接入指南按字段检索",
       "scope": "web",
       "instruction": "API 指南 filterOperations 支持 method:、path:、tool:、tag: 条件，可用 - 排除任意条件或普通词。method 和 tag 精确匹配，其余子串匹配，忽略大小写，所有条件取交集。未知前缀按普通词查，空字段条件忽略，保留原标签筛选和顺序。 交付限 web/src 生产代码。",
@@ -1840,6 +1948,7 @@
     {
       "id": "r71",
       "suite": "pilot",
+      "category": "用量与计费",
       "title": "超大 token 计数和进位",
       "scope": "liftgate-display-format",
       "instruction": "终端 format_tokens 从 M 继续支持 B、T、P、E，按千进位。k 一位小数，M 以上两位，十进制四舍五入，舍入到 1000 要换下一级。小于千仍显示整数，覆盖 u64 全范围。 交付范围限 liftgate-display-format 的生产代码。",
@@ -1857,6 +1966,7 @@
     {
       "id": "r74",
       "suite": "pilot",
+      "category": "命令行与安装",
       "title": "断点下载速率重新计量",
       "scope": "liftgate-transfer-progress",
       "instruction": "SpeedTracker 遇到累计字节数倒退时视为新一段下载，当次返回 0，随后从回退时的字节数和时间重新测速。采样间隔不足 80ms 也要识别回退。比上次记录更早的时间戳直接返回 0 且不影响以后。正常连续下载保持原行为。 交付范围限 liftgate-transfer-progress 的生产代码。",
@@ -1874,6 +1984,7 @@
     {
       "id": "r77",
       "suite": "pilot",
+      "category": "会话与记忆",
       "title": "实时会话的结束边界",
       "scope": "liftgate-live-conversations",
       "instruction": "LiveConversationStore 的任务 finish 后应冻结当前记录，迟到的输出和推理增量全部忽略，replace_history 返回 false 且不改版本号。用同一 ID 再 begin 仍可开始新一轮，清空旧输出，沿用原有历史版本递增规则。其他任务互不影响。 交付范围限 liftgate-live-conversations 的生产代码。",
@@ -1891,6 +2002,7 @@
     {
       "id": "w72",
       "suite": "pilot",
+      "category": "多模态与附件",
       "title": "Responses 与 Anthropic 图片探针",
       "scope": "web",
       "instruction": "探针给 Responses 和 Anthropic 发图时也要带上图片。Responses 使用 user 的 input_image，Anthropic 使用 image 的 base64 source，仅接收 PNG/JPEG/WebP/GIF 的 data URL。多张图保序放在文字前，无可用图片保持原请求。Chat Completions 保持原样。 交付限 web/src 生产代码。",
@@ -1908,6 +2020,7 @@
     {
       "id": "w73",
       "suite": "pilot",
+      "category": "工具与编排",
       "title": "跨平台工具输出",
       "scope": "web",
       "instruction": "工具输出面板要兼容 Windows 的 CRLF 和开头的 BOM。状态、耗时、截断提示、原始 token、总行数、正文、失败判定和分段位置都应与 LF 相同。正文统一为 LF，单独的回车和正文内 BOM 保留。 交付限 web/src 生产代码。",
@@ -1925,6 +2038,7 @@
     {
       "id": "w77",
       "suite": "pilot",
+      "category": "会话与记忆",
       "title": "助手记忆的同名覆盖",
       "scope": "web",
       "instruction": "activeMemories 按去首尾空白、合并连续空白、忽略大小写后的正文去重，空白正文跳过。只从启用的全局和当前话题中选，重复时话题优先，再看置顶和更新时间。结果仍按置顶、最新排序，保留原文，不改工作区。 交付限 web/src 生产代码。",
@@ -1939,5 +2053,17 @@
         "保留原文与空集合"
       ]
     }
-  ]
+  ],
+  "rubric": {
+    "id": "capability-v1",
+    "rule": "按时交付范围内的可构建改动，并修复至少一项起始版本未通过的行为后，累计通过项的分值。第一项未通过也可得分。环境异常不计入均分。",
+    "points": [
+      40,
+      12,
+      12,
+      12,
+      12,
+      12
+    ]
+  }
 }

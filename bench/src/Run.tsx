@@ -12,6 +12,9 @@ import {
 } from "lucide-react";
 import {
   byId,
+  costSource,
+  rubric,
+  usageLabels,
   efforts,
   harnesses,
   issues,
@@ -26,7 +29,20 @@ import {
   type Cohort,
   type Pair,
 } from "./data";
-import { compact, fmt, percent, quality, reason, score, signed, summarize, type Values } from "./stats";
+import {
+  capability,
+  compact,
+  fmt,
+  percent,
+  quality,
+  reason,
+  score,
+  signed,
+  summarize,
+  usd,
+  type Values,
+} from "./stats";
+import { ModeHelp } from "./Modes";
 import {
   Change,
   Empty,
@@ -63,7 +79,7 @@ function breakdown(p: Pair, fn: (a: Arm) => ReactNode) {
 function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
   const t = byId.get(p.task)!;
   const why = reason(p);
-  const [expanded, expand] = useState(false);
+  const [expanded, expand] = useState(true);
   const checked = (a: Arm) => a.status !== "unverified" && a.status !== "scope";
   const supported =
     modelId.test(p.model) &&
@@ -103,16 +119,38 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
           ),
       )}
       <section>
-        <h3>逐项对照</h3>
+        <div className="between">
+          <h3>逐项对照</h3>
+          <ModeHelp active={c.mode} />
+        </div>
         <table className="metrics">
           <thead>
             <tr>
               <th>指标</th>
               <th>直连</th>
-              <th>CodeMode</th>
+              <th>CodeMode · {modeName[c.mode]}</th>
             </tr>
           </thead>
           <tbody>
+            <tr>
+              <td>能力分 / 100</td>
+              {breakdown(p, (a) => (
+                <b>{fmt(capability(p.task, a)?.total)}</b>
+              ))}
+            </tr>
+            <tr>
+              <td>费用 / USD</td>
+              {breakdown(p, (a) =>
+                a.cost ? (
+                  <span title={"$" + a.cost.usd}>
+                    {usd(a.cost.usd)}
+                    <small>{costSource[a.cost.source]}</small>
+                  </span>
+                ) : (
+                  "—"
+                ),
+              )}
+            </tr>
             <tr>
               <td>交付</td>
               {breakdown(p, (a) => (
@@ -138,7 +176,7 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
             <tr>
               <td>
                 <button className="link" aria-expanded={expanded} onClick={() => expand(!expanded)}>
-                  六项验收{" "}
+                  六项计分{" "}
                   <ChevronRight size={13} style={{ transform: expanded ? "rotate(90deg)" : undefined }} />
                 </button>
               </td>
@@ -146,23 +184,26 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
             </tr>
             {expanded &&
               t.labels.map((name, i) => (
-                <tr key={name}>
+                <tr key={i}>
                   <td>
-                    {i + 1}　{name}
+                    {i + 1}　{name}{" "}
+                    <small>
+                      {rubric.points[i]} 分{t.initial[i] === "1" ? " · 起始已通过" : ""}
+                    </small>
                   </td>
                   {breakdown(p, (a) =>
                     !checked(a) ? (
                       "—"
-                    ) : a.checks[i] === "1" ? (
-                      <span className="good">通过</span>
                     ) : (
-                      <span className="bad">未通过</span>
+                      <span className={a.checks[i] === "1" ? "point-earned" : "muted"}>
+                        {a.checks[i] === "1" ? "✓" : "×"}　{capability(p.task, a)?.points[i]} 分
+                      </span>
                     ),
                   )}
                 </tr>
               ))}
             <tr>
-              <td>质量 / 60</td>
+              <td>配对质量分 / 60</td>
               {breakdown(p, (a) => (a.status === "unverified" ? "—" : quality(a)))}
             </tr>
             <tr>
@@ -173,6 +214,13 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
               <td>总 Token</td>
               {breakdown(p, (a) => fmt(a.tokens))}
             </tr>
+            {(p.off?.usage || p.on?.usage) &&
+              Object.entries(usageLabels).map(([key, name]) => (
+                <tr key={key}>
+                  <td>{name} Token</td>
+                  {breakdown(p, (a) => fmt(a.usage?.[key as keyof typeof usageLabels]))}
+                </tr>
+              ))}
             <tr>
               <td>扣除缓存读取</td>
               {breakdown(p, (a) => fmt(a.net))}
@@ -202,7 +250,7 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
               {breakdown(p, (a) => (a.firstRequest == null ? "—" : fmt(a.firstRequest, 2) + " s"))}
             </tr>
             <tr>
-              <td>综合 / 100</td>
+              <td>开关综合分 / 100</td>
               {sides.map((s) => (
                 <td key={s}>
                   <b>{fmt(score(p, s), 2)}</b>
@@ -214,8 +262,8 @@ function PairSheet({ p, c, close }: { p: Pair; c: Cohort; close: () => void }) {
         <p>
           {why ??
             (score(p, "on") == null
-              ? "用量不全，保留交付和用时，不计算本对综合分。"
-              : "横线表示未采集。用量包含缓存读取，工具调用次数不计分。")}
+              ? "用量不全，保留能力分和用时，不计算本对综合分。"
+              : "能力分按可交付的行为累计，开关综合分沿用历史规则。横线表示没有可用数据。")}
         </p>
         {(p.on?.resolved || p.off?.resolved) && (
           <small>
@@ -394,10 +442,14 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
       </div>
       <div className="row wrap muted">
         <Pill>{modeName[c.mode]}模式</Pill>
+        <ModeHelp active={c.mode} />
         {c.date}
         <span title={c.build}>构建 {c.build.slice(0, 12)}</span>
         <span>时限 {c.limit} s</span>
         <span>{s.attempts} 次运行</span>
+        <a href={"#/models/" + c.id} className="link">
+          比较模型与费用 <ArrowUpRight size={14} />
+        </a>
       </div>
       <div className="filters">
         <Select
@@ -456,7 +508,7 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
           label={
             <>
               <Gauge />
-              综合均分
+              开关综合分
             </>
           }
           foot={
@@ -476,7 +528,7 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
           }
           foot={
             <>
-              共 {s.paired} 对 · 质量 {label(s.quality, (n) => fmt(n, 1))}
+              共 {s.paired} 对 · 能力分 {label(s.capability, (n) => fmt(n, 1))}
             </>
           }
         >
@@ -582,7 +634,7 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
                   <th>CodeMode</th>
                   <th>用时变化</th>
                   <th>Token 变化</th>
-                  <th>分差</th>
+                  <th>综合分差</th>
                   <th />
                 </tr>
               </thead>
@@ -605,7 +657,7 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
                         {reason(p) ??
                           (score(p, "on") == null
                             ? "用量不全"
-                            : label([score(p, "off")!, score(p, "on")!], (n) => fmt(n, 2)) + " 分")}
+                            : "综合分 " + label([score(p, "off")!, score(p, "on")!], (n) => fmt(n, 2)))}
                       </small>
                     </td>
                     <td>
@@ -618,8 +670,12 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
                       <td key={side}>
                         <SideStatus a={p[side]} />
                         {p[side] && (
+                          <b className="cell-grade"> {fmt(capability(p.task, p[side])?.total)}</b>
+                        )}
+                        {p[side] && (
                           <small>
                             {fmt(p[side].seconds, 1)} s · {compact(p[side].tokens)}
+                            {p[side].cost && " · " + usd(p[side].cost.usd)}
                           </small>
                         )}
                       </td>
@@ -647,7 +703,9 @@ export function Run({ c, params }: { c: Cohort; params: URLSearchParams }) {
         ) : (
           <Empty>当前筛选没有样本</Empty>
         )}
-        <div className="foot">数值顺序为直连 → CodeMode。用量完整的配对才计算综合分。</div>
+        <div className="foot">
+          状态旁为能力分，满分 100。数值顺序为直连 → CodeMode。费用按来源标注在详情中。
+        </div>
       </section>
       {active && <PairSheet close={() => modal()} p={active} c={c} />}
     </>

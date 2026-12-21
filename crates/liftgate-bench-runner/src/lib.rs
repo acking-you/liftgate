@@ -117,12 +117,7 @@ impl Job {
         } else {
             format!("{} 个模型 · {} 对", models.len(), plan.pairs.len())
         };
-        let record = Run::new(
-            name,
-            Some(plan),
-            Report::default(),
-            store.settings().capture_traces,
-        );
+        let record = Run::new(name, Some(plan), Report::default(), store.capture_enabled());
         Ok(Self {
             _lock: lock,
             gateway: Gateway(port),

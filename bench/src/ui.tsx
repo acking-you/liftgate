@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, Download, X } from "lucide-react";
 import { BRAND_SVG, ID_SUFFIX, type Brand } from "../../web/src/lib/brands";
-import { base, modelName, schema, type Arm, type Cohort, type Pair } from "./data";
-import { diff, fmt, percent, score, signed, type Values } from "./stats";
+import { base, byId, modelName, rubric, schema, type Arm, type Cohort, type Pair } from "./data";
+import { capability, diff, fmt, percent, score, signed, type Values } from "./stats";
 
 const brandNames: Record<string, Brand> = {
   claude: "claudecode",
@@ -134,6 +134,7 @@ export function Sheet({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     const el = ref.current!;
     el.showModal();
@@ -142,7 +143,7 @@ export function Sheet({
   return (
     <dialog
       ref={ref}
-      aria-labelledby="sheet-title"
+      aria-labelledby={titleId}
       onCancel={close}
       onClick={(e) => {
         if (e.target === ref.current) close();
@@ -150,7 +151,7 @@ export function Sheet({
     >
       <section className="sheet">
         <header>
-          <h2 id="sheet-title">{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           <button className="icon" aria-label="关闭" onClick={close}>
             <X />
           </button>
@@ -206,6 +207,9 @@ function csvCell(n: unknown) {
   if (typeof n === "string" && /^\s*[=+@-]/.test(s)) s = "'" + s;
   return '"' + s.replaceAll('"', '""') + '"';
 }
+export function exportCsv(filename: string, rows: unknown[][]) {
+  download(filename, "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"), "text/csv");
+}
 export function Export({ groups }: { groups: { c: Cohort; pairs: Pair[] }[] }) {
   function save() {
     const columns: (keyof Arm)[] = [
@@ -237,12 +241,22 @@ export function Export({ groups }: { groups: { c: Cohort; pairs: Pair[] }[] }) {
         "mode",
         ...columns,
         "score",
+        "category",
+        "capability",
+        ...rubric.points.map((_, i) => "points_" + (i + 1)),
+        "input",
+        "cachedInput",
+        "cacheWrite",
+        "output",
+        "costUsd",
+        "costSource",
       ],
     ];
     for (const { c, pairs } of groups)
       for (const p of pairs)
         for (const side of ["off", "on"] as const) {
           const a = p[side];
+          const grade = capability(p.task, a);
           if (a)
             rows.push([
               c.id,
@@ -257,13 +271,18 @@ export function Export({ groups }: { groups: { c: Cohort; pairs: Pair[] }[] }) {
               side === "off" ? "direct" : c.mode,
               ...columns.map((k) => a[k]),
               score(p, side)?.toFixed(4),
+              byId.get(p.task)!.category,
+              grade?.total,
+              ...rubric.points.map((_, i) => grade?.points[i]),
+              a.usage?.input,
+              a.usage?.cachedInput,
+              a.usage?.cacheWrite,
+              a.usage?.output,
+              a.cost?.usd,
+              a.cost?.source,
             ]);
         }
-    download(
-      "liftgate-bench.csv",
-      "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"),
-      "text/csv",
-    );
+    exportCsv("liftgate-bench.csv", rows);
   }
   return (
     <button className="btn" disabled={!groups.length} onClick={save}>

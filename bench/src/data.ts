@@ -1,9 +1,11 @@
 import catalog from "../tasks/catalog.json";
 import snapshot from "../data/history.json";
 import harnesses from "../data/harnesses.json";
+import modes from "../data/modes.json";
 
-export { harnesses };
-export const { base, tasks } = catalog;
+export { harnesses, modes };
+export const { base, tasks, rubric } = catalog;
+export const categories = [...new Set(tasks.map((t) => t.category))];
 export type Task = (typeof tasks)[number];
 export const byId = new Map(tasks.map((t) => [t.id, t]));
 export const suites: Record<string, string> = {
@@ -24,7 +26,18 @@ export const models: Record<string, string> = {
 export const modelName = (id: string) => (Object.hasOwn(models, id) ? models[id]! : id);
 export const harnessName = (id: string) => harnesses.find((h) => h.id === id)?.name ?? id;
 export const clientName = (id: string) => (id === "app" ? "App Server" : id === "cli" ? "CLI" : id);
-export const modeName = { hybrid: "混合", strict: "严格", native: "原生" };
+export const modeName = {
+  hybrid: modes.hybrid.name,
+  strict: modes.strict.name,
+  native: modes.native.name,
+};
+export const costSource = { reference: "历史参考价", gateway: "网关估算", reported: "导入实付" };
+export const usageLabels = {
+  input: "新输入",
+  cachedInput: "缓存读取",
+  cacheWrite: "缓存写入",
+  output: "输出",
+};
 export const modelId = /^[a-zA-Z0-9][a-zA-Z0-9_./@:+-]{0,149}$/;
 export const efforts = ["low", "medium", "high", "xhigh"];
 export const statusText = {
@@ -44,6 +57,8 @@ export const issues = {
 export const sides = ["off", "on"] as const;
 export type Side = (typeof sides)[number];
 export type Arm = {
+  usage?: Record<keyof typeof usageLabels, number>;
+  cost?: { usd: number; source: keyof typeof costSource };
   status: keyof typeof statusText;
   seconds: number;
   checks: string;
@@ -88,7 +103,8 @@ export type Cohort = {
 function expect(condition: unknown, message: string): asserts condition {
   if (!condition) throw Error(message);
 }
-const label = (s: unknown, max = 100) => typeof s === "string" && s.length > 0 && s.length <= max;
+const label = (s: unknown, max = 100) =>
+  typeof s === "string" && s.trim().length > 0 && [...s].length <= max && !/\p{Cc}/u.test(s);
 const member = (obj: object, key: unknown) => typeof key === "string" && Object.hasOwn(obj, key);
 const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
 const duration = (n: number) => Number.isFinite(n) && n > 0 && n < 1e7;
@@ -104,10 +120,35 @@ function validateArm(a: Arm, id: string) {
   );
   expect(a.build === undefined || typeof a.build === "boolean", bad);
   if (a.status === "valid") expect(a.checks[0] === "1" && a.build !== false, bad);
+  if (a.status === "primary") expect(a.checks[0] === "0" && a.build !== false, bad);
   for (const n of [a.tokens, a.net, a.requests, a.tools, a.execs, a.rounds, a.errors, a.patchBytes]) {
     expect(n === undefined || count(n), bad);
   }
   expect(a.tokens !== 0 && (a.net === undefined || (a.tokens !== undefined && a.net <= a.tokens)), bad);
+  if (a.usage !== undefined) {
+    const u = a.usage;
+    expect(
+      u &&
+        Object.keys(u).length === 4 &&
+        Object.keys(usageLabels).every((k) => count(u[k as keyof typeof u])) &&
+        u.input + u.cachedInput + u.cacheWrite + u.output === a.tokens &&
+        (a.net === undefined || a.net + u.cachedInput === a.tokens),
+      "分项用量与总量不符 · " + id,
+    );
+  }
+  if (a.cost !== undefined) {
+    const c = a.cost;
+    expect(
+      c &&
+        Object.keys(c).length === 2 &&
+        member(costSource, c.source) &&
+        Number.isFinite(c.usd) &&
+        c.usd >= 0 &&
+        c.usd < 1e12 &&
+        (c.source === "reported" || a.usage),
+      "缺少费用来源、金额或计量依据 · " + id,
+    );
+  }
   for (const field of [a.resolved, a.provider, a.observed])
     expect(field === undefined || label(field, 200), bad);
   if (a.issue !== undefined) expect(member(issues, a.issue) && a.status === "unverified", bad);
@@ -123,7 +164,11 @@ export function readReport(raw: unknown): Cohort[] {
     report?.schema === schema && report.base === base,
     "报告格式或源码版本不匹配，请导入 liftgate.bench/1 报告。",
   );
-  expect(Array.isArray(report.cohorts) && report.cohorts.length > 0, "报告缺少批次。");
+  expect(
+    Array.isArray(report.cohorts) && report.cohorts.length > 0 && report.cohorts.length <= 128,
+    "报告需要 1 到 128 个批次。",
+  );
+  let pairCount = 0;
   const ids = new Set<string>();
   const cohorts = report.cohorts as Cohort[];
   for (const c of cohorts) {
@@ -135,14 +180,18 @@ export function readReport(raw: unknown): Cohort[] {
         typeof c.note === "string" &&
         c.note.length <= 2000 &&
         member(modeName, c.mode) &&
-        duration(c.limit) &&
+        Number.isInteger(c.limit) &&
+        c.limit > 0 &&
+        c.limit <= 86400 &&
         typeof c.date === "string" &&
         /^\d{4}-\d\d-\d\d$/.test(c.date) &&
         Number.isFinite(Date.parse(c.date)) &&
         new Date(c.date).toISOString().startsWith(c.date),
       "批次元数据不完整。",
     );
-    expect(Array.isArray(c.pairs) && c.pairs.length > 0 && c.pairs.length <= 5000, "批次缺少有效样本。");
+    expect(Array.isArray(c.pairs) && c.pairs.length > 0, "批次缺少有效样本。");
+    pairCount += c.pairs.length;
+    expect(pairCount <= 5000, "单个报告最多包含 5,000 对记录。");
     const keys = new Set<string>();
     for (const p of c.pairs) {
       expect(
@@ -152,7 +201,13 @@ export function readReport(raw: unknown): Cohort[] {
           (p.off !== undefined || p.on !== undefined),
         "样本缺少已知题号、模型、入口或结果。",
       );
-      expect(p.instruction === undefined || label(p.instruction, 5000), "题面无效。");
+      expect(
+        p.instruction === undefined ||
+          (typeof p.instruction === "string" &&
+            p.instruction.length > 0 &&
+            [...p.instruction].length <= 5000),
+        "题面无效。",
+      );
       const key = JSON.stringify([p.task, p.model, p.harness, p.client, p.effort]);
       expect(!keys.has(key), "同批次重复配对，请拆为独立复测。");
       keys.add(key);

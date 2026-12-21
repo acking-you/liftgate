@@ -19,13 +19,31 @@ lg-bench serve
 打开 [本机页面](http://127.0.0.1:5176/)。`serve --port 0` 会选择空闲端口并在第一行 JSON 中打印 URL。只监听本机，供同一台可信机器上的用户和 Agent 使用。不要通过反向代理对外开放。未指定独立网关时，可以浏览、比较、检索、导入和预览排程。运行模型还需要指定 `--lg-port`。
 
 - **评测总览**按模型、档位、Harness 与模式分组。默认显示每组完整计量配对最多的批次，可切换全部批次、指标，导出 CSV。
-- **同题比较**只使用两组共同的任务与相同题面，每组与自己的直连侧比较。混合、严格和原生模式各自展示。
+- **[模型对比](http://127.0.0.1:5176/#/models)**按共同题目与入口比较能力、完整通过率、部分得分题数、费用、秒数和用量。支持按模型、分类、入口与开关侧筛选，查看分项均分、散点图和逐题得分。
+- **开关比较**只使用两组共同的任务与相同题面，每组与自己的直连侧比较。允许观察时限不同的批次，并在页面标明差异。
 - **评测批次**可展开六项验收、观察交付与计量差异、重跑指定题目、下载不含 trace 明细的报告。
 - **运行与存储**显示进度、存储方式与 trace 策略。可取消本服务发起的运行，已保存的结果保留。顶部“导入结果”默认只在页面内存中展示，勾选持久保存后写入当前后端。
-- **题目库**可筛选并多选题目。“新建评测”会预览实际执行顺序与调用次数，确认后才会启动客户端。
+- **题目库**按 9 个功能分类、题组、语言和运行状态筛选，可搜索计分点、批量选题。每题列出六项行为、分值和起始状态。
 - **评测方法**收录编程对照、固定回放、浏览器与电脑操作、媒体任务的复验经验。内置自动运行器覆盖编程题。
 
 网页复用 Liftgate 的[主题](../web/src/theme.css)和[品牌图标](../web/src/lib/brands.ts)。单独开发时在 `bench/` 下运行 `bun install --frozen-lockfile` 和 `bun run dev`。`bun run build` 生成离线单文件 `dist/index.html`，可直接打开和导入报告。离线文件不请求后端，不启动模型。调试版 Rust 构建缺少前端依赖时可仅编译 CLI 和 REST，以 `status` 的 `embedded_web` 为准。
+
+## 比较模型与费用
+
+在“新建评测”的模型框输入多个模型 ID，用英文逗号分隔。每个模型会收到相同的任务与入口组合。在同一组内查看直连或开启侧。不同 Harness、模式、档位、构建、时限和并行方式分开统计。若已有两个相容的批次，可从下拉菜单加入另一批次。实际题面或入口不同的样本不参与共同均分。
+
+例如，打开[迭代 7](http://127.0.0.1:5176/#/models/grok-v7)，查看两个模型在相同三道题上的均分与费用。切到[迭代 5](http://127.0.0.1:5176/#/models/grok-v5)可以看到部分得分和构建失败的影响。题目曾被用于调优，这些对照无法推断未见任务上的总体排名。
+
+| 工具模式 | 适用范围 | 运行方式 |
+| --- | --- | --- |
+| 直连 | 全部 | 关闭侧用 `--no-code-mode` 直接调用客户端工具 |
+| 混合 | Codex | 开启侧用 `--code-mode`，可直接调用工具或使用 JavaScript 的 exec 和 wait |
+| 严格 | Codex | 开启侧用 `--code-mode-only`，工作区调用通过 exec，宿主工具依客户端而定 |
+| 原生 | 其他客户端 | 开启侧使用客户端自身的编排方式，详情见 `lg-bench harnesses` |
+
+以上开关由运行器传给 `lg`。在 `lg-bench` 中用 `--strict` 选择严格模式。App Server 与 CLI 是入口，high 等是推理档位。点击页面中的“模式说明”即可就地查看区别。
+
+能力分按[六项行为](data/README.md#评分与解释)给分，满分 100。开关综合分沿用旧的成对计分规则。新运行读取网关逐请求的模型价格，覆盖主请求与辅助请求。未配置价格的模型可在 Liftgate 的[定价接口](../docs/api.md)配置后再测。已保存的费用保留运行时的值。每次评测的用量和价格来源可在详情与 CSV 中核对。
 
 ## 通过 lg 运行
 
@@ -74,17 +92,30 @@ lg-bench scores "$ID"
 lg-bench report "$ID" > report.json
 lg-bench import report.json
 lg-bench history --scores
+lg-bench modes
+lg-bench rubric
+lg-bench categories
+lg-bench tasks --tasks 多模态与附件
+lg-bench compare --cohort grok-v7 --side on
+lg-bench compare --cohort grok-v5 --models grok-4.6,grok-4.7 --client app
+lg-bench compare --cohort sonnet-main --with carbon
+lg-bench compare --run-id "$ID" --harness codex --effort high
 lg-bench api
 ```
 
 CLI 的结果写入 stdout，诊断写入 stderr。默认每个结果一行 JSON，`--pretty` 缩进输出。`prepare` 只打印题面。`run` 启动后在 stderr 显示运行 ID，结束时返回摘要。退出码 0 表示操作完成，1 表示独立验收未全部通过或运行仅部分有效，2 表示调用、配置、环境或执行错误。已完成的实验仍可能含有未交付的模型答案。导入支持 `-` 读取 stdin，校验格式后分配新 ID、重新计分，保留原有结果。
 
-[OpenAPI 3.1](openapi.json) 也可从 `GET /openapi.json` 或 `GET /api/v1` 获取。所有 POST 使用 `application/json`。服务只接受同源浏览器和本机非浏览器客户端的请求，执行端口、仓库、存储和 trace 策略由服务启动者指定。
+[OpenAPI 3.1](openapi.json) 也可从 `GET /openapi.json` 或 `GET /api/v1` 获取。所有 POST 使用 `application/json`。服务只接受同源浏览器和本机非浏览器客户端的请求。执行端口和仓库由服务启动者指定。
 
 ```sh
 api=http://127.0.0.1:5176/api/v1
 curl -fsS "$api/status"
 curl -fsS "$api/harnesses"
+curl -fsS "$api/modes"
+curl -fsS "$api/rubric"
+curl -fsS "$api/categories"
+curl -fsS "$api/history/compare?cohort=grok-v7&side=on"
+curl -fsSG "$api/tasks" --data-urlencode 'tasks=多模态与附件'
 curl -fsS "$api/tasks?tasks=quick"
 body='{"models":["gemini-helium@agy"],"harnesses":["codex"],"tasks":"w72","client":"cli","effort":"high","limit":540,"seed":141}'
 curl -fsS --json "$body" "$api/plan"
@@ -97,11 +128,15 @@ curl -fsS "$api/models"
 ID=$(curl -fsS --json "$body" "$api/runs" | jq -er .id)
 curl -fsS "$api/runs/$ID"
 curl -fsS "$api/runs/$ID/scores"
+curl -fsS "$api/runs/$ID/compare?side=off"
 curl -fsS "$api/runs/$ID/report"
 # curl -fsS --json '{}' "$api/runs/$ID/cancel"
+# lg-bench cancel "$ID" --port 5176
 ```
 
 `GET /runs?limit=30&offset=0` 分页读取摘要，`POST /import` 接收报告，`GET /history` 读取内置数据，`GET /history/scores` 返回历史配对分数。状态为 `running`、`completed`、`incomplete`、`failed`、`cancelled` 或 `imported`。拒绝访问返回 403，运行器忙碌返回 409，排程无效返回 422。错误体含 `error.kind` 和 `error.message`。在重试启动前先检查当前运行，避免重复使用额度。
+
+`compare` 和两个 `/compare` 路径接受 `cohort`、`with`、`models`、`side`、`category`、`client`、`harness` 和 `effort`。使用 `--with-run UUID` 或 `with_run=UUID` 可以从另一条已保存运行中读取 `with` 指定的批次。比较内置与导入结果时以内置为主批次。每组返回候选数、匹配数和模型行，行内的 `samples` 含逐题计量、批次和从 0 开始的配对序号。默认按批次分别统计开启侧。
 
 ## 配置、存储与隐私
 
@@ -115,6 +150,32 @@ directory = "data"
 ```
 
 本地路径相对于状态根目录，也可写绝对路径。每次执行后原子保存 `runs/<id>.json`，包含摘要、排程、报告和同版本分数。仅启用采集后才有 `traces/<id>/<ordinal>.json`。内置题库和历史数据随程序发布，不自动写入用户的存储。
+
+### 网页、CLI 和 REST 切换存储
+
+在[运行与存储](http://127.0.0.1:5176/#/jobs)打开“存储设置”。可切换本地目录或 ClickHouse、测试连接、保存并应用、单独启用 Trace、重新加载或恢复原配置。测试 ClickHouse 只查询 `SELECT 1`，保存时初始化表和视图并验证读取。保存失败保留当前连接。正在评测时服务拒绝切换。切换不复制也不删除原库的运行记录。数据库离线时仍可打开设置修复连接。
+
+| 操作 | CLI | REST |
+| --- | --- | --- |
+| 读取不含口令的配置 | `lg-bench storage show` | `GET /storage` |
+| 测试连接 | `lg-bench storage test` | `POST /storage/test`，发送目标配置或 `null` 测当前连接 |
+| 保存并应用 | `lg-bench storage set` | `POST /storage` |
+| 让运行中的服务重读本机选择 | `lg-bench storage --port 5176 reload` | `POST /storage/reload`，发送 `{}` |
+| 恢复启动配置 | `lg-bench storage reset` | `POST /storage/reset`，发送 `{}` 或当前 revision |
+
+CLI 加上 `--port 5176` 会直接操作已启动的 Bench 服务。省略端口时操作当前状态目录，下次 CLI 或服务启动生效。以下示例只测试连接。使用同一请求体，分别改用 `set` 或 `POST /storage` 即可保存。自动化写入建议携带查询所得的 `revision`，避免覆盖其他窗口的修改。
+
+Agent 可读取 REST 响应或 CLI 标准错误中的 `error.kind`。`stale_settings` 表示选择已变化，应先重新加载并检查目标。`busy` 表示服务正在执行评测或存储操作，完成后可重试。`invalid_request` 表示需要先修正参数。
+
+```sh
+lg-bench storage --port 5176 show
+printf '%s\n' '{"storage":{"backend":"clickhouse","url":"http://127.0.0.1:8123","database":"default","user":"default"},"capture_traces":false}' | lg-bench storage --port 5176 test
+curl -fsS --json '{"storage":{"backend":"local","directory":"data"}}' "$api/storage/test"
+```
+
+需要口令时只通过标准输入或请求体顶层的 `password` 字段传入。不要将口令放在命令参数、URL 或 TOML 中。同一地址、数据库和用户名下省略口令会沿用原凭据，传空字符串可清除。网页与 REST 不允许指定环境变量名。原 TOML 内读取环境变量的方式仍可使用。
+
+保存后的独立选择覆盖 TOML 的存储与采集设置。默认文件为状态目录下的 `storage.json`，自定义 `--config` 按配置路径分开保存。以密码字段保存的新口令会以明文保存在该用户私有文件中，Unix 权限为 `0600`。如需避免密码落盘，请在启动服务前按下节设置 `password_env`。恢复原配置会清除覆盖项和已保存的新口令。启动时显式指定的 Trace 开关对该进程具有最高优先级。
 
 ### ClickHouse
 
@@ -137,6 +198,7 @@ password_env = "LIFTGATE_BENCH_CLICKHOUSE_PASSWORD"
 | `bench_runs` | 每次保存对应一份带 revision 的快照。手工分析采用 `FINAL` 读取最新版本 |
 | `bench_attempts` | 每侧一行，含题号、模型、Harness、入口、档位、状态、验收位、秒数与可空 Token |
 | `bench_scores` | 每对一行，含直连分、CodeMode 分和排除原因。与运行报告读取同一版本 |
+| `bench_capabilities` | 分类、两侧能力分、六项得分数组、美元费用和来源。旧版记录在 CLI 和 REST 读取时按原始数据重新计分，旧快照的新增 SQL 字段可能为空 |
 | `bench_traces` | 显式启用时创建的独立表，按运行 ID 和序号定位 |
 
 ```sql
@@ -151,7 +213,7 @@ ORDER BY model, harness, client, side
 
 所有后端默认关闭。此时 Bench 不请求 `/api/telemetry/tool-calls` 或 `/api/traces/{id}`，不写入或查询 trace，也不把已有 trace 放进普通搜索。要看完整路由，可在对应的网关上使用 `lg trace`。连接 ClickHouse 后，网页、CLI 和 `storage.recommend_traces` 提示可选开启，仍由使用者决定。
 
-启用时在配置文件顶层写 `capture_traces = true`，或仅对此次调用传 `--capture-traces`。`--no-traces` 覆盖配置并同时关闭读取与采集。切换服务配置后需重启。关闭不删除既有数据，开启也不会补录过去未采集的调用。
+在存储设置里打开 Trace，或在配置文件顶层写 `capture_traces = true`。也可仅对此次调用传 `--capture-traces`。`--no-traces` 覆盖配置并同时关闭读取与采集。网页切换即时生效，手动修改 TOML 后需重启。关闭不删除既有数据，开启也不会补录过去未采集的调用。
 
 ```sh
 lg-bench serve --lg-port 28721 --capture-traces
@@ -176,7 +238,7 @@ curl -fsSG "$api/search" --data-urlencode scope=history \
 
 | `scope` | 命中单位与主要字段 |
 | --- | --- |
-| `tasks` | 题号、标题、题面、模块、题组与验收标签 |
+| `tasks` | 题号、标题、题面、模块、功能分类、题组与验收标签 |
 | `history` | 内置历史配对。含批次说明、实际题面、模型、Harness、档位、入口、状态和路由方式 |
 | `runs`（默认） | 已保存的配对。与历史配对相同，另可按完整运行 ID 筛选 |
 | `traces` | 独立保存的单侧 trace。增加工具名、请求 ID、路由步骤及状态。需要明确开启 |
@@ -213,13 +275,14 @@ lg-bench verify w72 ./candidate-w72 --out ./result-w72
 - `audit` 校验起始代码的构建和六项结果，适合在消耗额度前检查环境。所有输出目录应当是新路径。
 - `prepare` 用 Git 归档还原 [ff15fb33](https://github.com/acking-you/liftgate/tree/ff15fb337f3216c23130e6e8a8843b28eff85aa0)、嵌套子模块和必要的题目变更，再创建只有一个起始提交的仓库。不会复制当前工作区的未提交改动。
 - `verify` 使用独立索引核对提交、暂存、未暂存和未跟踪文件。只带入范围内的生产源码。沿用历史规则，支持新增或修改至多 30 个常规文件、512,000 字节以内的文本补丁。Web 只收 `web/src` 下的 TS / TSX，Rust 只收指定 crate 的 `src` 下的 Rust 文件。禁止删除、符号链接和测试目录变更。
-- `verify` 输出 JSON 和退出状态。可选的 `--out` 写出二值奖励与通过比例 `reward.json`，以及 [CTRF](https://ctrf.io/docs/specification/examples) 格式的 `ctrf.json`。一题对应一个计时测试，六项结果在 `extra` 中。该计时是外部验收耗时，不进入模型用时。
+- `verify` 输出 JSON 和退出状态。可选的 `--out` 写出带有二值奖励、通过比例与逐项能力分的 `reward.json`，以及 [CTRF](https://ctrf.io/docs/specification/examples) 格式的 `ctrf.json`。一题对应一个计时测试，六项结果与 `liftgate.capability` 在 `extra` 中。该计时是外部验收耗时，不进入模型用时。
 - 默认沙箱为本地 `codex sandbox`，仅用于运行构建与验收。可将 `BENCH_SANDBOX` 设置为独立沙箱程序的绝对路径。程序收到 `workspace-write -- <命令及参数>` 或 `read-only -- <命令及参数>`，应在当前目录执行，禁用网络，转发标准输出和退出码。工作目录和会话隔离无法替代安全边界。运行不受信任的客户端或补丁时请使用隔离机器或容器。
 
-`pack` 每题导出 `task.toml`、`instruction.md`、`environment/setup.json`、`tests/checks.json` 和 `tests/check.rs` 或 `tests/check.ts`。不包含完整仓库、运行镜像或参考补丁。自定义客户端每侧分别调用 `prepare`、`verify`，独立记录时间和计量，再按[报告格式](data/README.md)导入。
+`pack` 每题导出 `task.toml`、`instruction.md`、`environment/setup.json`、`tests/checks.json`、含分值和起始状态的 `tests/rubric.json` 和 `tests/check.rs` 或 `tests/check.ts`。不包含完整仓库、运行镜像或参考补丁。自定义客户端每侧分别调用 `prepare`、`verify`，独立记录时间和计量，再按[报告格式](data/README.md)导入。
 
 ## 实现边界
 
 - `liftgate-bench` 仅包含二进制入口、配置与网页打包。`liftgate-bench-api` 提供 HTTP 服务和任务生命周期管理。
 - `liftgate-bench-core` 定义排程、报告和评分。`liftgate-bench-runner` 对接 `lg` 和遥测。`liftgate-bench-tasks` 负责工作区、题包和独立验收。
+- `liftgate-bench-compare` 计算同条件模型对比。`liftgate-bench-settings` 管理本机存储选择、凭据隔离与版本冲突。
 - `liftgate-bench-search` 定义检索范围、检索字段与本地倒排索引。`liftgate-bench-store` 的 `Store` 统一执行读写、分页、检索和 trace 授权。新增后端时扩展该包的 `Config` 和 `Engine` 枚举，实现相同的快照、排序、检索及独立 trace 读写语义。调度器和客户端不需要数据库驱动。

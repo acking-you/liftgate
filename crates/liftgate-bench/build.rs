@@ -9,6 +9,7 @@ fn main() {
         "tasks/catalog.json",
         "data/history.json",
         "data/harnesses.json",
+        "data/modes.json",
         "package.json",
         "bun.lock",
         "../web/src/theme.css",

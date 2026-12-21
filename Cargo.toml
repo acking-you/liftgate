@@ -3,8 +3,10 @@ resolver = "3"
 exclude = ["deps/better_mimalloc_rs"]
 members = [
     "crates/liftgate-bench-core",
+    "crates/liftgate-bench-compare",
     "crates/liftgate-bench-search",
     "crates/liftgate-bench-store",
+    "crates/liftgate-bench-settings",
     "crates/liftgate-bench-tasks",
     "crates/liftgate-bench-runner",
     "crates/liftgate-bench-api",
@@ -118,8 +120,10 @@ repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
 liftgate-bench-core = { path = "crates/liftgate-bench-core" }
+liftgate-bench-compare = { path = "crates/liftgate-bench-compare" }
 liftgate-bench-search = { path = "crates/liftgate-bench-search" }
 liftgate-bench-store = { path = "crates/liftgate-bench-store" }
+liftgate-bench-settings = { path = "crates/liftgate-bench-settings" }
 liftgate-bench-tasks = { path = "crates/liftgate-bench-tasks" }
 liftgate-bench-runner = { path = "crates/liftgate-bench-runner" }
 liftgate-bench-api = { path = "crates/liftgate-bench-api" }

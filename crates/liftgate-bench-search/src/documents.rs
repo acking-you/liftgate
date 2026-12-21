@@ -53,6 +53,7 @@ impl Document {
             doc.add(&t.title);
             doc.add(&t.scope);
             doc.add(&t.suite);
+            doc.add(&t.category);
         }
         doc
     }
@@ -67,9 +68,16 @@ pub(super) fn task(t: &Task) -> Document {
         },
         text: String::new(),
     };
-    for s in [&t.id, &t.title, &t.instruction, &t.scope, &t.suite]
-        .into_iter()
-        .chain(&t.labels)
+    for s in [
+        &t.id,
+        &t.title,
+        &t.instruction,
+        &t.scope,
+        &t.suite,
+        &t.category,
+    ]
+    .into_iter()
+    .chain(&t.labels)
     {
         doc.add(s);
     }

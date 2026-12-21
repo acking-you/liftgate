@@ -7,10 +7,12 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use liftgate_bench_compare::Filter;
 use liftgate_bench_core::{
     CATALOG, HARNESSES, HISTORY, MAX_REPORT_BYTES, Plan, PlanRequest, Report, Run, Score, Summary,
     Task, Trace, select, task,
 };
+use liftgate_bench_settings::{Change, MAX_SETTINGS_BYTES, Revision, View};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -20,6 +22,7 @@ type App = State<Arc<Server>>;
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 impl Error {
     fn response_code(&self) -> (StatusCode, &'static str) {
+        use liftgate_bench_settings::Error as Config;
         use liftgate_bench_store::Error::Disabled as TraceDisabled;
         match self {
             Self::Body | Self::Request(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
@@ -28,7 +31,13 @@ impl Error {
             Self::Runner(liftgate_bench_runner::Error::Busy) | Self::Busy => {
                 (StatusCode::CONFLICT, "busy")
             }
-            Self::Store(_) => (StatusCode::SERVICE_UNAVAILABLE, "storage"),
+            Self::Settings(Config::Conflict) => (StatusCode::CONFLICT, "stale_settings"),
+            Self::Settings(
+                Config::Credentials | Config::Store(liftgate_bench_store::Error::Config),
+            ) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
+            Self::Store(_) | Self::Disconnected | Self::Settings(_) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "storage")
+            }
             Self::Runner(_) | Self::Worker => (StatusCode::SERVICE_UNAVAILABLE, "worker"),
         }
     }
@@ -130,10 +139,53 @@ async fn home(State(app): App) -> Response {
     }
 }
 async fn status(State(app): App) -> Json<Value> {
+    let db = app.options.storage.read().await;
     Json(
-        json!({"version":env!("CARGO_PKG_VERSION"),"base":CATALOG.base,"storage":app.options.store.settings(),
+        json!({"version":env!("CARGO_PKG_VERSION"),"base":CATALOG.base,"storage":db.manager.settings(),
+        "storage_revision":db.manager.revision(), "storage_connected":db.store.is_some(),
         "lg_port":app.options.gateway, "active":app.active(),"embedded_web":!app.options.html.is_empty()}),
     )
+}
+async fn storage(State(app): App) -> Json<View> {
+    Json(app.options.storage.read().await.manager.view())
+}
+async fn test_storage(State(app): App, body: Body<Option<Change>>) -> Result<Json<Value>> {
+    let change = body.map_err(|_| Error::Body)?.0;
+    app.options
+        .storage
+        .read()
+        .await
+        .manager
+        .test(change)
+        .await?;
+    Ok(Json(json!({"ok":true})))
+}
+enum Update {
+    Set(Change),
+    Reset(Revision),
+    Reload,
+}
+async fn update(app: &Server, action: Update) -> Result<Json<View>> {
+    let mut db = app.options.storage.try_write().map_err(|_| Error::Busy)?;
+    if app.active().is_some() {
+        return Err(Error::Busy);
+    }
+    db.store = Some(match action {
+        Update::Set(c) => db.manager.set(c).await?,
+        Update::Reset(r) => db.manager.reset(r).await?,
+        Update::Reload => db.manager.reload().await?,
+    });
+    Ok(Json(db.manager.view()))
+}
+async fn set_storage(State(app): App, body: Body<Change>) -> Result<Json<View>> {
+    update(&app, Update::Set(body.map_err(|_| Error::Body)?.0)).await
+}
+async fn reset_storage(State(app): App, body: Body<Revision>) -> Result<Json<View>> {
+    update(&app, Update::Reset(body.map_err(|_| Error::Body)?.0)).await
+}
+async fn reload_storage(State(app): App, body: Body<Cancel>) -> Result<Json<View>> {
+    let Json(Cancel {}) = body.map_err(|_| Error::Body)?;
+    update(&app, Update::Reload).await
 }
 #[derive(Deserialize)]
 struct TaskQuery {
@@ -153,7 +205,11 @@ async fn search(
     State(app): App,
     Query(filters): Query<liftgate_bench_search::Request>,
 ) -> Result<Json<Vec<liftgate_bench_search::Hit>>> {
-    Ok(Json(app.options.store.search(filters.try_into()?).await?))
+    let query = liftgate_bench_search::Query::try_from(filters)?;
+    if let Some(hits) = query.builtin() {
+        return Ok(Json(hits));
+    }
+    Ok(Json(app.store().await?.search(query).await?))
 }
 async fn plan(body: Body<PlanRequest>) -> Result<Json<Plan>> {
     Ok(Json(body.map_err(|_| Error::Body)?.0.plan()?))
@@ -163,7 +219,8 @@ async fn launch(State(app): App, body: Body<PlanRequest>) -> Result<impl IntoRes
     Ok((StatusCode::ACCEPTED, Json(summary)))
 }
 async fn ingest(State(app): App, body: Body<Report>) -> Result<impl IntoResponse> {
-    let summary = import(&app.options.store, body.map_err(|_| Error::Body)?.0).await?;
+    let db = app.options.storage.read().await;
+    let summary = import(db.store()?, body.map_err(|_| Error::Body)?.0).await?;
     Ok((StatusCode::CREATED, Json(summary)))
 }
 #[derive(Deserialize)]
@@ -173,14 +230,14 @@ struct Page {
 }
 async fn list(State(app): App, Query(page): Query<Page>) -> Result<Json<Vec<Summary>>> {
     Ok(Json(
-        app.options
-            .store
+        app.store()
+            .await?
             .list(page.limit.unwrap_or(30), page.offset.unwrap_or_default())
             .await?,
     ))
 }
 async fn read(app: &Server, id: Uuid) -> Result<Run> {
-    app.options.store.get(id).await?.ok_or(Error::Missing)
+    app.store().await?.get(id).await?.ok_or(Error::Missing)
 }
 async fn show(State(app): App, Path(id): Path<Uuid>) -> Result<Json<Run>> {
     Ok(Json(read(&app, id).await?))
@@ -194,17 +251,42 @@ async fn scores(State(app): App, Path(id): Path<Uuid>) -> Result<Json<Vec<Score>
 async fn history_scores() -> Result<Json<Vec<Score>>> {
     Ok(Json(super::history()?.scores()))
 }
+async fn history_compare(State(app): App, Query(q): Query<Filter>) -> Result<Response> {
+    let mut history = super::history()?;
+    if q.with_run.is_some() {
+        super::include_cohort(app.store().await?.as_ref(), &mut history, &q).await?;
+    }
+    Ok(Json(q.compare(&history)?).into_response())
+}
+async fn compare(
+    State(app): App,
+    Path(id): Path<Uuid>,
+    Query(q): Query<Filter>,
+) -> Result<Response> {
+    let store = app.store().await?;
+    let mut report = store.get(id).await?.ok_or(Error::Missing)?.report;
+    super::include_cohort(&store, &mut report, &q).await?;
+    Ok(Json(q.compare(&report)?).into_response())
+}
 async fn trace(State(app): App, Path((id, n)): Path<(Uuid, u32)>) -> Result<Json<Trace>> {
     Ok(Json(
-        app.options
-            .store
+        app.store()
+            .await?
             .trace(id, n)
             .await?
             .ok_or(Error::Missing)?,
     ))
 }
 async fn archived(State(app): App) -> Result<impl IntoResponse> {
-    if !app.options.store.settings().capture_traces {
+    if !app
+        .options
+        .storage
+        .read()
+        .await
+        .manager
+        .settings()
+        .capture_traces
+    {
         return Err(liftgate_bench_store::Error::Disabled.into());
     }
     Ok(raw(ARCHIVE))
@@ -227,20 +309,33 @@ async fn cancel(
 }
 pub(super) fn router(server: Arc<Server>) -> Router {
     let rest = Router::new()
+        .route("/storage", get(storage).post(set_storage))
+        .route("/storage/test", post(test_storage))
+        .route("/storage/reset", post(reset_storage))
+        .route("/storage/reload", post(reload_storage))
+        .layer(DefaultBodyLimit::max(MAX_SETTINGS_BYTES))
         .route("/status", get(status))
         .route("/tasks", get(tasks))
+        .route(
+            "/categories",
+            get(async || Json(liftgate_bench_core::categories())),
+        )
         .route("/tasks/{id}", get(one))
         .route("/harnesses", get(async || Json(&*HARNESSES)))
+        .route("/modes", get(async || raw(liftgate_bench_core::MODES)))
+        .route("/rubric", get(async || Json(&CATALOG.rubric)))
         .route("/models", get(models))
         .route("/search", get(search))
         .route("/history", get(async || raw(HISTORY)))
         .route("/history/scores", get(history_scores))
+        .route("/history/compare", get(history_compare))
         .route("/history/traces", get(archived))
         .route("/plan", post(plan))
         .route("/import", post(ingest))
         .route("/runs", get(list).post(launch))
         .route("/runs/{id}", get(show))
         .route("/runs/{id}/scores", get(scores))
+        .route("/runs/{id}/compare", get(compare))
         .route("/runs/{id}/report", get(report))
         .route("/runs/{id}/traces/{ordinal}", get(trace))
         .route("/runs/{id}/cancel", post(cancel));
@@ -260,23 +355,25 @@ mod tests {
     use axum::{body::Body, http::Request};
 
     #[test]
-    fn only_local_agents_and_the_same_origin_may_submit_jobs() {
-        let post = |host: &str, origin: Option<&str>, content: &str| {
-            let mut req = Request::post("/api/v1/runs")
-                .header("host", host)
-                .header("content-type", content);
-            if let Some(origin) = origin {
-                req = req.header("origin", origin);
-            }
-            allowed(5176, &req.body(Body::empty()).unwrap())
-        };
-        let host = "127.0.0.1:5176";
-        let json = "application/json";
-        assert!(post(host, None, json));
-        assert!(post(host, Some("http://127.0.0.1:5176"), json));
-        assert!(!post("remote.invalid:5176", None, json));
-        assert!(!post(host, Some("http://127.0.0.1:5177"), json));
-        assert!(!post(host, Some("null"), json));
-        assert!(!post(host, None, "text/plain"));
+    fn only_local_agents_and_the_same_origin_may_submit_jobs_or_credentials() {
+        for path in ["/api/v1/runs", "/api/v1/storage", "/api/v1/storage/test"] {
+            let post = |host: &str, origin: Option<&str>, content: &str| {
+                let mut req = Request::post(path)
+                    .header("host", host)
+                    .header("content-type", content);
+                if let Some(origin) = origin {
+                    req = req.header("origin", origin);
+                }
+                allowed(5176, &req.body(Body::empty()).unwrap())
+            };
+            let host = "127.0.0.1:5176";
+            let json = "application/json";
+            assert!(post(host, None, json));
+            assert!(post(host, Some("http://127.0.0.1:5176"), json));
+            assert!(!post("remote.invalid:5176", None, json));
+            assert!(!post(host, Some("http://127.0.0.1:5177"), json));
+            assert!(!post(host, Some("null"), json));
+            assert!(!post(host, None, "text/plain"));
+        }
     }
 }

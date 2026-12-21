@@ -10,9 +10,11 @@ repository.workspace = true
 [dependencies]
 axum = { workspace = true, features = ["query"] }
 liftgate-bench-core.workspace = true
+liftgate-bench-compare.workspace = true
 liftgate-bench-search.workspace = true
 liftgate-bench-runner.workspace = true
 liftgate-bench-store.workspace = true
+liftgate-bench-settings.workspace = true
 liftgate-bench-tasks.workspace = true
 serde.workspace = true
 serde_json.workspace = true

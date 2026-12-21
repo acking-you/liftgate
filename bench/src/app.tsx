@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowLeftRight,
   BookOpenText,
+  ChartNoAxesCombined,
   ChevronRight,
   Database,
   FileJson,
@@ -23,6 +24,7 @@ import { Overview, History } from "./Overview";
 import { Run } from "./Run";
 import { Tasks } from "./Tasks";
 import { Compare } from "./Compare";
+import { Models } from "./Models";
 import { NewRun } from "./NewRun";
 import { Methods } from "./Methods";
 import { Jobs } from "./Jobs";
@@ -32,7 +34,8 @@ import { Mark, Sheet } from "./ui";
 
 const nav = [
   ["overview", "评测总览", LayoutDashboard],
-  ["compare", "同题比较", ArrowLeftRight],
+  ["models", "模型对比", ChartNoAxesCombined],
+  ["compare", "开关比较", ArrowLeftRight],
   ["runs", "评测批次", HistoryIcon],
   ["jobs", "运行与存储", Database],
   ["tasks", "题目库", Layers3],
@@ -254,6 +257,8 @@ function App() {
               )
             ) : page === "jobs" ? (
               <Jobs service={service} selected={key} />
+            ) : page === "models" ? (
+              <Models data={data} id={key} params={new URLSearchParams(query)} />
             ) : page === "compare" ? (
               <Compare data={data} />
             ) : page === "tasks" ? (

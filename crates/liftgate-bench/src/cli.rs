@@ -44,9 +44,17 @@ pub enum Action {
     },
     /// Show the selected backend and trace settings, without credentials.
     Status,
+    /// Inspect, test or switch the storage backend. Passwords are accepted only via JSON on stdin.
+    Storage {
+        /// Apply changes to an already running local Bench server, including its persisted selection.
+        #[arg(long, global = true)]
+        port: Option<NonZeroU16>,
+        #[command(subcommand)]
+        command: Storage,
+    },
     /// Machine-readable OpenAPI description for the local server.
     Api,
-    /// Browse the built-in tasks. No model calls.
+    /// Select all tasks, a category, suite, quick or comma-separated IDs.
     #[command(visible_alias = "list")]
     Tasks {
         #[arg(long, default_value = "all")]
@@ -54,8 +62,16 @@ pub enum Action {
     },
     /// Show a single task. Send only its instruction field to the model.
     Task { id: String },
+    /// Map functional categories to task IDs, usable directly with --tasks.
+    Categories,
     /// Liftgate client adapters and observable mode names.
     Harnesses,
+    /// Explain the direct baseline and available CodeMode variants.
+    Modes,
+    /// Show the points assigned to each of the six checks in order.
+    Rubric,
+    /// Compare absolute capability and cost on the same tasks. Defaults to bundled history.
+    Compare(Compare),
     /// Read the selected lg gateway's model catalog without launching a client.
     Models,
     /// Search one pair or trace at a time. Space-separated terms must all match.
@@ -71,6 +87,12 @@ pub enum Action {
     Plan(Matrix),
     /// Run pairs sequentially through lg. This consumes provider quota.
     Run(Matrix),
+    /// Cancel an active run on the local Bench server.
+    Cancel {
+        id: Uuid,
+        #[arg(long, default_value = "5176")]
+        port: NonZeroU16,
+    },
     /// List persisted runs, newest first.
     Runs {
         #[arg(long, default_value_t = 30)]
@@ -108,6 +130,65 @@ pub enum Action {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand, Clone, Copy)]
+pub enum Storage {
+    /// Return the target and trace settings, never the password.
+    Show,
+    /// Test JSON from stdin without saving. Use null for the current connection.
+    Test,
+    /// Validate and activate JSON from stdin, e.g. {"storage":{"backend":"local"}}.
+    Set,
+    /// Restore the original TOML or built-in settings without deleting data.
+    Reset,
+    /// Reload the current saved selection in a running server. Requires --port.
+    Reload,
+}
+
+#[derive(Args)]
+pub struct Compare {
+    /// Use a stored run instead of bundled history.
+    #[arg(long)]
+    pub run_id: Option<Uuid>,
+    /// Compare models within this cohort. By default each cohort is evaluated separately.
+    #[arg(long)]
+    cohort: Option<String>,
+    /// Also include a compatible cohort with other models.
+    #[arg(long, requires = "cohort")]
+    with: Option<String>,
+    /// Read the additional cohort from a separate saved run.
+    #[arg(long, requires = "with")]
+    pub with_run: Option<Uuid>,
+    #[arg(long)]
+    harness: Option<String>,
+    #[arg(long)]
+    effort: Option<String>,
+    /// Select the direct (off) or CodeMode (on) arm.
+    #[arg(long, default_value = "on")]
+    side: liftgate_bench_core::Side,
+    /// Comma-separated IDs. By default all models in the cohort must match.
+    #[arg(long)]
+    models: Option<String>,
+    #[arg(long)]
+    client: Option<String>,
+    #[arg(long)]
+    category: Option<String>,
+}
+impl Compare {
+    pub fn filter(&self) -> liftgate_bench_compare::Filter {
+        liftgate_bench_compare::Filter {
+            cohort: self.cohort.clone(),
+            with: self.with.clone(),
+            with_run: self.with_run,
+            harness: self.harness.clone(),
+            effort: self.effort.clone(),
+            side: Some(self.side),
+            models: self.models.clone(),
+            client: self.client.clone(),
+            category: self.category.clone(),
+        }
+    }
 }
 
 #[derive(Args)]
@@ -150,7 +231,7 @@ impl Search {
 
 #[derive(Args)]
 pub struct Matrix {
-    /// quick, pilot, original, followup, reserve, regression, feature, all or a list of task IDs.
+    /// quick, all, a suite name, category or comma-separated task IDs.
     #[arg(long, default_value = "quick")]
     tasks: String,
     /// One or more comma-separated model IDs.

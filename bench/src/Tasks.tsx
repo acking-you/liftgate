@@ -1,20 +1,19 @@
 import { useState } from "react";
 import { ArrowUpRight, ChevronRight, Play, Search, X } from "lucide-react";
-import { base, byId, clientName, harnessName, suites, tasks, type Cohort, type Task } from "./data";
-import { score } from "./stats";
 import {
-  Change,
-  CopyButton,
-  Empty,
-  Mask,
-  Model,
-  Pill,
-  Select,
-  Sheet,
-  pairKey,
-  repeatLink,
-  runLink,
-} from "./ui";
+  base,
+  byId,
+  categories,
+  clientName,
+  harnessName,
+  rubric,
+  suites,
+  tasks,
+  type Cohort,
+  type Task,
+} from "./data";
+import { capability, fmt } from "./stats";
+import { CopyButton, Empty, Mask, Model, Pill, Select, Sheet, pairKey, repeatLink, runLink } from "./ui";
 
 export function Instruction({ task, text }: { task: Task; text?: string }) {
   const prompt = text ?? task.instruction;
@@ -27,6 +26,7 @@ export function Instruction({ task, text }: { task: Task; text?: string }) {
       <p>{prompt}</p>
       <div className="row wrap">
         <Pill>{task.scope === "web" ? "Web" : "Rust"}</Pill>
+        <Pill>{task.category}</Pill>
         <code>{task.scope === "web" ? "web/src/" : "crates/" + task.scope + "/src/"}</code>
       </div>
     </section>
@@ -49,8 +49,13 @@ function TaskSheet({ task, data, close }: { task: Task; data: Cohort[]; close: (
       </div>
       <Instruction task={task} />
       <section>
-        <h3>独立验收</h3>
-        <p>关键行为排在首项。正常交付且构建成功后，首项通过得 45 分，其余五项各 3 分。</p>
+        <div className="between">
+          <h3>独立计分 · 满分 100 分</h3>
+          <a className="link" href="#/methods">
+            计分规则
+          </a>
+        </div>
+        <p>{rubric.rule}</p>
         <div className="well between wrap">
           <div className="row">
             起始版本 <Mask checks={task.initial} />
@@ -60,18 +65,24 @@ function TaskSheet({ task, data, close }: { task: Task; data: Cohort[]; close: (
             参考实现 <Mask checks="111111" />
           </div>
         </div>
-        <ol className="checks">
-          {task.labels.map((n) => (
-            <li key={n}>{n}</li>
+        <ol className="rubric-items">
+          {task.labels.map((n, i) => (
+            <li key={i}>
+              <span>
+                {n} {task.initial[i] === "1" && <small>起始已通过</small>}
+              </span>
+              <b>{rubric.points[i]} 分</b>
+            </li>
           ))}
         </ol>
       </section>
       <section>
-        <h3>历史记录 · {records.length}</h3>
+        <div className="between">
+          <h3>历史记录 · {records.length}</h3>
+          <small>能力分 · 直连 → CodeMode</small>
+        </div>
         {records.length ? (
           records.map(({ p, c, i }) => {
-            const off = score(p, "off"),
-              on = score(p, "on");
             return (
               <a className="record between" key={c.id + pairKey(p)} href={runLink(c) + "?pair=" + i}>
                 <div>
@@ -81,7 +92,7 @@ function TaskSheet({ task, data, close }: { task: Task; data: Cohort[]; close: (
                   </small>
                 </div>
                 <span className="row">
-                  <Change v={off == null || on == null ? null : [off, on]} points />
+                  {fmt(capability(p.task, p.off)?.total)} → {fmt(capability(p.task, p.on)?.total)}
                   <ArrowUpRight size={14} />
                 </span>
               </a>
@@ -97,6 +108,7 @@ function TaskSheet({ task, data, close }: { task: Task; data: Cohort[]; close: (
 
 export function Tasks({ data, active }: { data: Cohort[]; active?: string }) {
   const [q, setQ] = useState(""),
+    [category, setCategory] = useState(""),
     [language, setLanguage] = useState(""),
     [suite, setSuite] = useState(""),
     [state, setState] = useState("");
@@ -105,23 +117,36 @@ export function Tasks({ data, active }: { data: Cohort[]; active?: string }) {
   for (const c of data)
     for (const p of c.pairs)
       counts.set(p.task, (counts.get(p.task) ?? 0) + Number(!!p.off) + Number(!!p.on));
-  const shown = tasks
+  const words = q.trim().toLowerCase().split(/\s+/);
+  const filtered = tasks
     .filter(
       (t) =>
         (!language || t.id.startsWith(language)) &&
         (!suite || t.suite === suite) &&
         (!state || counts.has(t.id) === (state === "yes")) &&
-        [t.id, t.title, t.scope, t.instruction].join(" ").toLowerCase().includes(q.trim().toLowerCase()),
+        words.every((w) =>
+          [t.id, t.title, t.scope, t.category, t.instruction, ...t.labels]
+            .join(" ")
+            .toLowerCase()
+            .includes(w),
+        ),
     )
     .sort((a, b) => Object.keys(suites).indexOf(a.suite) - Object.keys(suites).indexOf(b.suite));
+  const shown = filtered.filter((t) => !category || t.category === category);
   const task = byId.get(active ?? "");
   return (
     <>
       <div className="page-title">
         <div>
           <h1>题目库</h1>
-          <p>在固定的 Liftgate 源码上，从短需求开始。选择多道题可生成一组复跑命令。</p>
+          <p>{categories.length} 个分类，每题 6 个计分点。勾选多道题可创建一组评测。</p>
         </div>
+        {selection.length === 0 && category && shown.length > 0 && (
+          <a className="btn" href={repeatLink(shown.map((t) => t.id).join(","))}>
+            <Play />
+            评测筛选出的 {shown.length} 题
+          </a>
+        )}
         {selection.length > 0 && (
           <div className="row">
             <button className="icon" aria-label="清空选择" onClick={() => select([])}>
@@ -139,7 +164,7 @@ export function Tasks({ data, active }: { data: Cohort[]; active?: string }) {
           <Search />
           <input
             type="search"
-            placeholder="搜索题号、需求或模块"
+            placeholder="搜索题号、需求、模块或计分点"
             aria-label="搜索题目"
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -171,11 +196,12 @@ export function Tasks({ data, active }: { data: Cohort[]; active?: string }) {
             ["no", "尚未实测"],
           ]}
         />
-        {(suite || language || state || q) && (
+        {(suite || language || state || category || q) && (
           <button
             className="link"
             onClick={() => {
               setQ("");
+              setCategory("");
               setLanguage("");
               setState("");
               setSuite("");
@@ -184,6 +210,14 @@ export function Tasks({ data, active }: { data: Cohort[]; active?: string }) {
             重置
           </button>
         )}
+      </div>
+      <div className="category-list" role="group" aria-label="题目分类">
+        {["", ...categories].map((c) => (
+          <button key={c} aria-pressed={c === category} onClick={() => setCategory(c)}>
+            {c || "全部分类"}{" "}
+            <span>{c ? filtered.filter((t) => t.category === c).length : filtered.length}</span>
+          </button>
+        ))}
       </div>
       <div className="card">
         <div className="card-head">
@@ -213,6 +247,7 @@ export function Tasks({ data, active }: { data: Cohort[]; active?: string }) {
                   </th>
                   <th>题号</th>
                   <th>任务需求</th>
+                  <th>分类</th>
                   <th>语言</th>
                   <th>题组</th>
                   <th>运行次数</th>
@@ -250,6 +285,17 @@ export function Tasks({ data, active }: { data: Cohort[]; active?: string }) {
                         <b>{t.title}</b>
                       </a>
                       <small>{t.instruction}</small>
+                    </td>
+                    <td>
+                      <button
+                        className="category-link"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCategory(t.category);
+                        }}
+                      >
+                        {t.category}
+                      </button>
                     </td>
                     <td>
                       <span className={"lang " + t.id[0]}>{t.scope === "web" ? "Web" : "Rust"}</span>

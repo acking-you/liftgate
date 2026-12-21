@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowUpRight, Check, Database, FileJson, RefreshCw, Square, Terminal } from "lucide-react";
 import { connected, request, type Service, type Summary } from "./service";
 import { CopyButton, Empty, Pill, runLink } from "./ui";
+import { StorageButton } from "./Storage";
 
 const phase = {
   completed: "已完成",
@@ -56,10 +57,13 @@ export function Jobs({ service, selected }: { service: Service; selected?: strin
           <p>跟踪每次执行的进度，查看保存的报告和可用的调用记录。</p>
         </div>
         {connected && (
-          <button className="btn" onClick={refresh}>
-            <RefreshCw />
-            刷新
-          </button>
+          <div className="row wrap">
+            <StorageButton service={service} />
+            <button className="btn" onClick={refresh}>
+              <RefreshCw />
+              刷新
+            </button>
+          </div>
         )}
       </div>
       {!connected ? (
@@ -91,7 +95,11 @@ export function Jobs({ service, selected }: { service: Service; selected?: strin
                 <h2 className="row">
                   <Database />
                   {name}
-                  <Pill tone="good">已连接</Pill>
+                  {status.storage_connected && !service.error ? (
+                    <Pill tone="good">已连接</Pill>
+                  ) : (
+                    <Pill tone="bad">连接异常</Pill>
+                  )}
                 </h2>
                 <a className="link" href="/openapi.json" target="_blank" rel="noreferrer">
                   REST 接口 <ArrowUpRight size={14} />
@@ -113,11 +121,14 @@ export function Jobs({ service, selected }: { service: Service; selected?: strin
                   ? "按次保存路由步骤、工具名、耗时与字节数。调用参数和正文均不入库。"
                   : "仅保存评测数据。需要查看网关路由时，可以使用 lg trace。"}
               </p>
-              {info?.recommend_traces && (
-                <div className="notice">
-                  已连接 ClickHouse。为方便事后分析，建议在启动服务时加上 <code>--capture-traces</code>
-                  ，或在配置文件中设置 <code>capture_traces = true</code>。当前仍为关闭。
-                </div>
+              {!status.storage_connected ? (
+                <div className="notice">无法连接已保存的存储。请打开“存储设置”重新连接或切换后端。</div>
+              ) : (
+                info?.recommend_traces && (
+                  <div className="notice">
+                    已连接 ClickHouse。建议在“存储设置”启用 Trace，便于分析工具调用和路由。目前仍为关闭。
+                  </div>
+                )
               )}
               {!status.lg_port && (
                 <p>
@@ -131,7 +142,9 @@ export function Jobs({ service, selected }: { service: Service; selected?: strin
                 新建评测 <ArrowUpRight size={15} />
               </a>
             </div>
-            {!saved.length && <Empty>尚无运行记录。可新建评测，或用顶部的“导入结果”保存已有报告。</Empty>}
+            {status.storage_connected && !saved.length && (
+              <Empty>尚无运行记录。可新建评测，或用顶部的“导入结果”保存已有报告。</Empty>
+            )}
             {saved.map(({ summary: s, cohorts }) => (
               <article key={s.id} className="card job" data-selected={selected === s.id}>
                 <div className="between wrap">
