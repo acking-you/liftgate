@@ -1490,6 +1490,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-chat-tools"
+version = "0.3.57"
+dependencies = [
+ "liftgate-spill",
+ "liftgate-tool-virtualizer",
+ "liftgate-types",
+ "liftgate-xml-tools",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-cli-args"
 version = "0.3.57"
 dependencies = [
@@ -2067,6 +2079,7 @@ version = "0.3.57"
 dependencies = [
  "base64",
  "bytes",
+ "liftgate-chat-tools",
  "liftgate-grok-bot-auth",
  "liftgate-grok-bot-proto",
  "liftgate-http-transport",

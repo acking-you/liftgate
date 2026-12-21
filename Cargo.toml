@@ -34,6 +34,7 @@ members = [
     "crates/liftgate-ts-sdk-compact",
     "crates/liftgate-http-transport",
     "crates/liftgate-gemini-app-proto",
+    "crates/liftgate-chat-tools",
     "crates/liftgate-grok-bot-proto",
     "crates/liftgate-grounding-redirect",
     "crates/liftgate-codemode-js",
@@ -164,6 +165,7 @@ liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }
 liftgate-ts-sdk-compact = { path = "crates/liftgate-ts-sdk-compact" }
 liftgate-http-transport = { path = "crates/liftgate-http-transport" }
+liftgate-chat-tools = { path = "crates/liftgate-chat-tools" }
 liftgate-gemini-app-proto = { path = "crates/liftgate-gemini-app-proto" }
 liftgate-grok-bot-proto = { path = "crates/liftgate-grok-bot-proto", default-features = false }
 liftgate-grounding-redirect = { path = "crates/liftgate-grounding-redirect" }

@@ -2,15 +2,13 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use liftgate_chat_tools::{ClientToolCall, ToolBridge};
 use liftgate_grok_bot_proto::messages::{AgentLiveState, ReplyPreview, TranscriptRows, TurnFailed};
 use liftgate_tool_virtualizer::LocalReplyKind;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    error::GrokBotRuntimeError,
-    tools::{ClientToolCall, ToolBridge},
-};
+use crate::error::GrokBotRuntimeError;
 
 /// Events queued per turn. Previews are dropped first, so they never take the last half.
 pub(crate) const ROUTE_QUEUE: usize = 256;

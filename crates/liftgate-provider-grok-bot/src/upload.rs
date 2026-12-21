@@ -3,6 +3,7 @@
 
 use base64::Engine as _;
 use bytes::Bytes;
+use liftgate_chat_tools::prompt::Image;
 use liftgate_grok_bot_proto::messages::{
     AttachmentUploadMode, AttachmentUploadRefusal, BeginAttachmentUploadRequest,
     BeginAttachmentUploadResponse, CompleteAttachmentUploadRequest,
@@ -15,7 +16,6 @@ use crate::{
     client::{RpcClient, UNARY_TIMEOUT},
     config::GrokBotInstanceConfig,
     error::GrokBotRuntimeError,
-    prompt::Image,
 };
 
 const CHUNK_BYTES: usize = 2 * 1024 * 1024;

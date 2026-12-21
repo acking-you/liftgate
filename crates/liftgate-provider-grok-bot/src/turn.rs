@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use liftgate_chat_tools::{ClientToolCall, LocalAnswer, ToolBridge, prompt as chat};
 use liftgate_grok_bot_proto::{
     messages::{
         AgentLiveState, BoxStoreRead, ListTranscriptEntriesRequest, ListTranscriptEntriesResponse,
@@ -31,10 +32,7 @@ use crate::{
     error::GrokBotRuntimeError,
     prompt,
     route::{Route, RouteEvent},
-    tools::{
-        ClientToolCall, ToolBridge, ToolCallOutcome, anthropic_grok_bot_tool_id,
-        hosted_web_from_activity, hosted_web_from_row,
-    },
+    tools::{anthropic_grok_bot_tool_id, hosted_web_from_activity, hosted_web_from_row},
     warm::{Bridge, Previews, SuspendedCall, TranscriptPosition, WarmSession},
     worker::{AgentLease, NotSent, Registration, Worker, suspended_call},
 };
@@ -98,7 +96,7 @@ pub(crate) async fn drive(
     // filtering its stale calls even after the last tool was removed.
     let xml =
         (!turn.native_chat && !turn.bridge.native() && (!turn.tools.is_empty() || turn.turns > 0))
-            .then(|| IncrementalToolParser::new(&prompt::xml_nonce(&turn.session_id), true));
+            .then(|| IncrementalToolParser::new(&chat::xml_nonce(&turn.session_id), true));
     let mut driver = Driver {
         highest_seq: turn.transcript.seq,
         worker,
@@ -199,7 +197,7 @@ struct Driver {
     parsed: Vec<ParsedStreamItem>,
     batch: XmlBatch,
     corrected: bool,
-    local_results: Vec<(String, String, bool)>,
+    local_results: Vec<LocalAnswer>,
     local_rounds: u8,
     /// The bot ran during this turn.
     busy: bool,
@@ -669,49 +667,17 @@ impl Driver {
     }
 
     async fn dispatch_xml(&mut self) -> Result<(), End> {
-        // Do not release a valid sibling if preflight rejects a later call.
-        let mut pending = Vec::new();
-        let mut rejected = false;
-        let mut result_bytes = 0usize;
-        for (name, args) in std::mem::take(&mut self.batch).into_calls() {
-            let request_id = uuid::Uuid::new_v4().simple().to_string();
-            match self
-                .guarded(self.turn.tools.evaluate(&request_id, &name, &args, None))
-                .await?
-            {
-                ToolCallOutcome::Local { result, kind } => {
-                    self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
-                        .await?;
-                    let (text, is_error) = result.into_text();
-                    result_bytes = result_bytes.saturating_add(text.len() + 128);
-                    if result_bytes > prompt::MAX_MESSAGE / 2 {
-                        self.local_results.clear();
-                        self.local_results.push((
-                            format!("call_{request_id}"),
-                            "Too much local output. Request fewer calls or smaller slices."
-                                .to_owned(),
-                            true,
-                        ));
-                        rejected = true;
-                        break;
-                    }
-                    rejected |= is_error;
-                    self.local_results
-                        .push((format!("call_{request_id}"), text, is_error));
-                }
-                ToolCallOutcome::Client(call) => pending.push(call),
-            }
+        let calls = std::mem::take(&mut self.batch).into_calls();
+        let batch = self
+            .guarded(self.turn.tools.dispatch(calls, prompt::MAX_MESSAGE / 2))
+            .await?;
+        for kind in batch.local_kinds {
+            self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
+                .await?;
         }
-        if rejected {
-            if let Some((_, text, _)) = self.local_results.last_mut() {
-                text.push_str(
-                    "\nNo client calls in this batch ran. Correct the error before retrying.",
-                );
-            }
-        } else {
-            for call in pending {
-                self.client_call(call).await?;
-            }
+        self.local_results = batch.local;
+        for call in batch.client {
+            self.client_call(call).await?;
         }
         Ok(())
     }
@@ -721,7 +687,7 @@ impl Driver {
         self.emit(GrokBotStreamEvent::ToolCall {
             id: call.call_id,
             name: call.name,
-            arguments_json: call.arguments_json,
+            arguments_json: call.arguments,
             is_custom: call.is_custom,
             patch_repaired: call.patch_repaired,
         })
@@ -758,7 +724,7 @@ impl Driver {
                     self.corrected = true;
                     self.batch = XmlBatch::default();
                     let text = correction_prompt(
-                        &prompt::xml_nonce(&self.turn.session_id),
+                        &chat::xml_nonce(&self.turn.session_id),
                         issue,
                         !self.turn.tools.is_empty(),
                         |name| self.turn.tools.has_custom(name),
@@ -798,7 +764,7 @@ impl Driver {
             return Err(End::Failed(GrokBotRuntimeError::LocalToolLimit, false));
         }
         self.local_rounds = self.local_rounds.saturating_add(1);
-        let text = prompt::local_answers(&std::mem::take(&mut self.local_results));
+        let text = chat::local_answers(&std::mem::take(&mut self.local_results));
         self.follow_up(text).await
     }
 
@@ -810,14 +776,19 @@ impl Driver {
             deadline: self.turn.deadline,
         };
         let sent = self
-            .guarded(
-                self.worker
-                    .send(&self.turn.agent_id, &self.turn.session_id, text, &[], &ctx),
-            )
+            .guarded(self.worker.send(
+                &self.turn.agent_id,
+                &self.turn.session_id,
+                chat::Message {
+                    text,
+                    images: Vec::new(),
+                },
+                &ctx,
+            ))
             .await?;
         self.turn.message_id = sent.map_err(|NotSent { error, .. }| End::Failed(error, false))?;
         self.xml = Some(IncrementalToolParser::new(
-            &prompt::xml_nonce(&self.turn.session_id),
+            &chat::xml_nonce(&self.turn.session_id),
             true,
         ));
         self.turn.transcript.seq = self.highest_seq;
@@ -884,7 +855,7 @@ impl Driver {
                 call.call_id.clone()
             },
             name: call.name.clone(),
-            arguments: call.arguments_json.clone(),
+            arguments: call.arguments.clone(),
             is_custom: call.is_custom,
         }));
         if conversation.is_empty() {
@@ -893,7 +864,7 @@ impl Driver {
         let retry_input = retry.then(|| {
             (
                 conversation.len(),
-                liftgate_provider_stateful::pool::hash_conversation_prefix(&conversation),
+                liftgate_types::session_key::hash_conversation_prefix(&conversation),
             )
         });
         if !parts.is_empty() {
@@ -915,11 +886,11 @@ impl Driver {
                 seq: self.highest_seq,
             },
             std::mem::take(&mut self.suspended),
-            prompt::local_answers(&self.local_results),
+            chat::local_answers(&self.local_results),
             std::mem::take(&mut self.turn.previews),
             self.turn.turns.saturating_add(1),
         );
-        if let Some(history) = &self.turn.tools.history {
+        if let Some(history) = self.turn.tools.history() {
             session.history_refs = history.references();
         }
         if retry {

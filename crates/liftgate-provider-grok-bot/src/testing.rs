@@ -463,7 +463,8 @@ fn answer(state: &State, msg: &SendUserMessageRequest, reply: Reply) {
                 .and_then(|cfg| serde_json::from_str::<Value>(cfg).ok())
                 .and_then(|cfg| session_of(&cfg["mcpServers"][MCP_SERVER_ID]).map(str::to_owned))
                 .unwrap_or_default();
-            let text = template.replace("$nonce", &crate::prompt::xml_nonce(&session));
+            let text =
+                template.replace("$nonce", &liftgate_chat_tools::prompt::xml_nonce(&session));
             transcript_reply(state, agent_id, &msg.message_id, &text, true);
         }
         Reply::ToolCall { name, args, then } => {

@@ -3,6 +3,7 @@
 mod codemode;
 mod codex_mail;
 pub use codex_mail::{CodexDelivery, CodexWait};
+mod prefix;
 mod prompt_plan;
 mod spill;
 mod system_append;
@@ -22,6 +23,7 @@ pub use codemode::{
     is_opencode_full_code_mode_exec, is_pi_codemode_orchestrator_tool,
     split_code_mode_ts_declaration,
 };
+pub use prefix::{hash_conversation_prefix, hash_system_instructions, normalize_tool_call_stem};
 pub use prompt_plan::{
     MAX_ACP_PROMPT_TEXT_BYTES, build_acp_prompt_blocks, build_acp_prompt_blocks_with_spill,
     build_acp_prompt_plan, build_acp_prompt_plan_with_options, build_acp_prompt_plan_with_spill,

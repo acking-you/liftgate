@@ -226,14 +226,7 @@ impl ResponseContinuationStore {
     }
 }
 
-/// Strips the `toolu_` / `call_` prefix harnesses add when rewriting provider call ids.
-#[must_use]
-pub fn normalize_tool_call_stem(call_id: &str) -> &str {
-    call_id
-        .strip_prefix("toolu_")
-        .or_else(|| call_id.strip_prefix("call_"))
-        .unwrap_or(call_id)
-}
+pub use liftgate_types::session_key::normalize_tool_call_stem;
 
 /// Looks `call_id` up verbatim, then by stem, then under either harness prefix.
 #[must_use]

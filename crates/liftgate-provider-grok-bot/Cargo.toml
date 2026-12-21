@@ -16,6 +16,7 @@ test-support = ["tokio/net", "tokio/io-util"]
 liftgate-spill.workspace = true
 base64.workspace = true
 bytes.workspace = true
+liftgate-chat-tools.workspace = true
 liftgate-grok-bot-auth.workspace = true
 liftgate-grok-bot-proto.workspace = true
 liftgate-http-transport.workspace = true
