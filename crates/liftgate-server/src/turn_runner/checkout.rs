@@ -47,21 +47,68 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         req.auxiliary_task,
         &req.messages,
     );
+    let web_cfg = WebToolBridgeConfig {
+        enable_native_web_search: req.enable_native_web_search,
+        force_native_web_search: req.force_native_web_search,
+        enable_native_web_fetch: req.enable_native_web_fetch,
+        force_native_web_fetch: req.force_native_web_fetch,
+    };
+    let is_ephemeral_aux = req.auxiliary_task.is_some();
+    // History keys are model independent. Reuse the plan for both suspended
+    // and idle checkouts, unless a response ID supplies more history below.
+    let initial_routing = (!is_ephemeral_aux && req.previous_response_id.is_none()).then(|| {
+        compute_routing_plan(
+            req.system_instructions.as_deref(),
+            &req.client_tools,
+            web_cfg,
+            &cfg.default_model.get(),
+            &req.messages,
+        )
+    });
+    let peer = agy_backends
+        .as_ref()
+        .filter(|_| !is_ephemeral_aux)
+        .and_then(|p| p.client_workspace_for(&backend));
+    let owner =
+        peer.and_then(|_| pool.client_workspace_for(&provider_id, &req, initial_routing.as_ref()));
+    let selected = peer
+        .filter(|_| {
+            owner.unwrap_or_else(|| {
+                liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
+            })
+        })
+        .unwrap_or(&backend);
     if ProviderRuntimeRegistry::single_cli()
-        && (backend.needs_worker() || ProviderRuntimeRegistry::cli_under_pressure())
+        && (selected.needs_worker() || ProviderRuntimeRegistry::cli_under_pressure())
     {
         telemetry.provider_registry().release_idle_cli().await;
     }
-    task_guard.agy_turn = Some(
-        pool.prepare_worker(&backend, agy_backends.as_deref(), permit)
-            .await,
-    );
     task_guard.set_provider_and_optimization(&provider_id, route, optimization.mode());
 
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
 
-    let available = backend.refresh_models_if_empty().await;
+    let mut worker = pool
+        .prepare_worker(selected, agy_backends.as_deref(), permit)
+        .await;
+    // An older CLI can advertise --agent but reject the custom main agent.
+    // Fall back only during the empty catalog probe, before any user prompt.
+    let (backend, available) = match selected.live_catalog().await {
+        Err(liftgate_route_graph::ErrorClass::Connection)
+            if owner.is_none() && !Arc::ptr_eq(selected, &backend) =>
+        {
+            tracing::warn!(
+                "could not start the optional agy client agent, using the default agent"
+            );
+            worker = pool
+                .prepare_worker(&backend, agy_backends.as_deref(), worker.into_permit())
+                .await;
+            let models = backend.refresh_models_if_empty().await;
+            (backend, models)
+        }
+        models => (Arc::clone(selected), models.unwrap_or_default()),
+    };
+    task_guard.agy_turn = Some(worker);
     let resolved_model = match req.auxiliary_task {
         Some(AuxiliaryTaskKind::SessionTitleOrTopic) => {
             crate::title_model::title_model(cfg.title_model_file.as_deref()).await
@@ -78,13 +125,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         tracing::debug!(auxiliary_task = ?kind, %resolved_model, "routing harness auxiliary request");
     }
 
-    let web_cfg = WebToolBridgeConfig {
-        enable_native_web_search: req.enable_native_web_search,
-        force_native_web_search: req.force_native_web_search,
-        enable_native_web_fetch: req.enable_native_web_fetch,
-        force_native_web_fetch: req.force_native_web_fetch,
-    };
-    let is_ephemeral_aux = req.auxiliary_task.is_some();
     let mcp_enabled = cfg.mcp_tool_bridge.load(Ordering::Relaxed);
     let vision_offload_enabled = cfg.vision_offload.load(Ordering::Relaxed);
     let cap = cfg.limits.channel_capacity().get();
@@ -206,14 +246,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     req.detected_harness = prior_harness;
                 }
             }
-        } else if req.previous_response_id.is_none() {
-            let susp_routing = compute_routing_plan(
-                req.system_instructions.as_deref(),
-                &req.client_tools,
-                web_cfg,
-                &resolved_model,
-                &req.messages,
-            );
+        } else if let Some(susp_routing) = &initial_routing {
             let susp_is_compaction = susp_routing.compaction_lookup.is_some();
 
             enum SuspHashMatch<B: AcpBackend> {
@@ -596,13 +629,15 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 task_guard.refresh_live_history(&[], &req.messages);
             }
 
-            let routing = compute_routing_plan(
-                req.system_instructions.as_deref(),
-                &req.client_tools,
-                web_cfg,
-                &resolved_model,
-                &req.messages,
-            );
+            let routing = initial_routing.unwrap_or_else(|| {
+                compute_routing_plan(
+                    req.system_instructions.as_deref(),
+                    &req.client_tools,
+                    web_cfg,
+                    &resolved_model,
+                    &req.messages,
+                )
+            });
             is_compaction_turn = routing.compaction_lookup.is_some();
 
             if pre_unwound_prefix_checkout.is_none() && pre_unwound_compaction_checkout.is_none() {

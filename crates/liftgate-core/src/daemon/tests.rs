@@ -14,7 +14,7 @@ fn managed_daemon_api_key_takes_precedence_over_ambient_env_unless_explicitly_ov
         api_key: Some("daemon-secret".to_owned()),
         agy_bin: None,
         acp_cwd: None,
-        agy_client_workspace: false,
+        agy_client_workspace: None,
         ui_dir: None,
         agy_proxy: None,
         lg_auto_update: true,

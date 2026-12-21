@@ -1,5 +1,25 @@
 use super::*;
 
+/// Probe the installed CLI's flag surface without assuming a particular release.
+pub(crate) async fn supports_main_agent(agy_path: &Path) -> bool {
+    let Ok(_permit) = liftgate_resource_budget::WorkerPermit::acquire() else {
+        return false;
+    };
+    let mut cmd = Command::new(agy_path);
+    cmd.args(["acp", "--help"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    suppress_windows_console(&mut cmd);
+    let Ok((true, out, err)) = run_command_bounded(&mut cmd, Duration::from_secs(2)).await else {
+        return false;
+    };
+    out.lines()
+        .chain(err.lines())
+        .any(|line| line.split_whitespace().next() == Some("--agent"))
+}
+
 /// Queries `<agy> --version` with bounded timeout and returns the normalized version string.
 pub async fn probe_agy_version(agy_path: &Path, proxy: Option<&ProxyUrl>) -> Option<String> {
     let _process = liftgate_resource_budget::WorkerPermit::acquire().ok()?;

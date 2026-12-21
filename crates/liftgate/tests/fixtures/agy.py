@@ -11,6 +11,9 @@ if "--version" in sys.argv:
     sys.exit(0)
 if sys.argv[1:2] != ["acp"]:
     sys.exit(1)
+if "--help" in sys.argv:
+    print("  --agent   Agent for the ACP session")
+    sys.exit(0)
 
 
 def send(**message):

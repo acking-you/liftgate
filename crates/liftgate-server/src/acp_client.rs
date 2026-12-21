@@ -590,6 +590,8 @@ impl Drop for BinarySwapGuard {
 /// Supervised `agy acp` client. Small hosts start the process on first use.
 pub struct LiveAcpClient {
     cfg: LiveAcpConfig,
+    /// Both main agents must release the same executable for an idle update.
+    workspace_peer: Option<Arc<Self>>,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     generation: std::sync::RwLock<WorkerState>,

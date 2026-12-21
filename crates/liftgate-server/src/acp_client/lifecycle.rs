@@ -21,27 +21,45 @@ impl LiveAcpClient {
             None => WorkerState::Standby,
         };
         let started = matches!(initial_gen, WorkerState::Running(_));
+        let client = Self::new(cfg, initial_gen);
+        if started {
+            let _ = client.probe_catalog().await;
+        }
+        Ok(client)
+    }
+
+    /// Register a second profile without starting a process or reserving a worker.
+    #[must_use]
+    pub fn add_workspace_peer(&mut self, session_cwd: PathBuf) -> Arc<Self> {
+        let cfg = LiveAcpConfig {
+            client_workspace: true,
+            session_cwd,
+            ..self.cfg.clone()
+        };
+        let peer = Arc::new(Self::new(cfg, WorkerState::Standby));
+        self.workspace_peer = Some(Arc::clone(&peer));
+        peer
+    }
+
+    fn new(cfg: LiveAcpConfig, initial_gen: WorkerState) -> Self {
         let (models_tx, models_rx) = watch::channel::<Arc<[AvailableModel]>>(Arc::from([]));
         let initial_auto_update = cfg.auto_update_enabled;
 
-        let client = Self {
+        Self {
             cfg,
+            workspace_peer: None,
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(initial_gen),
-            worker_gate: (limits.max_workers != 0).then(Default::default),
+            worker_gate: (liftgate_resource_budget::limits().max_workers != 0)
+                .then(Default::default),
             respawn_lock: tokio::sync::Mutex::new(()),
             catalog_probe: tokio::sync::Mutex::new(None),
             stopped: std::sync::atomic::AtomicBool::new(false),
             models_tx,
             models_rx,
             auto_update_state: Mutex::new(AutoUpdateTelemetryState::default()),
-        };
-
-        if started {
-            let _ = client.probe_catalog().await;
         }
-        Ok(client)
     }
 
     #[must_use]
@@ -139,21 +157,40 @@ impl LiveAcpClient {
         SwapFn: FnOnce(&Path) -> std::io::Result<BinarySwapGuard>,
     {
         let _guard = self.respawn_lock.lock().await;
-        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
-        {
+        let _peer_guard = match &self.workspace_peer {
+            Some(peer) => Some(peer.respawn_lock.lock().await),
+            None => None,
+        };
+        let busy = || {
+            !is_still_idle()
+                || self.active_activity_counts() != (0, 0)
+                || self
+                    .workspace_peer
+                    .as_ref()
+                    .is_some_and(|p| p.active_activity_counts() != (0, 0))
+                || pool.has_in_use_sessions()
+        };
+        if busy() {
             return Ok(None);
         }
 
         let idle_entries = pool.take_all_idle_sessions();
         for entry in &idle_entries {
-            let _ = self.close_session_inner(&entry.session_id).await;
+            let owner = self
+                .workspace_peer
+                .as_deref()
+                .filter(|_| entry.resumable_config.client_workspace)
+                .unwrap_or(self);
+            let _ = owner.close_session_inner(&entry.session_id).await;
         }
 
-        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
-        {
+        if busy() {
             return Ok(None);
         }
 
+        if let Some(peer) = &self.workspace_peer {
+            peer.stop_generation().await;
+        }
         self.stop_generation().await;
 
         let swap_guard = match swap_binary(&self.cfg.binary_path) {

@@ -120,17 +120,21 @@ demand with one active turn. The gateway sets `--include-default-customizations=
 and uses an isolated empty directory, `mcpServers: []`, non-interactive
 git/updater environment isolation (`GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`,
 `AGY_FAST_AUTO_UPDATE=off`, `NO_UPDATE_NOTIFIER=1`), and explicit bridge rules
-prohibiting internal host or plugin MCP tools (`call_mcp_tool`, `mcp_*`). `agy`
-therefore has nothing to edit or execute: it only reasons. Tool calls go back to the
-client, so Codex or Claude Code keeps running file edits and shell commands
-under its own permissions. Liftgate itself serves `web_search` and an
-SSRF-safe `web_fetch` that refuses private, loopback and link-local addresses.
+prohibiting internal host or plugin MCP tools (`call_mcp_tool`, `mcp_*`).
+The client executes forwarded tools under its own permissions. Liftgate
+serves `web_search` and `web_fetch` directly. The fetcher blocks private,
+loopback and link-local addresses.
 
-The optional `--agy-client-workspace` profile starts the built-in instance
-with `--agent=liftgate-client`. The service owns a temporary workspace
-containing the main agent definition for the lifetime of the worker pool.
-This agent excludes default components and keeps the hosted web tools.
-For ACP permission requests, the gateway can select `allow_once` only for
+In `auto` mode the built-in account can run two main agents. The gateway
+checks `agy acp --help` for `--agent`. A new conversation with a declared
+shell and an editor or patch tool can start the `--agent=liftgate-client`
+worker on demand. Its definition lives in a temporary directory owned by
+the service. It excludes default components and keeps hosted web tools.
+If the empty catalog probe cannot connect, a new turn can fall back before
+sending a prompt. Both workers share the process budget. Checkout, eviction
+and restoration track the agent that owns each session.
+
+With the client profile, the gateway can select `allow_once` only for
 an active prompt's registered MCP server and tool, or for a web operation
 enabled on that prompt. Other requests are cancelled. The client still
 decides whether a forwarded tool can run. Both normal session restore and

@@ -118,6 +118,14 @@ pub struct ProviderTestFailure {
 }
 
 impl<B: AcpBackend> AppState<B> {
+    /// An account change invalidates both main agents, unlike parking a single worker.
+    pub(super) fn evict_agy_sessions(&self, id: &str, backend: &Arc<B>) {
+        self.pool.evict_provider_sessions(id, backend.as_ref());
+        if let Some(peer) = self.agy_backends.client_workspace_for(backend) {
+            self.pool.evict_provider_sessions(id, peer.as_ref());
+        }
+    }
+
     /// The **Test** of an instance: a connection (or a session) and, for a local CLI, its own
     /// sign-in check. A pass marks it verified, which takes it into automatic pools.
     pub async fn test_provider(
@@ -234,7 +242,7 @@ impl<B: AcpBackend> AppState<B> {
             registry.quota_cache().signed_in(instance);
             registry.evict_stateful_provider(instance);
             if let Some(backend) = self.agy_backends.cached_backend(instance) {
-                self.pool.evict_provider_sessions(instance, &*backend);
+                self.evict_agy_sessions(instance, &backend);
             }
         }
         self.pool
@@ -245,10 +253,14 @@ impl<B: AcpBackend> AppState<B> {
             .map(liftgate_types::provider::ProviderId::as_str)
         {
             if let Some(backend) = self.agy_backends.cached_backend(instance) {
-                if let Some(_guard) = liftgate_resource_budget::Permit::maintenance() {
-                    backend.park_if_idle(|| {}).await;
+                for worker in std::iter::once(&backend)
+                    .chain(self.agy_backends.client_workspace_for(&backend))
+                {
+                    if let Some(_guard) = liftgate_resource_budget::Permit::maintenance() {
+                        worker.park_if_idle(|| {}).await;
+                    }
+                    worker.clear_login_catalog().await;
                 }
-                backend.clear_login_catalog().await;
             }
         }
         let refresh = Arc::clone(&registry);
@@ -274,8 +286,7 @@ impl<B: AcpBackend> AppState<B> {
         let profiles = registry.profiles_with_effective_proxy();
         evict_stale_provider_runtimes(self, &registry, &profiles);
         if builtin_agy_revision(&registry) != prev_agy_rev {
-            self.pool
-                .evict_provider_sessions(liftgate_types::provider::ProviderId::AGY, &*self.backend);
+            self.evict_agy_sessions(liftgate_types::provider::ProviderId::AGY, &self.backend);
         }
         self.pool
             .retain_resumable_providers(|pid| profiles.iter().any(|(p, _)| p.id.as_str() == pid));
@@ -557,9 +568,7 @@ pub(super) async fn handle_upsert_provider<B: AcpBackend>(
     if id == liftgate_types::provider::ProviderId::agy()
         && builtin_agy_revision(&registry) != prev_agy_rev
     {
-        state
-            .pool
-            .evict_provider_sessions(id.as_str(), &*state.backend);
+        state.evict_agy_sessions(id.as_str(), &state.backend);
     }
     let refresh = state.telemetry.provider_registry();
     let refresh_id = id.clone();
@@ -605,9 +614,7 @@ pub(super) async fn handle_remove_provider<B: AcpBackend>(
                     evicted.shutdown().await;
                 }))
             } else {
-                state
-                    .pool
-                    .evict_provider_sessions(id.as_str(), &*state.backend);
+                state.evict_agy_sessions(id.as_str(), &state.backend);
                 None
             };
             registry.evict_stateful_provider(id.as_str());

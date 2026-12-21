@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- `lg start --agy-client-workspace` and `lg serve --agy-client-workspace` let the built-in Antigravity instance use the caller's workspace tools through a temporary main agent. This is opt-in and requires an `agy` CLI with custom main agent support.
+- The built-in Antigravity instance now uses the caller's workspace when it declares a shell and an editor or patch tool. `--agy-client-workspace auto` is the default. Use `true` or `false` to override it.
 
 ### Changed
 
