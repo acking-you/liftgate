@@ -332,7 +332,7 @@ pub(crate) async fn start_locked(
                 && existing.web_origin == serve.web_origin
                 && existing.default_model == serve.default_model
                 && existing.acp_mode == serve.acp_mode
-                && existing.agy_client_workspace == serve.agy_client_workspace
+                && existing.agy_client_workspace == serve.agy_client_workspace.as_override()
                 && existing.api_key == requested_key
                 && existing.agy_proxy.as_deref() == effective_proxy.as_ref().map(ProxyUrl::as_str)
                 && existing.lg_auto_update == effective_lg_auto_update
@@ -466,7 +466,7 @@ pub(crate) async fn start_locked(
         api_key: clean_api_key,
         agy_bin: maybe_resolved_agy,
         acp_cwd: serve.acp_cwd,
-        agy_client_workspace: serve.agy_client_workspace,
+        agy_client_workspace: serve.agy_client_workspace.as_override(),
         ui_dir: serve.ui_dir,
         agy_proxy: effective_proxy.as_ref().map(|p| p.as_str().to_owned()),
         lg_auto_update: effective_lg_auto_update,
@@ -662,7 +662,7 @@ pub fn serve_args_from_daemon_state(old: &DaemonState) -> ServeArgs {
         api_key: old.api_key.clone(),
         agy_bin: old.agy_bin.clone(),
         acp_cwd: old.acp_cwd.clone(),
-        agy_client_workspace: old.agy_client_workspace,
+        agy_client_workspace: old.agy_client_workspace.into(),
         ui_dir: old.ui_dir.clone(),
         vision_offload: Some(old.vision_offload),
         mcp_tool_bridge: Some(old.mcp_tool_bridge),
@@ -719,8 +719,8 @@ pub async fn restart_daemon(
     if let Some(bin) = args.agy_bin {
         serve.agy_bin = Some(bin);
     }
-    if let Some(enabled) = args.agy_client_workspace {
-        serve.agy_client_workspace = enabled;
+    if let Some(policy) = args.agy_client_workspace {
+        serve.agy_client_workspace = policy;
     }
     if let Some(px) = args.agy_proxy {
         serve.agy_proxy = Some(px);

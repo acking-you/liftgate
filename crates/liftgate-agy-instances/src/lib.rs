@@ -149,6 +149,9 @@ impl<B> Drop for PendingSpawnGuard<'_, B> {
 /// Pool of live `agy acp` backends keyed by provider instance ID and launch revision.
 pub struct AgyBackendPool<B: ManagedAgyBackend, E> {
     default_backend: Arc<B>,
+    /// Optional second main agent for the same built-in account. Custom instances
+    /// and overrides keep their own home, proxy, and launch arguments.
+    client_workspace: Option<Arc<B>>,
     /// The proxy `default_backend` runs with: the built-in instance asking for another one gets
     /// a backend of its own.
     default_proxy: Option<ProxyUrl>,
@@ -182,6 +185,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
     pub fn single(default_backend: Arc<B>) -> Self {
         Self {
             default_backend,
+            client_workspace: None,
             default_proxy: None,
             factory: None,
             inner: Mutex::new(AgyBackendPoolInner::new()),
@@ -192,11 +196,23 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
     #[must_use]
     pub fn with_factory(default_backend: Arc<B>, factory: AgyBackendFactory<B, E>) -> Self {
         Self {
-            default_backend,
-            default_proxy: None,
             factory: Some(factory),
-            inner: Mutex::new(AgyBackendPoolInner::new()),
+            ..Self::single(default_backend)
         }
+    }
+
+    #[must_use]
+    pub fn with_client_workspace(mut self, backend: Option<Arc<B>>) -> Self {
+        self.client_workspace = backend;
+        self
+    }
+
+    /// Only a turn routed to the unmodified built-in backend can opt in.
+    #[must_use]
+    pub fn client_workspace_for(&self, backend: &Arc<B>) -> Option<&Arc<B>> {
+        self.client_workspace
+            .as_ref()
+            .filter(|_| Arc::ptr_eq(backend, &self.default_backend))
     }
 
     /// Records the proxy `default_backend` was started with.
@@ -477,6 +493,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
     pub fn backends(&self) -> Vec<Arc<B>> {
         let inner = lock_inner(&self.inner);
         std::iter::once(Arc::clone(&self.default_backend))
+            .chain(self.client_workspace.iter().cloned())
             .chain(
                 inner
                     .instances
@@ -493,7 +510,9 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         let inner = lock_inner(&self.inner);
         let default_id =
             (!inner.instances.contains_key(ProviderId::AGY)).then(|| ProviderId::AGY.to_owned());
-        std::iter::once((default_id, Arc::clone(&self.default_backend)))
+        std::iter::once(&self.default_backend)
+            .chain(self.client_workspace.iter())
+            .map(|backend| (default_id.clone(), Arc::clone(backend)))
             .chain(
                 inner
                     .instances
@@ -513,6 +532,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
             .instances
             .drain()
             .map(|(_, entry)| entry.backend)
+            .chain(self.client_workspace.iter().cloned())
             .collect()
     }
 }

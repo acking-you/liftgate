@@ -339,6 +339,38 @@ pub struct TopArgs {
     pub auto_start: bool,
 }
 
+/// The built-in agy workspace policy. Keep the original boolean CLI spelling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum AgyWorkspace {
+    #[default]
+    Auto,
+    #[value(name = "true")]
+    Client,
+    #[value(name = "false")]
+    Builtin,
+}
+
+impl AgyWorkspace {
+    #[must_use]
+    pub const fn as_override(self) -> Option<bool> {
+        match self {
+            Self::Auto => None,
+            Self::Client => Some(true),
+            Self::Builtin => Some(false),
+        }
+    }
+}
+
+impl From<Option<bool>> for AgyWorkspace {
+    fn from(value: Option<bool>) -> Self {
+        match value {
+            None => Self::Auto,
+            Some(true) => Self::Client,
+            Some(false) => Self::Builtin,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Args)]
 pub struct ServeArgs {
     /// Local socket address to bind the HTTP gateway and embedded Web UI on.
@@ -374,10 +406,9 @@ pub struct ServeArgs {
     #[arg(long, env = "AGY_ACP_CWD")]
     pub acp_cwd: Option<PathBuf>,
 
-    /// Use caller workspace tools instead of the built-in agy file and shell tools.
-    /// Requires an agy version supporting custom main agents.
-    #[arg(long)]
-    pub agy_client_workspace: bool,
+    /// Use the caller's workspace tools when available. A bare flag forces client tools.
+    #[arg(long, value_enum, default_value = "auto", num_args = 0..=1, default_missing_value = "true")]
+    pub agy_client_workspace: AgyWorkspace,
 
     /// Optional local API key required via `Authorization: Bearer <key>` or `x-api-key: <key>`.
     #[arg(long, env = "AGY_GATEWAY_API_KEY")]
@@ -577,7 +608,7 @@ impl Default for ServeArgs {
             default_model,
             acp_mode,
             acp_cwd,
-            agy_client_workspace: false,
+            agy_client_workspace: AgyWorkspace::Auto,
             api_key,
             ui_dir,
             agy_proxy,
@@ -655,9 +686,9 @@ pub struct RestartArgs {
     #[arg(long)]
     pub agy_bin: Option<PathBuf>,
 
-    /// Enable or disable the built-in agy caller workspace profile.
-    #[arg(long)]
-    pub agy_client_workspace: Option<bool>,
+    /// Override workspace selection for the built-in agy instance or restore auto detection.
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "true")]
+    pub agy_client_workspace: Option<AgyWorkspace>,
 
     /// Override outbound proxy forced into `agy` (or `off` to disable).
     #[arg(long)]

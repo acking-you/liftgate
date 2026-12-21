@@ -392,10 +392,11 @@ impl SessionPool {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.purge_closed_suspended();
-        let pos = guard
-            .suspended_sessions
-            .iter()
-            .rposition(|e| !e.cmd_tx.is_closed() && predicate(e))?;
+        let pos = guard.suspended_sessions.iter().rposition(|e| {
+            !e.cmd_tx.is_closed()
+                && e.resumable_config.client_workspace == backend.uses_client_workspace()
+                && predicate(e)
+        })?;
         guard.last_activity_unix_ms = unix_timestamp_ms();
         let entry = guard.suspended_sessions.remove(pos)?;
         guard.retained_idle_bytes = guard
@@ -436,6 +437,31 @@ impl SessionPool {
         }
     }
 
+    fn checkout_idle_where<B: AcpBackend>(
+        self: &Arc<Self>,
+        provider_id: &str,
+        backend: Arc<B>,
+        matches: impl Fn(&IdleSessionEntry) -> bool,
+    ) -> Option<IdleCheckoutGuard<B>> {
+        let mut pool = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pos = pool.idle_sessions.iter().rposition(|entry| {
+            entry.provider_id == provider_id
+                && entry.resumable_config.client_workspace == backend.uses_client_workspace()
+                && matches(entry)
+        })?;
+        let entry = pool.idle_sessions.remove(pos)?;
+        pool.total_sessions_reused += 1;
+        pool.last_activity_unix_ms = unix_timestamp_ms();
+        pool.retained_idle_bytes = pool
+            .retained_idle_bytes
+            .saturating_sub(entry.retained_bytes);
+        drop(pool);
+        Some(IdleCheckoutGuard::new(entry, Arc::clone(self), backend))
+    }
+
     /// Atomically removes an idle session matching `previous_response_id` wrapped in a
     /// cancel-safe [`IdleCheckoutGuard`].
     #[must_use]
@@ -445,23 +471,9 @@ impl SessionPool {
         response_id: &str,
         backend: Arc<B>,
     ) -> Option<IdleCheckoutGuard<B>> {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let pos = guard.idle_sessions.iter().rposition(|e| {
-            e.provider_id == provider_id
-                && !e.accumulated_messages.is_empty()
-                && e.last_response_id.as_deref() == Some(response_id)
-        })?;
-        guard.total_sessions_reused += 1;
-        guard.last_activity_unix_ms = unix_timestamp_ms();
-        let entry = guard.idle_sessions.remove(pos)?;
-        guard.retained_idle_bytes = guard
-            .retained_idle_bytes
-            .saturating_sub(entry.retained_bytes);
-        drop(guard);
-        Some(IdleCheckoutGuard::new(entry, Arc::clone(self), backend))
+        self.checkout_idle_where(provider_id, backend, |e| {
+            !e.accumulated_messages.is_empty() && e.last_response_id.as_deref() == Some(response_id)
+        })
     }
 
     /// Atomically removes an idle session matching a canonical prefix hash wrapped in a
@@ -473,22 +485,7 @@ impl SessionPool {
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<IdleCheckoutGuard<B>> {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let pos = guard
-            .idle_sessions
-            .iter()
-            .rposition(|e| e.provider_id == provider_id && &e.post_turn_hash == hash)?;
-        guard.total_sessions_reused += 1;
-        guard.last_activity_unix_ms = unix_timestamp_ms();
-        let entry = guard.idle_sessions.remove(pos)?;
-        guard.retained_idle_bytes = guard
-            .retained_idle_bytes
-            .saturating_sub(entry.retained_bytes);
-        drop(guard);
-        Some(IdleCheckoutGuard::new(entry, Arc::clone(self), backend))
+        self.checkout_idle_where(provider_id, backend, |e| &e.post_turn_hash == hash)
     }
 
     /// Atomically removes an idle session whose secondary `alt_post_turn_hash` matches `hash`
@@ -501,21 +498,9 @@ impl SessionPool {
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<IdleCheckoutGuard<B>> {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let pos = guard.idle_sessions.iter().rposition(|e| {
-            e.provider_id == provider_id && e.alt_post_turn_hash.as_ref() == Some(hash)
-        })?;
-        guard.total_sessions_reused += 1;
-        guard.last_activity_unix_ms = unix_timestamp_ms();
-        let entry = guard.idle_sessions.remove(pos)?;
-        guard.retained_idle_bytes = guard
-            .retained_idle_bytes
-            .saturating_sub(entry.retained_bytes);
-        drop(guard);
-        Some(IdleCheckoutGuard::new(entry, Arc::clone(self), backend))
+        self.checkout_idle_where(provider_id, backend, |e| {
+            e.alt_post_turn_hash.as_ref() == Some(hash)
+        })
     }
 
     /// Registers an in-flight soft-cancelled session drain so an immediate follow-up turn
@@ -540,6 +525,25 @@ impl SessionPool {
             id,
             pool: Arc::clone(self),
         }
+    }
+
+    /// A cancelled turn can still own the worker we are about to select.
+    pub(crate) async fn wait_for_routing(&self, plan: &SessionRoutingPlan) {
+        let mut hashes = [plan.base_state_hash_before_reply; 4];
+        let mut len = 1;
+        for (hash, _) in [
+            plan.prefix_lookup,
+            plan.cancelled_turn_lookup,
+            plan.compaction_lookup,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            hashes[len] = hash;
+            len += 1;
+        }
+        self.wait_for_pending_checkin(&hashes[..len], Duration::from_secs(2))
+            .await;
     }
 
     /// Waits up to `max_wait` if a warm session matching any hash in `candidates` is currently
@@ -612,22 +616,7 @@ impl SessionPool {
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<IdleCheckoutGuard<B>> {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let pos = guard
-            .idle_sessions
-            .iter()
-            .rposition(|e| e.provider_id == provider_id && &e.post_turn_dialogue_hash == hash)?;
-        guard.total_sessions_reused += 1;
-        guard.last_activity_unix_ms = unix_timestamp_ms();
-        let entry = guard.idle_sessions.remove(pos)?;
-        guard.retained_idle_bytes = guard
-            .retained_idle_bytes
-            .saturating_sub(entry.retained_bytes);
-        drop(guard);
-        Some(IdleCheckoutGuard::new(entry, Arc::clone(self), backend))
+        self.checkout_idle_where(provider_id, backend, |e| &e.post_turn_dialogue_hash == hash)
     }
 
     /// Returns `(active_leased_sessions, idle_cached_sessions)` without cloning session entries.
@@ -638,6 +627,72 @@ impl SessionPool {
             Err(poisoned) => poisoned.into_inner(),
         };
         (guard.active_leases.len(), guard.idle_sessions.len())
+    }
+
+    /// A continuation may omit or temporarily restrict the original tools.
+    /// Peek before pinning a worker. Checkout rechecks the owner under the lock.
+    pub(crate) fn client_workspace_for(
+        &self,
+        provider: &str,
+        req: &NormalizedTurnRequest,
+        plan: Option<&SessionRoutingPlan>,
+    ) -> Option<bool> {
+        let pool = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let suspended = pool.suspended_sessions.iter().rev().filter(|s| {
+            s.provider_id == provider && s.codex_thread == req.codex_thread && !s.cmd_tx.is_closed()
+        });
+        let idle = pool
+            .idle_sessions
+            .iter()
+            .rev()
+            .filter(|s| s.provider_id == provider);
+        if let Some(id) = req.previous_response_id.as_deref() {
+            return suspended
+                .filter(|s| {
+                    !s.accumulated_messages.is_empty() && s.last_response_id.as_deref() == Some(id)
+                })
+                .map(|s| s.resumable_config.client_workspace)
+                .chain(
+                    idle.filter(|s| {
+                        !s.accumulated_messages.is_empty()
+                            && s.last_response_id.as_deref() == Some(id)
+                    })
+                    .map(|s| s.resumable_config.client_workspace),
+                )
+                .next()
+                .or_else(|| pool.replay(provider, id).map(|h| h.client_workspace));
+        }
+        let plan = plan?;
+        let prefix = plan.prefix_lookup.map(|p| p.0);
+        let cancelled = plan.cancelled_turn_lookup.map(|p| p.0);
+        let compact = plan.compaction_lookup.map(|p| p.0);
+        if prefix.is_none() && cancelled.is_none() && compact.is_none() {
+            return None;
+        }
+        suspended
+            .filter(|s| {
+                prefix == Some(s.post_turn_hash)
+                    || prefix == Some(s.pre_step_hash)
+                    || cancelled == Some(s.pre_step_hash)
+                    || (prefix.is_some() && prefix == s.alt_pre_user_hash)
+                    || compact == Some(s.post_turn_dialogue_hash)
+                    || compact == Some(s.pre_step_dialogue_hash)
+            })
+            .map(|s| s.resumable_config.client_workspace)
+            .chain(
+                idle.filter(|s| {
+                    prefix == Some(s.post_turn_hash)
+                        || cancelled == Some(s.post_turn_hash)
+                        || (prefix.is_some() && prefix == s.alt_post_turn_hash)
+                        || compact == Some(s.post_turn_dialogue_hash)
+                })
+                .map(|s| s.resumable_config.client_workspace),
+            )
+            .next()
+            .or_else(|| pool.resumable_ledger.client_workspace_for(provider, plan))
     }
 
     /// Pin before looking for an idle victim. Another cold checkout can
@@ -676,10 +731,12 @@ impl SessionPool {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.purge_closed_suspended();
-            candidates.sort_by_cached_key(|(id, _)| {
-                pool.idle_sessions
-                    .iter()
-                    .rposition(|entry| Some(&entry.provider_id) == id.as_ref())
+            candidates.sort_by_cached_key(|(id, backend)| {
+                pool.idle_sessions.iter().rposition(|entry| {
+                    Some(&entry.provider_id) == id.as_ref()
+                        && entry.resumable_config.client_workspace
+                            == backend.uses_client_workspace()
+                })
             });
         }
         for (id, backend) in candidates {
@@ -694,15 +751,14 @@ impl SessionPool {
                     .inner
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if pool
-                    .active_leases
-                    .values()
-                    .any(|lease| &lease.provider_id == id)
-                    || pool
-                        .suspended_sessions
-                        .iter()
-                        .any(|entry| &entry.provider_id == id)
-                {
+                if pool.active_leases.values().any(|lease| {
+                    &lease.provider_id == id
+                        && lease.client_workspace == backend.uses_client_workspace()
+                }) || pool.suspended_sessions.iter().any(|entry| {
+                    &entry.provider_id == id
+                        && entry.resumable_config.client_workspace
+                            == backend.uses_client_workspace()
+                }) {
                     continue;
                 }
             }
@@ -799,7 +855,7 @@ impl SessionPool {
         guard.idle_sessions.drain(..).collect()
     }
 
-    fn take_idle_or_suspended_session(&self, session_id: &str) -> Option<(String, SessionId)> {
+    fn take_idle_or_suspended_session(&self, session_id: &str) -> Option<RetiredSession> {
         let (taken, should_spawn) = {
             let mut guard = match self.inner.lock() {
                 Ok(g) => g,
@@ -815,7 +871,11 @@ impl SessionPool {
                 guard.retained_idle_bytes = guard
                     .retained_idle_bytes
                     .saturating_sub(entry.retained_bytes);
-                Some((entry.provider_id, entry.session_id))
+                Some(RetiredSession {
+                    provider_id: entry.provider_id,
+                    client_workspace: entry.resumable_config.client_workspace,
+                    id: entry.session_id,
+                })
             } else if let Some(pos) = guard
                 .suspended_sessions
                 .iter()
@@ -826,13 +886,17 @@ impl SessionPool {
                 guard.retained_idle_bytes = guard
                     .retained_idle_bytes
                     .saturating_sub(entry.retained_bytes);
-                Some((entry.provider_id, entry.session_id))
+                Some(RetiredSession {
+                    provider_id: entry.provider_id,
+                    client_workspace: entry.resumable_config.client_workspace,
+                    id: entry.session_id,
+                })
             } else {
                 None
             };
             let snap = found
                 .as_ref()
-                .and_then(|(_, sid)| guard.resumable_ledger.forget_session(sid.as_str()));
+                .and_then(|session| guard.resumable_ledger.forget_session(session.id.as_str()));
             let should_spawn = guard.stage_resumable_snapshot(&self.resumable_flusher, snap);
             (found, should_spawn)
         };
@@ -844,8 +908,8 @@ impl SessionPool {
 
     /// Manually closes and evicts an idle or suspended session from the pool (used by operator dashboard).
     pub fn close_idle_session<B: AcpBackend>(&self, session_id: &str, backend: &B) -> bool {
-        if let Some((_, sid)) = self.take_idle_or_suspended_session(session_id) {
-            backend.abort_session_nonblocking(&sid);
+        if let Some(session) = self.take_idle_or_suspended_session(session_id) {
+            backend.abort_session_nonblocking(&session.id);
             self.bump_lifecycle_seq();
             true
         } else {
@@ -860,10 +924,8 @@ impl SessionPool {
         session_id: &str,
         backends: &crate::agy_instances::AgyBackendPool<B>,
     ) -> bool {
-        if let Some((provider_id, sid)) = self.take_idle_or_suspended_session(session_id) {
-            if let Some(backend) = backends.cached_backend(&provider_id) {
-                backend.abort_session_nonblocking(&sid);
-            }
+        if let Some(session) = self.take_idle_or_suspended_session(session_id) {
+            session.abort(backends);
             self.bump_lifecycle_seq();
             true
         } else {
@@ -906,7 +968,9 @@ impl SessionPool {
             let mut evicted = Vec::new();
             let mut kept_idle = VecDeque::with_capacity(guard.idle_sessions.len());
             while let Some(entry) = guard.idle_sessions.pop_front() {
-                if entry.provider_id == provider_id {
+                if entry.provider_id == provider_id
+                    && entry.resumable_config.client_workspace == backend.uses_client_workspace()
+                {
                     guard.retained_idle_bytes = guard
                         .retained_idle_bytes
                         .saturating_sub(entry.retained_bytes);
@@ -920,7 +984,9 @@ impl SessionPool {
 
             let mut kept_susp = VecDeque::with_capacity(guard.suspended_sessions.len());
             while let Some(entry) = guard.suspended_sessions.pop_front() {
-                if entry.provider_id == provider_id {
+                if entry.provider_id == provider_id
+                    && entry.resumable_config.client_workspace == backend.uses_client_workspace()
+                {
                     guard.retained_idle_bytes = guard
                         .retained_idle_bytes
                         .saturating_sub(entry.retained_bytes);
@@ -1014,15 +1080,7 @@ impl SessionPool {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .stored_responses
-            .iter()
-            .rev()
-            .find(|entry| entry.id == response_id)?
-            .replay
-            .as_ref()
-            .filter(|history| history.provider_id == provider_id)
-            .cloned()
+        guard.replay(provider_id, response_id).cloned()
     }
 
     #[must_use]
@@ -1043,7 +1101,7 @@ impl SessionPool {
         &self,
         now_unix_ms: u64,
         max_idle_age_ms: u64,
-    ) -> Vec<(String, SessionId)> {
+    ) -> Vec<RetiredSession> {
         if max_idle_age_ms == 0 {
             return Vec::new();
         }
@@ -1061,7 +1119,11 @@ impl SessionPool {
                         .retained_idle_bytes
                         .saturating_sub(entry.retained_bytes);
                     guard.total_sessions_closed_or_evicted += 1;
-                    reaped.push((entry.provider_id, entry.session_id));
+                    reaped.push(RetiredSession {
+                        provider_id: entry.provider_id,
+                        client_workspace: entry.resumable_config.client_workspace,
+                        id: entry.session_id,
+                    });
                 } else {
                     kept_idle.push_back(entry);
                 }
@@ -1075,7 +1137,11 @@ impl SessionPool {
                         .retained_idle_bytes
                         .saturating_sub(entry.retained_bytes);
                     guard.total_sessions_closed_or_evicted += 1;
-                    reaped.push((entry.provider_id, entry.session_id));
+                    reaped.push(RetiredSession {
+                        provider_id: entry.provider_id,
+                        client_workspace: entry.resumable_config.client_workspace,
+                        id: entry.session_id,
+                    });
                 } else {
                     kept_susp.push_back(entry);
                 }
@@ -1100,8 +1166,8 @@ impl SessionPool {
     ) -> usize {
         let expired = self.take_expired_idle_sessions(now_unix_ms, max_idle_age_ms);
         let count = expired.len();
-        for (_, sid) in expired {
-            backend.abort_session_nonblocking(&sid);
+        for session in expired {
+            backend.abort_session_nonblocking(&session.id);
         }
         count
     }
@@ -1116,10 +1182,8 @@ impl SessionPool {
     ) -> usize {
         let expired = self.take_expired_idle_sessions(now_unix_ms, max_idle_age_ms);
         let count = expired.len();
-        for (provider_id, sid) in expired {
-            if let Some(backend) = backends.cached_backend(&provider_id) {
-                backend.abort_session_nonblocking(&sid);
-            }
+        for session in expired {
+            session.abort(backends);
         }
         count
     }
@@ -1258,15 +1322,15 @@ impl SessionPool {
         incoming_provider_id: &str,
         incoming_backend: &B,
         agy_backends: Option<&AgyBackendPool<B>>,
-        evicted: Vec<(String, SessionId)>,
+        evicted: Vec<RetiredSession>,
     ) {
-        for (old_provider_id, old_sid) in evicted {
-            if old_provider_id == incoming_provider_id {
-                incoming_backend.abort_session_nonblocking(&old_sid);
-            } else if let Some(backends) = agy_backends
-                && let Some(owner_backend) = backends.cached_backend(&old_provider_id)
+        for session in evicted {
+            if session.provider_id == incoming_provider_id
+                && session.client_workspace == incoming_backend.uses_client_workspace()
             {
-                owner_backend.abort_session_nonblocking(&old_sid);
+                incoming_backend.abort_session_nonblocking(&session.id);
+            } else if let Some(backends) = agy_backends {
+                session.abort(backends);
             }
         }
     }

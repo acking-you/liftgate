@@ -469,9 +469,17 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 
 ### 由客户端处理工作区操作
 
-Codex 等客户端已经提供终端、补丁和图片查看工具时，可运行 `lg start --agy-client-workspace` 或 `lg serve --agy-client-workspace`，让默认的 `agy` 实例省去自己的文件和终端工具。此选项需要支持[自定义主智能体](https://antigravity.google/docs/subagents/)的官方 CLI，默认关闭。它对使用该实例的所有客户端生效，其他实例保留各自的启动设置。Code Mode 开关可独立选择。
+内置 `agy` 实例默认使用 `--agy-client-workspace auto`。新建会话时，Liftgate 会检查客户端声明的工具。如果客户端同时提供终端和文件编辑或补丁工具，网关会通过[自定义主智能体](https://antigravity.google/docs/subagents/)把工作区操作交给客户端，由客户端执行权限检查。直连工具和 Code Mode 中明确声明的工具都可以。工具不全或 CLI 不支持时，沿用 Antigravity 默认智能体。
 
-网关只在 ACP 工作目录的新临时子目录里写入配置，保留项目和全局配置，工作区权限仍由客户端执行。已有后台服务可用 `lg restart --agy-client-workspace true` 开启，普通重启会保留选择。用 `lg restart --agy-client-workspace false` 恢复默认设置。切换配置后会新建 ACP 会话。
+不同客户端可以共用同一网关。续轮即使省略工具列表，也会沿用原会话的选择。其他 `agy` 实例保留各自的启动设置。Code Mode 可独立开关。
+
+| `lg start`、`lg serve` 或 `lg restart` 参数 | 内置实例行为 |
+| --- | --- |
+| `--agy-client-workspace auto` | 按新会话的工具声明自动选择 |
+| `--agy-client-workspace true` 或只写参数名 | 强制所有会话使用客户端工作区 |
+| `--agy-client-workspace false` | 始终使用 Antigravity 默认智能体 |
+
+普通重启会保留原设置，包括旧版保存的布尔值。已有后台服务可运行 `lg restart --agy-client-workspace auto` 恢复自动选择。切换到不兼容的配置后会新建 ACP 会话。临时智能体只写入 ACP 工作目录的临时子目录，不修改项目和全局配置。
 
 ## 快捷生成本地或全局配置文件（`liftgate config`）
 
@@ -733,7 +741,7 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 | `--default-model`（请求未知或通用模型名时使用） | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode`（`auto`、`accept-edits`、`default`、`plan`） | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | 系统临时目录下的独立空目录 |
-| `--agy-client-workspace` | — | 默认关闭，开启后由客户端提供默认 `agy` 实例的工作区工具 |
+| `--agy-client-workspace` | — | 默认 `auto` 按工具选择，`true` 强制使用客户端工具，`false` 沿用默认智能体 |
 | `--api-key`（以 `Authorization: Bearer` 或 `x-api-key` 校验） | `AGY_GATEWAY_API_KEY` | 默认回环免密，非回环监听须配置密钥 |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | 默认关闭。配置 HTTPS 地址时需要[反向代理](remote.zh-CN.md) |
 | `--ui-dir` | `AGY_UI_DIR` | 编译期内嵌的 `web/dist` |

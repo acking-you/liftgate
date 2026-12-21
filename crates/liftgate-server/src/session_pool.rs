@@ -5,10 +5,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use liftgate_types::{
     acp::{AcpUsage, compute_cache_hit_bps},
-    canonical::{CanonicalMessage, CanonicalToolSpec, ProtocolDeveloperSlot},
+    canonical::{
+        CanonicalMessage, CanonicalToolSpec, NormalizedTurnRequest, ProtocolDeveloperSlot,
+    },
     config::{GatewayLimits, ModelId, SessionId},
     openai::ResponseObject,
-    session_key::{CodexWait, ConversationHash},
+    session_key::{CodexWait, ConversationHash, SessionRoutingPlan},
     telemetry::{
         PromptCacheWarmth, SessionMcpSummary, SessionPoolTelemetry, SessionSlotState,
         SessionSummary,
@@ -257,6 +259,7 @@ pub(crate) struct SuspendedMcpTurn {
 #[derive(Clone, Debug)]
 struct ActiveLeaseMeta {
     provider_id: String,
+    client_workspace: bool,
     model_id: ModelId,
     in_flight_hashes: Vec<ConversationHash>,
     turn_count: u64,
@@ -275,6 +278,7 @@ struct ActiveLeaseMeta {
 /// cannot be reused. Keep the canonical turn only with its stored response.
 pub struct AcpReplayHistory {
     pub(crate) provider_id: String,
+    pub(crate) client_workspace: bool,
     pub(crate) messages: Vec<CanonicalMessage>,
     pub(crate) developer_slots: Vec<ProtocolDeveloperSlot>,
     pub(crate) harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
@@ -324,6 +328,26 @@ pub struct SessionPool {
     resumable_flusher: Arc<ResumableFlusher>,
 }
 
+/// Worker ownership must survive removal from the LRU. A provider ID alone
+/// cannot distinguish two live main agents on the built-in instance.
+struct RetiredSession {
+    provider_id: String,
+    client_workspace: bool,
+    id: SessionId,
+}
+
+impl RetiredSession {
+    fn abort<B: AcpBackend>(self, backends: &AgyBackendPool<B>) {
+        if let Some(backend) = backends.cached_backend(&self.provider_id) {
+            if backend.uses_client_workspace() == self.client_workspace {
+                backend.abort_session_nonblocking(&self.id);
+            } else if let Some(peer) = backends.client_workspace_for(&backend) {
+                peer.abort_session_nonblocking(&self.id);
+            }
+        }
+    }
+}
+
 struct PoolInner {
     active_leases: BTreeMap<String, ActiveLeaseMeta>,
     suspended_sessions: VecDeque<SuspendedMcpEntry>,
@@ -344,6 +368,16 @@ struct PoolInner {
 }
 
 impl PoolInner {
+    fn replay(&self, provider: &str, id: &str) -> Option<&Arc<AcpReplayHistory>> {
+        self.stored_responses
+            .iter()
+            .rev()
+            .find(|entry| entry.id == id)?
+            .replay
+            .as_ref()
+            .filter(|history| history.provider_id == provider)
+    }
+
     fn record_completion(
         &mut self,
         flusher: &ResumableFlusher,
@@ -394,7 +428,7 @@ impl PoolInner {
             .saturating_add(self.suspended_sessions.len())
     }
 
-    fn evict_oldest_cached_slot(&mut self) -> Option<(String, SessionId)> {
+    fn evict_oldest_cached_slot(&mut self) -> Option<RetiredSession> {
         let evict_idle = match (self.idle_sessions.front(), self.suspended_sessions.front()) {
             (Some(idle), Some(susp)) => idle.last_active_unix_ms <= susp.last_active_unix_ms,
             (Some(_), None) => true,
@@ -405,12 +439,20 @@ impl PoolInner {
             let old = self.idle_sessions.pop_front()?;
             self.retained_idle_bytes = self.retained_idle_bytes.saturating_sub(old.retained_bytes);
             self.total_sessions_closed_or_evicted += 1;
-            Some((old.provider_id, old.session_id))
+            Some(RetiredSession {
+                provider_id: old.provider_id,
+                client_workspace: old.resumable_config.client_workspace,
+                id: old.session_id,
+            })
         } else {
             let old = self.suspended_sessions.pop_front()?;
             self.retained_idle_bytes = self.retained_idle_bytes.saturating_sub(old.retained_bytes);
             self.total_sessions_closed_or_evicted += 1;
-            Some((old.provider_id, old.session_id))
+            Some(RetiredSession {
+                provider_id: old.provider_id,
+                client_workspace: old.resumable_config.client_workspace,
+                id: old.session_id,
+            })
         }
     }
 }

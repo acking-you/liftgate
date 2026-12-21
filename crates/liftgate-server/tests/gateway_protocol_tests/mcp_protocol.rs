@@ -4,11 +4,11 @@ use super::*;
 // Hybrid Loopback MCP Tool Bridge + XML Coexistence Integration Suite
 // ============================================================================
 
-pub(super) async fn test_state_with_mcp(
-    backend: Arc<MockAcpBackend>,
+pub(super) async fn test_state_with_mcp<B: AcpBackend>(
+    backend: Arc<B>,
     timeout_secs: u64,
     settings_path: Option<std::path::PathBuf>,
-) -> AppState<MockAcpBackend> {
+) -> AppState<B> {
     let limits =
         GatewayLimits::try_new(16 * 1024 * 1024, 12 * 1024 * 1024, 64, 16, 64, timeout_secs)
             .unwrap();
@@ -1148,4 +1148,98 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 .iter()
                 .any(|prompt| kept(&prompt.text_joined))
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_provider_instances::AgyClientWorkspace;
+    use liftgate_server::{
+        acp_client::{BinarySwapGuard, LiveAcpClient, LiveAcpConfig},
+        agy_instances::AgyBackendPool,
+    };
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let dir = TestDir::new()?;
+    let workspace = AgyClientWorkspace::create_in(&dir.0)?;
+    let program = dir.0.join("agy");
+    let current = include_str!("../../../liftgate/tests/fixtures/agy.py");
+    let broken = "#!/bin/sh\nexit 1\n";
+    let legacy = current.replace("  --agent ", "  --agent-log ");
+    let install = |source: &str| {
+        fs::write(&program, source)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))
+    };
+    install(&legacy)?;
+    let mut primary = LiveAcpClient::spawn_and_init(LiveAcpConfig {
+        binary_path: program.clone(),
+        extra_args: vec![],
+        client_workspace: false,
+        session_cwd: dir.0.clone(),
+        spill_dir: None,
+        limits: GatewayLimits::default(),
+        agy_proxy: None,
+        auto_update_enabled: false,
+        home: None,
+    })
+    .await?;
+    let peer = primary.add_workspace_peer(workspace.path().to_owned());
+    let primary = Arc::new(primary);
+    let mut state = test_state_with_mcp(Arc::new(Arc::clone(&primary)), 30, None).await;
+    state.agy_backends = Arc::new(
+        AgyBackendPool::single(Arc::clone(&state.backend))
+            .with_client_workspace(Some(Arc::new(Arc::clone(&peer)))),
+    );
+    let pool = Arc::clone(&state.pool);
+    let app = build_router(state);
+    for (replacement, expected) in [
+        (None, "gateway-pong"),
+        (Some(current), "client-pong"),
+        (Some(broken), "client-pong"),
+        (Some(&legacy), "gateway-pong"),
+    ] {
+        if let Some(source) = replacement {
+            let swapped = primary
+                .hot_swap_binary_when_idle(
+                    &pool,
+                    None,
+                    || true,
+                    |path| {
+                        let backup = path.with_extension("previous");
+                        fs::rename(path, &backup)?;
+                        let guard = BinarySwapGuard::new(path.to_owned(), Some(backup));
+                        install(source)?;
+                        Ok(guard)
+                    },
+                )
+                .await;
+            if source == broken {
+                assert!(swapped.is_err());
+            } else {
+                assert!(swapped?.is_some());
+            }
+        }
+        let body = json!({
+            "model": "gemini-4-carbon-high",
+            "messages": [{"role":"user", "content":"ping"}],
+            "tools": [
+                {"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}},
+                {"type":"function","function":{"name":"bash","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}},
+                {"type":"function","function":{"name":"write","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}}}
+            ]
+        });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let json: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+        assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
+    }
+    peer.shutdown().await;
+    primary.shutdown().await;
+    Ok(())
 }

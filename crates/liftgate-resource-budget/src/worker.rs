@@ -164,4 +164,11 @@ impl WorkerTurn {
     pub fn permit(&self) -> &Permit {
         &self.permit
     }
+
+    /// Release this worker's pin and startup reservation while retaining
+    /// admission for the same turn on a different worker.
+    #[must_use]
+    pub fn into_permit(self) -> Permit {
+        self.permit
+    }
 }

@@ -387,10 +387,8 @@ fn tool_declaration(spec: Option<&CanonicalToolSpec>) -> Option<&str> {
 }
 
 fn method_args<'a>(line: &'a str, name: &str) -> Option<&'a str> {
-    line.trim_start()
-        .strip_prefix("declare const tools: { ")?
-        .strip_prefix(name)?
-        .strip_prefix('(')
+    let (method, args) = crate::profile::declared_method(line)?;
+    (method == name).then_some(args)
 }
 
 // The generic exec prologue shows an example even when a tool isn't enabled.

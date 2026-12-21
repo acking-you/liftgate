@@ -93,9 +93,7 @@ async fn restart_changed_runtimes<B: AcpBackend>(state: &AppState<B>, before: Re
         }
     }
     if builtin_agy_revision(&registry) != before.builtin_agy {
-        state
-            .pool
-            .evict_provider_sessions(ProviderId::AGY, &*state.backend);
+        state.evict_agy_sessions(ProviderId::AGY, &state.backend);
     }
     state.telemetry.notify_change();
 }

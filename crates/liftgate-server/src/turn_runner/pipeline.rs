@@ -831,6 +831,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 });
                 replay = Some(Arc::new(AcpReplayHistory {
                     provider_id,
+                    client_workspace: backend.uses_client_workspace(),
                     messages: full_messages,
                     developer_slots: req.developer_slots,
                     harness: req.detected_harness,

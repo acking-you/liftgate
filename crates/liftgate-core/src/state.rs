@@ -961,8 +961,9 @@ pub struct DaemonState {
     pub agy_bin: Option<PathBuf>,
     #[serde(default)]
     pub acp_cwd: Option<PathBuf>,
-    #[serde(default)]
-    pub agy_client_workspace: bool,
+    /// Omission means auto. Preserve explicit booleans written by earlier daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_client_workspace: Option<bool>,
     #[serde(default)]
     pub ui_dir: Option<PathBuf>,
     #[serde(default)]
