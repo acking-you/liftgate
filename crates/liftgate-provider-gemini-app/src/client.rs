@@ -132,7 +132,6 @@ impl Client {
                 page.retry_after_ms,
             ));
         }
-        // The page is served signed out as well, without a token.
         let bootstrap = Bootstrap::parse(&String::from_utf8_lossy(&page.body)).ok_or(
             GeminiAppRuntimeError::SignedOut {
                 status: page.status,

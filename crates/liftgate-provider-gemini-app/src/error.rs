@@ -23,7 +23,8 @@ pub enum GeminiAppRuntimeError {
         "Gemini App instance `{instance_id}` has an invalid `model`; expected `id`, `capacity_tail` and `model_number`"
     )]
     InvalidModel { instance_id: String },
-    #[error("Gemini App is signed out (HTTP {status}). Sign in again with a fresh cookie")]
+    /// The page is served signed out as well, with a success status and no token.
+    #[error("Gemini App is signed out{}. Sign in again with a fresh cookie", refused_with(*.status))]
     SignedOut { status: u16 },
     #[error("Gemini App could not be reached")]
     Transport {
@@ -49,6 +50,14 @@ pub enum GeminiAppRuntimeError {
     History(#[from] HistoryError),
     #[error("Gemini App turn timed out after {elapsed_ms} ms")]
     Timeout { elapsed_ms: u64 },
+}
+
+fn refused_with(status: u16) -> String {
+    if status < 300 {
+        String::new()
+    } else {
+        format!(" (HTTP {status})")
+    }
 }
 
 impl GeminiAppRuntimeError {
