@@ -95,7 +95,10 @@ pub(super) async fn execute_gemini_app_turn(
     );
     let system_instructions = (!sys_blocks.is_empty()).then(|| sys_blocks.join("\n\n"));
     let input_bytes = system_instructions.as_deref().map_or(0, str::len)
-        + estimate_raw_tool_bytes(&tools.client_tools)
+        + tools.catalog.as_ref().map_or_else(
+            || estimate_raw_tool_bytes(&tools.client_tools),
+            |c| c.wire_tool_bytes,
+        )
         + conv_msgs.iter().map(message_bytes).sum::<usize>();
 
     let stream = registry.gemini_app_pool().execute_turn(

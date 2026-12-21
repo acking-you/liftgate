@@ -272,9 +272,12 @@ fn failure_of(err: &CliError) -> (LoginFailureStage, LoginFailureKind) {
         CliError::ProviderCliLoginFailed { .. } | CliError::HeadlessLogin { .. } => {
             (Stage::TokenExchange, Kind::CliExitedNonzero)
         }
-        CliError::GrokBotAuth { .. } | CliError::EmptyApiKey | CliError::ReadApiKey { .. } => {
-            (Stage::UserAuth, Kind::InvalidCredentials)
-        }
+        CliError::GrokBotAuth { .. }
+        | CliError::EmptyApiKey
+        | CliError::ReadApiKey { .. }
+        | CliError::ProviderRegistry {
+            source: ProviderRegistryError::GeminiAppCookie { .. },
+        } => (Stage::UserAuth, Kind::InvalidCredentials),
         _ => (Stage::Preflight, Kind::InternalError),
     }
 }

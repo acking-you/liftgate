@@ -95,7 +95,7 @@ how the request exposed client tools, even if the model only returned text.
 | `tool_transport.kind` | Meaning |
 | --- | --- |
 | `mcp` | A loopback MCP session or a Grok Bot desktop MCP plugin, including resumed calls |
-| `xml_fallback` | XML instructions and nonce-delimited calls. The accompanying `reason` can be `mcp_disabled`, `listener_unavailable`, `desktop_plugin_unsupported`, `desktop_plugin_failed`, `session_without_plugin` or `unknown` |
+| `xml_fallback` | XML instructions and nonce-delimited calls. The accompanying `reason` can be `mcp_disabled`, `listener_unavailable`, `desktop_plugin_unsupported`, `desktop_plugin_failed`, `session_without_plugin`, `chat_only` (Gemini App, whose chat has no other channel) or `unknown` |
 | `native` | The provider's built-in interface for client tools |
 | `none` | The request exposed no client tools |
 | `unknown` or missing | The request ended before selection or the record predates this field |

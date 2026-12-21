@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Run any harness on the Gemini App web chat with `lg cc -P gemini-app`. Sign in by pasting a Google session cookie at `lg provider login gemini-app` or in the dashboard. The cookie is only sent to `https://gemini.google.com`. Read the [caveats](docs/providers.md#built-in-providers) first: Google's terms restrict automated access and the account is yours. ([#114](https://github.com/acking-you/liftgate/issues/114))
+
+### Fixed
+
+- When the XML tool catalog for a chat provider runs out of room, the remaining tools are listed by name instead of disappearing.
+
 ## [0.3.57] - 2026-12-22
 
 ### Added

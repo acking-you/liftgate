@@ -60,9 +60,12 @@ impl Client {
         Ok(())
     }
 
-    /// Drops the page's tokens, so that the next message reads it anew.
-    pub(crate) async fn forget_page(&self) {
-        *self.page.lock().await = None;
+    /// Drops the page's tokens, so that the next message reads it anew. A turn holding the lock
+    /// is doing that already.
+    pub(crate) fn forget_page(&self) {
+        if let Ok(mut page) = self.page.try_lock() {
+            *page = None;
+        }
     }
 
     /// Sends `prompt` as the next message of `conversation` and opens its reply.

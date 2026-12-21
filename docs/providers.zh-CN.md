@@ -3,7 +3,7 @@
 Liftgate 最初是把 Google Antigravity 接到标准 API 之后。从 0.3.0 起，同一个网关可以把任意
 Harness 路由到**任意 Provider**：Antigravity、OpenAI / Anthropic / Gemini 官方平台 API、本地
 CLI Agent（`codex app-server`、`grok`、`codebuddy`、`pi`）、Grok Bot（`grok-bot`，通过 Cursor 的
-`GrokBotService` Connect RPC），以及任何兼容 OpenAI、Anthropic 或 Gemini 协议的端点
+`GrokBotService` Connect RPC）、Gemini App 网页聊天（`gemini-app`），以及任何兼容 OpenAI、Anthropic 或 Gemini 协议的端点
 （vLLM、LM Studio、公司内部代理）。Harness 仍然只和 Liftgate 说 OpenAI Responses 或 Anthropic
 Messages；翻译、优化与转发都由 Liftgate 完成。
 
@@ -20,7 +20,7 @@ lg provider use anthropic        # 设为新会话的默认 Provider
 lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 ```
 
-监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理。标签按登录方式分为三组：**账号登录**（Antigravity、Codex、Grok、CodeBuddy、Pi、Oh My Pi、Grok Bot）、**官方 API Key**（OpenAI、Anthropic、Gemini 的官方端点）和**自定义**（你自己指定 URL 的实例，例如兼容 OpenAI 或 Anthropic 的服务）。每个标签展开它的**实例流向**：网关、这一类和每个实例连成一张图，实例正在处理请求时连线上有流动的圆点，默认实例和共用账号的实例都有标注。选中一个实例即可登录、复制启动命令和 SDK 地址、查看配置、客户端与额度，并设为默认、测试、Fork、编辑、停用或删除。**删除**会先弹出确认，列出会删掉的内容：实例本身、保存的密钥，以及它自己的登录目录（`~/.liftgate/providers/<id>`，等它不再有任何进程在运行后才删除）。还有其他实例在用的目录、任何不是它自己的目录都会保留，你本机 CLI 自己的登录也不会被碰。**登录**在网关内部运行该实例自己的登录，不打开终端窗口：页面显示 CLI 打印的链接、设备码或问题（Grok 的账号菜单与 CodeBuddy 的站点类型按你的选择自动作答），把你的回答传回去；**取消**会停止它，并删掉它创建的内容。你在页面里输入的密钥（API Provider 或 Pi 的）只留在网关内存里，直到 CLI 或保险库收下：它不会出现在登录记录、日志或指标里，CLI 回显出来的部分也会被抹掉。**登录诊断指标**列出最近的登录：每一步花了多久、失败的停在哪一步。编辑器负责保存密钥（只写）、从端点实时模型目录中选择模型，以及把内置 Provider 恢复默认。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
+监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理。标签按登录方式分为三组：**账号登录**（Antigravity、Codex、Grok、CodeBuddy、Pi、Oh My Pi、Grok Bot、Gemini App）、**官方 API Key**（OpenAI、Anthropic、Gemini 的官方端点）和**自定义**（你自己指定 URL 的实例，例如兼容 OpenAI 或 Anthropic 的服务）。每个标签展开它的**实例流向**：网关、这一类和每个实例连成一张图，实例正在处理请求时连线上有流动的圆点，默认实例和共用账号的实例都有标注。选中一个实例即可登录、复制启动命令和 SDK 地址、查看配置、客户端与额度，并设为默认、测试、Fork、编辑、停用或删除。**删除**会先弹出确认，列出会删掉的内容：实例本身、保存的密钥，以及它自己的登录目录（`~/.liftgate/providers/<id>`，等它不再有任何进程在运行后才删除）。还有其他实例在用的目录、任何不是它自己的目录都会保留，你本机 CLI 自己的登录也不会被碰。**登录**在网关内部运行该实例自己的登录，不打开终端窗口：页面显示 CLI 打印的链接、设备码或问题（Grok 的账号菜单与 CodeBuddy 的站点类型按你的选择自动作答），把你的回答传回去；**取消**会停止它，并删掉它创建的内容。你在页面里输入的密钥（API Provider 或 Pi 的）只留在网关内存里，直到 CLI 或保险库收下：它不会出现在登录记录、日志或指标里，CLI 回显出来的部分也会被抹掉。**登录诊断指标**列出最近的登录：每一步花了多久、失败的停在哪一步。编辑器负责保存密钥（只写）、从端点实时模型目录中选择模型，以及把内置 Provider 恢复默认。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
 
 ## 安装缺少的 CLI
 
@@ -65,6 +65,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 | `codex-app-server` | 本地 CLI 会话 | `codex app-server`（stdio JSON-RPC） | Codex CLI 自身登录，或保存的 OpenAI Key |
 | `grok-acp` | 本地 CLI 会话 | `grok agent stdio`（ACP） | `grok` CLI 自身登录，或保存/导出的 `XAI_API_KEY` |
 | `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | Grok Bot 桌面应用的登录，或用 `lg provider login` 走 Cursor 浏览器登录 |
+| `gemini-app` | 网页聊天会话 | `gemini.google.com` 聊天（`StreamGenerate`） | 用 `lg provider login gemini-app` 粘贴 Google 会话 Cookie |
 | `codebuddy` | 本地 CLI 会话 | `codebuddy --acp`（CodeBuddy Code，ACP） | `codebuddy` CLI 自身登录（WorkBuddy / CodeBuddy 套餐），或保存的 `CODEBUDDY_API_KEY` |
 | `pi` | 本地 CLI 会话 | `pi --mode rpc`（Pi coding agent，JSONL RPC） | `pi auth login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot 等），或 Pi 自己保存的 API Key |
 | `omp` | 本地 CLI 会话 | `omp --mode rpc`（Oh My Pi coding agent，JSONL RPC） | `omp login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot、Cursor 等），或 Oh My Pi 自己保存的 API Key |
@@ -82,7 +83,15 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 如果上游已结束本轮但回复还没送达，Liftgate 会回读同一个 Bot 的会话记录，不重发用户消息。模拟工具调用需要正式记录确认参数，预览不会触发执行。Bot 报告的网页搜索、读取和返回内容可在工具记录中查看。
 
-**Gemini App（`gemini-app`）。** Gemini App 是一个按需启用的 Provider，仅通过用户粘贴为实例凭据的 Cookie 访问用户可见的 Gemini App 网页聊天（`gemini.google.com` 的 `/app` 和 `StreamGenerate`）。客户端工具通过对话模拟（由 Liftgate 负责工具执行），遇到登录或额度拒绝时会直接报错，绝不会静默切换到 Gemini Developer API。
+**Gemini App（`gemini-app`）。** Gemini App 没有公开 API，这个需要主动登录才能用的 Provider 走的是 `gemini.google.com` 网页聊天本身：只用 `/app` 页面和 `StreamGenerate`，不碰其他接口。Google 并没有为这种用法开放网页聊天，它的[服务条款](https://policies.google.com/terms)限制自动化访问，也可能限制或停用账号，请自行判断是否用自己的账号。官方支持的方式是 [Gemini API](https://ai.google.dev/)（`gemini`）。
+
+登录方式是粘贴 Cookie：打开已登录的 gemini.google.com，在浏览器开发者工具里选中任一发往 gemini.google.com 的请求，复制请求头 `Cookie` 的值（必须包含 `__Secure-1PSID`，通常还需要 `__Secure-1PSIDTS`），然后粘贴到 `lg provider login gemini-app` 的隐藏输入里，或在面板中粘贴。Cookie 等同于你的 Google 登录状态，因此像 API Key 一样保存，并且只会发给 `https://gemini.google.com`，这个实例不接受其他端点。Google 会不定期更换 Cookie，网关不会替你续期；过期后会报登录错误，重新粘贴一份即可。
+
+- **模型。** `gemini-app-auto` 就是账号的默认模型。在 `providers.json` 里给实例加上 `"model": {"id": "…", "capacity_tail": 1, "model_number": 3}`，可以按网页端发送的 id 指定其他模型；这些 id 属于 Google 内部，随时可能变化。`"language"` 设置界面语言（默认 `en`）。图片不会发送，提示词里会说明这一点。
+- **会话。** 每个会话对应一个 Google 对话，会出现在账号的 Gemini 历史里，Harness 生成标题之类的辅助请求也一样。每轮只发送新增内容；Harness 的历史对不上时，会带着完整历史新开一个对话。
+- **工具。** 网页聊天没有工具接口，所以 Harness 的工具写在提示词里，由模型在回复文本中调用。一次回复里的调用会先整批校验，再交给 Harness；格式有误时会退回给模型修正一次。
+- **上下文。** Google 给网页聊天的窗口是[无订阅 32k、AI Plus 128k、更高套餐 1M](https://support.google.com/gemini/answer/16275805)，装不下的内容会被直接丢掉。Liftgate 按 128k 处理，可在实例设置的**模型与上下文**里改成实际值。网页聊天不返回 Token 数，因此客户端拿到的是用于触发压缩的估算值，用量页面不计。
+- **拒绝。** 遇到登录失效或用量上限会如实报错。除非你自己配置的路由图这样安排，请求不会转到 Gemini API。
 
 ### Antigravity 生图
 
@@ -226,6 +235,7 @@ lg omp -P my-vllm --opt passthrough
 lg pi  -P codex-app-server       # Pi
 lg dsh -P grok-acp               # DeepSeek Harness
 lg cx  -P grok-bot               # Codex CLI 走 Grok Bot（Cursor RPC）
+lg cc  -P gemini-app             # Claude Code 走 Gemini App 网页聊天
 ```
 
 `-P` 特意使用大写：小写 `-p` 永远属于 Harness 自己（Codex 的 `--profile`、Claude Code、
@@ -348,11 +358,11 @@ Liftgate 会提供只读的 `search_client_tools`，例如用 `{"names":["edit"]
 
 ## 两类 Provider 的内部差异
 
-| | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`codebuddy`、`pi`、`grok-bot`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
+| | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`codebuddy`、`pi`、`grok-bot`、`gemini-app`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
 | --- | --- | --- |
-| 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
+| 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot；`gemini-app`：HTTPS 请求，每个会话一个 Google 对话 | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
 | 复用 | 热会话池，只发送新一轮或工具结果 | 从 `~/.liftgate/continuations.json` 恢复 `previous_response_id` 历史 |
-| 工具 | `agy` 使用[按端点注册的 MCP 名称](harness-tools.zh-CN.md)，Grok 使用 `lg__*`，CodeBuddy 使用 `mcp__lg__*`；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`） | 原生 API 工具，无前缀 |
+| 工具 | `agy` 使用[按端点注册的 MCP 名称](harness-tools.zh-CN.md)，Grok 使用 `lg__*`，CodeBuddy 使用 `mcp__lg__*`；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`）；`gemini-app`：对话里的 XML 块 | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |
 | 缓存 | 会话 KV | 隐式前缀缓存；Anthropic `cache_control` 断点自动对齐 |
 | 推理回放 | 会话内 | 工具续接时回放 Gemini thought signature 与 Anthropic 签名思考块 |

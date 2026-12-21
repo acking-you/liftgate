@@ -4,7 +4,7 @@ Liftgate started as a way to put Google Antigravity behind standard APIs. Since
 0.3.0 the same gateway can route any harness to **any provider**: Antigravity,
 the OpenAI, Anthropic and Gemini platform APIs, local CLI agents (`codex
 app-server`, `grok`, `codebuddy`, `pi`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
-Connect RPC), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
+Connect RPC), the Gemini App web chat (`gemini-app`), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
 (vLLM, LM Studio, a company proxy). The harness keeps speaking OpenAI Responses
 or Anthropic Messages to Liftgate; Liftgate translates, optimizes, and forwards.
 
@@ -23,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok, CodeBuddy, Pi, Oh My Pi, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, CodeBuddy, Pi, Oh My Pi, Grok Bot, Gemini App), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -126,6 +126,7 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `codex-app-server` | local CLI session | `codex app-server` (stdio JSON-RPC) | the Codex CLI's own login, or a stored OpenAI key |
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
 | `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
+| `gemini-app` | web chat session | `gemini.google.com` chat (`StreamGenerate`) | a Google session cookie pasted at `lg provider login gemini-app` |
 | `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
 | `pi` | local CLI session | `pi --mode rpc` (Pi coding agent, JSONL RPC) | whatever `pi auth login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, …) or an API key Pi keeps |
 | `omp` | local CLI session | `omp --mode rpc` (Oh My Pi coding agent, JSONL RPC) | whatever `omp login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, Cursor, …) or an API key Oh My Pi keeps |
@@ -148,14 +149,45 @@ desktop MCP server named `lg` (shell, file, message and URL operations stay off,
 so commands run only in your harness); where the bot cannot attach it, the tools
 are described in the prompt and its XML tool calls are parsed from its reply.
 
-**Gemini App (`gemini-app`).** Gemini App is an opt-in provider that talks only
-to the user-visible Gemini App web chat (`gemini.google.com` `/app` and
-`StreamGenerate`) with a cookie the user pastes as the instance credential.
-Client tools are emulated through the conversation (liftgate owns tool
-execution), and a sign-in or quota refusal is reported, never silently switched
-to the Gemini Developer API.
-
 If a turn settles before its reply arrives, Liftgate checks the current bot's transcript for the missing rows. It does not resend the user message. It waits for a final transcript row before accepting a simulated tool call. The dashboard can show searches and page reads reported by the bot, including any result details it provides.
+
+**Gemini App (`gemini-app`).** Gemini App has no public API, so this opt-in
+provider uses the chat behind `gemini.google.com`: the `/app` page and
+`StreamGenerate`, nothing else. Google does not offer the chat for this. Its
+[terms](https://policies.google.com/terms) restrict automated access and it can
+limit or suspend an account, so decide for yourself whether to use yours. The
+[Gemini API](https://ai.google.dev/) (`gemini`) is the supported way.
+
+It signs in with a cookie you paste. Open a signed-in gemini.google.com page, pick
+a request to gemini.google.com in the browser's developer tools and copy the value
+of its `Cookie` request header (`__Secure-1PSID` is required and
+`__Secure-1PSIDTS` usually is). Paste it at the hidden prompt of
+`lg provider login gemini-app`, or in the dashboard. The cookie is your Google
+sign-in, so it is stored like an API key and only ever sent to
+`https://gemini.google.com`: the instance accepts no other endpoint. Google
+replaces it from time to time. The gateway does not renew it, and reports a
+sign-in error when it is time to paste a new one.
+
+- **Model.** `gemini-app-auto` is the account's default model. In the instance's
+  `providers.json` entry, `"model": {"id": "…", "capacity_tail": 1, "model_number": 3}`
+  selects another by the ids the web app sends, which are Google's own and can
+  change, and `"language"` sets the interface language (`en`). Images are not sent,
+  and the prompt says so.
+- **Sessions.** Each session is one conversation. It shows up in the account's Gemini
+  history, and so do a harness's helper requests such as titles. A turn sends only
+  what is new. When the harness's history no longer matches, the whole history
+  starts a new conversation.
+- **Tools.** The chat has no tool interface, so the harness's tools are described
+  in the prompt and called in the reply's text. A reply's calls are checked
+  together before any of them reaches the harness, and a malformed batch is sent
+  back once for correction.
+- **Context.** Google gives the chat
+  [32k tokens without a plan, 128k on AI Plus and 1M above it](https://support.google.com/gemini/answer/16275805)
+  and drops what no longer fits. Liftgate assumes 128k. Set the real window under
+  **Models & context** in the instance's settings. The chat reports no token counts,
+  so clients get an estimate to compact by and the usage page shows none.
+- **Refusals.** A sign-in or usage-limit refusal is reported as such. Nothing moves
+  to the Gemini API unless a route graph you set up says so.
 
 ### Antigravity images
 
@@ -401,6 +433,7 @@ lg omp -P my-vllm --opt passthrough
 lg pi  -P codex-app-server       # Pi
 lg dsh -P grok-acp               # DeepSeek Harness
 lg cx  -P grok-bot               # Codex CLI on Grok Bot (Cursor RPC)
+lg cc  -P gemini-app             # Claude Code on the Gemini App web chat
 ```
 
 `-P` is uppercase on purpose: lowercase `-p` always belongs to the harness
@@ -589,11 +622,11 @@ header). Changes never affect sessions already running.
 
 ## How providers differ under the hood
 
-| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
+| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`, `gemini-app`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
-| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
+| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session; `gemini-app`: HTTPS requests, one Google conversation per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
+| Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`); `gemini-app`: XML blocks in the conversation | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

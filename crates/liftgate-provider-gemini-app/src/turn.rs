@@ -79,7 +79,8 @@ pub(crate) struct Turn {
     new_paragraph: bool,
     /// The same for the next thought.
     thought_ended: bool,
-    /// The harness must see a repaired call as Gemini wrote it to continue the conversation.
+    /// A broken call was repaired: the harness's history now differs from what Gemini said, so
+    /// the next turn replays it into a new conversation.
     repaired: bool,
 }
 
@@ -181,7 +182,7 @@ impl Turn {
                         lock(&self.instance.conversations).forget(&self.session_id);
                     }
                     if err.error_class() == ErrorClass::AuthFailed {
-                        self.instance.client.forget_page().await;
+                        self.instance.client.forget_page();
                     }
                 }
                 // A client that stopped reading holds only its own turn, until it goes away.
@@ -294,7 +295,11 @@ impl Turn {
                     None => break,
                 }
             };
-            reply.feed(&chunk)?;
+            if let Err(err) = reply.feed(&chunk)
+                && !reply.is_complete()
+            {
+                return Err(err.into());
+            }
             // A thought between two pieces of prose would split them into separate items at the
             // harness, whose history would then no longer match this conversation.
             let new = thoughts.advance(reply.thoughts(), false);
