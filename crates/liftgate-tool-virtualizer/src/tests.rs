@@ -157,6 +157,19 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
     let prior = liftgate_codex_cell::archive_summary(&arguments, 4096)
         .ok_or("missing archived command arguments")?;
     assert_eq!(serde_json::from_str::<Value>(&prior)?, args);
+    let framed = "*** Begin Patch ***\n*** Add File: example.txt\n+hello\n*** End Patch ***\n";
+    let VirtualizedCallDecision::ForwardToClient {
+        arguments: repaired,
+        patch_repaired: true,
+        ..
+    } = route("exec", &json!({"patch":framed}), &active)
+    else {
+        return Err("mirrored patch frame did not reach the caller".into());
+    };
+    assert_eq!(
+        repaired,
+        liftgate_codex_cell::script(&[], Some(patch.to_owned()), false)
+    );
     for other in [
         format!("{arguments} text(1)"),
         arguments.replace("cmd: ", "cmd: fn() + "),
@@ -274,6 +287,7 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
         (json!({"patch":patch, "commands":[]}), &active),
         (json!({"patch":patch, "commands":null}), &active),
         (json!({"patch":"invalid"}), &active),
+        (json!({"patch":framed.trim_end_matches(" ***\n")}), &active),
         (json!({"commands":["echo one"], "patch": null}), &active),
         (
             json!({"commands":["echo one"], "workdir":"elsewhere"}),

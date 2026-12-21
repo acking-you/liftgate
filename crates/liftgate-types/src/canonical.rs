@@ -1,4 +1,4 @@
-pub use liftgate_codex_output::OutputLayout as CodexOutputLayout;
+pub use liftgate_codex_output::{ListingBatch as CodexListings, OutputLayout as CodexOutputLayout};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ValidationError;

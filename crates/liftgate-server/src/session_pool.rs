@@ -103,8 +103,8 @@ pub struct PendingMcpCallInfo {
     pub call_id: String,
     /// Caller-declared tool name (e.g. `"exec"`, `"wait"`, `"Bash"`).
     pub client_name: String,
-    /// Nonzero only for structured search or numbered-read batches.
-    pub listing_count: usize,
+    /// Present only for structured batches with a search or numbered read.
+    pub listings: Option<liftgate_types::canonical::CodexListings>,
 }
 
 /// Resumed HTTP step input handed from `execute_normalized_turn` into the parked MCP session driver.

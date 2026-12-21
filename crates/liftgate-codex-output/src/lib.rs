@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 use serde::Deserialize;
 
 mod listings;
+pub use listings::ListingBatch;
 
 /// Keep space for a useful excerpt per section even at the ACP inline limit.
 /// A loop emitting many items is grouped into contiguous runs.

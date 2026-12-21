@@ -487,12 +487,12 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             layout,
             update.map_or(0, |text| 1 + text.len()),
         );
-        if pending.listing_count != 0
+        if let Some(listings) = pending.listings
             && optimization.code_mode_enhancements
             && sanitized.len() <= MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
             && !effective_is_error
             && let Some(shorter) =
-                layout.and_then(|l| l.compact_listings(&raw_out, &sanitized, pending.listing_count))
+                layout.and_then(|l| l.compact_listings(&raw_out, &sanitized, listings))
         {
             sanitized = shorter;
         }
@@ -761,7 +761,7 @@ pub(super) const MAX_CONSECUTIVE_PREFLIGHT_MCP_REJECTIONS: u8 = 4;
 
 pub(super) struct ForwardedMcpCall {
     pub(super) client_name: String,
-    pub(super) listing_count: usize,
+    pub(super) listings: Option<liftgate_types::canonical::CodexListings>,
     pub(super) arguments: String,
     pub(super) is_custom: bool,
     pub(super) reply_tx: oneshot::Sender<McpToolCallReply>,
@@ -789,7 +789,7 @@ pub(super) fn record_forwarded_mcp_call(
 ) {
     let ForwardedMcpCall {
         client_name,
-        listing_count,
+        listings,
         arguments,
         is_custom,
         reply_tx,
@@ -845,10 +845,10 @@ pub(super) fn record_forwarded_mcp_call(
         nonce_suffix,
         call_id: call_id.clone(),
         client_name: client_name.clone(),
-        listing_count: if is_custom && is_orchestrator {
-            listing_count
+        listings: if is_custom && is_orchestrator {
+            listings
         } else {
-            0
+            None
         },
     };
     let ev = TurnEvent::ClientToolCall {

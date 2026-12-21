@@ -735,6 +735,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut rpc_err: Option<StatefulRpcError> = None;
         let mut assistant_reasoning = String::new();
         let mut assistant_text = String::new();
+        let mut final_parts = Vec::new();
         let mut assistant_tool_calls: Vec<CanonicalPart> = Vec::new();
         let mut parked_mcp_calls: Vec<ParkedMcpCall> = Vec::new();
         let mut mcp_coalesce_deadline: Option<tokio::time::Instant> = None;
@@ -878,6 +879,14 @@ pub(super) async fn execute_stateful_dialect_turn(
                         Some(Ok(ev)) => match ev {
                             StatefulStreamEvent::ReasoningDelta(d) => {
                                 any_client_event_emitted.store(true, Ordering::Release);
+                                // Responses closes the current commentary item on a
+                                // thought. Codex replays each item as a separate text
+                                // part. Keep those boundaries in the committed prefix.
+                                if req.stream && matches!(protocol, TaskProtocol::OpenaiResponses)
+                                    && !d.is_empty() && !assistant_text.trim().is_empty()
+                                {
+                                    final_parts.push(CanonicalPart::Text(std::mem::take(&mut assistant_text)));
+                                }
                                 assistant_reasoning.push_str(&d);
                                 task_guard.record_thought(&d);
                                 let _ = events_tx.send(TurnEvent::ThoughtDelta(d)).await;
@@ -1101,9 +1110,8 @@ pub(super) async fn execute_stateful_dialect_turn(
             return;
         }
 
-        let mut final_parts = Vec::new();
         if !assistant_reasoning.is_empty() {
-            final_parts.push(CanonicalPart::Reasoning(assistant_reasoning));
+            final_parts.insert(0, CanonicalPart::Reasoning(assistant_reasoning));
         }
         if !assistant_text.is_empty() {
             final_parts.push(CanonicalPart::Text(assistant_text));

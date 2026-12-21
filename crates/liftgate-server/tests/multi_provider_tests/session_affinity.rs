@@ -93,8 +93,12 @@ for raw in sys.stdin:
         with open({turns_lit}, "a") as tf:
             tf.write(f"PROMPT_{{prompt_idx}}:" + json.dumps(txt) + "\n")
         if prompt_idx == 1 and mcp_url:
+            if "Read Cargo.toml" in txt:
+                for kind, text in [("agent_message_chunk", "Looking"), ("agent_thought_chunk", "fixture"), ("agent_message_chunk", "Reading")]:
+                    update = {{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}
+                    print(json.dumps({{"jsonrpc":"2.0","method":"session/update","params":{{"update":update}}}}), flush=True)
             params = ({{"name":"wait_agent","arguments":{{}}}} if "wait for a peer" in txt
-                      else {{"name":"exec","arguments":{{"commands":["rg -n workspace crates"]}}}})
+                      else {{"name":"exec","arguments":{{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}}})
             payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
             # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
@@ -444,7 +448,7 @@ for raw in sys.stdin:
                     .body(Body::from(
                         json!({
                             "model": model_name,
-                            "stream": false,
+                            "stream": grok,
                             "instructions": "Answer in one line.",
                             "input": "Read Cargo.toml",
                             "reasoning": {"effort": "max"},
@@ -457,8 +461,18 @@ for raw in sys.stdin:
             .await
             .unwrap();
         let st1 = r1.status();
-        let b1: Value =
-            serde_json::from_slice(&to_bytes(r1.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        let body = to_bytes(r1.into_body(), 64 * 1024).await.unwrap();
+        let b1: Value = if grok {
+            std::str::from_utf8(&body)
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok())
+                .find(|event| event["type"] == "response.completed")
+                .unwrap()["response"]
+                .take()
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
         assert_eq!(st1, StatusCode::OK, "{route_prefix}: {b1}");
         let r1_id = b1["id"].as_str().unwrap().to_owned();
         let (kind, name) = if grok {
@@ -479,14 +493,16 @@ for raw in sys.stdin:
             assert_eq!(detail.record.code_language.as_deref(), Some("js"));
             assert_eq!(
                 detail.wire_arguments,
-                r#"{"commands":["rg -n workspace crates"]}"#
+                r#"{"commands":["cat fixture","rg -n -C 3 'workspace|package' crates | head -80"]}"#
             );
             assert_eq!(detail.client_arguments.as_deref(), fc["input"].as_str());
-            let rows = (1..=20)
+            let raw = (1..=20)
                 .map(|i| format!("crates/cli/Cargo.toml:{i}:workspace = true\n"))
                 .collect::<String>();
+            let rows = raw.replace(":19:workspace", "-19-workspace");
             json!({"type":"custom_tool_call_output","call_id":call_id,"output":[
                 {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                {"type":"input_text","text":format!("{{\"exit_code\":0,\"original_token_count\":175}}\n{raw}")},
                 {"type":"input_text","text":format!("{{\"exit_code\":0,\"original_token_count\":175}}\n{rows}")}
             ]})
         } else {
@@ -500,6 +516,28 @@ for raw in sys.stdin:
             .refresh_signed_in(&ProviderId::try_new(other).unwrap())
             .await;
 
+        let mut next = json!({
+            "model": model_name, "stream": false, "tools": tool_decl,
+        });
+        if grok {
+            // Codex replays the whole prefix without a previous_response_id.
+            let mut input = vec![json!({"role":"user", "content":"Read Cargo.toml"})];
+            let output = b1["output"].as_array().unwrap();
+            assert_eq!(
+                output
+                    .iter()
+                    .filter(|item| item["type"] == "message")
+                    .count(),
+                2
+            );
+            input.extend_from_slice(output);
+            input.push(result);
+            next["instructions"] = json!("Answer in one line.");
+            next["input"] = Value::Array(input);
+        } else {
+            next["previous_response_id"] = json!(r1_id);
+            next["input"] = json!([result]);
+        }
         let r2 = router
             .clone()
             .oneshot(
@@ -507,16 +545,7 @@ for raw in sys.stdin:
                     .method("POST")
                     .uri(route_prefix)
                     .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({
-                            "model": model_name,
-                            "stream": false,
-                            "previous_response_id": r1_id,
-                            "input": [result],
-                            "tools": tool_decl
-                        })
-                        .to_string(),
-                    ))
+                    .body(Body::from(next.to_string()))
                     .unwrap(),
             )
             .await
@@ -533,6 +562,9 @@ for raw in sys.stdin:
             let detail = telemetry.tool_call_detail(&call_id).unwrap();
             let sent = detail.forwarded_output.unwrap();
             assert!(sent.contains(expected_resume_prefix) && sent.contains("20:workspace = true"));
+            assert!(sent.contains("-19-workspace = true"));
+            assert!(sent.contains("crates/cli/Cargo.toml:19:workspace = true"));
+            assert_eq!(sent.matches(expected_resume_prefix).count(), 1);
             assert!(!detail.record.output_spilled);
         }
 

@@ -319,16 +319,23 @@ pub(super) fn split_system_and_conversation_messages(
     let mut kept = Vec::with_capacity(rendered.len());
     let mut sys_blocks: Vec<String> = Vec::new();
     let mut out_msgs: Vec<CanonicalMessage> = Vec::with_capacity(rendered.len());
-    let mut call_args_by_id: HashMap<&str, &str> = HashMap::new();
+    let mut call_args_by_id = HashMap::new();
+    let mut previous_edit = None;
 
     for (msg_idx, msg) in rendered.iter().enumerate() {
         let mut kept_parts: Vec<CanonicalPart> = Vec::with_capacity(msg.parts.len());
         for part in &msg.parts {
             match part {
                 CanonicalPart::ToolCall {
-                    call_id, arguments, ..
+                    call_id,
+                    name,
+                    arguments,
+                    ..
                 } => {
-                    call_args_by_id.insert(call_id.as_str(), arguments.as_str());
+                    call_args_by_id.insert(
+                        call_id.as_str(),
+                        (name == "apply_patch", arguments.as_str()),
+                    );
                     kept_parts.push(part.clone());
                 }
                 CanonicalPart::Text(raw_text) => {
@@ -362,11 +369,24 @@ pub(super) fn split_system_and_conversation_messages(
                     let patch_failed = crate::tool_calls::reports_apply_patch_failure(&cleaned);
                     let cmd_rejected =
                         crate::tool_calls::reports_command_launch_or_rejection(&cleaned);
-                    let final_output = crate::tool_calls::diagnose_apply_patch_failure(
+                    let call = call_args_by_id.get(call_id.as_str()).copied();
+                    let final_output = liftgate_v4a::diagnose_after_edit(
                         &cleaned,
-                        call_args_by_id.get(call_id.as_str()).copied(),
+                        call.map(|(_, args)| args),
+                        previous_edit.filter(|_| matches!(call, Some((true, _)))),
                     )
                     .unwrap_or(cleaned);
+                    if let Some((true, patch)) = call
+                        && !*is_error
+                        && !patch_failed
+                        && final_output.starts_with("Exit code: 0\n")
+                        && final_output
+                            .contains("\nOutput:\nSuccess. Updated the following files:\n")
+                    {
+                        previous_edit = (patch.starts_with("*** Begin Patch\n")
+                            && patch.len() <= crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES)
+                            .then_some(patch);
+                    }
                     kept_parts.push(CanonicalPart::ToolResult {
                         call_id: call_id.clone(),
                         output: final_output,

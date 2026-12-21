@@ -4,6 +4,17 @@ use std::borrow::Cow;
 /// strings name the caller's workspace and must never be opened on the gateway.
 #[must_use]
 pub fn diagnose_apply_patch_failure(text: &str, patch_arguments: Option<&str>) -> Option<String> {
+    diagnose_after_edit(text, patch_arguments, None)
+}
+
+/// The previous successful patch is evidence about an earlier edit only.
+/// Never change or retry the failed patch based on a historical match.
+#[must_use]
+pub fn diagnose_after_edit(
+    text: &str,
+    patch_arguments: Option<&str>,
+    previous: Option<&str>,
+) -> Option<String> {
     let failure = text
         .trim_start()
         .strip_prefix("apply_patch verification failed:")?
@@ -27,6 +38,7 @@ pub fn diagnose_apply_patch_failure(text: &str, patch_arguments: Option<&str>) -
         if count == 0 {
             return None;
         }
+        let difference = previous.and_then(|old| previous_difference(old, path, expected, count));
         let hunk_loc = patch_text
             .as_deref()
             .and_then(|patch| locate_failed_hunk(patch, path, expected))
@@ -56,6 +68,13 @@ pub fn diagnose_apply_patch_failure(text: &str, patch_arguments: Option<&str>) -
         };
         if count <= 12 {
             append_lines(&mut expected.lines());
+            if let Some((n, added)) = difference {
+                use std::fmt::Write as _;
+                let _ = writeln!(
+                    out,
+                    "Earlier applied patch had {added:?} at expected line {n}."
+                );
+            }
         } else {
             append_lines(&mut expected.lines().take(5));
             out.push_str(&format!(
@@ -113,6 +132,52 @@ pub fn diagnose_apply_patch_failure(text: &str, patch_arguments: Option<&str>) -
     }
     out.push_str("[Hint: Re-read the target in the caller's workspace and use a small V4A hunk with exact unchanged context. V4A searches from the previous hunk's position.]");
     Some(out)
+}
+
+// Only compare short, uniquely anchored runs of newly added lines. An
+// intervening hunk, ambiguous location or second difference is inconclusive.
+fn previous_difference<'a>(
+    previous: &'a str,
+    path: &str,
+    expected: &str,
+    count: usize,
+) -> Option<(usize, &'a str)> {
+    if !(3..=12).contains(&count) {
+        return None;
+    }
+    let mut wanted = expected.lines();
+    let anchor = wanted.next()?;
+    if anchor.trim().len() < 12 {
+        return None;
+    }
+    let mut lines = previous.lines();
+    let mut target = false;
+    let mut candidate = None;
+    while let Some(line) = lines.next() {
+        if line.starts_with("*** ") {
+            target = line
+                .strip_prefix("*** Update File: ")
+                .or_else(|| line.strip_prefix("*** Add File: "))
+                .is_some_and(|file| matches_target(path, file));
+        } else if target && line.strip_prefix('+') == Some(anchor) {
+            if candidate.is_some() {
+                return None;
+            }
+            candidate = Some(lines.clone());
+        }
+    }
+    let mut added = candidate?;
+    let mut difference = None;
+    for (i, want) in wanted.enumerate() {
+        let prior = added.next()?.strip_prefix('+')?;
+        if prior != want {
+            if difference.is_some() || prior.len() > 200 {
+                return None;
+            }
+            difference = Some((i + 2, prior));
+        }
+    }
+    difference
 }
 
 /// Patch body of a patch tool call, whether it arrived as raw V4A text or inside a JSON field.

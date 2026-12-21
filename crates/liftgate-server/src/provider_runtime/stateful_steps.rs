@@ -140,7 +140,7 @@ pub(super) struct ParkedMcpCall {
 /// JavaScript to guess whether the caller submitted an isolated edit.
 pub(super) enum CodexReply {
     Patch(String),
-    Listings(usize),
+    Listings(liftgate_types::canonical::CodexListings),
     Other,
 }
 
@@ -152,10 +152,8 @@ impl CodexReply {
         {
             return Self::Patch(patch);
         }
-        match liftgate_types::canonical::CodexOutputLayout::listing_count(&args) {
-            0 => Self::Other,
-            n => Self::Listings(n),
-        }
+        liftgate_types::canonical::CodexOutputLayout::listings(&args)
+            .map_or(Self::Other, Self::Listings)
     }
 }
 
@@ -528,9 +526,11 @@ where
                                         crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES,
                                     )
                                 }
-                                Some(CodexReply::Listings(n)) if !failed => req
-                                    .codex_output(&o.call_id, &parked.tool_name)
-                                    .and_then(|layout| layout.compact_listings(raw, raw, *n)),
+                                Some(CodexReply::Listings(listings)) if !failed => {
+                                    req.codex_output(&o.call_id, &parked.tool_name).and_then(
+                                        |layout| layout.compact_listings(raw, raw, *listings),
+                                    )
+                                }
                                 _ => None,
                             };
                             // Attribute only the tool result to this call. A user

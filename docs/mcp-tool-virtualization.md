@@ -167,6 +167,9 @@ checks after the edit succeeds.
 The bridge rechecks the live declarations, validates the patch and sends
 a single JavaScript cell to Codex. Shell commands and patch contents are
 encoded as data. The tool record keeps the generated cell for inspection.
+On a streaming Responses turn, the stateful bridge keeps the same
+commentary boundaries that Codex returns with the tool result. This lets
+it resume a pending call even when several progress messages preceded it.
 On a cold replay, read-only history shows the normalized patch and commands
 when they fit the budget and the complete cell matches the bridge template.
 Custom scripts, active calls and the backup of the conversation keep their
@@ -188,6 +191,13 @@ For a structured edit that fails V4A verification, the bridge uses the
 submitted patch and the client's error to identify the unmatched hunk
 when possible. It reports that the checks did not run. A custom script
 can have other side effects, so its original error stays visible.
+
+For direct V4A calls and structured edits, the normalizer accepts matching
+outer markers such as `*** Begin Patch ***` and `*** End Patch ***`. The
+same preflight checks still apply. When a direct edit misses a short hunk,
+the stateful bridge can show one differing line from the last successful
+patch to the same file. This comparison uses a unique run of added lines.
+It never reads the workspace or changes the submitted hunk.
 
 The commands share one inline preview. They run concurrently and return
 results in input order. For checks after a patch, the bridge requests a
@@ -280,8 +290,11 @@ last display pass can group repeated filenames above their matches and
 remove fixed-width padding from line numbers. Each heading gives the
 row count. Line numbers and source indentation stay visible. Groups
 restart after each gap so the tail retains its own filename. The gateway
-keeps the original reply for the spill reader. This pass skips arbitrary
-JavaScript, patches, mixed commands, running sessions and error results.
+keeps the original reply for the spill reader. In a mixed batch, the
+gateway uses intact item boundaries to format only eligible commands.
+Context rows from `rg -n -C` retain their dash. Other items keep their text.
+This pass skips arbitrary JavaScript, patches, clipped mixed batches,
+running sessions and error results.
 
 #### Checking a Codex workflow
 
