@@ -99,6 +99,7 @@ export function matchesTaskQuery(task: TaskSnapshot, query: string): boolean {
     task.session_id,
     task.resolved_model,
     task.requested_model,
+    task.route_model,
     task.prompt_preview,
     task.output_preview,
     task.error_message,

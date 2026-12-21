@@ -2,6 +2,15 @@
 resolver = "3"
 exclude = ["deps/better_mimalloc_rs"]
 members = [
+    "crates/liftgate-bench-core",
+    "crates/liftgate-bench-compare",
+    "crates/liftgate-bench-search",
+    "crates/liftgate-bench-store",
+    "crates/liftgate-bench-settings",
+    "crates/liftgate-bench-tasks",
+    "crates/liftgate-bench-runner",
+    "crates/liftgate-bench-api",
+    "crates/liftgate-bench",
     "crates/liftgate-assistant",
     "crates/liftgate-assistant-sessions",
     "crates/liftgate-assistant-workspace",
@@ -93,6 +102,8 @@ members = [
     "crates/liftgate-display-format",
     "crates/liftgate-proxy-env",
     "crates/liftgate-transfer-progress",
+    "crates/liftgate-upgrade",
+    "crates/liftgate-web-build",
     "crates/liftgate-config-defaults",
     "crates/liftgate-cli-args",
     "crates/liftgate-core",
@@ -103,13 +114,22 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.56"
+version = "0.3.57"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
+liftgate-bench-core = { path = "crates/liftgate-bench-core" }
+liftgate-bench-compare = { path = "crates/liftgate-bench-compare" }
+liftgate-bench-search = { path = "crates/liftgate-bench-search" }
+liftgate-bench-store = { path = "crates/liftgate-bench-store" }
+liftgate-bench-settings = { path = "crates/liftgate-bench-settings" }
+liftgate-bench-tasks = { path = "crates/liftgate-bench-tasks" }
+liftgate-bench-runner = { path = "crates/liftgate-bench-runner" }
+liftgate-bench-api = { path = "crates/liftgate-bench-api" }
+fastrand = { version = "2.5.0", default-features = false, features = ["std"] }
 better_mimalloc_sys = { path = "deps/better_mimalloc_rs/libmimalloc-sys", default-features = false, features = ["extended"] }
 better_mimalloc_rs = { path = "deps/better_mimalloc_rs", default-features = false, features = ["config"] }
 liftgate-remotes = { path = "crates/liftgate-remotes" }
@@ -211,6 +231,8 @@ liftgate-executable-path = { path = "crates/liftgate-executable-path" }
 liftgate-display-format = { path = "crates/liftgate-display-format" }
 liftgate-proxy-env = { path = "crates/liftgate-proxy-env" }
 liftgate-transfer-progress = { path = "crates/liftgate-transfer-progress" }
+liftgate-upgrade = { path = "crates/liftgate-upgrade" }
+liftgate-web-build = { path = "crates/liftgate-web-build" }
 liftgate-config-defaults = { path = "crates/liftgate-config-defaults" }
 liftgate-cli-args = { path = "crates/liftgate-cli-args" }
 liftgate-core = { path = "crates/liftgate-core", default-features = false }

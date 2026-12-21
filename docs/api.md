@@ -61,6 +61,10 @@ without the `/v1` prefix, and every client route also answers under
 | `POST /api/admin/agy/prepare-login` | Managed daemon owner only. Releases idle agy workers for a local terminal sign-in when all worker slots are occupied. Active turns or suspended tool calls can return 409. |
 | `POST /api/admin/shutdown` | graceful shutdown for managed background daemons (requires `x-liftgate-shutdown-token`) |
 
+For a task whose route graph rewrites the model, `route_model` is the name
+presented to the graph. `requested_model` is the name sent to the provider
+adapter and `resolved_model` is the model it selected.
+
 Captured image parts use `media_type` for the format sent to the provider. If
 the original request specified a different format, `declared_media_type` records
 that label even when the image exceeded the capture preview limit.

@@ -164,6 +164,8 @@ lg resources                     # 查看网关的推荐值、手动设置与生
 
 ## 文档
 
+[Liftgate Bench](bench/README.md) 是独立的 `lg-bench` 程序，提供双语网页、CLI 和 REST 接口。114 道编程题支持中英文题面，可按 10 个难度段位筛选。通过 `lg` 按模型与 Harness 对照 CodeMode 开关前后的交付质量、耗时和用量。默认本地保存，支持 ClickHouse 和按需采集 trace。
+
 [使用指南](docs/usage.zh-CN.md) · [Provider](docs/providers.zh-CN.md) · [远端部署](docs/remote.zh-CN.md) · [API](docs/api.md) · [架构](docs/architecture.md) · [全部文档](docs/README.md)（多为英文） · [更新日志](CHANGELOG.md)。参与贡献：构建、检查与测试命令以及 [Rust 规范](docs/2026-11-09-RUST.md)见 [AGENTS.md](AGENTS.md)；用户可见的改动请记入更新日志。
 
 ## 许可证

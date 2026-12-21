@@ -534,12 +534,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
 
     /// Tags the turn's telemetry task with its graph, trace and session.
     fn tag(&self, routed: &Routed) {
-        self.telemetry.tag_task_route(
-            &self.response_id,
-            Some(routed.graph.id.clone()),
-            Some(routed.trace_id.clone()),
-            routed.session.as_ref().map(ToString::to_string),
-        );
+        self.telemetry
+            .tag_task_route(&self.response_id, Some(routed), None);
     }
 }
 
@@ -596,12 +592,8 @@ impl RouteObserver {
                 let outcome =
                     routing.succeeded(self.routed, Some(first_byte), now, Some(&self.optimization));
                 if let Some(session) = &outcome.session {
-                    self.telemetry.tag_task_route(
-                        &self.response_id,
-                        None,
-                        None,
-                        Some(session.to_string()),
-                    );
+                    self.telemetry
+                        .tag_task_route(&self.response_id, None, Some(session));
                 }
                 outcome
             }
@@ -844,12 +836,7 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                                 Some(&optimization),
                             );
                             if let Some(session) = &outcome.session {
-                                telemetry.tag_task_route(
-                                    &response_id,
-                                    None,
-                                    None,
-                                    Some(session.to_string()),
-                                );
+                                telemetry.tag_task_route(&response_id, None, Some(session));
                             }
                             let mut anchor = attempts.anchor();
                             if let Some(state) = anchor.as_mut() {

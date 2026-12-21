@@ -338,10 +338,10 @@ pub(super) async fn run_command_bounded(
     }
 }
 
-pub(super) fn map_agy_transfer_error(err: CliError) -> CliError {
+pub(super) fn map_agy_transfer_error(err: liftgate_upgrade::Error) -> CliError {
     match err {
-        CliError::UpgradeNetwork { url, source } => CliError::AgyNetwork { url, source },
-        other => other,
+        liftgate_upgrade::Error::Network { url, source } => CliError::AgyNetwork { url, source },
+        other => other.into(),
     }
 }
 

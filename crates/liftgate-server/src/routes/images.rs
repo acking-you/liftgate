@@ -318,12 +318,9 @@ pub(super) async fn execute<B: AcpBackend>(
         resolved.optimization.mode(),
     );
     if let Origin::Images { route, .. } = origin {
-        state.telemetry.tag_task_route(
-            task.task_id(),
-            Some(route.graph.id.clone()),
-            Some(route.trace_id.clone()),
-            route.session.as_ref().map(ToString::to_string),
-        );
+        state
+            .telemetry
+            .tag_task_route(task.task_id(), Some(route), None);
     }
     task.mark_thinking_ttft();
     let timeout = Duration::from_secs(state.config.limits.turn_timeout_secs().get());

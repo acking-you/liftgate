@@ -190,7 +190,10 @@ pub(crate) async fn run_idle_agy_auto_updater_with_options(
                         pending_manifest = Some(manifest);
                         next_sleep = opts.defer_retry;
                     }
-                    Err(CliError::UpgradePermissionDenied { path, .. }) => {
+                    Err(CliError::Upgrade(liftgate_upgrade::Error::PermissionDenied {
+                        path,
+                        ..
+                    })) => {
                         tracing::warn!(
                             path = %path.display(),
                             target = %manifest.version,
@@ -294,7 +297,7 @@ where
             liftgate_server::error::AcpError::SpawnProcess { path, source }
                 if source.kind() == io::ErrorKind::PermissionDenied =>
             {
-                CliError::UpgradePermissionDenied { path, source }
+                CliError::Upgrade(liftgate_upgrade::Error::PermissionDenied { path, source })
             }
             other => CliError::AcpInit { source: other },
         })?;

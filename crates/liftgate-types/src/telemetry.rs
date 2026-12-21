@@ -242,6 +242,9 @@ pub struct TaskSnapshot {
     /// The route graph the turn was routed with (`instance:<id>` for an explicit instance).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_graph: Option<String>,
+    /// Model presented to the route graph, when it rewrote the provider request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_model: Option<String>,
     /// The route trace of the turn (`GET /api/traces/{id}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_trace: Option<String>,

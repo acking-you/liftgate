@@ -302,28 +302,38 @@ impl TelemetryHub {
         let _ = self.shutdown_tx.send_replace(true);
     }
 
-    /// Tags an active task with the route graph, trace and session routing gave it; `None` keeps
-    /// what the task already has.
+    /// A fast provider can finish before routing releases the first event.
+    /// Tag the winning attempt even if it has already moved to recent tasks.
     pub fn tag_task_route(
         &self,
         task_id: &str,
-        graph: Option<String>,
-        trace: Option<String>,
-        session: Option<String>,
+        route: Option<&liftgate_routing::Routed>,
+        session: Option<&liftgate_routing::SessionId>,
     ) {
         {
             let mut guard = self.lock_inner();
-            let Some(task) = guard.active_tasks.get_mut(task_id) else {
+            let TelemetryInner {
+                active_tasks,
+                recent_tasks,
+                ..
+            } = &mut *guard;
+            let Some(task) = active_tasks
+                .get_mut(task_id)
+                .or_else(|| recent_tasks.iter_mut().rfind(|t| t.task_id == task_id))
+            else {
                 return;
             };
-            if graph.is_some() {
-                task.route_graph = graph;
+            if let Some(route) = route {
+                task.route_graph = Some(route.graph.id.clone());
+                task.route_trace = Some(route.trace_id.clone());
+                task.route_model = route
+                    .model
+                    .as_ref()
+                    .filter(|m| **m != task.requested_model)
+                    .cloned();
             }
-            if trace.is_some() {
-                task.route_trace = trace;
-            }
-            if session.is_some() {
-                task.routing_session = session;
+            if let Some(session) = session.or_else(|| route?.session.as_ref()) {
+                task.routing_session = Some(session.to_string());
             }
         }
         self.notify_change();
@@ -434,6 +444,7 @@ impl TelemetryHub {
             provider_id: "agy".to_owned(),
             route: None,
             route_graph: None,
+            route_model: None,
             route_trace: None,
             routing_session: None,
             optimization_mode: None,

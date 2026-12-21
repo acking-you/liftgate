@@ -67,23 +67,24 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock', 'bench/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-
 
-      - name: Build embedded React Web UI dist
-        working-directory: web
+      - name: Build both embedded dashboards
         run: |
-          bun install --frozen-lockfile
-          bun test
-          bun run build
-          test -f dist/index.html
+          for app in web bench; do
+            (cd "$app" && bun install --frozen-lockfile && bun run build && test -s dist/index.html)
+          done
+          cd web && bun test
 
-      - name: Upload compiled Web UI bundle
+      - name: Upload compiled dashboards
         uses: actions/upload-artifact@v7
         with:
           name: web-dist
-          path: web/dist
+          path: |
+            web/dist
+            bench/dist
           if-no-files-found: error
 
       - name: Generate release notes
@@ -107,7 +108,7 @@ jobs:
 
           {
             printf '%s\n' \
-              'Every archive ships the CLI executables with the production Web Dashboard compiled in:' \
+              'The `liftgate-<target>` archives include the gateway dashboard and both CLI names.' \
               '- `lg` — short daily-driver CLI alias (interactive cockpit, `lg top` TUI, `lg cx`, `lg cc`, `lg m -i`)' \
               '- `liftgate` — full canonical binary name' \
               '' \
@@ -137,6 +138,8 @@ jobs:
               '| **Linux (Static)** | ARMv7hf / i686 / RISC-V 64 | `liftgate-{armv7-unknown-linux-musleabihf,i686-unknown-linux-musl,riscv64gc-unknown-linux-musl}.tar.gz` |' \
               '| **Linux (glibc)** | x86_64 / ARM64 / ARMv7hf / RISC-V 64 / ppc64le / s390x | `liftgate-*-unknown-linux-gnu*.tar.gz` |' \
               '| **FreeBSD** | x86_64 | `liftgate-x86_64-unknown-freebsd.tar.gz` |' \
+              '' \
+              'For Liftgate Bench, download the separate `lg-bench-<target>` archive with the same platform and extension. Run `lg-bench serve` and visit http://127.0.0.1:5176/. Use `lg-bench upgrade` to update it.' \
               '' \
               '> Verify integrity against `SHA256SUMS` (`sha256sum -c SHA256SUMS --ignore-missing`). Also installable via `cargo binstall liftgate`.'
           } > release_notes.md
@@ -247,11 +250,11 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Download prebuilt Web UI bundle
+      - name: Download both prebuilt dashboards
         uses: actions/download-artifact@v8
         with:
           name: web-dist
-          path: web/dist
+          path: .
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -299,21 +302,23 @@ jobs:
               set -- forge build --llvm ;;
           esac
           "$@" --locked --release --target "$target" \
-            -p liftgate --bin liftgate
+            -p liftgate --bin liftgate -p liftgate-bench --bin lg-bench
 
       - name: Verify static musl linkage
         if: contains(matrix.platform.target, '-linux-musl')
         shell: bash
         run: |
           set -euo pipefail
-          bin="target/${{ matrix.platform.target }}/release/liftgate"
-          # A static PIE can have a dynamic section, but needs neither an
-          # interpreter nor a shared library. Inspect it without executing it.
-          headers="$(LC_ALL=C readelf --wide --program-headers --dynamic "$bin")"
-          if grep -E '^[[:space:]]*INTERP[[:space:]]|\(NEEDED\)' <<< "$headers"; then
-            echo "::error::$bin requires a dynamic loader or shared library"
-            exit 1
-          fi
+          for name in liftgate lg-bench; do
+            bin="target/${{ matrix.platform.target }}/release/$name"
+            # A static PIE can have a dynamic section, but needs neither an
+            # interpreter nor a shared library. Inspect it without executing it.
+            headers="$(LC_ALL=C readelf --wide --program-headers --dynamic "$bin")"
+            if grep -E '^[[:space:]]*INTERP[[:space:]]|\(NEEDED\)' <<< "$headers"; then
+              echo "::error::$bin requires a dynamic loader or shared library"
+              exit 1
+            fi
+          done
 
       - name: Smoke-test release binary on its native host
         shell: bash
@@ -322,9 +327,11 @@ jobs:
           target="${{ matrix.platform.target }}"
           host="$(rustc -vV | sed -n 's/^host: //p')"
           if [[ "$target" == "$host" || "$target" == "${host/%-gnu/-musl}" ]]; then
-            bin="target/$target/release/liftgate"
-            [[ "$target" != *-windows-* ]] || bin+=.exe
-            "$bin" --version
+            for name in liftgate lg-bench; do
+              bin="target/$target/release/$name"
+              [[ "$target" != *-windows-* ]] || bin+=.exe
+              "$bin" --version
+            done
           fi
 
       - name: Package release archive
@@ -332,30 +339,31 @@ jobs:
         run: |
           set -euo pipefail
           target="${{ matrix.platform.target }}"
-          pkg="liftgate-${target}"
-          stage="dist/${pkg}"
-          mkdir -p "${stage}"
-
           export COPYFILE_DISABLE=1
-          cp README.md README.zh-CN.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "${stage}/"
-          cp deps/better_mimalloc_rs/LICENSE.txt "${stage}/LICENSE-better_mimalloc_rs"
-          cp deps/better_mimalloc_rs/libmimalloc-sys/c_src/mimalloc/LICENSE "${stage}/LICENSE-mimalloc"
-
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp "target/${target}/release/liftgate.exe" "${stage}/"
-            cp "${stage}/liftgate.exe" "${stage}/lg.exe"
-            if command -v 7z >/dev/null 2>&1; then
-              (cd dist && 7z a -tzip "${pkg}.zip" "${pkg}" >/dev/null)
+          ext=""
+          [[ "$target" != *-windows-* ]] || ext=.exe
+          for name in liftgate lg-bench; do
+            pkg="$name-$target"
+            stage="dist/$pkg"
+            mkdir -p "$stage"
+            cp LICENSE-MIT LICENSE-APACHE "target/$target/release/$name$ext" "$stage/"
+            if [[ "$name" == liftgate ]]; then
+              cp README.md README.zh-CN.md CHANGELOG.md "$stage/"
+              cp deps/better_mimalloc_rs/LICENSE.txt "$stage/LICENSE-better_mimalloc_rs"
+              cp deps/better_mimalloc_rs/libmimalloc-sys/c_src/mimalloc/LICENSE "$stage/LICENSE-mimalloc"
+              cp "$stage/liftgate$ext" "$stage/lg$ext"
             else
-              powershell.exe -NoProfile -Command "Compress-Archive -Path 'dist/${pkg}' -DestinationPath 'dist/${pkg}.zip' -Force"
+              cp bench/README.md bench/config.example.toml bench/openapi.json "$stage/"
             fi
-          else
-            cp "target/${target}/release/liftgate" "${stage}/"
-            cp "${stage}/liftgate" "${stage}/lg"
-            chmod +x "${stage}/liftgate" "${stage}/lg"
-            tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
-          fi
-          rm -rf "${stage}"
+            if [[ -z "$ext" ]]; then
+              tar -czf "dist/$pkg.tar.gz" -C dist "$pkg"
+            elif command -v 7z >/dev/null 2>&1; then
+              (cd dist && 7z a -tzip "$pkg.zip" "$pkg" >/dev/null)
+            else
+              powershell.exe -NoProfile -Command "Compress-Archive -Path 'dist/$pkg' -DestinationPath 'dist/$pkg.zip' -Force"
+            fi
+            rm -rf "$stage"
+          done
           ls -lh dist/
 
       - name: Upload packaged archive
@@ -366,7 +374,7 @@ jobs:
           if-no-files-found: error
 
   verify:
-    name: Verify 17 release archives & checksums
+    name: Verify both archives per platform & checksums
     needs: [prepare, build]
     runs-on: ubuntu-24.04
     steps:
@@ -383,7 +391,7 @@ jobs:
           path: release-assets
 
       - name: Check archive layout, executable aliases and allocator licenses
-        run: python3 scripts/release/verify_archive.py release-assets/liftgate-*
+        run: python3 scripts/release/verify_archive.py release-assets/*
 
       - name: Generate SHA256SUMS
         shell: bash
@@ -391,8 +399,8 @@ jobs:
           set -euo pipefail
           (
             cd release-assets
-            sha256sum liftgate-* | sort -k2 > SHA256SUMS
-            test "$(wc -l < SHA256SUMS)" -eq 17
+            sha256sum liftgate-* lg-bench-* | sort -k2 > SHA256SUMS
+            test "$(wc -l < SHA256SUMS)" -eq 34
             sha256sum -c SHA256SUMS
             cat SHA256SUMS
           )

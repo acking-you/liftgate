@@ -246,12 +246,7 @@ impl ToolCallStore {
     pub(crate) fn error_count_for_task(&self, task_id: &str) -> usize {
         self.entries
             .iter()
-            .filter(|e| {
-                matches!(
-                    e.record.status,
-                    ToolCallStatus::Error | ToolCallStatus::PreflightRejected
-                ) && e.belongs_to(task_id)
-            })
+            .filter(|e| e.record.status.is_error() && e.belongs_to(task_id))
             .count()
     }
 
@@ -698,10 +693,7 @@ impl ToolCallStore {
             entry.record.forwarded_output_bytes = fwd_bytes;
             entry.forwarded_output_truncated = fwd_cut;
         }
-        let flush = if matches!(
-            status,
-            ToolCallStatus::Error | ToolCallStatus::PreflightRejected
-        ) {
+        let flush = if status.is_error() {
             let record = &entry.record;
             let (signature, flush) = self.failure_ledger.record(ToolFailureInput {
                 recorded_at_unix_ms: now_ms,

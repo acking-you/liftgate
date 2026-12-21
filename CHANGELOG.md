@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.57] - 2026-12-22
+
+### Added
+
+- Run paired direct-tool and CodeMode evaluations with [Liftgate Bench](https://github.com/acking-you/liftgate/tree/v0.3.57/bench). The separate `lg-bench` binary includes a bilingual dashboard, a JSON CLI and a loopback REST API.
+- Choose from 114 coding tasks with Chinese and English prompts, six scoring checks per task and ten difficulty tiers. Compare models on matched tasks by partial credit, time, tokens and USD cost.
+- Store results locally or connect ClickHouse from the dashboard, CLI or REST API. Both support indexed search. Trace collection is opt-in.
+
+### Changed
+
+- Liftgate and Bench share release verification and installation. Bench updates independently while idle and restarts on the same port. Use `lg-bench serve --no-auto-update` to disable automatic checks.
+
+### Fixed
+
+- Fast responses now retain routing details even when the provider finishes before the gateway forwards its first event. Host prompt traces report the new session when the gateway replays a request after a provider disconnect.
+
 ## [0.3.56] - 2026-12-21
 
 ### Added

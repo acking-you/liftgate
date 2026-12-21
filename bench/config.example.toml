@@ -1,0 +1,29 @@
+# Copy to ~/.liftgate/bench/config.toml or pass --config PATH.
+# A selection saved in the Web UI or via `lg-bench storage set` overrides the
+# storage and capture settings here. Use `lg-bench storage reset` to restore them.
+# The server can browse, import, search and plan without an lg gateway.
+# Only provide a port dedicated to this benchmark to enable model jobs.
+# lg_port = 28721
+# repo = "/absolute/path/to/liftgate"
+
+# While serving, check GitHub Releases when idle. Updates restart Bench only.
+# The command line can override this with --auto-update or --no-auto-update.
+auto_update = true
+auto_update_interval_mins = 30
+
+# Opt-in on every backend. --no-traces always disables capture and lookup.
+capture_traces = false
+
+[storage]
+backend = "local"
+# An absolute path, or a directory relative to the Bench state directory.
+directory = "data"
+
+# To use ClickHouse, replace the entire [storage] section above with the
+# following block. The database must exist. Never put a password in this file.
+# [storage]
+# backend = "clickhouse"
+# url = "http://127.0.0.1:8123"
+# database = "default"
+# user = "default"
+# password_env = "LIFTGATE_BENCH_CLICKHOUSE_PASSWORD"

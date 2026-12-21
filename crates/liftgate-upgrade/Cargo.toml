@@ -1,0 +1,22 @@
+[package]
+name = "liftgate-upgrade"
+description = "Verified GitHub release upgrades for Liftgate binaries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+flate2.workspace = true
+liftgate-cli-args.workspace = true
+liftgate-proxy-env.workspace = true
+liftgate-transfer-progress.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "sync", "time"] }
+uuid.workspace = true
+zip.workspace = true

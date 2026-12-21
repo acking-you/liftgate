@@ -70,15 +70,19 @@ jobs:
           while IFS= read -r -d '' file; do
             printf 'Changed: %q\n' "$file"
             case "$file" in
+              bench/tasks/*|bench/data/*.json|bench/openapi.json)
+                rust=true
+                web=true
+                ;;
+              bench/*|web/*)
+                web=true
+                ;;
               crates/*|deps/better_mimalloc_rs|.gitmodules|*.rs|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|Cross.toml|rustfmt.toml|.rustfmt.toml|clippy.toml|.clippy.toml|.cargo/*|*/Cargo.toml)
                 rust=true
                 ;;
               scripts/ci/*)
                 rust=true
                 release_scripts=true
-                ;;
-              web/*)
-                web=true
                 ;;
               scripts/install.sh|scripts/install.ps1|scripts/release/*|packaging/*|README.md|README.zh-CN.md)
                 release_scripts=true
@@ -208,7 +212,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock', 'bench/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-
 
@@ -217,6 +221,12 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun test
+          bun run build
+
+      - name: Build Liftgate Bench dashboard
+        working-directory: bench
+        run: |
+          bun install --frozen-lockfile
           bun run build
 
   release-scripts-check:

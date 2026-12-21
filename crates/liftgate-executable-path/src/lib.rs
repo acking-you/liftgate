@@ -32,6 +32,44 @@ pub fn resolve_agy_binary(explicit: Option<PathBuf>) -> Option<PathBuf> {
     None
 }
 
+/// Locate Bun for embedded Web builds and for isolated benchmark workspaces.
+/// Prefer a native executable to an npm command shim on Windows.
+#[must_use]
+pub fn resolve_bun_binary() -> Option<PathBuf> {
+    #[cfg(not(windows))]
+    {
+        resolve_installed_cli(
+            None,
+            "bun",
+            &["bun"],
+            &[&[".bun", "bin", "bun"]],
+            &["/opt/homebrew/bin/bun", "/usr/local/bin/bun"],
+        )
+    }
+    #[cfg(windows)]
+    {
+        let dirs = split_expanded_path_var();
+        let nested = "node_modules/bun/bin/bun.exe";
+        let native = dirs
+            .iter()
+            .filter(|p| !p.as_os_str().is_empty())
+            .flat_map(|p| [p.join("bun.exe"), p.join(nested)]);
+        let installed = [
+            std::env::home_dir().map(|p| p.join(".bun/bin/bun.exe")),
+            std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("npm").join(nested)),
+            std::env::var_os("LOCALAPPDATA")
+                .map(|p| PathBuf::from(p).join("Microsoft/WinGet/Links/bun.exe")),
+            Some(PathBuf::from(
+                r"C:\nvm4w\nodejs\node_modules\bun\bin\bun.exe",
+            )),
+        ];
+        native
+            .chain(installed.into_iter().flatten())
+            .find(|p| is_executable_file(p))
+            .or_else(|| search_path_entries(dirs.iter().cloned(), &["bun.cmd", "bun.bat"]))
+    }
+}
+
 /// Resolves the Pi coding agent CLI (`pi`): `explicit` when it names an executable file (or a
 /// program on `PATH`), else `PATH`, else the directories Pi's installers use, so a gateway started
 /// by `launchd`, `systemd` or a GUI launcher with a minimal `PATH` still finds it.

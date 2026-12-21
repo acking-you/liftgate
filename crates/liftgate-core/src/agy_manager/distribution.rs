@@ -327,10 +327,11 @@ pub fn install_staged_agy_binary(
 
 pub(super) fn map_install_io_error(target: &Path, source: io::Error) -> CliError {
     if source.kind() == io::ErrorKind::PermissionDenied {
-        CliError::UpgradePermissionDenied {
+        liftgate_upgrade::Error::PermissionDenied {
             path: target.to_path_buf(),
             source,
         }
+        .into()
     } else {
         CliError::StateIo {
             path: target.to_path_buf(),

@@ -668,6 +668,8 @@ for raw in sys.stdin:
             call = {{"jsonrpc":"2.0","id":77,"method":"item/tool/call","params":{{"callId":"call_read_1","threadId":"thr_mock","turnId":"t_mock","tool":"read_file","arguments":{{"path":"README.md"}}}}}}
             sys.stdout.write(json.dumps(call) + "\n")
             sys.stdout.flush()
+            # Exit on the tool reply, after checkout but before producing any turn output.
+            sys.stdin.readline()
             break
         else:
             delta = {{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"Read README successfully."}}}}
@@ -845,8 +847,7 @@ for raw in sys.stdin:
     let h2 = c2
         .provider_host_prompt
         .expect("turn 2 codex-app-server host prompt trace");
-    // The mock exits after its tool call, so the pool drops the dead session and turn 2 starts a
-    // new one with the history restored.
+    // The checked-out peer exited on resume. The capture must describe the cold replay.
     assert!(!h2.session_reused);
     assert!(
         h2.suppressed_or_neutralized

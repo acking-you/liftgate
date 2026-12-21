@@ -26,7 +26,7 @@ pub mod terminal;
 pub mod upgrade;
 
 /// Compile-time target triple injected by `build.rs`.
-pub const BUILD_TARGET: &str = env!("LIFTGATE_BUILD_TARGET");
+pub use liftgate_upgrade::COMPILE_TARGET as BUILD_TARGET;
 
 /// Semantic tone shared across structured diagnostic and status reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

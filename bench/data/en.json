@@ -1,0 +1,726 @@
+{
+  "categories": {
+    "用量与计费": "Usage and pricing",
+    "工具与编排": "Tools and orchestration",
+    "模型与路由": "Models and routing",
+    "会话与记忆": "Sessions and memory",
+    "协议与网络": "Protocols and networking",
+    "命令行与安装": "CLI and installation",
+    "多模态与附件": "Media and attachments",
+    "界面与可视化": "UI and visualization",
+    "调度与诊断": "Scheduling and diagnostics"
+  },
+  "rule": "Submit a buildable change within scope and on time that fixes at least one initially failing check. Each passing check then earns its points, even if the first check fails. Environment errors are excluded from averages.",
+  "harnesses": {
+    "codex": {
+      "enabled": "exec and wait",
+      "detail": "Measure CLI and desktop App Server separately. Hybrid keeps direct tools. Strict routes workspace calls through exec."
+    },
+    "claude": {
+      "enabled": "Experimental Code Mode",
+      "detail": "Liftgate toggles the Claude Code experiment at launch. Availability depends on the installed client."
+    },
+    "opencode": {
+      "enabled": "execute",
+      "detail": "Version 2 covers built-in tools by default. Version 1.x only wraps MCP. Keep the client version fixed."
+    },
+    "pi": {
+      "enabled": "QuickJS codemode",
+      "detail": "Enable QuickJS orchestration through Pi’s tool registry."
+    },
+    "omp": {
+      "enabled": "eval",
+      "detail": "Use the client's Python and JavaScript orchestration. Turning it off restores direct tools."
+    },
+    "dsh": {
+      "enabled": "PTC run_code",
+      "detail": "Compare the TypeScript REPL with the native tool registry in headless mode."
+    }
+  },
+  "modes": {
+    "off": {
+      "name": "Off · Direct tools",
+      "applies": "All harnesses",
+      "flag": "--no-code-mode",
+      "description": "The model calls the client's file, search and shell tools directly. It can still write code and run scripts. This is the baseline for each pair."
+    },
+    "hybrid": {
+      "name": "Hybrid",
+      "applies": "Codex CLI / App Server",
+      "flag": "--code-mode",
+      "description": "Direct tools, exec and wait are all available. The model can use JavaScript to combine calls and filter results or call a tool directly."
+    },
+    "strict": {
+      "name": "Strict",
+      "applies": "Codex CLI / App Server",
+      "flag": "--code-mode-only",
+      "description": "Workspace actions such as editing files and running commands go through exec. Use wait to resume long jobs. Host features such as collaboration may remain separate."
+    },
+    "native": {
+      "name": "Native",
+      "applies": "Other harnesses",
+      "flag": "Client default",
+      "description": "The enabled arm uses the client's orchestration mechanism, such as OpenCode execute or Pi QuickJS. Tool coverage varies by client and version."
+    }
+  },
+  "history": {
+    "grok-v8": [
+      "Round 8 · Regression checks",
+      "Only three of the six configurations were repeated to investigate regressions."
+    ],
+    "grok-v7": [
+      "Round 7 · Full rerun",
+      "Each model ran three tasks with complete usage data. These tasks were used for tuning, so the results apply only to this round."
+    ],
+    "grok-v6": [
+      "Round 6 · 4.7 rerun",
+      "Only the three configurations for 4.7 were repeated."
+    ],
+    "grok-v5": [
+      "Round 5 · Replication",
+      "The same six configurations were repeated. Build failures are recorded separately."
+    ],
+    "grok-v4": [
+      "Round 4 · Longer timeout",
+      "The per-attempt limit was extended to 540 seconds throughout to allow time for delivery."
+    ],
+    "grok-v3": [
+      "Round 3 · Number formatting",
+      "Only number formatting on 4.7 was retested."
+    ],
+    "grok-v2": [
+      "Round 2 · Image probe",
+      "Only the image probe on 4.6 was retested."
+    ],
+    "grok-v1": [
+      "Round 1 · One-sided pilot",
+      "Two CodeMode attempts with no baseline counterparts."
+    ],
+    "grok-quick": [
+      "Quick parallel rerun",
+      "Both arms started together. 4.7 hit rate limits. Only one pair has complete usage. Time includes startup and queueing."
+    ],
+    "grok-strict": [
+      "Initial run · Strict",
+      "Call order and returned bytes were kept per session. Timed-out attempts count as undelivered even with a usable patch."
+    ],
+    "grok-hybrid": [
+      "Initial run · Hybrid",
+      "Call order and returned bytes were kept per session. Timed-out attempts count as undelivered even with a usable patch."
+    ],
+    "helium-features": [
+      "New features",
+      "Started from unmodified sources. Completed 10 of 24 planned pairs before the quota checkpoint."
+    ],
+    "helium-regression": [
+      "High-effort regressions",
+      "24 independent tasks balanced by language, client and which arm went first."
+    ],
+    "helium-reserve": [
+      "Low-effort holdout",
+      "24 holdout tasks split evenly across Rust and Web, with 12 pairs each for CLI and App Server."
+    ],
+    "helium-followup": [
+      "Matched rerun · Helium",
+      "The same 12 new tasks as Sonnet, with three tasks per language and client combination."
+    ],
+    "sonnet-followup": [
+      "Matched rerun · Sonnet",
+      "Same build, tasks and clients as Helium, with different time limits. Each batch is scored separately."
+    ],
+    "helium-short": [
+      "Short prompts",
+      "Four tasks repeated with shorter prompts on a different build."
+    ],
+    "helium-early": [
+      "Early interface",
+      "Four previously used tasks. Includes all undelivered attempts."
+    ],
+    "carbon": [
+      "Single task",
+      "Only the first task was kept after a quota check. A cancelled baseline request was missing from the ledger. Usage reflects settled requests."
+    ],
+    "sonnet-main": [
+      "First coding benchmark",
+      "24 holdout tasks. Early prompts included workspace instructions and Rust prompts also included repository conventions."
+    ]
+  },
+  "short": {
+    "r03": "Complete for_each_tool_call in liftgate-codemode-js. Count static calls on tools and globalThis.tools in source order, including repeats, dot access, quoted brackets, optional chaining and template interpolation. Exclude property reads, dynamic indices, tools on other objects, comments, regexes and strings. Raw names may contain ASCII letters, digits or _-.$: only and must be 1 to 128 bytes long. Keep prefix repair and virtual tool exceptions. Limit changes to production code in this crate.",
+    "r11": "Complete openapi_with_auth(version: &str, base_url: &str, keyed: bool) in liftgate-api-catalog. Keyless HTTP needs no auth. Keyed HTTP uses bearer or apiKey (x-api-key), HTTPS uses bearer or webDevice (__Host-lg_session). All terminal operations also require terminalGrant (x-liftgate-terminal-key). Legacy openapi is equivalent to keyed=false. Preserve other contracts. Limit changes to production code in this crate.",
+    "w03": "Fix diffLines in web/src. Show deletions before additions in replacements, preserving a longest common subsequence of lines, line numbers, stats, trailing newlines, long-text fallback and folding. Limit changes to production code in this directory.",
+    "w08": "Restore Oh My Pi and CodeBuddy support in web/src. List built-in omp before pi and driver omp_rpc after pi_rpc. Use the name Oh My Pi and short name omp. Support terminal login. Retain Pi arguments for loginCommand and signInCommand and use --omp-provider. Add --codebuddy-site only for nonempty, non-internal sites. Generate commands without executing logins. Limit changes to production code in this directory."
+  },
+  "tasks": {
+    "r01": {
+      "title": "Quota windows across report versions",
+      "instruction": "Each quota meter still drops three estimates after the server and dashboard pricing upgrade. Restore independent public QuotaMeterEstimate fields lookback_ms (u64), mixed_intervals (u32) and last_hour_unpriced_calls (u64). Default to zero and serialize zeros. Support existing estimates, unknown confidence values, older reports and instances without prices. Keep the report-level lookback_ms unchanged. Limit changes to production code in liftgate-types.",
+      "labels": ["Round-trip all three values", "Default old records", "Reject mixed interval overflow", "Large independent counts", "Unknown confidence", "Separate report fields and reject negatives"]
+    },
+    "r02": {
+      "title": "ACP error classification and precedence",
+      "instruction": "Add ContentPolicyRejected to ACP error banners. Recognize PROHIBITED_CONTENT, “A response attempt was blocked by content safety filters”, “The prompt contains sensitive words that violate”, or both “The prompt could not be submitted” and “Prohibited Use Policy”. Match English phrases case-insensitively. Quota and context limits outrank policy rejection, which outranks rate limiting. AcpBannerFilter keeps the first specific signal. Any specific signal replaces FatalAgentError and exhausted quota always wins. Preserve output cleanup and caller contracts. Limit changes to production code in liftgate-acp-banners.",
+      "labels": ["Recognize policy rejection", "Require both phrases", "Quota and context precedence", "Take rate limits once", "Keep the first equal-priority signal", "Pass through ordinary chunks"]
+    },
+    "r03": {
+      "title": "Static tool calls in CodeMode",
+      "instruction": "Restore for_each_tool_call for telemetry. Enumerate static calls on tools and globalThis.tools in source order, including dot access, single- or double-quoted brackets, optional chaining and template interpolation. Report only nonempty raw tool names up to 128 bytes using ASCII letters, digits or _-.$:. Keep repeated calls, counting each syntax location once. Exclude property reads, dynamic keys, other objects’ tools, comments, regexes and string examples. Reuse the lexer and preserve mcp_lg_ prefix repair and virtual tool exceptions without new dependencies. Limit changes to production code in liftgate-codemode-js.",
+      "labels": ["Dot, bracket and optional calls", "Global access and dynamic keys", "Ignore literals and retain duplicates", "Nested templates and loops", "Name length and characters", "Prefix normalization and property reads"]
+    },
+    "r04": {
+      "title": "Codex subagent mail normalization",
+      "instruction": "Responses normalization now handles Codex V2 agent_message but input_tools lacks agent_mail and the build fails. Complete the existing signature. Begin with <agent_message>, adding author and recipient in order when present as double-quoted XML attributes. Escape &, double quotes and < in attributes. Keep nonblank body text verbatim on the next line, one line per nonblank text part. End with </agent_message> on its own line. If any part is encrypted_content, replace the entire body with [Encrypted agent message unavailable.]. Skip empty and blank messages. Preserve tool output escaping and ordinary user input. Limit changes to production code in liftgate-types.",
+      "labels": ["Sender and recipient", "Attribute escaping and body whitespace", "Combine text parts", "Redact the entire mixed body", "Skip empty messages", "User text and recipient-only mail"]
+    },
+    "r05": {
+      "title": "Spill events in route traces",
+      "instruction": "Restore the TraceStep Spill variant used by the server. Use the existing snake_case step tag with an instance string, the typed SpillEvent and optional occurrences (u64). Accept a missing or null count and omit it when unset. Preserve compatibility with unknown values in existing steps and nested enums. Keep request bodies, tool contents and file paths out of this step. Limit changes to production code in liftgate-route-graph.",
+      "labels": ["Round-trip spill events", "Maximum occurrence count", "Omit unset counts", "Unknown kinds and extra fields", "Reject negatives and incomplete events", "Existing unknown model steps"]
+    },
+    "r06": {
+      "title": "Stream bare exec source",
+      "instruction": "Fix bare exec in the incremental parser. When the first line inside a tool tag is exec (LF or CRLF) and plain source follows, emit one raw ToolCallStart and stream deltas before the closing tag. Concatenation must equal the final code without the header and leading whitespace. Handle arbitrary splits across the header, line endings and closing tag. If the first nonblank character is a backtick, wait for the end and use the existing decoder. Avoid early matches on other names, empty bodies or prefixes. Keep // @exec: and existing formats. Remove the obsolete RawToolCallEnvelope definition. Limit changes to production code in liftgate-tool-parser.",
+      "labels": ["Stream plain scripts", "Split line endings and whitespace", "Defer fenced code", "Exclude similar names", "Keep execution directives", "Single-character chunks and closing tag"]
+    },
+    "r07": {
+      "title": "Oh My Pi models and reasoning levels",
+      "instruction": "Restore models.rs compatibility with the public Pi and Oh My Pi catalog and RPC interfaces. PiRpcModelDescriptor accepts optional kind, thinkingLevelMap (string or null values) and thinking. Export Thinking with Listing (string array) or Session (object with optional efforts and defaultLevel). Null contextWindow and maxTokens become 0. supports_level(&str) requires reasoning. Prefer an explicit array or efforts, then the map where null disables a level. Unspecified levels default to off/minimal/low/medium/high only. default_level() returns the session Option<&str>. routable_models_ranked takes the list and a provider-to-usize ranking function and sorts by rank, provider and id. It, routable_models and select_pi_rpc_model exclude the gateway itself and non-chat kinds. Missing kind means chat. Ignore ASCII case and keep existing name resolution. Limit changes to production code in liftgate-pi-catalog.",
+      "labels": ["Reasoning levels and default", "Explicit list wins", "Disabled and extra mapped levels", "Null limits and non-reasoning models", "Exclude unroutable entries", "Provider order and short names"]
+    },
+    "r08": {
+      "title": "Precompute quota history",
+      "instruction": "The dashboard queries many intervals for the same models and spend_between scans them every time. Add UsageLedger::spend_history(&self, prices: &PriceBook, provider_id: &str, from: u64, now: u64, takes: impl Fn(&str) -> bool) -> impl Fn(u64, u64) -> Spend. Filter once at construction and apply existing pricing. Read aggregated 15-minute buckets without rescanning models in range. Fall back to spend_between outside it. Preserve half-open ranges, partial overlaps, the unfinished current bucket and unpriced calls. Empty ranges return the default. Bound memory by the existing history limit even over very long spans. Preserve the old API. Limit changes to production code in liftgate-usage-ledger.",
+      "labels": ["Reuse queries with matching spend", "Cross partial buckets", "Within the current bucket", "Bounds outside the cached range", "Empty and whole-bucket boundaries", "Filter out all models"]
+    },
+    "r09": {
+      "title": "Approval failures and actual rejections",
+      "instruction": "Fix reports_command_launch_or_rejection for CLI output without an error bit. Classify exact trimmed Codex “approval request failed” as ToolError. Classify missing interactive approval in OMP as SandboxRejected. Match only the first line after leading whitespace and an optional Error: prefix. Require Tool \"name\" or Eval prelude \"name\" followed by a space and one of “requires approval but no interactive UI available.”, “requires approval but no interactive UI is available.” or “has pending provider safety checks but no interactive UI is available.”. A quoted name must be nonempty and on one line. Allow trailing explanations. Exclude body quotations and empty names. Keep existing command error classifications. Limit changes to production code in liftgate-tool-failures.",
+      "labels": ["Missing UI vs failed request", "Prefixed launch approval", "Pending provider checks", "Ignore quotations and invalid names", "Match the whole approval failure", "Existing rejection and command errors"]
+    },
+    "r10": {
+      "title": "Consistent spill reader names",
+      "instruction": "Sessions using a local tool name receive the wrong pagination hint after reading spilled text. Add chainable SpillStore::with_reader_name(SpillReaderName). Use the same name for TruncationSpillSink::spill_reader and all read_slice hints, including very long lines, line and byte limits and query windows. Reuse SpillReaderName. Default construction and standalone read_slice_from keep the qualified name. Preserve parameters, path checks, cursors and UTF-8 handling. Limit changes to production code in liftgate-spill.",
+      "labels": ["Local reader and long-line hint", "Follow-up query hint", "Multiline pagination", "Continue at an offset", "Default qualified name", "Standalone reads and invalid filenames"]
+    },
+    "r11": {
+      "title": "Session and terminal auth in OpenAPI",
+      "instruction": "Export openapi_with_auth(version: &str, base_url: &str, keyed: bool) from the API catalog, returning OpenAPI JSON. Plain HTTP without a key needs no auth. Keyed HTTP allows bearer or x-api-key. HTTPS allows bearer or the __Host-lg_session cookie regardless of keyed. All Tag::Terminal operations additionally require x-liftgate-terminal-key for every option. Name the schemes bearer, apiKey, webDevice and terminalGrant respectively. Keep openapi(version, base_url) equivalent to keyed=false. Preserve other paths and request bodies. Limit changes to production code in liftgate-api-catalog.",
+      "labels": ["HTTPS session cookie", "Local API key", "Combined terminal creation grants", "Terminal deletion header", "Input grant without login", "Legacy entry and health check"]
+    },
+    "r12": {
+      "title": "Image declarations and live history budgets",
+      "instruction": "Adapt live conversation history to CanonicalPart::ImageBase64 and CapturedFullPart::Image. Keep the optional original declared_media_type. Use the corrected media_type for previews and respect existing raw content checks and image limits. Before copying, charge the declaration’s byte length against the existing metadata budget for every image. Keep other parts unchanged. Limit changes to production code in liftgate-live-conversations.",
+      "labels": ["Actual and declared type", "Omit non-image content", "No declared type", "Charge type length to history", "Metadata only for invalid data", "Hide empty data"]
+    },
+    "r13": {
+      "title": "Model suffixes and native reasoning levels",
+      "instruction": "Fix model suffix parsing. resolve_effort_family and resolve_model_id must map all ReasoningEffort levels to four variants. Recognize only low, medium, high and xhigh as case-insensitive suffixes on a nonempty base. Keep exact matches at their original level, allow explicit downgrades and preserve family fallback order and enum serialization. Limit changes to production code in liftgate-types.",
+      "labels": ["Map low requests to the minimum", "Extend high mappings", "Preserve explicit native levels", "Fallback and mixed case", "Known suffixes only", "Standard changes and unrelated models"]
+    },
+    "r14": {
+      "title": "Gemini reasoning levels and requests",
+      "instruction": "Complete Gemini ReasoningEffort support. Treat Off and Minimal like Low, and Max, Ultra and Persistent like XHigh. Export gemini_reasoning_levels(model: &str) returning a static slice of distinct low, medium and high options. Older 3-pro has no medium and unsupported models return an empty slice. Allow models/, mixed case and surrounding spaces. Preserve per-model budgets and includeThoughts defaults. Limit changes to production code in liftgate-provider-http.",
+      "labels": ["Pro generations", "Low budget and level", "High budget and level", "Medium mapping and fallback", "Models without reasoning", "Default request and available levels"]
+    },
+    "r15": {
+      "title": "Spend indexes for shared quota pools",
+      "instruction": "Add QuotaLedger::estimate_with_history(instance, now_ms, lookback_ms: Option<u64>, history) with the same return type as estimate. Call history: Fn(u64, GroupModels) -> F once per attributable group and share F: Fn(u64, u64) -> Spend within that group. Compute the start by saturating subtraction from now using the maximum of the requested window (default RETENTION_MS), one hour and the longest actual group window. Preserve optional windows, fallbacks, ordering and the old API. Limit changes to production code in liftgate-quota-ledger.",
+      "labels": ["Build once per shared group", "Use full retention", "Longest group window", "Longer requested lookback", "Avoid start underflow", "Missing providers and old API"]
+    },
+    "r16": {
+      "title": "Model groups and route listings",
+      "instruction": "Add set_model_group and remove_model_group for an explicit route or the configured default. Trim group names and replace by name. Store a member’s model as None when trimmed empty or equal to the group name. Preserve other properties. Removing a missing group returns UnknownModelGroup. Support listing and clear listing in set_route. Legacy qualified clears listing. Explicit listing wins and resets qualified. Clear wins over both and restores their defaults. Limit changes to production code in liftgate-route-graph.",
+      "labels": ["Trim names and preserve members", "Omitted member model and weight", "Replace whole groups by name", "Remove and remove again", "Explicit listing wins", "Legacy flag and reset"]
+    },
+    "r17": {
+      "title": "Structured HTTP error classification",
+      "instruction": "Handle string code and trimmed message at the top level, in error or in error on the first array element. On 429, insufficient_quota maps to QuotaExhausted first. Preserve retries for other 429 and 529 responses. For otherwise unclassified 4xx with code context_length_exceeded, return non-retryable ContextLengthExceeded { message }. Keep existing precedence and fallbacks for empty or long bodies. Do not infer codes from prose. Limit changes to production code in liftgate-http-transport.",
+      "labels": ["Context overflow in array errors", "Structured quota exhaustion", "Rate limits and retry delay", "Top-level codes and plain text", "Other status precedence", "Empty messages and UTF-8 truncation"]
+    },
+    "r18": {
+      "title": "Repair CodeMode template literals",
+      "instruction": "Complete escape_template_body(body, raw). Keep backtick escaping for normal templates and V4A. In String.raw, avoid extra backslashes. Turn a literal backtick into an interpolation yielding one backtick. For empty or unclosed interpolations replace only $ with an interpolation yielding one dollar sign. Use double quotes inside these interpolations. Preserve valid expressions, escapes, valid scripts, nesting limits and stable repeated normalization. Limit changes to production code in liftgate-codemode-js.",
+      "labels": ["Backticks in raw templates", "Keep empty interpolation literal", "Valid and invalid expressions together", "Normal backticks", "Preserve valid raw templates", "Chinese and idempotence"]
+    },
+    "r19": {
+      "title": "MCP batches and borrowed messages",
+      "instruction": "Restore the batch parser shared by decode and bridge_batch. Allow exactly the message limit and return TooManyMessages above it. Reject trailing data. Preserve empty batches, nested values, single messages and tools/list recognition. The bridge limit is 4096. Borrow messages directly from the input with their exact original representation. Limit changes to production code in liftgate-mcp-gateway.",
+      "labels": ["Decode arrays as batches", "Count top-level entries only", "Trailing commas and data", "Single and batch tool queries", "Borrow raw slices", "Bridge batch limit"]
+    },
+    "r20": {
+      "title": "Page captured content by pointer",
+      "instruction": "Implement public page(bytes: &[u8], pointer: &str, offset: usize) -> Option<Value>. An empty pointer selects the full UTF-8 source. Nonempty JSON Pointers may use up to 512 bytes, objects, arrays, ~1 and ~0. Preserve raw text. Page by byte offset within the selection, up to PAGE_BYTES without splitting characters. Return path, offset, bytes (total selected bytes), next_offset and text. Use null for next_offset on the final page. Invalid paths or offsets return None. Limit changes to production code in liftgate-assistant-inspection.",
+      "labels": ["Preserve raw selected text", "Escaped paths and offsets", "Invalid pointers and bounds", "Multibyte page boundaries", "Empty final page and invalid input", "Reject oversized paths"]
+    },
+    "r21": {
+      "title": "Terminal time formatting",
+      "instruction": "Restore public format_relative_ms(timestamp_ms, now_ms), format_elapsed_ms(timestamp_ms, now_ms) and format_utc_hms(timestamp_ms), with u64 millisecond arguments and String results. Round down. Show “just now” for future times or ages below five seconds, otherwise the largest whole unit as in “5s ago”, “1m ago”, “1h ago” and “1d ago”. Relative treats zero as — and elapsed as the epoch. UTC uses 24-hour HH:MM:SSZ. Limit changes to production code in liftgate-display-format.",
+      "labels": ["Seconds and minutes", "Zero and future timestamps", "Five-second boundary", "Hours and days", "UTC across midnight", "Very large timestamps"]
+    },
+    "r22": {
+      "title": "Explicit provider and route selectors",
+      "instruction": "Restore ProviderRouteSpec::parse, provider and to_route_segment. Accept explicit providers, named routes with a case-insensitive route: prefix, an optional trailing @optimization and standalone @mode. Trim both segments. Return None for empty input, invalid targets and empty or unknown modes. Only explicit providers yield a reference from provider. Preserve canonical route segment formatting. Limit changes to production code in liftgate-types.",
+      "labels": ["Provider and passthrough", "Route name and case", "Passthrough with no target", "Reject invalid combinations", "Custom provider without optimization", "Stable repeated parsing"]
+    },
+    "r23": {
+      "title": "Streaming tool call previews",
+      "instruction": "Complete IncrementalToolParser::preview_prefix to borrow the stable body from accumulated preview text. Stop before the first <agy_tool_call or </agy_tool_call marker. Withhold a trailing partial tag prefix. Return empty when a tag, partial prefix or aborted frame is already pending. Preserve other UTF-8 text exactly. Limit changes to production code in liftgate-tool-parser.",
+      "labels": ["Stop at the opening marker", "Mismatched and unrelated markers", "Hold partial markers", "Borrow ordinary text", "Existing unfinished fragment", "Hide previews inside calls"]
+    },
+    "r24": {
+      "title": "Tolerant escapes in patch input",
+      "instruction": "Restore public unescape_lenient_json_string(raw: &str) -> String. Input has no outer quotes. Decode JSON short escapes, four-digit Unicode escapes and UTF-16 surrogate pairs. Preserve unknown, incomplete or invalid escapes verbatim without consuming valid following characters or escapes. Keep ordinary text and existing patch APIs unchanged. Limit changes to production code in liftgate-v4a.",
+      "labels": ["Standard JSON escapes", "International text and controls", "Valid surrogate pairs", "Keep isolated surrogates", "Bad escapes and trailing backslash", "Multibyte text, nulls and raw input"]
+    },
+    "r25": {
+      "title": "Session command aliases",
+      "instruction": "Restore session aliases for Claude, Oh My Pi, Pi and OpenCode. Handle only leading resume, continue and Claude fork. A help option immediately after the alias removes only the alias. Map continue and resume --last to --continue. Default resume to --resume except OpenCode uses --continue. Pi and OpenCode use --session for explicit targets. For Claude fork, use --resume or --continue for --last, placing --fork-session after the target or option. Preserve other native arguments. Limit changes to production code in liftgate-session-aliases.",
+      "labels": ["Claude and OpenCode resume", "Pi and Oh My Pi arguments", "Fork a named or latest Claude session", "Options and help", "Other or unsupported commands", "Continue and default resume"]
+    },
+    "r26": {
+      "title": "Download speed and ETA",
+      "instruction": "Restore SpeedTracker::new(start: Instant), record(now: Instant, downloaded_bytes: u64) -> f64 and estimate_eta_secs(downloaded: u64, total: Option<u64>, rate_bps: f64) -> Option<u64>. Compute speed from cumulative differences over the last two seconds, sampling at least 80 ms apart and keeping at least two samples. Below 150 ms use the overall average. Return zero up to 10 ms from start and avoid underflow on decreasing bytes. Round remaining seconds up. Unknown total, nonfinite speed or less than 1 B/s gives no estimate. Completion takes precedence and returns zero. Limit changes to production code in liftgate-transfer-progress.",
+      "labels": ["Basic rate and rounding up", "Minimum sampling interval", "Rolling speed", "Short spans and byte rollback", "Unknown total and invalid rates", "Completion and huge remainder"]
+    },
+    "r27": {
+      "title": "Timer ownership and renewal",
+      "instruction": "Restore TimingWheel::new(slots, cursor) -> Option<Self>, after, renew, cancel and advance_to. after accepts a delay and one-shot callback and returns Option<Weak<Timer>>. A zero delay fires next tick. Failed scheduling never fires. Renewing cannot fire the timer early. Only the originating wheel can renew or cancel it. Expired and repeated cancellations return false. Fire just once when the final strong reference is released and never on wheel destruction. Limit changes to production code in liftgate-timing-wheel.",
+      "labels": ["Fire once at expiry", "Zero delay on next tick", "Repeated renewal across revolutions", "Foreign and repeated cancellation", "Defer while held", "Cancel on drop"]
+    },
+    "r28": {
+      "title": "Tool failure recognition",
+      "instruction": "Complete reports_script_failure, reports_wire_prefixed_nested_call and reports_apply_patch_failure. After trimming leading whitespace, detect existing script error envelopes, standalone Script error lines in the first 400 bytes and patch verification, parse or nonzero exit failures. Only flag nested tool names if mcp_lg_ occurs along with a missing function, tool not found, unknown tool, ToolCallError or AttributeError. Preserve successful output. Limit changes to production code in liftgate-tool-failures.",
+      "labels": ["Script failure prefix", "Ignore prose and remote text", "Nested wire prefix", "Missing tool name or error marker", "Patch errors and nonzero exits", "Normal exits and negative examples"]
+    },
+    "r29": {
+      "title": "XML tool recovery",
+      "instruction": "Restore const XmlIssue::recovery(self, delivery: Delivery) -> Recovery. Preserve delivered content only for tail truncation at a clean stream end with prior delivery and no unfinished visible output. A stable validation batch that has yet to be corrected may request correction. Abort in all other cases. Limit changes to production code in liftgate-xml-tools.",
+      "labels": ["Delivered truncation and argument repair", "Abort other stream errors", "Prerequisites for truncation recovery", "One correction for stable batches", "Abort after correction", "Abort unstable batches"]
+    },
+    "r30": {
+      "title": "Extract and transform system tags",
+      "instruction": "Restore extract_all_tag_blocks, extract_all_tag_inners and transform_tag_blocks. Borrow matching outermost blocks or inner text in order, handling same-name nesting and ignoring tags in fenced and inline code. The transform callback takes inner text. Some replaces the full block and None removes it. Preserve surrounding text and unclosed tails. Empty tags must terminate. Keep existing helpers available. Limit changes to production code in liftgate-prompt-compact.",
+      "labels": ["Multiple blocks and contents", "Nested names and empty blocks", "Skip inline and fenced code", "Replace and remove by block", "Unclosed blocks and empty tags", "Borrow slices and handle untagged input"]
+    },
+    "r31": {
+      "title": "Model levels and stale notifications",
+      "instruction": "Stop reasoning levels leaking across models. Recognize reasoning_effort and thought_level by id, falling back to configId when missing. Deduplicate levels and prefer explicit defaults over the current value. Reject stale notifications after switching with false and leave the catalog untouched. Match case-insensitively. Keep an empty list for fixed levels. Limit changes to production code in liftgate-acp-catalog.",
+      "labels": ["Stale updates leave the catalog alone", "Level ID fallback order", "Category and valid IDs", "Case-insensitive matching and defaults", "Parse and deduplicate mixed options", "Keep explicit empty levels"]
+    },
+    "r32": {
+      "title": "SDK compaction and literals",
+      "instruction": "Fix corruption of literal values when compacting TypeScript tool declarations. Remove redundant & Record<string, JsonValue> only outside strings. Preserve single-quoted, double-quoted and backtick text, escapes and non-English characters. Drop ordinary comments and keep Script-body hooks: documentation. Limit changes to production code in liftgate-ts-sdk-compact.",
+      "labels": ["Single quotes", "Backticks", "Double quotes", "Escaped quotes and comment markers", "Keep essential notes only", "Compact types and remove line comments"]
+    },
+    "r33": {
+      "title": "Hosted tool completion states",
+      "instruction": "Stop counting intermediate hosted tool results as successful. Trim and case-fold status values. An unknown status with output means progress, otherwise pending. Cancellation, rejection and incomplete results count as failures. A nonempty error takes precedence over status. Skip unfinished calls without an ID. Leave regular functions and custom tools to the caller. Limit changes to production code in liftgate-provider-activity.",
+      "labels": ["In-progress and unknown states", "Failure aliases", "Success aliases", "Error object precedence", "Missing IDs and pending work", "Client vs hosted tools"]
+    },
+    "r34": {
+      "title": "Codex option names and routing",
+      "instruction": "Fix effort parsing and display. Recognize only the four effort suffixes on nonempty model names, ignoring case. Explicit effort wins over a suffix. Fall back only among listed IDs of the same family. For low try upwards, for medium try higher before lower, for the top level try downwards. Default order is high, medium, low, xhigh. Removing an effort label from a title must preserve provider text after the middle dot and other version details. Limit changes to production code in liftgate-codex-models.",
+      "labels": ["Explicit effort overrides suffix", "Valid suffixes and case", "Missing effort fallback", "Defaults and missing families", "Clean display labels", "Keep preview labels and ordinary names"]
+    },
+    "r35": {
+      "title": "Image continuation and failure metadata",
+      "instruction": "Fix reuse of old images during successive edits. previous_image must use only the last image_generation_call in output, skipping other items. Return None if that call has no result. Handle malformed input without panicking. A failure item retains its ID and failed status and omits image and output parameters. Limit changes to production code in liftgate-response-images.",
+      "labels": ["Use the latest generation", "Missing result never reuses old images", "Empty result never falls back", "Skip unrelated output", "Empty and malformed data", "Failure fields and status"]
+    },
+    "r36": {
+      "title": "Job overrides and scheduling bounds",
+      "instruction": "Fix ignored job overrides and invalid configurations. Job policy wins over group defaults. Reset restores defaults. Editing an unknown group, clearing a nonexistent override or violating existing bounds must fail without changing the configuration. Also bound jitter by the period and validate overrides. Limit changes to production code in liftgate-scheduler.",
+      "labels": ["Independent overrides and defaults", "Reset and repeat reset", "Known and unknown groups", "Delay and period boundaries", "Minimum period and maximum delay", "Job name and scheduling limits"]
+    },
+    "r37": {
+      "title": "Retain images across messages",
+      "instruction": "Keep only the last keep media parts across messages. Replace the rest in place with the existing omission notice, retaining plain text and role order. Borrowed and owned inputs must produce the same result. Keep borrowing if nothing is removed. Report total images, removed count and removed payload bytes. Limit changes to production code in liftgate-media-retention.",
+      "labels": ["Keep newest images across messages", "Borrowed and owned parity", "Removed count and bytes", "Keep borrowing without trimming", "Zero budget removes all images", "Preserve roles, text and input"]
+    },
+    "r38": {
+      "title": "Stable session model slots",
+      "instruction": "Fix client model slot mismatches. Catalog refreshes must preserve assigned slots. Ignore case, surrounding spaces and supported context suffixes when matching. Empty plans have no encoding. Nonempty plans must round-trip. Reject repeated slots, noncanonical indices, invalid model names and unknown versions. Limit changes to production code in liftgate-desktop-catalog.",
+      "labels": ["Keep assigned slots and fill gaps", "Context suffixes and case", "Empty plan and round-trip", "Duplicate and noncanonical indices", "Reject IDs with spaces", "Reject invalid versions and corrupt data"]
+    },
+    "r39": {
+      "title": "Global package directories and install commands",
+      "instruction": "Fix global installation detection for npm, pnpm and Bun. For npm and pnpm use the last nonempty output line. For Bun reconstruct the directory from a line containing the node_modules marker, preserving spaces and ignoring similar names. Global install uses add for pnpm and install otherwise. Probe with root -g or pm ls -g for Bun. Limit changes to production code in liftgate-package-manager.",
+      "labels": ["Ignore noise in npm and pnpm paths", "Bun paths with spaces", "Directory marker boundaries", "Empty output and duplicate markers", "Probe arguments", "Global install arguments"]
+    },
+    "r40": {
+      "title": "Codex entry point detection",
+      "instruction": "Fix Codex subcommand selection. Root options that take a value must not interfere. Everything after -- is input. exec and e start noninteractive sessions, with help passed through. For app-server, pass through only local administration, generation and help commands. Use gateway configuration for the server process. Preserve native update, agents and normal interactive modes. Limit changes to production code in liftgate-harness.",
+      "labels": ["Exec and its alias", "Argument separator position", "Pass through exec help", "App Server utilities", "Only inject gateway configuration for listeners", "Other entry points"]
+    },
+    "r41": {
+      "title": "History across desktop windows",
+      "instruction": "Fix desktop history replay. Keep visible user and assistant messages only. Join user text parts with newlines and count each skipped attachment. Keep commentary and final_answer assistant phases and clear unknown ones. Show interrupted turns without a completion time as delivered. Keep the status of finished turns. Reject turns missing required fields. Limit changes to production code in liftgate-codex-history.",
+      "labels": ["Join user text", "Filter tools and count attachments", "Known assistant phases", "Delivery status of unfinished turns", "Completed interruptions", "Missing fields and empty messages"]
+    },
+    "r42": {
+      "title": "Endpoint hosts and local addresses",
+      "instruction": "Fix proxy environment address handling. Extract the host alone from a URL or host and port, including bracketed or bare IPv6. Reject empty hosts and missing closing brackets. When merging NO_PROXY, preserve nonempty existing entries, add loopback addresses and the endpoint host and avoid duplicates case-insensitively. Include both bracketed and unbracketed IPv6 endpoint forms. Limit changes to production code in liftgate-proxy-env.",
+      "labels": ["Endpoints and bare hosts", "Both IPv6 forms", "Invalid hosts and brackets", "Merge local addresses in order", "Case-insensitive existing domains", "IPv6 variants and no endpoint"]
+    },
+    "r51": {
+      "title": "Large terminal sizes and rates",
+      "instruction": "Support TiB, PiB and EiB in terminal byte counts and transfer rates. Use factors of 1024 with two decimal places and retain /s on rates. Cap units at EiB and keep other formatting unchanged. Limit changes to production code in liftgate-display-format.",
+      "labels": ["TiB size and rate", "PiB size and rate", "EiB size and rate", "Values beyond the last unit", "Invalid rates and byte formatting", "Existing small-unit precision"]
+    },
+    "r52": {
+      "title": "Tool status in gateway activity",
+      "instruction": "Recognize ok and finished as successes, and timeout, timed_out, timed-out, aborted, denied and expired as failures in tool activity reports. Ignore case and surrounding whitespace. Preserve results and existing behavior for unknown statuses. Limit changes to production code in liftgate-provider-activity.",
+      "labels": ["Timeout spellings", "Denied, expired and aborted", "Completion aliases and text", "Unknowns and partial matches", "Web tool timeout phase", "Existing completion and cancellation"]
+    },
+    "r53": {
+      "title": "Compatible Chat output limits",
+      "instruction": "Allow strings containing only ASCII decimal digits with optional leading zeros for max_tokens and max_completion_tokens in Chat Completions. Still require nonzero u64 values and reject requests supplying both fields. Preserve numeric, null and omitted input behavior. Limit changes to production code in liftgate-chat-completions.",
+      "labels": ["String output limits", "Legacy leading zeros", "Maximum integer and overflow", "Invalid numeric strings", "Conflicts and wrong types", "Numbers, nulls and omissions"]
+    },
+    "r54": {
+      "title": "Tool parameters in composed schemas",
+      "instruction": "Extend json_schema_declares_property to recognize same-level properties in nested allOf, anyOf and oneOf branches. Check only direct properties keys and composition branches. Skip invalid branches without following references or descending into child objects. Limit changes to production code in liftgate-types.",
+      "labels": ["Properties in allOf", "Nested oneOf and anyOf", "Skip child properties and arrays", "Ignore references and definitions", "Skip invalid branches", "Parse failures, nulls and case"]
+    },
+    "r55": {
+      "title": "UTF-8 signatures on MCP packets",
+      "instruction": "Let decode, bridge_batch and bridge_error accept a single UTF-8 BOM at byte zero only. Preserve batch limits, borrowed data, message correlation and rejection of trailing garbage. Limit changes to production code in liftgate-mcp-gateway.",
+      "labels": ["BOM on single messages and batches", "Borrow original batch slices", "Associate errors with original IDs", "Enforce batch limit", "Reject repeated or misplaced BOMs and trailing data", "Ordinary packets"]
+    },
+    "r56": {
+      "title": "Long fences in SDK extraction",
+      "instruction": "Extend extract_dsh_ptc_ts_fence to support tilde and long backtick fences. Require at least three opening characters and the same character at least as many times to close. Remove the full closing line from the body and retain shorter inner fences. Among adjacent blocks extract only the first containing declare const tools. The byte range still includes indentation and the closing line’s newline. Limit changes to production code in liftgate-prompt-compact.",
+      "labels": ["Tilde fences", "Longer closing backticks", "Preserve short inner fences", "Indentation, newlines and byte positions", "Mismatched fences and nondeclarations", "Skip unrelated leading blocks"]
+    },
+    "r57": {
+      "title": "Colored package manager output",
+      "instruction": "Handle ANSI SGR colors when NodePackageManager parses npm, pnpm and Bun global directories. Colors embedded in paths or Bun markers and standalone reset lines must not affect the result. Preserve spaces, Unicode, line selection and missing-result behavior. Limit changes to production code in liftgate-package-manager.",
+      "labels": ["Strip colors from npm paths", "Embedded pnpm styles and last line", "Colored Bun marker", "Style-only output", "Plain multiline and CRLF output", "First Bun directory and invalid input"]
+    },
+    "r58": {
+      "title": "Runtime panics in tool failures",
+      "instruction": "Extend looks_like_exception to recognize Rust panic lines starting with thread '…' panicked at or panicked at, and Go lines starting with panic: or fatal error:. Allow indentation. Keep the existing first-six-lines and byte limits and exclude ordinary prose. Preserve the classifier’s wire error and orchestration tool prerequisites. Limit changes to production code in liftgate-tool-failures.",
+      "labels": ["Rust main thread panic", "Worker threads and indentation", "Runtime panics and fatal errors", "Ordinary text", "Line and byte limits", "Classification gates and existing exceptions"]
+    },
+    "r59": {
+      "title": "Preserve YAML string types",
+      "instruction": "When exporting configuration, yaml_quote_scalar must double-quote YYYY-MM-DD-shaped strings and strings representing 0x hexadecimal, 0o octal or 0b binary numbers. Check date shape only. Prefixes are case-insensitive and must be followed by valid digits. Preserve ordinary identifiers, existing reserved words and string round-trips. Limit changes to production code in liftgate-harness.",
+      "labels": ["Date-shaped strings round-trip", "Very long hexadecimal strings", "Binary and octal", "Keep invalid radix text", "Similar dates and plain paths", "Existing quoting"]
+    },
+    "r60": {
+      "title": "Explicit session resume targets",
+      "instruction": "For Claude, Pi, Oh My Pi and OpenCode, make resume --id=target and resume --id target equivalent to resume target, including trailing arguments. Only accept the option immediately after resume with a nonempty target that does not start with -. Leave the entire command unchanged for missing or invalid targets. Preserve other aliases. Limit changes to production code in liftgate-session-aliases.",
+      "labels": ["Equals syntax", "Separate argument and Unicode spaces", "Keep embedded equals signs", "Leave invalid IDs unchanged", "Unrelated commands", "Last session, help and extra arguments"]
+    },
+    "r61": {
+      "title": "Model argument precedence",
+      "instruction": "Have extract_explicit_model_arg use the last valid model option before -- and add compact -mmodel syntax. Preserve the four existing forms and trimming. Empty, missing and dash-prefixed values have no effect and cannot consume the next option. Limit changes to production code in liftgate-harness.",
+      "labels": ["Last valid option wins", "Stop at the separator", "Missing values between options", "Empty values preserve prior result", "Reject options and similar names", "All forms and whitespace"]
+    },
+    "r62": {
+      "title": "Indirect CodeMode tool calls",
+      "instruction": "Extend static for_each_tool_call counting to tools invoked via .call(...) or .apply(...), including bracket names, whitespace, optional chaining and template interpolation. Preserve source order and exclude references, .bind, dynamic keys, comments, strings and other objects. Limit changes to production code in liftgate-codemode-js.",
+      "labels": ["Calls via call and apply", "Bracket names and whitespace", "Indirect optional calls", "Template and repeated call order", "Exclude properties, bindings and dynamic keys", "Ignore comments and strings"]
+    },
+    "w01": {
+      "title": "Live search queries and sources in chat",
+      "instruction": "Chat displays search sources but omits live queries. Update chatEvents to collect action.query and the first 16 action.queries elements in encounter order from web_search_call in output_item.added, output_item.done and completed or incomplete responses. Ignore nonstrings and blanks. Trim, truncate to 512 characters, then deduplicate each batch and keep up to 16. Add nonempty queries to the existing web event. Preserve the old shape without queries and keep source filtering, citations, usage and end event order. Limit changes to production code in web/src.",
+      "labels": ["Merge single and multiple queries", "Clean queries and filter sources", "Combine searches and retain usage", "Nulls and query limits", "Query length and combined cap", "Incomplete and unrelated events"]
+    },
+    "w02": {
+      "title": "Chat Completions probe end to end",
+      "instruction": "Complete probe-sse for the updated dashboard and types. Implement chatCompletionsUrls, probePath and probeBody for existing callers, including /p/<encoded instance>. Add @passthrough only for instance-specific Chat Completions passthrough. Stream all requests. Chat user content has images in order then text or just a string without images. Set max_completion_tokens to 1024. Responses uses input. Messages uses user text and max_tokens=1024. For Chat SSE in probeEvents, read text from the first choice delta. On the initial assistant chunk emit task first with chatcmpl- replaced by resp_. Mark length and content_filter incomplete. Only [DONE] ends the stream. Preserve errors, framing and other protocols. Limit changes to production code in web/src.",
+      "labels": ["Task ID, text and probe path", "Endpoint composition and other protocols", "Text and image bodies", "Existing requests and events", "Length, filtering and stream end", "Errors and framing"]
+    },
+    "w03": {
+      "title": "Replacement order in context diffs",
+      "instruction": "Fix diffLines in the context viewer so replacements list deletions before insertions while retaining an optimal common subsequence. Preserve line numbers, statistics, trailing newlines, the long-text fallback and folding behavior. Limit changes to production code in web/src.",
+      "labels": ["Delete before inserting", "Block and scattered edits", "Chinese line numbers and change totals", "Empty text and trailing newlines", "Line moves and final replacement", "Long text fallback and order"]
+    },
+    "w04": {
+      "title": "Tool ledger and thread titles",
+      "instruction": "Complete taskToolCount, provider route grouping, providerOnly filtering and the incomplete field in toolOutcomesByTask. Count abandoned as incomplete and only error as failed. The tool count is the maximum of observed records and client_tool_calls.length + native_web_searches + native_web_fetches + optional zero_rtt_mcp_ops. Exclude static call sites. Have isToolPreview match case-insensitive tool result/output prefixes with optional _, space or hyphen separators, and function_call_output. Allow leading whitespace and a single [ or < and respect word boundaries. threadTitle returns the trimmed earliest non-context, non-tool prompt_preview or an empty string. Preserve turns. Limit changes to production code in web/src.",
+      "labels": ["Tool totals and provider routing", "Origin and spill filters", "Per-task outcomes", "Tool output prefixes", "Skip tools and system instructions in titles", "Empty threads and ordinary questions"]
+    },
+    "w05": {
+      "title": "Routing editor reconnect backfill",
+      "instruction": "Fix lost route graph events and traces when resuming a tab without changing existing RoutingApi usage. Let events forward an optional onResume callback to the subscriber. traceStream takes a route and a batch callback. Deliver live traces as single-element arrays. In backfill(signal) use traces to request the latest 100 entries for that route with the AbortSignal. Discard aborted results and otherwise deliver the whole batch. Preserve path and filter encoding, return the original unsubscribe function and provide a safe no-op without a subscriber. Limit changes to production code in web/src.",
+      "labels": ["Live batches and cancellation", "Route events and resume callback", "Reconnect backfill and parameters", "Discard aborted results", "History parameters and signal", "Safe fallback without streaming"]
+    },
+    "w06": {
+      "title": "Consistent cache metrics across pages",
+      "instruction": "Complete CacheKpi and cacheKpi in stats so Overview and Cache share metrics. Use existing cacheStats semantics for stats. Use gateway summaries for thresholdBps and storedLow, falling back to 5000 and the current record count respectively. Preserve explicit zeros. Count only retained records with warm_cache_miss in warmMisses. Keep legacy metric fallbacks and leave input unchanged. Limit changes to production code in web/src.",
+      "labels": ["Prefer summary values", "Missing summary fallback", "Preserve explicit zero", "Empty records and metrics", "Reuse hit rate", "Exact matching and read-only input"]
+    },
+    "w07": {
+      "title": "Correct chat image MIME types from signatures",
+      "instruction": "Some clipboards label JPEG data as PNG. In readChatImage, inspect at most the first 12 bytes for JPEG, PNG, GIF87a/89a or WebP and fall back to the declared type. Keep preview data URLs consistent with the upload mediaType. Preserve GIF size thresholds, PNG compression decisions and fallback without canvas. Correct the original blob only on a MIME mismatch. Keep the existing entry point, filename and dimensions. Avoid an extra full-file read for detection. Limit changes to production code in web/src.",
+      "labels": ["JPEG signature correction", "PNG signature correction", "Preserve large GIF87a originals", "GIF89a correction", "WebP correction", "Other RIFF and partial headers"]
+    },
+    "w08": {
+      "title": "Oh My Pi and CodeBuddy dashboard commands",
+      "instruction": "Restore the built-in omp instance with driver omp_rpc, name Oh My Pi and short name omp. List the instance before pi and the driver immediately after pi_rpc. Support opening a login terminal. Follow Pi conventions in loginCommand and signInCommand with --omp-provider for upstream selection and shared options such as --pi-api-key and --no-browser. Add --codebuddy-site to CodeBuddy CLI login commands where applicable, skipping internal and empty sites. Do not execute login commands. Limit changes to production code in web/src.",
+      "labels": ["Oh My Pi built-in details", "Ordering and login terminal", "New instance and API key login", "Device auth and Pi compatibility", "CodeBuddy site and login mode", "Default site and environment"]
+    },
+    "w09": {
+      "title": "Search activity summaries and duplicate source cards",
+      "instruction": "Complete activityPreview in webtools using parseWebInput. Show “prompt · URL” when both exist, otherwise the query or URL. For other objects take the first valid string from message, error_code, title, code, path, file_path, filePath and filename in order. Return an empty string for {} and preserve unmatched input. Exclude URLs with user info in hostOf. When JSON contains only a sources array, parseWebOutput may clear the body only if the array is nonempty and each source is valid, unique, fully represented by a card and contains only url or url and title. Keep original text with extra fields, duplicates, invalid items or long summaries. Limit changes to production code in web/src.",
+      "labels": ["Query preview and simple cards", "Field priority and plain text", "Hosts and invalid URLs", "Valid source order", "Keep duplicate, empty or invalid sources", "Preserve extra information"]
+    },
+    "w10": {
+      "title": "Quota refresh timing on the usage page",
+      "instruction": "Finish quota-turns.ts. nextQuotaRead(state, onlyId?) returns the earliest pending timestamp or null without mutating state. Refresh six seconds after the last turn, attempt within 60 seconds of the first turn of ongoing activity and wait at least 60 seconds between reads for the same instance. takeDueQuotaReads(state, now, onlyId?) returns a Set of due instance IDs and records lastRead. Remove entries past the grace period from unread. For recent turns reset first to now and preserve last. With onlyId process just that instance. Use milliseconds. Limit changes to production code in web/src.",
+      "labels": ["Earliest time and due set", "Selected and missing instances", "Keep unread tail and update deadline", "Cleanup leaves other instances alone", "Consume all due entries", "No changes before due time"]
+    },
+    "w11": {
+      "title": "Serial history backfill on reconnect",
+      "instruction": "Complete backfillReader(update: UpdateWindow, read: (signal: AbortSignal) => Promise<void>): () => void in liveUpdates.ts. Return a trigger that starts reading on its first call. Allow one in-flight read. Coalesce any reconnects during a read into one additional read after it finishes. Recover from failures. Streaming waits for a trigger. Without streaming schedule the next read 3000 ms after all reads including catch-up finish. Avoid accumulating slow polls. On abort clear timers and prevent retries, catch-up and subsequent triggers. Reuse the subscription signal. Limit changes to production code in web/src.",
+      "labels": ["Coalesce overlapping triggers", "Initial trigger and abort signal", "No polling while streaming", "No extra requests after abort", "Retry polling failures", "Retry and timer cleanup"]
+    },
+    "w12": {
+      "title": "Localize low-cache analysis",
+      "instruction": "Move hard-coded Chinese in lowcache.ts to the existing msg().cache catalog with live language switching. Replace REASON_LABEL with reasonLabel(reason) and keep REASON_TONE. Use matching templates for reason, route and explainLowCache, preserving conditions, values and defaults. Add the persisted_session_resume route label. Return null for unknown causes and an em dash for unknown routes. Limit changes to production code in web/src.",
+      "labels": ["Reason labels and cold start", "Diagnostic labels and error tone", "Routing labels and defaults", "Model switch and context rebuild", "Gemini implicit miss arguments", "Unknowns, partial hits and other models"]
+    },
+    "w13": {
+      "title": "Chat history retention and eviction",
+      "instruction": "Restore retainConversations(conversations, settings, running). Sort by updatedAt descending and keep the first maxConversations and all running conversations. Limit each to the last maxMessages, skipping leading assistant replies but always keeping the final message. Accumulate dropped. Return kept conversations, evicted IDs and trimmedIds in the same order. Preserve input and object identity for untrimmed conversations. Limit changes to production code in web/src.",
+      "labels": ["Time order and active protection", "Trim on dialogue boundaries", "Cumulative dropped count and trimmed IDs", "Orphan reply retention", "Active items inside the limit", "Immutable input and object reuse"]
+    },
+    "w14": {
+      "title": "Context parts and message composition",
+      "instruction": "Complete partKindOf, partBytes, PART_KIND_ORDER and messagePartComposition. Text marked is_developer_instructions is instructions. Images use base64_bytes and others use bytes. Return SegmentPart[] with byte totals across messages in the order instructions, text, reasoning, tool_call, tool_result, image. Fill absent kinds with zeros and use existing labels and styles. Limit changes to production code in web/src.",
+      "labels": ["Byte totals by part kind", "Developer instructions vs ordinary text", "Encoded image bytes", "Consistent kind order", "Zero totals for empty input", "Labels, colors and contrast"]
+    },
+    "w15": {
+      "title": "Probe stream state and output limits",
+      "instruction": "Restore pure applyProbeEvent(run, event, at). Leave non-running runs and repeated task IDs unchanged. The first text or thinking event sets firstTokenAt. Accumulate text code points and thinking chars. Keep only the last MAX_TEXT_CHARS UTF-16 code units of text and keep clipped true once trimmed. Record incomplete reasons without ending the run. Set end time on done and error. Preserve error messages and mark failures failed. Limit changes to production code in web/src.",
+      "labels": ["Unicode counts and first output latency", "Deduplicate task IDs", "Thinking events and zero timestamp", "Keep the latest text", "Incomplete reason and completion", "Keep terminal errors"]
+    },
+    "w16": {
+      "title": "Concurrent assistant workspace storage",
+      "instruction": "Restore workspace save(gateway, data). Enforce 40 topics, 300 turns per topic, 120 memories, 24 archives and 12 MiB of UTF-8 JSON. Report workspace_full before writing if exceeded. Check revision atomically per gateway, defaulting to 0. Report workspace_changed on conflict. After commit return a copy with the revision incremented and preserve the input. Report assistant_storage on transaction failure. Always close database connections. Limit changes to production code in web/src.",
+      "labels": ["Increment revision on save", "Wait for transaction completion", "Abort conflicts without overwrite", "Failure and cleanup", "First save and capacity boundaries", "Reject excess before writing"]
+    },
+    "w17": {
+      "title": "Client connection examples",
+      "instruction": "Restore connectSnippets(base, keyed). Include lg subcommands and --mcp for all MCP_LAUNCHERS, the ~/.codex/config.toml path for Codex, both transports for Claude commands and JSON, and a local opencode.json configuration. Use lg mcp for stdio and base/mcp for HTTP. Only when keyed, generate Bearer headers using LIFTGATE_API_KEY environment references, with braces in JSON. Include REST /api requests for guide, guide/changesets, routing and telemetry/quota/estimates with X-Liftgate-Client: agent on the last two. Never read keys. Limit changes to production code in web/src.",
+      "labels": ["Launcher examples", "Local Codex config", "Local and remote Claude commands", "Local OpenCode config", "JSON and keyless mode", "REST endpoints and headers"]
+    },
+    "w18": {
+      "title": "Migrate legacy dashboard links",
+      "instruction": "Fix hashOf and readRoute. Accept #/lowercase-view with an optional nonempty argument. Decode arguments once, preserving malformed escapes. Unknown views fall back to overview with a valid argument. Malformed links fall back without one. Migrate old links per MOVED, keepArg and defaultArg and replace the current history entry only on migration. Encode navigation consistently and omit the trailing slash for empty arguments. Limit changes to production code in web/src.",
+      "labels": ["Legacy proxy links and encoding", "Legacy diagnostics and launch routes", "Decode current links once", "Bad escapes and nested arguments", "Unknown, partial and empty links", "Navigation encoding and empty parameters"]
+    },
+    "w19": {
+      "title": "Tool and context metrics",
+      "instruction": "Restore all elasticStats metrics. Use forwarded calls as the orchestration denominator and tool-using turns for calls per turn. Inline rate is the share of results without spills, floored at zero. Return null for each ratio with a nonpositive denominator. Combine searches, spill reads and preflight repairs in zero-round-trip counts. Keep other details, patches and session counts unchanged. Limit changes to production code in web/src.",
+      "labels": ["Orchestration and calls per turn", "Zero-round-trip categories", "Inline rate and lower bound", "Invalid denominators", "Patch and file counts", "Spill and session statistics"]
+    },
+    "w20": {
+      "title": "Route clipboard compatibility",
+      "instruction": "Restore fragmentOf, withoutIds, fragmentSummary and parseFragment. Deep-copy nodes, setting liftgate to route-fragment and version to 1. Accept marked fragments with optional version and possibly empty nodes, single nodes, nonempty node arrays and graphs with root. Require a string kind per node and return null on invalid input. Clear only top-level node IDs. Prefer description for summaries, then instance, route or kind, joined by comma and space. Limit changes to production code in web/src.",
+      "labels": ["Normalize single nodes", "Deep-copy fragments", "Remove only top-level IDs", "Roots, arrays and fragments", "Reject invalid input", "Summary and description precedence"]
+    },
+    "w21": {
+      "title": "Provider ordering and readiness",
+      "instruction": "Restore isBuiltinProvider, sortProviders and providerReadiness. Prefer explicit is_builtin over legacy builtin, then infer from built-in IDs. Preserve driver order, appending unknown drivers sorted by name. Within a driver put built-ins first, then prefer the active instance, then sort by ID. Do not change input. Keep explicit status and distinguish disabled, ready and missing_credentials for legacy records. Limit changes to production code in web/src.",
+      "labels": ["Known driver order", "Known vs unknown priority", "Built-in and active order", "Built-in flag precedence", "Name order and immutability", "Explicit status and readiness fallback"]
+    },
+    "w22": {
+      "title": "Cost formatting precision",
+      "instruction": "Restore formatUsd and formatPrice. Show — for missing or nonfinite values. Zero amount is $0.00. Show <$0.0001 for absolute amounts under 0.0001, four decimal places below 0.01, three below 1 and US thousands separators with two decimals otherwise. Prefix negative amounts with −. Prefix unit prices with $ and trim trailing zeros from four decimal places, retaining at least two. Limit changes to production code in web/src.",
+      "labels": ["Normal amounts and grouping", "Missing and nonfinite numbers", "Tiny positive and negative amounts", "Sub-dollar precision", "Minus sign and whole dollars", "Independent unit price rules"]
+    },
+    "w23": {
+      "title": "Captured image previews",
+      "instruction": "Restore imageDataUrl, decodedBytes and imageExtension. Only accept raster formats on the existing allowlist. Trim MIME and ignore case. Remove line breaks from valid nonempty Base64 for the data URL and return null for invalid inputs. Estimate bytes by rounding three quarters of the character count down. Use the lowercase subtype as extension, mapping jpeg to jpg, removing nonalphanumerics and falling back to img. Limit changes to production code in web/src.",
+      "labels": ["MIME case and whitespace", "Unsupported formats", "Empty and invalid encoding", "Remove line breaks", "Estimate decoded bytes", "Extension cleanup and fallback"]
+    },
+    "w24": {
+      "title": "Combined task filters",
+      "instruction": "Restore isTaskFilterActive and matchesTaskFilter. Require all enabled filters to match. A whitespace-only search stays inactive. Trim search text and ignore case. Match the resolved model, session and protocol and preserve defaults for transport, provider and client. Include tool errors under problems. Use the context threshold for low cache. Limit changes to production code in web/src.",
+      "labels": ["Model, session and protocol together", "Activation and blank searches", "Case-insensitive search with filters", "Provider and client defaults", "Low cache and missing metrics", "Task errors and tool rejections"]
+    },
+    "w25": {
+      "title": "Conversation document blocks and titles",
+      "instruction": "Restore splitDocBlocks and blockLabel. Split top-level blocks and nonempty prose using the existing document syntax. Preserve attribute order and same-name nesting. Strip leading newlines and trailing whitespace from prose but only boundary newlines from block contents. Return null without a complete block or above the scan limit. Use the first nonblank attribute in order path, file_path, file, name, url, title, id, source. Limit changes to production code in web/src.",
+      "labels": ["Prose and file blocks", "Attribute formats and inner space", "Same-name nesting and adjacent blocks", "Permission tags with spaces", "Inline, mismatched and overlong input", "Title precedence"]
+    },
+    "w26": {
+      "title": "Client identity and orchestration modes",
+      "instruction": "Restore harnessMeta, sortHarnessIds and orchestratorModeLabel. Preserve built-in identity and order. Deduplicate without changing input and sort unknowns last by ID. Localize missing clients as unknown. Retain unrecognized IDs with a neutral color. Include exec, REPL, execute · Full, execute · JS, eval, codemode, codemode · only and run_code labels. Use existing translations for direct mode and Bash-first. Keep unknown modes verbatim. Limit changes to production code in web/src.",
+      "labels": ["Sort and deduplicate known and unknown clients", "Set input and fixed ordering", "Fallback name and color", "Localized missing identity", "Direct, Bash-first and unknown labels", "Orchestration mode labels"]
+    },
+    "w27": {
+      "title": "Syntax highlighting and multiline output",
+      "instruction": "Restore tokenize and tokenizeLines. Classify matches using existing grammars and preserve all gaps, indentation and trailing text. Show text and oversized inputs as plain text. Preserve token kinds across line breaks, including empty lines and trailing newlines without emitting empty tokens. Limit changes to production code in web/src.",
+      "labels": ["Script tokens reconstruct the source", "Multiline comments and blank lines", "Several languages", "Long and plain text fallback", "Exact newlines and whitespace", "No empty tokens and intact shell text"]
+    },
+    "w28": {
+      "title": "Assistant transcript extraction",
+      "instruction": "Restore liveTranscript and captureTranscript. Use the task or capture ID as title and default client to Liftgate. Include only visible user, assistant and tool messages. Write tool names then arguments on the next line. Label failures error and append the final answer. Include history in live transcripts and mark missing, truncated or unfinished content partial. Use the preview when the capture lacks a full answer and mark missing or truncated data partial. Limit changes to production code in web/src.",
+      "labels": ["Live source and instruction filtering", "Calls, errors and final output", "Incomplete and truncated runs", "Capture source and completeness", "Preview fallback", "Truncation and source parity"]
+    },
+    "w29": {
+      "title": "Latency bands and thresholds",
+      "instruction": "Restore latency bands. TTFT_SCALE thresholds are 3/10/30 seconds, ELAPSED_SCALE 15/60/180 and TOOL_SCALE 2/30/120. LATENCY_SCALES references each configuration by kind. latencyTone takes milliseconds and custom thresholds, returning ok, neutral, warn and err in order. Equality enters the next band. Preserve existing types. Limit changes to production code in web/src.",
+      "labels": ["First-token boundaries", "Elapsed boundaries", "Tool boundaries", "Shared scales", "Custom thresholds", "Zero and extreme latency"]
+    },
+    "w30": {
+      "title": "Evidence previews across connections",
+      "instruction": "Restore evidence, onEvidence and previewEvidence. Redact attachment titles and content using existing rules. Serialize nonstrings as JSON with two-space indentation. Limit titles to 160 characters. Count the trailing newline and ellipsis within maxAttachment for clipped content. Scope previews by connection object. The latest listener wins and old unsubscribe functions cannot clear it. Return true for a handled preview and false without a listener. Limit changes to production code in web/src.",
+      "labels": ["Subscribe and unsubscribe per connection", "Same-address isolation and replacement", "Structured objects and plain text", "Title and body limits", "Omission marker", "Redact title and content"]
+    },
+    "w31": {
+      "title": "Scheduler history and elapsed time",
+      "instruction": "Fix missing history and mixed timings for concurrent jobs. For each result compute elapsed milliseconds from the latest unused running event for that job, keyed by result sequence number. Exclude empty jobs and scheduling events from completions. Restore the latest results and details that rolled out of history. Treat entries for the same job as duplicates only when less than a second apart. Sort chronologically. Limit changes to production code in web/src.",
+      "labels": ["Time concurrent jobs separately", "Repeated starts and terminal events", "Keep completions with a job ID", "Deduplication boundary", "Restore job details", "Chronological mixed sources"]
+    },
+    "w32": {
+      "title": "Instance traffic and client connections",
+      "instruction": "Exclude auxiliary calls and stop merging distinct clients in provider traffic. Merge active and recent requests by task ID, preferring valid active records. Skip unrouted and auxiliary requests. Sort newest first. For each client and instance pair report connection count, latest request and whether any task is still running. Group unknown clients under the empty string. Limit changes to production code in web/src.",
+      "labels": ["Main request filtering and order", "Duplicate ID precedence", "Auxiliary records cannot mask primary ones", "Client and provider grouping", "Count, activity and latest request", "Collision-free keys and empty input"]
+    },
+    "w33": {
+      "title": "Routing deep links",
+      "instruction": "Preserve complete subpaths in routing links. Parse the first segment as tab and fall back to overview for unknown tabs. Keep remaining segments verbatim or return null without a suffix. When generating links omit only overview without a subpath. Keep the #/routing prefix and leave subpaths unencoded. Limit changes to production code in web/src.",
+      "labels": ["Preserve nested paths", "Unknown tab retains arguments", "Missing paths and arguments", "Short overview link", "Generate tab and subpath", "Repeated and trailing slashes"]
+    },
+    "w34": {
+      "title": "Dashboard auto-update settings",
+      "instruction": "Fix interval options and client mapping. Keep the existing presets and valid current value. Accept only integer minutes from 5 through 1440, deduplicate and sort ascending. Map managed codex, claude, opencode, omp, pi and dsh targets to their clients, with claude mapping to claude-code. Other targets have no client ID. Limit changes to production code in web/src.",
+      "labels": ["Insert custom interval in order", "Avoid duplicate presets", "Exclude invalid and fractional intervals", "Keep presets immutable", "Codex, Claude and OpenCode mappings", "Remaining mappings and total"]
+    },
+    "w35": {
+      "title": "Long context and compaction limits",
+      "instruction": "Fix client defaults in the model limits editor. Public windows of at least one million default to 500,000 and 425,000. Cap a valid window override by the known public window and recompute compaction at 85% rounded down. For smaller windows without overrides prefer the published compaction value or use 85%. A positive compaction override wins up to the effective window. Ignore nonpositive overrides. Limit changes to production code in web/src.",
+      "labels": ["Million-token defaults", "Below threshold and small windows", "Explicit window and ratio", "Compaction bounded by window", "Missing capacity and independent compaction", "Invalid overrides"]
+    },
+    "w36": {
+      "title": "Usage grouping and cache costs",
+      "instruction": "Align usage groups and token counts. Show pair grouping only if at least one provider lists models, provider grouping only with providers, and model grouping with models or when there are no other groups. Order as pair, provider, model. Prompts include regular input, cache reads and writes. Totals also include output. Leave the hit rate empty without prompt tokens. Limit changes to production code in web/src.",
+      "labels": ["Provider and model groups", "Default group without providers", "Pair group with nested data", "Prompt and total counts", "Cache read share", "Missing input leaves rate blank"]
+    },
+    "w37": {
+      "title": "Request traces and route candidates",
+      "instruction": "Mark attempt and skip reasons correctly. Show neutral hints only on unselected, unavailable candidates without an existing mark. Use the localized reason or original state. Actual attempts win. Show successes in green and failures in red with the matching message when an error type is available. Later attempts update the same node. Limit changes to production code in web/src.",
+      "labels": ["Localize skipped candidates", "Ignore available and selected nodes", "Success overrides candidate state", "Preserve failure class", "Failure without details", "Latest attempt per node"]
+    },
+    "w38": {
+      "title": "Tool outcomes and task status",
+      "instruction": "Fix warnings in task lists and details. Per task, count total calls, explicit errors, preflight rejections, abandonments and pending calls separately. Failed tasks always appear red. Show yellow for cancellation, tool errors, rejections or abandonments. Ordinary and pending-only tasks have no warning. Limit changes to production code in web/src.",
+      "labels": ["Separate failures, rejections and incomplete calls", "Isolate totals and pending counts", "Normal and pending states stay clear", "Tool issues trigger warnings", "Cancellation warning", "Task failure takes priority"]
+    },
+    "w39": {
+      "title": "Custom endpoint icons and initials",
+      "instruction": "Avoid labeling compatible sites as official. Show vendor branding only for the default API endpoint or an official root domain or subdomain. Hide it for other and invalid URLs. CLI branding stays fixed. Without an icon, split on nonalphanumeric Unicode characters. For multiple words use uppercase initials from the first two. For one word take two characters and capitalize the first. Fall back to a question mark. Limit changes to production code in web/src.",
+      "labels": ["Lookalike domains and custom hosts", "Default and official OpenAI URLs", "Anthropic and Gemini endpoints", "Malformed URLs and CLI branding", "Multilingual initials and blanks", "Single and multiple words"]
+    },
+    "w40": {
+      "title": "Assistant attachment URLs and length",
+      "instruction": "Fix assistant page attachments. Join the nonempty title, current page URL, ISO time, context body and optional page summary in that order with blank lines. Keep only the origin and path and rebuild the hash for the current view. Redact the route argument before encoding it as a whole. When capture is disabled never read page content. End clipped attachments with a newline and ellipsis within the limit. Limit changes to production code in web/src.",
+      "labels": ["Links with arguments", "No arguments and strip original query", "Unicode encoding and email redaction", "Title, URL, time and body order", "Empty fields and disabled capture", "Overall limit and omission marker"]
+    },
+    "w41": {
+      "title": "Scheduler timeline and density",
+      "instruction": "Fix the scheduler timeline. If history starts after sequence 1, indicate truncation and start at the first event. Show the most recent start for each running job. Project from the due time with a minimum period of one second, including the end boundary. Return an empty result if disabled or no due time exists. Return null when the projected span divided by the period plus one exceeds the cap, default 48. Limit changes to production code in web/src.",
+      "labels": ["Time points and ending boundary", "Minimum period", "Disabled and missing due time", "Projection density cap", "History start and truncation", "Latest start per job"]
+    },
+    "w42": {
+      "title": "Effective proxy routes",
+      "instruction": "Match each instance to its effective proxy. Forced direct mode wins and returns null. Next use a specified proxy if it still exists. Otherwise return undefined with an instance-specific URL or startup proxy. Use the default proxy in remaining cases, allowing a null default. Limit changes to production code in web/src.",
+      "labels": ["Fallback after deletion", "Forced direct mode wins", "Valid explicit proxy wins", "Local overrides and startup proxy", "Default and null default", "Startup override and empty proxy list"]
+    },
+    "w51": {
+      "title": "Long durations in days, hours and minutes",
+      "instruction": "Extend formatDurationMs for long tasks. At one minute and above round to seconds and show the two highest units, as in 1m 0s, 2h 5m and 1d 3h. Carry over to avoid 60 s or 60s. Show — for negative or invalid input. Preserve other formatting. Limit changes to production code in web/src.",
+      "labels": ["Hours and remaining minutes", "Days and remaining hours", "Rounding across minutes and hours", "Seconds-to-minutes threshold", "Invalid durations", "Milliseconds and short durations"]
+    },
+    "w52": {
+      "title": "Reveal invisible diff characters",
+      "instruction": "In revealControls show explicit uppercase markers such as [U+200B] for U+200B, U+200E, U+200F, U+202A through U+202E, U+2066 through U+2069 and U+FEFF. Keep existing control character rendering, ordinary text and emoji sequences. Limit changes to production code in web/src.",
+      "labels": ["Visible bidirectional controls", "Zero-width and directional marks", "Embedding and isolation controls", "Preserve typography and combined characters", "Existing visible control symbols", "Adjacent markers and empty input"]
+    },
+    "w53": {
+      "title": "Import ISO week dates",
+      "instruction": "Extend parseDayKey to accept strict ISO week dates YYYY-Www-D with Monday as 1. Handle year boundaries and reject nonexistent week 53. Return local midnight. Preserve calendar date formats and dayKey output. Limit changes to production code in web/src.",
+      "labels": ["Week one across years", "Valid week 53", "Invalid week numbers", "Leap day and ordinary Sunday", "Invalid formats and weekdays", "Calendar date compatibility"]
+    },
+    "w54": {
+      "title": "Attachment tags containing spaces",
+      "instruction": "In chat splitDocBlocks keep unquoted bracketed attribute values like name=[Image #1] intact, including brackets. Allow spaces or tabs around = and empty brackets. Handle titles, other attributes, bare flags and nested bodies correctly. Limit changes to production code in web/src.",
+      "labels": ["Spaces inside brackets", "Unicode and attribute whitespace", "Flags and empty brackets", "Keep brackets in titles", "Nested block body", "Legacy attributes and incomplete tags"]
+    },
+    "w55": {
+      "title": "Paste fenced route fragments",
+      "instruction": "Extend parseFragment in the routing editor to accept a single Markdown block enclosed by three backticks or three tildes. Fences must occupy separate lines. Allow only json (case-insensitive) or a blank language tag, surrounding whitespace and CRLF. Reject extra prose, multiple blocks and mismatched fences. Preserve raw JSON behavior. Limit changes to production code in web/src.",
+      "labels": ["JSON backtick fences", "Tildes, case and line breaks", "Root without language tag", "Invalid language and wrong fence", "Reject prose and multiple blocks", "Raw JSON compatibility"]
+    },
+    "w56": {
+      "title": "Multi-query search previews",
+      "instruction": "Add search_query array support to parseWebInput and activityPreview. Accept strings or objects with q or query, preferring q. Trim, skip blank and invalid entries, deduplicate in first-seen order and join with “ · ”. Existing scalar fields or queries win. Exclude the search_query array from additional parameters. Limit changes to production code in web/src.",
+      "labels": ["Deduplicate mixed queries in order", "Skip invalid entries and use fallback fields", "Existing query precedence", "Omit queries from parameters", "Empty query and URL fallback", "Legacy string query and prompt"]
+    },
+    "w57": {
+      "title": "Mixed reasoning levels in chat model lists",
+      "instruction": "In chatModelsOf accept strings mixed with effort objects in supported_reasoning_levels. Trim, remove blanks and deduplicate. Match known levels case-insensitively and emit lowercase in existing order. Append unknown levels in encounter order with their original case. Normalize the default level too and use null for blanks. Limit changes to production code in web/src.",
+      "labels": ["Sort string and object levels together", "Preserve extension order", "Skip malformed entries", "Case-insensitive known levels", "Defaults and unknown values", "Visibility, model IDs and image capability"]
+    },
+    "w58": {
+      "title": "Reconnect metadata in streaming events",
+      "instruction": "In splitSseFrames optionally return a string id and retry milliseconds per frame. Ignore IDs containing NUL and allow empty IDs. Accept only nonnegative safe ASCII decimal integers for retry. Strip just one space after the colon. Use the last valid value with no inheritance across frames. Emit nothing without data. Preserve chunk handling. Limit changes to production code in web/src.",
+      "labels": ["Extract ID and retry together", "Repeated, empty and NUL IDs", "Invalid and excessive intervals", "Last valid interval and zero", "Multiline data and isolated frames", "CRLF across chunks"]
+    },
+    "w59": {
+      "title": "Quota refresh batch size",
+      "instruction": "Add an optional fourth limit parameter to takeDueQuotaReads. When supplied, take the earliest due instances with ties in original order. Round down and take none for nonpositive values. Leave unselected state untouched. Preserve onlyId and behavior without a limit. Limit changes to production code in web/src.",
+      "labels": ["Earliest due first", "Update selected state only", "Nonpositive and fractional limits", "Limit applies to a selected instance", "Skip cooldowns", "Default order and large limits"]
+    },
+    "w60": {
+      "title": "AVIF attachments and previews",
+      "instruction": "Support AVIF consistently in the chat picker, isChatImage, imageDataUrl and imageExtension. Ignore case, surrounding whitespace and semicolon parameters when recognizing MIME. Emit only clean lowercase types in previews. Preserve the allowlist and Base64 validation. Exclude SVG. Limit changes to production code in web/src.",
+      "labels": ["AVIF choice, attachment and preview", "Media parameters and line breaks", "Extension with parameters", "Case, spaces and parameters", "Reject near matches and non-images", "Invalid encoding and existing formats"]
+    },
+    "w61": {
+      "title": "File counts in standalone unified diffs",
+      "instruction": "Have parsePatch in tool details recognize unified diffs without a diff --git prefix. Count adjacent --- old path and +++ new path lines as one file. Paths can contain spaces or be /dev/null. Mark both lines as file and exclude them from additions and deletions. Keep multifile, Git and V4A counts accurate and preserve original lines. Limit changes to production code in web/src.",
+      "labels": ["Standalone file and line counts", "Multiple file headers", "Created and deleted files", "Avoid double-counting Git headers", "Existing patch formats", "Original text and headerless changes"]
+    },
+    "w62": {
+      "title": "Field search in the API guide",
+      "instruction": "Add method:, path:, tool: and tag: filters to filterOperations. Allow - to negate any filter or ordinary word. Match method and tag exactly and other terms as substrings, all case-insensitively. Require every condition. Treat unknown prefixes as ordinary text and skip empty field filters. Preserve page tag selection and ordering. Limit changes to production code in web/src.",
+      "labels": ["Exact methods and path search", "Partial tools and exact tags", "Exclude fields and terms", "Combine page tag filters", "Unknown prefixes and blank conditions", "Existing plain search"]
+    },
+    "r71": {
+      "title": "Huge token counts and unit rollover",
+      "instruction": "Extend terminal format_tokens beyond M to B, T, P and E in steps of 1000. Use one decimal for k and two from M up. Round half up in decimal and promote to the next unit if rounding reaches 1000. Show integers below 1000. Cover all u64 values. Limit changes to production code in liftgate-display-format.",
+      "labels": ["Billions and trillions", "Very large counts and u64 maximum", "Carry k to M", "Rounding across several units", "Decimal ties round up", "Existing decimals"]
+    },
+    "r74": {
+      "title": "Recalculate speed after a download reset",
+      "instruction": "When cumulative bytes decrease, SpeedTracker must start a fresh segment, return zero immediately and measure from the new byte count and time. Detect resets even inside the 80 ms sampling interval. A timestamp older than the latest sample returns zero without affecting future readings. Preserve continuous downloads. Limit changes to production code in liftgate-transfer-progress.",
+      "labels": ["Recalculate after rollback", "Rollback within sample interval", "Ignore old timestamps", "Independent segment timing", "Consecutive resets", "Ordinary downloads unchanged"]
+    },
+    "r77": {
+      "title": "End of a live conversation",
+      "instruction": "Once a task finishes in LiveConversationStore, freeze its record. Ignore late output and reasoning deltas and make replace_history return false without changing the version. Another begin with the same ID starts a fresh turn, clears old output and follows existing history version rules. Keep other tasks independent. Limit changes to production code in liftgate-live-conversations.",
+      "labels": ["Reject appends after finish", "Reject stale history", "Repeated finish and large output", "Clear on restart", "New session remains writable", "Isolate other sessions"]
+    },
+    "w72": {
+      "title": "Image probes for Responses and Anthropic",
+      "instruction": "Include images when probing Responses and Anthropic. Use input_image in a user message for Responses and image with a base64 source for Anthropic. Accept only PNG, JPEG, WebP and GIF data URLs. Keep multiple images in order before the text. Preserve the original request if there are no usable images. Leave Chat Completions unchanged. Limit changes to production code in web/src.",
+      "labels": ["Image structure in both protocols", "Preserve order across four formats", "Text follows images", "Reject invalid images", "Preserve model and request settings", "Chat Completions compatibility"]
+    },
+    "w73": {
+      "title": "Cross-platform tool output",
+      "instruction": "Support Windows CRLF and a leading BOM in the tool output panel. Status, duration, truncation notice, original token count, total lines, body, failure detection and segment positions must match LF input. Normalize the body to LF and preserve standalone carriage returns and internal BOMs. Limit changes to production code in web/src.",
+      "labels": ["BOM and newline handling", "Timing and exit code", "Recognize only header errors", "Sections and line numbers", "Preserve body text", "No false positives on ordinary output"]
+    },
+    "w77": {
+      "title": "Override assistant memories by content",
+      "instruction": "In activeMemories deduplicate by trimmed case-insensitive text with consecutive whitespace collapsed. Skip blank text. Consider enabled global and current-topic memories only. On duplicates prefer topic scope, then pin status and update time. Sort pinned and newest first. Preserve original text and leave the workspace unchanged. Limit changes to production code in web/src.",
+      "labels": ["Topic overrides global", "Normalization and blank text", "Skip disabled and unrelated topics", "Pin and update priority", "Stable ordering", "Original text and empty results"]
+    }
+  }
+}

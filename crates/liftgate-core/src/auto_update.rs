@@ -704,14 +704,16 @@ async fn run_manual_lg_target(state_paths: &StatePaths, check_only: bool) -> Sin
                 note,
             }
         }
-        Err(CliError::UpgradePackagedBundle { bundle_kind, .. }) => SingleTargetRunResult {
-            target: AutoUpdateTarget::Liftgate,
-            status: AutoUpdateLastOutcome::Skipped,
-            previous_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            current_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            latest_version: None,
-            note: format!("packaged bundle ({bundle_kind}); update via installer"),
-        },
+        Err(CliError::Upgrade(liftgate_upgrade::Error::PackagedBundle { bundle_kind, .. })) => {
+            SingleTargetRunResult {
+                target: AutoUpdateTarget::Liftgate,
+                status: AutoUpdateLastOutcome::Skipped,
+                previous_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                current_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                latest_version: None,
+                note: format!("packaged bundle ({bundle_kind}); update via installer"),
+            }
+        }
         Err(err) => SingleTargetRunResult {
             target: AutoUpdateTarget::Liftgate,
             status: AutoUpdateLastOutcome::Failed,
@@ -906,7 +908,7 @@ async fn execute_idle_lg_pass(
                 is_managed_self.then_some(liftgate_exe),
             )
         }
-        Err(CliError::UpgradePermissionDenied { path, .. }) => (
+        Err(CliError::Upgrade(liftgate_upgrade::Error::PermissionDenied { path, .. })) => (
             SingleTargetRunResult {
                 target: AutoUpdateTarget::Liftgate,
                 status: AutoUpdateLastOutcome::Failed,

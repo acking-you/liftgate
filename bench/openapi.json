@@ -1,0 +1,2927 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Liftgate Bench",
+    "version": "1.2.0",
+    "description": "Use status and storage to inspect the local runner. Compare matched model scores and per-attempt cost via history/compare or runs/{id}/compare. Preview each plan before launching. POST bodies use application/json."
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "paths": {
+    "/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "Inspect backend, local lg port, trace policy and active run",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "summary": "Select all, quick, a suite, category name, difficulty tier or comma-separated task IDs",
+        "parameters": [
+          {
+            "name": "tasks",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/TaskSelection",
+              "default": "all"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Task"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/tasks/{id}": {
+      "get": {
+        "operationId": "getTask",
+        "summary": "Read a task. Only the instruction goes to the model",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/harnesses": {
+      "get": {
+        "operationId": "listHarnesses",
+        "summary": "List lg client adapters",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Harness"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
+      }
+    },
+    "/history": {
+      "get": {
+        "operationId": "readHistory",
+        "summary": "Read bundled programming measurements",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/history/traces": {
+      "get": {
+        "operationId": "historicalTraces",
+        "summary": "Read sanitized legacy call indices when opted in",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/plan": {
+      "post": {
+        "operationId": "planRun",
+        "summary": "Preview a paired schedule without contacting any model",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Matrix"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/import": {
+      "post": {
+        "operationId": "importReport",
+        "summary": "Validate and store a report as a new run. Recompute scores and ignore source trace pointers",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Report"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs": {
+      "get": {
+        "operationId": "listRuns",
+        "summary": "List most recent runs, up to 100 summaries per page",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Summary"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      },
+      "post": {
+        "operationId": "launchRun",
+        "summary": "Start one benchmark using the configured gateway. Consumes provider quota",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Matrix"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs/{id}": {
+      "get": {
+        "operationId": "getRun",
+        "summary": "Read the latest checkpoint, including partial results",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs/{id}/scores": {
+      "get": {
+        "operationId": "getScores",
+        "summary": "Read paired scores or exclusion reasons",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Score"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs/{id}/report": {
+      "get": {
+        "operationId": "getReport",
+        "summary": "Export the portable report without trace contents",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs/{id}/traces/{ordinal}": {
+      "get": {
+        "operationId": "getTrace",
+        "summary": "Use the traceOrdinal from a report arm. Requires opt-in",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          },
+          {
+            "name": "ordinal",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trace"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelRun",
+        "summary": "Request cancellation and retain prior checkpoints",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "cancelling": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/models": {
+      "get": {
+        "operationId": "listModels",
+        "summary": "Read the dedicated lg gateway's active provider, model catalog and defaults",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/search": {
+      "get": {
+        "operationId": "search",
+        "summary": "Find tasks, comparison pairs or opt-in traces",
+        "description": "Supply q or an exact run_id, task, model or harness ID. Space-separated terms are case-insensitive substrings and must match the same document. Up to eight terms. History does not access the trace archive. The traces scope requires trace opt-in. Use run_id and ordinal to fetch a trace, or cohort and zero-based pair to select a comparison.",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "tasks",
+                "history",
+                "runs",
+                "traces"
+              ],
+              "default": "runs"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "run_id",
+            "description": "Exact saved run UUID. Applies to runs and traces only.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "query"
+          },
+          {
+            "name": "task",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Harness"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 30,
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matches in stable document order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Hit"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/history/scores": {
+      "get": {
+        "operationId": "getHistoryScores",
+        "summary": "Recompute paired scores for the built-in report",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Score"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/modes": {
+      "get": {
+        "operationId": "listModes",
+        "summary": "Explain the baseline and three enabled modes",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Modes"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
+      }
+    },
+    "/rubric": {
+      "get": {
+        "operationId": "getRubric",
+        "summary": "Read independent criteria weights and grading conditions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rubric"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
+      }
+    },
+    "/categories": {
+      "get": {
+        "operationId": "listCategories",
+        "summary": "List task IDs by category",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Language"
+          }
+        ]
+      }
+    },
+    "/history/compare": {
+      "get": {
+        "operationId": "compareHistory",
+        "summary": "Compare models in historical cohorts",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Cohort"
+          },
+          {
+            "$ref": "#/components/parameters/With"
+          },
+          {
+            "$ref": "#/components/parameters/WithRun"
+          },
+          {
+            "$ref": "#/components/parameters/Side"
+          },
+          {
+            "$ref": "#/components/parameters/Models"
+          },
+          {
+            "$ref": "#/components/parameters/Harness"
+          },
+          {
+            "$ref": "#/components/parameters/Effort"
+          },
+          {
+            "$ref": "#/components/parameters/Client"
+          },
+          {
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Tier"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ModelComparison"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/runs/{id}/compare": {
+      "get": {
+        "operationId": "compareRun",
+        "summary": "Compare models in a saved run",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RunId"
+          },
+          {
+            "$ref": "#/components/parameters/Cohort"
+          },
+          {
+            "$ref": "#/components/parameters/With"
+          },
+          {
+            "$ref": "#/components/parameters/WithRun"
+          },
+          {
+            "$ref": "#/components/parameters/Side"
+          },
+          {
+            "$ref": "#/components/parameters/Models"
+          },
+          {
+            "$ref": "#/components/parameters/Harness"
+          },
+          {
+            "$ref": "#/components/parameters/Effort"
+          },
+          {
+            "$ref": "#/components/parameters/Client"
+          },
+          {
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Tier"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ModelComparison"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage": {
+      "get": {
+        "operationId": "getStorage",
+        "summary": "Read storage selection and trace policy without secrets",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      },
+      "post": {
+        "operationId": "setStorage",
+        "summary": "Check, initialize and switch backend without moving data. Returns 409 during active jobs or on stale revision.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage/test": {
+      "post": {
+        "operationId": "testStorage",
+        "summary": "Probe a target without activating it or creating tables. Send null to test the current target.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StorageChange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage/reset": {
+      "post": {
+        "operationId": "resetStorage",
+        "summary": "Restore the initial TOML or built-in target and remove the local selection",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/storage/reload": {
+      "post": {
+        "operationId": "reloadStorage",
+        "summary": "Reconnect using the last locally persisted selection",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/upgrade": {
+      "post": {
+        "operationId": "upgradeBench",
+        "summary": "Check for or install the verified Bench release",
+        "description": "A check only reads release metadata. Installation requires an idle server, verifies SHA256SUMS, replaces only lg-bench and gracefully restarts the service. Use the CLI for a specific version.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "check": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "check"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Upgrade"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/difficulty": {
+      "get": {
+        "operationId": "getDifficulty",
+        "summary": "Read the task difficulty rubric and bilingual tiers in ascending order",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DifficultyScale"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Storage": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "local",
+              "clickhouse"
+            ]
+          },
+          "capture_traces": {
+            "type": "boolean"
+          },
+          "recommend_traces": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "backend",
+          "capture_traces",
+          "recommend_traces"
+        ]
+      },
+      "Status": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/Storage"
+          },
+          "lg_port": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "active": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "embedded_web": {
+            "type": "boolean"
+          },
+          "storage_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storage_connected": {
+            "type": "boolean"
+          },
+          "auto_update": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "base",
+          "storage",
+          "lg_port",
+          "active",
+          "embedded_web",
+          "storage_revision",
+          "storage_connected",
+          "auto_update"
+        ]
+      },
+      "Task": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "suite": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "initial": {
+            "type": "string",
+            "pattern": "^[01]{6}$"
+          },
+          "build": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "category": {
+            "type": "string"
+          },
+          "difficulty": {
+            "$ref": "#/components/schemas/Difficulty"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "suite",
+          "scope",
+          "instruction",
+          "initial",
+          "build",
+          "labels",
+          "category",
+          "difficulty"
+        ]
+      },
+      "Harness": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "string"
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "detail",
+          "command",
+          "enabled",
+          "modes"
+        ]
+      },
+      "Matrix": {
+        "type": "object",
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_./@:+-]{0,149}$"
+            },
+            "uniqueItems": true,
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "tasks": {
+            "$ref": "#/components/schemas/TaskSelection",
+            "default": "quick"
+          },
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "codex"
+            ],
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "client": {
+            "type": "string",
+            "enum": [
+              "cli",
+              "app",
+              "split",
+              "both"
+            ],
+            "default": "cli"
+          },
+          "effort": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "default": 540,
+            "minimum": 1,
+            "maximum": 86400
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 141
+          },
+          "strict": {
+            "type": "boolean",
+            "default": false
+          },
+          "lang": {
+            "$ref": "#/components/schemas/Language"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "additionalProperties": false,
+        "example": {
+          "models": [
+            "gemini-helium@agy"
+          ],
+          "tasks": "quick",
+          "harnesses": [
+            "codex",
+            "pi"
+          ],
+          "client": "both",
+          "effort": "high",
+          "lang": "zh"
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "strict": {
+            "type": "boolean"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "pairs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "client": {
+                  "type": "string"
+                },
+                "harness": {
+                  "type": "string"
+                },
+                "effort": {
+                  "type": "string"
+                },
+                "first": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "on"
+                  ]
+                }
+              },
+              "required": [
+                "task",
+                "model",
+                "client",
+                "harness",
+                "effort",
+                "first"
+              ]
+            }
+          },
+          "lang": {
+            "$ref": "#/components/schemas/Language"
+          }
+        },
+        "required": [
+          "base",
+          "limit",
+          "strict",
+          "seed",
+          "pairs"
+        ]
+      },
+      "Arm": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "timeout",
+              "failed",
+              "scope",
+              "build",
+              "primary",
+              "unverified"
+            ]
+          },
+          "checks": {
+            "type": "string",
+            "pattern": "^[01]{6}$"
+          },
+          "seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "exclusiveMaximum": 10000000
+          },
+          "build": {
+            "type": "boolean"
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "net": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tools": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "execs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "rounds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "firstRequest": {
+            "type": "number",
+            "minimum": 0
+          },
+          "patchBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "A valid or primary result must have a nonempty patch when patch size is recorded."
+          },
+          "resolved": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "observed": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string",
+            "enum": [
+              "mode",
+              "routing",
+              "no-request"
+            ]
+          },
+          "traceOrdinal": {
+            "type": "integer",
+            "description": "One-based position in this run. Only set when tracing is enabled.",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Cost"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          }
+        },
+        "required": [
+          "status",
+          "checks",
+          "seconds"
+        ],
+        "additionalProperties": false
+      },
+      "Pair": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "first": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off",
+              "parallel"
+            ]
+          },
+          "instruction": {
+            "type": "string",
+            "description": "Exact prompt override. If omitted, use the original Chinese catalog prompt for this task ID."
+          },
+          "off": {
+            "$ref": "#/components/schemas/Arm"
+          },
+          "on": {
+            "$ref": "#/components/schemas/Arm"
+          }
+        },
+        "required": [
+          "task",
+          "model",
+          "client",
+          "harness",
+          "effort",
+          "first"
+        ]
+      },
+      "Cohort": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "title": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "build": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "hybrid",
+              "strict",
+              "native"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "pairs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Pair"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "date",
+          "title",
+          "note",
+          "build",
+          "mode",
+          "limit",
+          "pairs"
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "const": "liftgate.bench/1"
+          },
+          "base": {
+            "type": "string"
+          },
+          "cohorts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Cohort"
+            }
+          }
+        },
+        "required": [
+          "schema",
+          "base",
+          "cohorts"
+        ]
+      },
+      "Summary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "completed",
+              "incomplete",
+              "failed",
+              "cancelled",
+              "imported"
+            ]
+          },
+          "created_ms": {
+            "type": "integer"
+          },
+          "updated_ms": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "planned": {
+            "type": "integer"
+          },
+          "finished": {
+            "type": "integer"
+          },
+          "scored": {
+            "type": "integer"
+          },
+          "capture_traces": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "created_ms",
+          "planned",
+          "finished",
+          "scored",
+          "capture_traces"
+        ]
+      },
+      "Score": {
+        "type": "object",
+        "properties": {
+          "cohort": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "on": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "off": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "type": "string"
+          },
+          "onCapability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Capability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offCapability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Capability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "onCost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Cost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offCost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Cost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "cohort",
+          "task",
+          "model",
+          "client",
+          "harness",
+          "effort",
+          "on",
+          "off",
+          "reason",
+          "category",
+          "onCapability",
+          "offCapability",
+          "onCost",
+          "offCost"
+        ],
+        "description": "off/on are legacy paired scores. Each side has independent criterion credit and optional USD cost."
+      },
+      "Run": {
+        "type": "object",
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/Summary"
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Plan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "report": {
+            "$ref": "#/components/schemas/Report"
+          },
+          "scores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Score"
+            }
+          }
+        },
+        "required": [
+          "summary",
+          "plan",
+          "report",
+          "scores"
+        ]
+      },
+      "Trace": {
+        "type": "object",
+        "properties": {
+          "ordinal": {
+            "type": "integer"
+          },
+          "entry": {
+            "type": "object",
+            "properties": {
+              "task": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "client": {
+                "type": "string"
+              },
+              "harness": {
+                "type": "string"
+              },
+              "effort": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task",
+              "model",
+              "client",
+              "harness",
+              "effort"
+            ]
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off"
+            ]
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "task_id": {
+                  "type": "string"
+                },
+                "phase": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "elapsed_ms": {
+                  "type": "integer"
+                },
+                "ttft_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "auxiliary": {
+                  "type": "boolean"
+                },
+                "route": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "task_id",
+                "phase",
+                "model",
+                "provider",
+                "elapsed_ms",
+                "ttft_ms",
+                "auxiliary",
+                "route"
+              ]
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "task_id": {
+                  "type": "string"
+                },
+                "tool": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "duration_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "input_bytes": {
+                  "type": "integer"
+                },
+                "output_bytes": {
+                  "type": "integer"
+                },
+                "forwarded_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "task_id",
+                "tool",
+                "status",
+                "duration_ms",
+                "input_bytes",
+                "output_bytes",
+                "forwarded_bytes"
+              ]
+            }
+          },
+          "partial": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ordinal",
+          "entry",
+          "side",
+          "requests",
+          "tools",
+          "partial"
+        ]
+      },
+      "Catalog": {
+        "type": "object",
+        "required": [
+          "default_model",
+          "active_provider",
+          "providers",
+          "acp_process",
+          "available_models"
+        ],
+        "properties": {
+          "default_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Model selected by lg for the active provider. Null if no model is configured."
+          },
+          "active_provider": {
+            "type": "string"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "default_model"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "default_model": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "acp_process": {
+            "type": "object",
+            "required": [
+              "default_model"
+            ],
+            "properties": {
+              "default_model": {
+                "type": "string"
+              }
+            }
+          },
+          "available_models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "modelId",
+                "name"
+              ],
+              "properties": {
+                "modelId": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "Hit": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "cohort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "batch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pair": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ordinal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "side": {
+            "enum": [
+              "off",
+              "on",
+              null
+            ]
+          }
+        },
+        "required": [
+          "task",
+          "title",
+          "run_id",
+          "cohort",
+          "batch",
+          "pair",
+          "model",
+          "harness",
+          "client",
+          "ordinal",
+          "side"
+        ]
+      },
+      "ModeInfo": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "flag": {
+            "type": "string"
+          },
+          "applies": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "flag",
+          "applies"
+        ]
+      },
+      "Modes": {
+        "type": "object",
+        "properties": {
+          "off": {
+            "$ref": "#/components/schemas/ModeInfo"
+          },
+          "hybrid": {
+            "$ref": "#/components/schemas/ModeInfo"
+          },
+          "strict": {
+            "$ref": "#/components/schemas/ModeInfo"
+          },
+          "native": {
+            "$ref": "#/components/schemas/ModeInfo"
+          }
+        },
+        "required": [
+          "off",
+          "hybrid",
+          "strict",
+          "native"
+        ]
+      },
+      "Rubric": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "rule": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "points",
+          "rule"
+        ]
+      },
+      "Capability": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "minItems": 6,
+            "maxItems": 6
+          }
+        },
+        "required": [
+          "total",
+          "points"
+        ]
+      },
+      "Usage": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cachedInput": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheWrite": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "input",
+          "cachedInput",
+          "cacheWrite",
+          "output"
+        ],
+        "additionalProperties": false,
+        "description": "Four disjoint token counts. Sum must equal tokens. Subtract cachedInput to obtain net."
+      },
+      "CostSource": {
+        "type": "string",
+        "enum": [
+          "reference",
+          "gateway",
+          "reported"
+        ]
+      },
+      "Cost": {
+        "type": "object",
+        "properties": {
+          "usd": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMaximum": 1000000000000.0
+          },
+          "source": {
+            "$ref": "#/components/schemas/CostSource"
+          }
+        },
+        "required": [
+          "usd",
+          "source"
+        ],
+        "additionalProperties": false,
+        "description": "USD per attempt. Gateway and historical reference estimates require a usage breakdown. Reported actual charges can stand alone. Omit unknown costs."
+      },
+      "ModelSample": {
+        "type": "object",
+        "properties": {
+          "cohort": {
+            "type": "string"
+          },
+          "pair": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "task": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "capability": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "arm": {
+            "$ref": "#/components/schemas/Arm"
+          }
+        },
+        "required": [
+          "cohort",
+          "pair",
+          "task",
+          "client",
+          "capability",
+          "arm"
+        ]
+      },
+      "ModelRow": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number"
+          },
+          "meanPoints": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 6,
+            "maxItems": 6
+          },
+          "full": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "partial": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "meanSeconds": {
+            "type": "number"
+          },
+          "meanTokens": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meanOutput": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meanRequests": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priced": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "costSource": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CostSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costUsd": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meanCostUsd": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelSample"
+            }
+          }
+        },
+        "required": [
+          "model",
+          "score",
+          "meanPoints",
+          "full",
+          "partial",
+          "meanSeconds",
+          "meanTokens",
+          "meanOutput",
+          "meanRequests",
+          "priced",
+          "costSource",
+          "costUsd",
+          "meanCostUsd",
+          "samples"
+        ]
+      },
+      "ModelComparison": {
+        "type": "object",
+        "properties": {
+          "cohort": {
+            "type": "string"
+          },
+          "with": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "build": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "hybrid",
+              "strict",
+              "native"
+            ]
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off"
+            ]
+          },
+          "harness": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "parallel": {
+            "type": "boolean"
+          },
+          "candidates": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "matched": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelRow"
+            }
+          }
+        },
+        "required": [
+          "cohort",
+          "with",
+          "build",
+          "limit",
+          "mode",
+          "side",
+          "harness",
+          "effort",
+          "parallel",
+          "candidates",
+          "matched",
+          "rows"
+        ],
+        "description": "Each row uses the same question, prompt and client tuples. Unavailable or mixed price sources make the corresponding aggregate null. Missing usage never creates free tasks."
+      },
+      "StorageTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "local"
+                ]
+              },
+              "directory": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "backend"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "clickhouse"
+                ]
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "description": "HTTP loopback or HTTPS origin without credentials, path, query or fragment."
+              },
+              "database": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "user": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "backend",
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "StorageChange": {
+        "type": "object",
+        "properties": {
+          "storage": {
+            "$ref": "#/components/schemas/StorageTarget"
+          },
+          "capture_traces": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true,
+            "format": "password",
+            "description": "Only for ClickHouse. Omit to retain the current credential for an unchanged target. Send an empty string to clear. Stored in an owner-private local file on save."
+          }
+        },
+        "required": [
+          "storage"
+        ],
+        "additionalProperties": false,
+        "description": "Send the revision from GET /storage to reject stale changes. A new target defaults to trace collection off. The operator may force a trace setting at launch."
+      },
+      "StorageView": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageTarget"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "capture_traces": {
+            "type": "boolean"
+          },
+          "trace_locked": {
+            "type": "boolean"
+          },
+          "configured_traces": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "storage",
+          "overridden",
+          "has_password",
+          "capture_traces",
+          "trace_locked",
+          "configured_traces"
+        ]
+      },
+      "Upgrade": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "current_version": {
+            "type": "string"
+          },
+          "target_version": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "target_triple": {
+            "type": "string"
+          },
+          "archive_name": {
+            "type": "string"
+          },
+          "archive_url": {
+            "type": "string"
+          },
+          "release_url": {
+            "type": "string"
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "upgraded": {
+            "type": "boolean"
+          },
+          "daemon_restarted": {
+            "type": "boolean"
+          },
+          "archive_size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installed_binaries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "status",
+          "current_version",
+          "target_version",
+          "tag",
+          "target_triple",
+          "archive_name",
+          "archive_url",
+          "release_url",
+          "update_available",
+          "upgraded",
+          "daemon_restarted",
+          "archive_size_bytes",
+          "sha256",
+          "published_at",
+          "installed_binaries"
+        ]
+      },
+      "Language": {
+        "type": "string",
+        "enum": [
+          "zh",
+          "en"
+        ],
+        "default": "zh",
+        "description": "Language of the bundled catalog or evaluation prompt. Independent of the dashboard language."
+      },
+      "Tier": {
+        "type": "string",
+        "enum": [
+          "iron",
+          "bronze",
+          "silver",
+          "gold",
+          "platinum",
+          "emerald",
+          "diamond",
+          "master",
+          "grandmaster",
+          "challenger"
+        ]
+      },
+      "Difficulty": {
+        "type": "object",
+        "description": "Editorial task rating. Each of four levels contributes five points. Independent of evaluation scores.",
+        "required": [
+          "factors",
+          "score",
+          "tier"
+        ],
+        "properties": {
+          "score": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 100,
+            "multipleOf": 5
+          },
+          "tier": {
+            "$ref": "#/components/schemas/Tier"
+          },
+          "factors": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5
+            },
+            "description": "In the order returned by GET /difficulty."
+          }
+        }
+      },
+      "DifficultyScale": {
+        "type": "object",
+        "required": [
+          "version",
+          "source",
+          "pointsPerLevel",
+          "dimensions",
+          "tiers"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "pointsPerLevel": {
+            "type": "integer"
+          },
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "zh",
+                "en",
+                "guideZh",
+                "guideEn"
+              ],
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "zh",
+                "en",
+                "max"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/components/schemas/Tier"
+                },
+                "zh": {
+                  "type": "string"
+                },
+                "en": {
+                  "type": "string"
+                },
+                "max": {
+                  "type": "integer",
+                  "description": "Inclusive upper score bound."
+                }
+              }
+            }
+          }
+        }
+      },
+      "TaskSelection": {
+        "type": "string",
+        "description": "Category name from /categories, tier ID from /difficulty, suite ID, quick, all or comma-separated task IDs."
+      }
+    },
+    "responses": {
+      "Failure": {
+        "description": "The request was rejected or the worker or storage is unavailable.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "Language": {
+        "name": "lang",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/Language"
+        }
+      },
+      "RunId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "Harness": {
+        "name": "harness",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Cohort": {
+        "name": "cohort",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Evaluate this cohort. By default each cohort stays separate."
+      },
+      "With": {
+        "name": "with",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Optional compatible cohort ID with other models. Requires cohort."
+      },
+      "WithRun": {
+        "name": "with_run",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "description": "A saved run containing the additional cohort. Requires with."
+      },
+      "Side": {
+        "name": "side",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "on",
+            "off"
+          ],
+          "default": "on"
+        }
+      },
+      "Models": {
+        "name": "models",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Comma-separated model IDs. Defaults to all models matching the filters."
+      },
+      "Effort": {
+        "name": "effort",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Client": {
+        "name": "client",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Category": {
+        "name": "category",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Tier": {
+        "name": "tier",
+        "in": "query",
+        "description": "Match this task difficulty tier ID or its Chinese label.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -280,7 +280,7 @@ async fn turn(
 
 #[tokio::test]
 async fn a_chain_fails_over_before_the_first_byte_and_the_session_stays_below() {
-    let (router, _telemetry, primary_calls, fallback_calls) = build_two_instance_router(
+    let (router, telemetry, primary_calls, fallback_calls) = build_two_instance_router(
         MockPromptBehavior::FailBeforeFirstByte(MockFailureKind::QuotaExhausted),
         MockPromptBehavior::Succeed("hello from backup".to_owned()),
     );
@@ -309,6 +309,12 @@ async fn a_chain_fails_over_before_the_first_byte_and_the_session_stays_below() 
     let trace = &traces[0];
     assert_eq!(trace["result"]["status"], "ok", "{trace}");
     assert_eq!(trace["result"]["instance"], "agy-backup");
+    let recent = telemetry.snapshot_tasks().3;
+    let served = recent
+        .iter()
+        .find(|t| t.provider_id == "agy-backup" && t.task_id == parsed["id"])
+        .unwrap();
+    assert_eq!(served.route_trace.as_deref(), trace["id"].as_str());
     let steps = trace["steps"].as_array().unwrap();
     assert!(steps.iter().any(|s| s["step"] == "failover"
         && s["via"] == "chain"
