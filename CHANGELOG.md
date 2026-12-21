@@ -16,6 +16,10 @@ All notable changes to this project will be documented in this file.
 
 - Liftgate and Bench share release verification and installation. Bench updates independently while idle and restarts on the same port. Use `lg-bench serve --no-auto-update` to disable automatic checks.
 
+### Fixed
+
+- Fast responses now retain routing details even when the provider finishes before the gateway forwards its first event. Host prompt traces report the new session when the gateway replays a request after a provider disconnect.
+
 ## [0.3.56] - 2026-12-21
 
 ### Added

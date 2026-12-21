@@ -346,6 +346,7 @@ impl ActiveTaskGuard {
                 provider_id,
                 opt_mode,
                 session_id,
+                session_reused,
                 resolved_model,
                 prompt_preview,
                 output_preview,
@@ -375,6 +376,7 @@ impl ActiveTaskGuard {
                 task.provider_id.clone(),
                 task.optimization_mode,
                 task.session_id.clone(),
+                task.session_reused,
                 task.resolved_model.clone(),
                 task.prompt_preview.clone(),
                 task.output_preview.clone(),
@@ -417,7 +419,7 @@ impl ActiveTaskGuard {
             tool_result_rewrites,
             forwarded_tools,
             injected_system,
-            provider_host_prompt,
+            mut provider_host_prompt,
             structure_truncated,
             ..
         } = std::mem::take(&mut *capture.lock().unwrap_or_else(|p| p.into_inner()));
@@ -467,6 +469,10 @@ impl ActiveTaskGuard {
             if wire.zero_rtt_continuations == 0 && zero_rtt_mcp_ops > 0 {
                 wire.zero_rtt_continuations = zero_rtt_mcp_ops;
             }
+        }
+        // A checked-out peer can die before its first event and force a cold replay.
+        if let Some(trace) = &mut provider_host_prompt {
+            trace.session_reused = session_reused;
         }
         let mut payload = FullContextPayload {
             request,

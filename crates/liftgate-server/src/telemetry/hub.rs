@@ -302,8 +302,8 @@ impl TelemetryHub {
         let _ = self.shutdown_tx.send_replace(true);
     }
 
-    /// Tags an active task with the route graph, trace and session routing gave it; `None` keeps
-    /// what the task already has.
+    /// A fast provider can finish before routing releases the first event.
+    /// Tag the winning attempt even if it has already moved to recent tasks.
     pub fn tag_task_route(
         &self,
         task_id: &str,
@@ -312,7 +312,15 @@ impl TelemetryHub {
     ) {
         {
             let mut guard = self.lock_inner();
-            let Some(task) = guard.active_tasks.get_mut(task_id) else {
+            let TelemetryInner {
+                active_tasks,
+                recent_tasks,
+                ..
+            } = &mut *guard;
+            let Some(task) = active_tasks
+                .get_mut(task_id)
+                .or_else(|| recent_tasks.iter_mut().rfind(|t| t.task_id == task_id))
+            else {
                 return;
             };
             if let Some(route) = route {
