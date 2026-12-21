@@ -79,10 +79,8 @@ impl fmt::Display for InvalidField<'_> {
             }
             Expected::MissingAlternatives(branches) => {
                 f.write_str(" requires one of")?;
-                for branch in branches {
-                    if let Some(required) = branch.get("required") {
-                        write!(f, " {required}")?;
-                    }
+                for key in branches.iter().filter_map(single_required_key) {
+                    write!(f, " {key}")?;
                 }
                 Ok(())
             }
@@ -105,6 +103,13 @@ fn simple(schema: &Value) -> bool {
         ]
         .iter()
         .all(|k| schema.get(k).is_none())
+}
+
+fn single_required_key(branch: &Value) -> Option<&str> {
+    let [Value::String(key)] = branch.get("required")?.as_array()?.as_slice() else {
+        return None;
+    };
+    (simple(branch) && identifier(key)).then_some(key)
 }
 
 /// Check the fields of a normalized argument object. The gateway handles
@@ -152,25 +157,14 @@ fn check<'a>(
         return Ok(());
     }
     *visits -= 1;
-    // Report an impossible object only if *every* branch requires a
-    // missing key. Never select a branch or edit the supplied value.
-    if let Value::Object(fields) = value
-        && schema.get("$ref").is_none()
-        && schema.get("$dynamicRef").is_none()
-        && let Some(Value::Array(branches)) = schema.get("anyOf").or_else(|| schema.get("oneOf"))
-        && (1..=6).contains(&branches.len())
-        && branches.iter().all(|branch| {
-            simple(branch) && branch.get("required").and_then(Value::as_array).is_some_and(|required|
-                matches!(required.as_slice(), [Value::String(key)] if identifier(key) && !fields.contains_key(key)))
-        })
-    {
-        return Err(InvalidField::new(Expected::MissingAlternatives(branches)));
-    }
-    if !simple(schema)
+    let is_simple = simple(schema);
+    if (!is_simple && (schema.get("$ref").is_some() || schema.get("$dynamicRef").is_some()))
         || (value.is_null() && schema.get("nullable").and_then(Value::as_bool) == Some(true))
     {
         return Ok(());
     }
+    // An explicit outer type applies regardless of which alternative matches.
+    // A required-key rule alone cannot exclude a non-object.
     if let Some(kind) = schema.get("type").and_then(Value::as_str) {
         let valid = match kind {
             "string" => value.is_string(),
@@ -185,6 +179,21 @@ fn check<'a>(
         if !valid {
             return Err(InvalidField::new(Expected::Type(kind)));
         }
+    }
+    if !is_simple {
+        // Report an impossible object only if every branch requires a
+        // missing key. Never select a branch or edit the supplied value.
+        if let Value::Object(fields) = value
+            && let Some(Value::Array(branches)) =
+                schema.get("anyOf").or_else(|| schema.get("oneOf"))
+            && (1..=6).contains(&branches.len())
+            && branches.iter().all(|branch| {
+                single_required_key(branch).is_some_and(|key| !fields.contains_key(key))
+            })
+        {
+            return Err(InvalidField::new(Expected::MissingAlternatives(branches)));
+        }
+        return Ok(());
     }
     if let Some(choices @ Value::Array(values)) = schema.get("enum")
         && !values.is_empty()

@@ -733,6 +733,11 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                     json!({"name":"Read","arguments":{"file_path":"a","sources":[{}]}}),
                     vec!["sources[0]", "locator", "recordId"],
                 ),
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{"locator":"x"},null]}}),
+                    vec!["sources[1]", "object"],
+                ),
                 McpMockStep::CallTool {
                     usage_used: 9_800,
                     thoughts: vec!["Inspecting Cargo.toml and src/lib.rs in parallel.".to_owned()],
@@ -1193,9 +1198,9 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             .iter()
             .filter(|r| r.status == ToolCallStatus::PreflightRejected)
             .count(),
-        6
+        7
     );
-    assert_eq!(records.len(), 12);
+    assert_eq!(records.len(), 13);
     let read = records.iter().find(|r| r.call_id == s1_call_id).unwrap();
     assert!(read.output_spilled);
     assert!(read.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
