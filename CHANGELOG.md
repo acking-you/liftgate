@@ -4,18 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.56] - 2026-12-21
+
 ### Added
 
 - The built-in Antigravity instance now uses the caller's workspace when it declares a shell and an editor or patch tool. `--agy-client-workspace auto` is the default. Use `true` or `false` to override it.
+- The optimized Antigravity MCP bridge can look up active tool schemas even with tool virtualization off. Exact names take priority over suffix matches. The gateway reports invalid nested arguments and missing required fields before sending a call to the client.
+- The dashboard separates live tool output files from archived history and shows why a session could not be reused when that information is available.
 
 ### Changed
 
 - Codex CLI and App can combine quick checks and plan updates in one Code Mode cell when the client declares the nested tools. Hybrid mode keeps direct commands and patches available.
 - Oversized `exec` and `wait` results share the preview across text items and arrays of command results. Short checks stay visible between long logs. Line numbers and byte offsets point into one saved copy of the output.
+- Codex follow-ups share the 9,600-byte MCP reply budget with tool results and catalog changes. Larger follow-ups continue in a new prompt on the same session. Failed patches retain the original hunk length and failure location.
 
 ### Fixed
 
 - Native HTTP requests that preserve a forced tool or strict schema keep the full result when the gateway cannot offer its spill reader.
+- Managed Pi sessions can reuse the same Antigravity session after a one-turn hidden notice disappears, provided the branch, history and tool calls match. First turns with multiple user messages are now classified as cold starts.
+- Antigravity CLI 1.6.1 receives literal `/compact` text without appending a second copy to the request.
+- Tool calls report when the model received an excerpt even if Liftgate reused an existing file. Long outputs keep buried failure and receipt lines visible.
 
 ## [0.3.55] - 2026-12-20
 
