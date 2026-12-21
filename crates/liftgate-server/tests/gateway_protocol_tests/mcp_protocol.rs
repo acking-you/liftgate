@@ -481,6 +481,18 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         MockScript::McpInteractive {
             steps: vec![
                 McpMockStep::OtherServer,
+                // The dispatcher must reject a stringified array item without
+                // rewriting it into an object or forwarding it to the client.
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","ranges":[r#"{"unit":"line"}"#]}}),
+                    vec!["ranges[0]", "object"],
+                ),
+                local(
+                    "call_client_tool",
+                    json!({"name":"Read","arguments":{"file_path":"a","sources":[{}]}}),
+                    vec!["sources[0]", "locator", "recordId"],
+                ),
                 McpMockStep::CallTool {
                     usage_used: 9_800,
                     thoughts: vec!["Inspecting Cargo.toml and src/lib.rs in parallel.".to_owned()],
@@ -538,6 +550,11 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 ),
                 local(
                     "Read",
+                    json!({"file_path":"README.md","ranges":[{"typo":1}]}),
+                    vec!["ranges[0].typo", "unexpected field", "unit"],
+                ),
+                local(
+                    "Read",
                     json!({"file_path":"README.md","ranges":[{"unit":"char"}]}),
                     vec!["ranges[0].unit", "line"],
                 ),
@@ -590,7 +607,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 "type": "object",
                 "properties": {
                     "file_path": { "type": "string" },
-                    "ranges": {"type":"array","items":{"type":"object","properties":{
+                    "sources": {"type":"array","items":{"type":"object","anyOf":[
+                        {"required":["locator"]},{"required":["recordId"]}
+                    ]}},
+                    "ranges": {"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
                         "unit":{"enum":["line","byte"]},"note":{"type":"string","maxLength":2}
                     }}}
                 },
@@ -933,9 +953,9 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
             .iter()
             .filter(|r| r.status == ToolCallStatus::PreflightRejected)
             .count(),
-        3
+        6
     );
-    assert_eq!(records.len(), 9);
+    assert_eq!(records.len(), 12);
     let read = records.iter().find(|r| r.call_id == s1_call_id).unwrap();
     assert!(read.output_spilled);
     assert!(read.forwarded_output_bytes.is_some_and(|n| n <= 9_600));
