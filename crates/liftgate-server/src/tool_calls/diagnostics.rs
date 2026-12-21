@@ -25,6 +25,18 @@ pub fn readable_output(raw: &str) -> (String, bool) {
 pub use liftgate_v4a::diagnose_apply_patch_failure;
 use liftgate_v4a::extract_patch_field;
 
+/// Only a structured edit starts with one patch and runs checks strictly
+/// after it succeeds. Never infer rollback for a user-supplied script.
+pub(crate) fn diagnose_cell_patch(text: &str, patch: &str, limit: usize) -> Option<String> {
+    if text.len() > limit || !text.starts_with("Script failed\n") {
+        return None;
+    }
+    let (header, error) = text.split_once("\nScript error:\n")?;
+    let diag = diagnose_apply_patch_failure(error, Some(patch))?;
+    let report = format!("{header}\nScript error:\n{diag}\nNo shell checks ran.");
+    (report.len() <= limit).then_some(report)
+}
+
 /// Script language of a CodeMode call when the arguments or tool kind reveal it.
 #[must_use]
 pub fn script_language(is_custom: bool, arguments: &str) -> Option<String> {

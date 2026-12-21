@@ -117,6 +117,9 @@ pub enum ResolvedMcpIncoming {
     },
     /// Validated client tool call ready to suspend and emit over SSE/JSON to the caller.
     ForwardToClient {
+        /// Keep the model's actual input separate from the resolved client call.
+        wire_name: String,
+        wire_arguments: Value,
         client_name: String,
         arguments: String,
         is_custom: bool,
@@ -224,13 +227,73 @@ impl McpSessionHandle {
 
     /// Use the final form from tools/list, including Grok's single-underscore aliases.
     pub(crate) fn direct_name(&self, client: &str) -> Option<&str> {
-        let name = self.catalog.direct_name(client)?;
-        Some(
-            self.wire_aliases
-                .iter()
-                .find_map(|(alias, original)| (original == name).then_some(alias.as_str()))
-                .unwrap_or(name),
-        )
+        self.catalog
+            .direct_name(client)
+            .map(|name| self.wire_name(name))
+    }
+
+    fn wire_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.wire_aliases
+            .iter()
+            .find_map(|(alias, original)| (original == name).then_some(alias.as_str()))
+            .unwrap_or(name)
+    }
+
+    fn command_batch(&self, name: &str) -> Option<(u64, bool)> {
+        let schema = &self
+            .catalog
+            .wire_tools
+            .iter()
+            .find(|tool| tool.name == name)?
+            .input_schema;
+        let max = schema.pointer("/properties/commands/maxItems")?.as_u64()?;
+        Some((max, schema.pointer("/properties/patch").is_some()))
+    }
+
+    /// Grok can see a native Read even with an MCP-only session profile.
+    /// Identify the caller in the first ACP prompt, where host tools and
+    /// client tools can otherwise look interchangeable.
+    pub(crate) fn prepend_grok_workspace(&self, prompt: &mut String) {
+        use liftgate_types::session_key::McpOrchestratorContract;
+        use std::fmt::Write as _;
+
+        let spec = self.catalog.prompt_spec();
+        if !spec.is_codex {
+            return;
+        }
+        let exec = match spec.orchestrator {
+            Some(McpOrchestratorContract::CodexExec {
+                mcp_name, tools, ..
+            }) if tools.command.nested() => Some(mcp_name),
+            _ => None,
+        };
+        let command = self.direct_name("exec_command");
+        if exec.is_none() && command.is_none() {
+            return;
+        }
+        let server = &self.server_config.name;
+        let mut head = format!(
+            "<caller_workspace>Codex workspace tools are on MCP server {server}. Only {server}__* via use_tool reach the client."
+        );
+        if let Some(name) = exec {
+            let _ = write!(head, " {server}__{} accepts", self.wire_name(name));
+            if let Some((max, patch)) = self.command_batch(name) {
+                let _ = write!(
+                    head,
+                    " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent commands in parallel),"
+                );
+                if patch {
+                    head.push_str(" {\"patch\":\"...\"} (V4A, optional commands after success),");
+                }
+                head.push_str(" or");
+            }
+            head.push_str(" {\"code\":\"...\"}.");
+        }
+        if let Some(name) = command {
+            let _ = write!(head, " {server}__{name} accepts {{\"cmd\":\"...\"}}.");
+        }
+        head.push_str(" Host Read, Bash and Edit operate outside the caller.</caller_workspace>\n");
+        prompt.insert_str(0, &head);
     }
 
     #[must_use]
@@ -268,21 +331,12 @@ impl McpSessionHandle {
             && tools.command.nested()
         {
             let _ = write!(text, " ToolName=`{mcp_name}`");
-            if let Some(batch) = self
-                .catalog
-                .wire_tools
-                .iter()
-                .find(|tool| tool.name == mcp_name)
-                && let Some(max) = batch
-                    .input_schema
-                    .pointer("/properties/commands/maxItems")
-                    .and_then(serde_json::Value::as_u64)
-            {
+            if let Some((max, patch)) = self.command_batch(mcp_name) {
                 let _ = write!(
                     text,
                     " {{\"commands\":[\"...\",\"...\"]}} (1–{max} independent shell commands in parallel, one ordered reply)."
                 );
-                if batch.input_schema.pointer("/properties/patch").is_some() {
+                if patch {
                     text.push_str(" {\"patch\":\"...\",\"commands\":[\"...\"]} (V4A, optional checks only on success).");
                 }
             }
@@ -463,6 +517,8 @@ impl McpSessionHandle {
                 is_custom,
                 patch_repaired,
             } => ResolvedMcpIncoming::ForwardToClient {
+                wire_name: incoming.mcp_name,
+                wire_arguments: incoming.arguments,
                 client_name,
                 arguments,
                 is_custom,

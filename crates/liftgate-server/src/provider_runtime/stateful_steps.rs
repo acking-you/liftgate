@@ -132,7 +132,31 @@ impl HostedWebCalls {
 pub(super) struct ParkedMcpCall {
     pub(super) call_id: String,
     pub(super) tool_name: String,
+    pub(super) cell: Option<CodexReply>,
     pub(super) reply_tx: oneshot::Sender<McpToolCallReply>,
+}
+
+/// Carry only what the matched ACP reply needs. Never parse the generated
+/// JavaScript to guess whether the caller submitted an isolated edit.
+pub(super) enum CodexReply {
+    Patch(String),
+    Listings(usize),
+    Other,
+}
+
+impl CodexReply {
+    pub(super) fn from_input(mut args: Value) -> Self {
+        if args.get("code").is_none()
+            && let Some(Value::String(patch)) = args.get_mut("patch").map(Value::take)
+            && patch.len() <= crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES
+        {
+            return Self::Patch(patch);
+        }
+        match liftgate_types::canonical::CodexOutputLayout::listing_count(&args) {
+            0 => Self::Other,
+            n => Self::Listings(n),
+        }
+    }
 }
 
 pub(super) struct AttachedGrokMcpState {
@@ -184,8 +208,9 @@ async fn format_stateful_prompt_slice(
     msgs: &[CanonicalMessage],
     start: usize,
     history: Option<&liftgate_spill::HistorySpill>,
+    archive_cells: bool,
 ) -> Result<(String, Vec<StatefulInputImage>), StatefulRpcError> {
-    let (text, images, ends) = render_stateful_prompt(msgs, history.is_some());
+    let (text, images, ends) = render_stateful_prompt(msgs, history.is_some(), archive_cells);
     let Some(history) = history else {
         return Ok((text, images));
     };
@@ -211,6 +236,7 @@ fn history_error(err: liftgate_spill::HistoryError) -> StatefulRpcError {
 fn render_stateful_prompt(
     msgs: &[CanonicalMessage],
     lossless: bool,
+    archive_cells: bool,
 ) -> (
     String,
     Vec<StatefulInputImage>,
@@ -252,6 +278,17 @@ fn render_stateful_prompt(
     let mut prompt_buf = String::with_capacity(1024);
     let mut ends = Vec::with_capacity(msgs.len());
     let mut call_args_by_id: HashMap<&str, &str> = HashMap::new();
+    // This is a presentation change for a cold peer only. Keep pending
+    // calls, hashes, continuation state and arbitrary JS byte-for-byte.
+    let completed = archive_cells.then(|| {
+        msgs.iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                CanonicalPart::ToolResult { call_id, .. } => Some(call_id.as_str()),
+                _ => None,
+            })
+            .collect::<std::collections::HashSet<_>>()
+    });
     for m in msgs {
         let tag = match m.role {
             CanonicalRole::User => "user",
@@ -272,7 +309,7 @@ fn render_stateful_prompt(
                     call_id,
                     name,
                     arguments,
-                    ..
+                    is_custom,
                 } => {
                     call_args_by_id.insert(call_id.as_str(), arguments.as_str());
                     let rendered_args: std::borrow::Cow<'_, str> = if (name
@@ -285,6 +322,15 @@ fn render_stateful_prompt(
                             "[completed V4A patch ({} bytes)]",
                             arguments.len()
                         ))
+                    } else if *is_custom
+                        && (name == "exec" || name.ends_with(".exec"))
+                        && completed
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(call_id.as_str()))
+                        && let Some(summary) =
+                            liftgate_codex_cell::archive_summary(arguments, arguments.len())
+                    {
+                        std::borrow::Cow::Owned(summary)
                     } else {
                         std::borrow::Cow::Borrowed(arguments.as_str())
                     };
@@ -400,14 +446,14 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     system_fp: u64,
     tools_fp: u64,
     dynamic_tools: &[StatefulClientToolSpec],
-    tool_choice: Option<&liftgate_types::canonical::ToolCallConstraints>,
+    req: &NormalizedTurnRequest,
     dynamic_name: Option<&str>,
     custom_tool_names: &std::collections::HashSet<String>,
     conv_msgs: &[CanonicalMessage],
     history: Option<&liftgate_spill::HistorySpill>,
     enable_native_web_search: bool,
     is_grok_native: bool,
-    active_client_tools: &[CanonicalToolSpec],
+    code_mode_enhancements: bool,
     mcp_server: Option<&Arc<crate::mcp_bridge::LoopbackMcpServer>>,
     fresh_mcp_catalog: Option<McpSessionCatalog>,
     bridge_rules_for_mcp: Option<&str>,
@@ -423,6 +469,8 @@ where
     F: FnMut(String, Value) -> Fut + Send,
     Fut: std::future::Future<Output = DynamicToolDisposition> + Send,
 {
+    let active_client_tools = &req.client_tools;
+    let tool_choice = req.tool_constraints.as_deref();
     if dialect == StatefulDialect::CodeBuddyAcp
         && !active_client_tools.is_empty()
         && mcp_server.is_none()
@@ -467,7 +515,29 @@ where
                         .iter()
                         .find(|o| normalize_tool_call_stem(&o.call_id) == target_stem);
                     let (mut text, is_error, imgs) = match matched {
-                        Some(o) => (o.output.clone(), o.is_error, o.images.as_slice()),
+                        Some(o) => {
+                            let raw = o.output.as_str();
+                            let failed = o.is_error
+                                || (parked.cell.is_some() && raw.starts_with("Script failed\n"));
+                            let compact = match &parked.cell {
+                                Some(CodexReply::Patch(patch)) => {
+                                    crate::tool_calls::diagnose_cell_patch(
+                                        raw,
+                                        patch,
+                                        crate::tool_calls::DEFAULT_MAX_TOOL_CALL_FIELD_BYTES,
+                                    )
+                                }
+                                Some(CodexReply::Listings(n)) if !failed => req
+                                    .codex_output(&o.call_id, &parked.tool_name)
+                                    .and_then(|layout| layout.compact_listings(raw, raw, *n)),
+                                _ => None,
+                            };
+                            (
+                                compact.unwrap_or_else(|| o.output.clone()),
+                                failed,
+                                o.images.as_slice(),
+                            )
+                        }
                         None => (
                             format!(
                                 "Tool call `{}` was not executed by caller.",
@@ -557,7 +627,7 @@ where
 
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
             let (mut delta_text, delta_images) =
-                format_stateful_prompt_slice(delta_slice, delta_start, history).await?;
+                format_stateful_prompt_slice(delta_slice, delta_start, history, false).await?;
             apply_step_choice(
                 &mut delta_text,
                 tool_choice,
@@ -609,8 +679,12 @@ where
     if let Some(history) = history {
         history.restore(&[]);
     }
+    let archive_cells = code_mode_enhancements
+        && active_client_tools
+            .iter()
+            .any(liftgate_types::session_key::is_codex_exec_orchestrator_tool);
     let (mut full_prompt_text, full_turn_images) =
-        format_stateful_prompt_slice(conv_msgs, 0, history).await?;
+        format_stateful_prompt_slice(conv_msgs, 0, history, archive_cells).await?;
     let mut mcp_servers = Vec::new();
     let mut codebuddy_catalog = None;
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
@@ -627,6 +701,12 @@ where
         };
         if let Some(rules) = bridge_rules_for_mcp {
             handle.record_bridge_rules(rules);
+            if dialect == StatefulDialect::GrokAcp
+                && is_grok_native
+                && tool_choice.and_then(|choice| choice.named()).is_none()
+            {
+                handle.prepend_grok_workspace(&mut full_prompt_text);
+            }
         }
         mcp_servers.push(handle.server_config().clone());
         apply_step_choice(

@@ -354,10 +354,15 @@ pub(super) fn convert_tool_output_parts(
     layouts: &mut std::collections::HashMap<String, crate::canonical::CodexOutputLayout>,
 ) -> Result<Vec<CanonicalPart>, ProtocolError> {
     let (summary_text, image_parts) = extract_tool_output_payload(output, |items, joined| {
-        // The App can attach a tool update to this same reply. Its size
-        // becomes known only when the gateway resumes the pending call.
-        if joined.len() > crate::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES
-            && let Some(layout) = crate::canonical::CodexOutputLayout::capture(items, joined)
+        use crate::canonical::CodexOutputLayout;
+        // An App tool update affects the inline budget only at resume.
+        // A shorter structured listing still needs the original boundaries
+        // to check every command's exit code before grouping matching paths.
+        let listing = joined.len() >= CodexOutputLayout::MIN_LISTING_BYTES
+            && items.len() > 1
+            && joined.starts_with("Script completed\n");
+        if (listing || joined.len() > crate::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES)
+            && let Some(layout) = CodexOutputLayout::capture(items, joined)
         {
             layouts.insert(call_id.to_owned(), layout);
         }

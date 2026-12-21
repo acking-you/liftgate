@@ -594,8 +594,8 @@ pub(super) async fn execute_stateful_dialect_turn(
                     .map(|tool| tool.name.as_str())
             });
 
-        let dyn_cat_for_peer = dynamic_catalog.clone();
-        let tools_for_peer = req.client_tools.clone();
+        let dyn_cat_for_peer = dynamic_catalog.as_ref();
+        let tools_for_peer = req.client_tools.as_slice();
         let dyn_searches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dyn_heals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dyn_searches_c = Arc::clone(&dyn_searches);
@@ -624,17 +624,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                     .get(&wire_name)
                     .cloned()
                     .unwrap_or(wire_name);
-                let dyn_cat = dyn_cat_for_peer.clone();
-                let tools = tools_for_peer.clone();
                 let searches = Arc::clone(&dyn_searches_c);
                 let heals = Arc::clone(&dyn_heals_c);
                 let history = history_spill.as_ref();
                 let reads = &reads;
                 async move {
-                    if let Some(ref cat) = dyn_cat {
+                    if let Some(cat) = dyn_cat_for_peer {
                         match cat
                             .routing_table
-                            .resolve_call(&wire_name, &args_val, &tools)
+                            .resolve_call(&wire_name, &args_val, tools_for_peer)
                         {
                             VirtualizedCallDecision::LocalReply {
                                 text,
@@ -693,14 +691,14 @@ pub(super) async fn execute_stateful_dialect_turn(
                     system_fp,
                     tools_fp,
                     &dynamic_tools,
-                    req.tool_constraints.as_deref(),
+                    &req,
                     dynamic_name,
                     &custom_names_for_run,
                     &conv_msgs_for_run,
                     history_spill.as_ref(),
                     enable_native_web_search,
                     is_grok_native,
-                    &tools_for_peer,
+                    resolved.optimization.code_mode_enhancements,
                     mcp_server_for_worker.as_ref(),
                     fresh_mcp_catalog,
                     bridge_rules_for_mcp.as_deref(),
@@ -741,6 +739,37 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut web = HostedWebCalls::default();
         let mut zero_rtt_count = 0usize;
         let resp_stem = response_id_stem(&response_id_for_store).to_owned();
+
+        // Both loopback MCP and native dynamic tools can translate a small
+        // model input into a much larger client script. Identify the tool
+        // after routing, preserving both inputs for the inspector.
+        let record_call = |id: &str,
+                           wire_name: String,
+                           wire_arguments: String,
+                           name: &str,
+                           args: &str,
+                           custom: bool,
+                           repaired: bool| {
+            let spec = req.client_tools.iter().find(|tool| tool.name == name);
+            let is_orchestrator = spec.is_some_and(is_code_mode_orchestrator_tool);
+            task_guard.record_client_tool(name);
+            task_guard.begin_tool_call(ToolCallStart {
+                call_id: id.to_owned(),
+                route: ToolCallRoute::ClientRoundtrip,
+                wire_tool_name: wire_name,
+                client_tool_name: Some(name.to_owned()),
+                is_orchestrator,
+                code_language: if is_orchestrator {
+                    crate::tool_calls::script_language(custom, args)
+                } else {
+                    None
+                },
+                client_arguments: (wire_arguments != args).then(|| args.to_owned()),
+                wire_arguments,
+                v4a_auto_repaired: repaired,
+            });
+            custom && spec.is_some_and(liftgate_types::session_key::is_codex_exec_orchestrator_tool)
+        };
 
         loop {
             let cur_mcp_handle = match shared_mcp_handle.lock() {
@@ -798,6 +827,8 @@ pub(super) async fn execute_stateful_dialect_turn(
                             });
                         }
                         ResolvedMcpIncoming::ForwardToClient {
+                            wire_name,
+                            wire_arguments,
                             client_name,
                             arguments,
                             is_custom,
@@ -807,18 +838,8 @@ pub(super) async fn execute_stateful_dialect_turn(
                             any_client_event_emitted.store(true, Ordering::Release);
                             mcp_call_seq = mcp_call_seq.saturating_add(1);
                             let call_id = format!("call_{resp_stem}_{mcp_call_seq}");
-                            task_guard.record_client_tool(&client_name);
-                            task_guard.begin_tool_call(ToolCallStart {
-                                call_id: call_id.clone(),
-                                route: ToolCallRoute::ClientRoundtrip,
-                                wire_tool_name: client_name.clone(),
-                                client_tool_name: Some(client_name.clone()),
-                                is_orchestrator: false,
-                                code_language: None,
-                                wire_arguments: arguments.clone(),
-                                client_arguments: Some(arguments.clone()),
-                                v4a_auto_repaired: patch_repaired,
-                            });
+                            let codex = record_call(&call_id, wire_name, wire_arguments.to_string(),
+                                &client_name, &arguments, is_custom, patch_repaired);
                             assistant_tool_calls.push(CanonicalPart::ToolCall {
                                 call_id: call_id.clone(),
                                 name: client_name.clone(),
@@ -828,6 +849,8 @@ pub(super) async fn execute_stateful_dialect_turn(
                             parked_mcp_calls.push(ParkedMcpCall {
                                 call_id: call_id.clone(),
                                 tool_name: client_name.clone(),
+                                cell: (codex && resolved.optimization.code_mode_enhancements)
+                                    .then(|| CodexReply::from_input(wire_arguments)),
                                 reply_tx,
                             });
                             stop_reason = "tool_use".to_owned();
@@ -869,10 +892,10 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 is_custom: raw_is_custom,
                             } => {
                                 any_client_event_emitted.store(true, Ordering::Release);
+                                let original_name = wire_name;
                                 let wire_name = alias_to_client
-                                    .get(&wire_name)
-                                    .cloned()
-                                    .unwrap_or(wire_name);
+                                    .get(&original_name)
+                                    .unwrap_or(&original_name);
                                 let (client_name, client_args, is_custom, patch_repaired) =
                                     if let Some(ref cat) = dynamic_catalog {
                                         let parsed = if raw_is_custom {
@@ -882,7 +905,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                                                 .unwrap_or_else(|_| json!({}))
                                         };
                                         match cat.routing_table.resolve_call(
-                                            &wire_name,
+                                            wire_name,
                                             &parsed,
                                             &req.client_tools,
                                         ) {
@@ -896,7 +919,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                                                 wire_name.clone(),
                                                 raw_args.clone(),
                                                 raw_is_custom
-                                                    || custom_tool_names.contains(&wire_name),
+                                                    || custom_tool_names.contains(wire_name),
                                                 false,
                                             ),
                                         }
@@ -904,22 +927,12 @@ pub(super) async fn execute_stateful_dialect_turn(
                                         (
                                             wire_name.clone(),
                                             raw_args.clone(),
-                                            raw_is_custom || custom_tool_names.contains(&wire_name),
+                                            raw_is_custom || custom_tool_names.contains(wire_name),
                                             false,
                                         )
                                     };
-                                task_guard.record_client_tool(&client_name);
-                                task_guard.begin_tool_call(ToolCallStart {
-                                    call_id: id.clone(),
-                                    route: ToolCallRoute::ClientRoundtrip,
-                                    wire_tool_name: wire_name,
-                                    client_tool_name: Some(client_name.clone()),
-                                    is_orchestrator: false,
-                                    code_language: None,
-                                    wire_arguments: raw_args,
-                                    client_arguments: Some(client_args.clone()),
-                                    v4a_auto_repaired: patch_repaired,
-                                });
+                                record_call(&id, original_name, raw_args, &client_name,
+                                    &client_args, is_custom, patch_repaired);
                                 assistant_tool_calls.push(CanonicalPart::ToolCall {
                                     call_id: id.clone(),
                                     name: client_name.clone(),

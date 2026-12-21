@@ -6,6 +6,10 @@ use std::fmt::Write as _;
 use super::OutputLayout;
 
 impl OutputLayout {
+    /// Short searches can contain many repeated paths even when the
+    /// complete reply fits comfortably inside an inline preview.
+    pub const MIN_LISTING_BYTES: usize = 256;
+
     /// Only select display formatting for a batch consisting of file listings.
     /// This is a display hint, never used to authorize or change a command.
     #[must_use]
@@ -33,7 +37,7 @@ impl OutputLayout {
         if count == 0
             || self.items(input).len() != count
             || !self.header(input)?.starts_with("Script completed\n")
-            || preview.len() < 256
+            || preview.len() < Self::MIN_LISTING_BYTES
             || preview.contains(['\r', '\x1b'])
             || preview.contains("[matches in ")
             || preview.contains("[numbered rows ")

@@ -94,7 +94,7 @@ for raw in sys.stdin:
             tf.write(f"PROMPT_{{prompt_idx}}:" + json.dumps(txt) + "\n")
         if prompt_idx == 1 and mcp_url:
             params = ({{"name":"wait_agent","arguments":{{}}}} if "wait for a peer" in txt
-                      else {{"name":"read_file","arguments":{{"path":"Cargo.toml"}}}})
+                      else {{"name":"exec","arguments":{{"commands":["rg -n workspace crates"]}}}})
             payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
             # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
@@ -396,6 +396,10 @@ for raw in sys.stdin:
         "description": "Read file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
     }]);
+    let grok_tools = json!([tool_decl[0], {
+        "type":"custom", "name":"exec", "format":{"type":"text"},
+        "description":"declare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };"
+    }]);
 
     let mut last_response_id = String::new();
     for (route_prefix, model_name, expected_resume_prefix, expected_turn3_prefix, other) in [
@@ -409,7 +413,7 @@ for raw in sys.stdin:
         (
             "/p/grok-acp/v1/responses",
             "grok-4.20",
-            "Grok MCP resumed: [workspace]",
+            "[matches in crates/cli/Cargo.toml | 20 rows]",
             "Grok Turn 3 delta OK: Summarize workspace",
             "codex-app-server",
         ),
@@ -428,6 +432,8 @@ for raw in sys.stdin:
             "pi",
         ),
     ] {
+        let grok = route_prefix == "/p/grok-acp/v1/responses";
+        let tool_decl = if grok { &grok_tools } else { &tool_decl };
         let r1 = router
             .clone()
             .oneshot(
@@ -455,13 +461,37 @@ for raw in sys.stdin:
             serde_json::from_slice(&to_bytes(r1.into_body(), 64 * 1024).await.unwrap()).unwrap();
         assert_eq!(st1, StatusCode::OK, "{route_prefix}: {b1}");
         let r1_id = b1["id"].as_str().unwrap().to_owned();
+        let (kind, name) = if grok {
+            ("custom_tool_call", "exec")
+        } else {
+            ("function_call", "read_file")
+        };
         let fc = b1["output"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|i| i["type"] == "function_call" && i["name"] == "read_file")
-            .expect("expected read_file function_call on Turn 1");
+            .find(|i| i["type"] == kind && i["name"] == name)
+            .expect("expected a client tool call on Turn 1");
         let call_id = fc["call_id"].as_str().unwrap().to_owned();
+        let result = if grok {
+            let detail = telemetry.tool_call_detail(&call_id).unwrap();
+            assert!(detail.record.is_orchestrator);
+            assert_eq!(detail.record.code_language.as_deref(), Some("js"));
+            assert_eq!(
+                detail.wire_arguments,
+                r#"{"commands":["rg -n workspace crates"]}"#
+            );
+            assert_eq!(detail.client_arguments.as_deref(), fc["input"].as_str());
+            let rows = (1..=20)
+                .map(|i| format!("crates/cli/Cargo.toml:{i}:workspace = true\n"))
+                .collect::<String>();
+            json!({"type":"custom_tool_call_output","call_id":call_id,"output":[
+                {"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                {"type":"input_text","text":format!("{{\"exit_code\":0,\"original_token_count\":175}}\n{rows}")}
+            ]})
+        } else {
+            json!({"type":"function_call_output","call_id":call_id,"output":"[workspace]"})
+        };
         // A small host can retire unrelated idle CLIs without losing the
         // outstanding tool RPC. The follow-up below must still be a delta.
         registry.stateful_pool().retire_idle();
@@ -482,11 +512,7 @@ for raw in sys.stdin:
                             "model": model_name,
                             "stream": false,
                             "previous_response_id": r1_id,
-                            "input": [{
-                                "type": "function_call_output",
-                                "call_id": call_id,
-                                "output": "[workspace]"
-                            }],
+                            "input": [result],
                             "tools": tool_decl
                         })
                         .to_string(),
@@ -594,6 +620,11 @@ for raw in sys.stdin:
     let codex_turn_log = std::fs::read_to_string(&codex_turns).unwrap();
     assert!(codex_turn_log.contains("TURN_2:\"Summarize workspace\""));
     let grok_turn_log = std::fs::read_to_string(&grok_turns).unwrap();
+    // Only the cold prompt identifies the caller's actual MCP tools. A
+    // nested command does not grant direct shell or edit capabilities.
+    assert_eq!(grok_turn_log.matches("<caller_workspace>").count(), 1);
+    assert!(grok_turn_log.contains("lg__exec ") && grok_turn_log.contains("commands"));
+    assert!(!grok_turn_log.contains("lg__exec_command") && !grok_turn_log.contains("V4A"));
     assert!(grok_turn_log.contains("PROMPT_2:\"Summarize workspace\""));
     let pi_turn_log = std::fs::read_to_string(&pi_turns).unwrap();
     assert!(pi_turn_log.contains("TURN_2:\"Summarize workspace\""));

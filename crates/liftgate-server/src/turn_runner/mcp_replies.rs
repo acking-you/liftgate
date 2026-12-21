@@ -113,20 +113,12 @@ fn sanitize_mcp_tool_result_text_with_policy(
     } else {
         MAX_INLINE_MCP_TOOL_RESULT_WITH_SPILL_BYTES
     };
-    // Only a structured edit starts with exactly one patch and cannot
-    // run shell checks before it succeeds. Arbitrary JS has no such
-    // guarantee and may already have made other changes.
     if !is_patch_tool
         && optimization.code_mode_enhancements
         && let Some(args) = patch_arguments
-        && term_clean.len() <= limit
-        && let Some((header, error)) = term_clean.split_once("\nScript error:\n")
-        && let Some(diag) = crate::tool_calls::diagnose_apply_patch_failure(error, Some(args))
+        && let Some(report) = crate::tool_calls::diagnose_cell_patch(&term_clean, args, limit)
     {
-        let report = format!("{header}\nScript error:\n{diag}\nNo shell checks ran.");
-        if report.len() <= limit {
-            return (report, false);
-        }
+        return (report, false);
     }
     let mut spilled = false;
     let mut sanitized = if allow_spill && spill_store.is_some() && term_clean.len() > limit {

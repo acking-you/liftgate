@@ -2153,6 +2153,7 @@ dependencies = [
  "liftgate-chat-completions",
  "liftgate-cli-install",
  "liftgate-codemode-js",
+ "liftgate-codex-cell",
  "liftgate-codex-models",
  "liftgate-context-capture",
  "liftgate-desktop-catalog",

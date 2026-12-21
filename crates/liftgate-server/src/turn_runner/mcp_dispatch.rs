@@ -134,6 +134,7 @@ impl McpRejections {
                     is_custom,
                     patch_repaired,
                     reply_tx,
+                    ..
                 } => {
                     self.disabled = 0;
                     self.preflight = 0;
