@@ -409,7 +409,7 @@ for raw in sys.stdin:
     }]);
     let grok_tools = json!([tool_decl[0], {
         "type":"custom", "name":"exec", "format":{"type":"text"},
-        "description":"declare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };"
+        "description":"declare const tools: { exec_command(args: { cmd: string }): Promise<unknown>; };\ndeclare const tools: { mcp__cua_repl__js(args: { code: string }): Promise<unknown>; };"
     }]);
 
     let mut last_response_id = String::new();
@@ -670,6 +670,8 @@ for raw in sys.stdin:
     // nested command does not grant direct shell or edit capabilities.
     assert_eq!(grok_turn_log.matches("<caller_workspace>").count(), 1);
     assert!(grok_turn_log.contains("CallDynamicTool toolName=exec "));
+    assert!(grok_turn_log.contains("tools.mcp__cua_repl__js"));
+    assert!(!grok_turn_log.contains("toolName=mcp_cua_repl_js"));
     assert!(grok_turn_log.contains("lg__exec ") && grok_turn_log.contains("commands"));
     assert!(!grok_turn_log.contains("lg__exec_command") && !grok_turn_log.contains("V4A"));
     assert!(grok_turn_log.contains("PROMPT_2:\"Summarize workspace\""));
@@ -728,8 +730,15 @@ for raw in sys.stdin:
     // The live ACP reader must reach the original batch via the reference
     // in the preview, without a second round trip to Codex.
     let uri = "/p/grok-acp/v1/responses";
+    // A directly registered UI tool takes precedence over the JS binding.
+    let desktop_tools = json!([grok_tools[0], grok_tools[1], {
+        "type":"namespace","name":"mcp__cua_repl","tools":[{
+            "type":"function","name":"js",
+            "parameters":{"type":"object","properties":{"code":{"type":"string"}}}
+        }]
+    }]);
     let batch = |input: Value, previous: Option<&Value>| {
-        json!({"model":"grok-4.20","stream":false,"tools":grok_tools,
+        json!({"model":"grok-4.20","stream":false,"tools":desktop_tools,
                "instructions":"Large batch", "previous_response_id":previous, "input":input})
     };
     let (_, _, first) = api_with(
@@ -760,6 +769,9 @@ for raw in sys.stdin:
     )
     .await;
     assert!(second.to_string().contains("hidden row"), "{second}");
+    let desktop_log = std::fs::read_to_string(&grok_turns).unwrap();
+    assert!(desktop_log.contains("toolName=mcp_cua_repl_js "));
+    assert_eq!(desktop_log.matches("tools.mcp__cua_repl__js").count(), 1);
     assert!(
         telemetry
             .tool_call_detail(id)

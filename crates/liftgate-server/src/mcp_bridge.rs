@@ -250,6 +250,30 @@ impl McpSessionHandle {
         Some((max, schema.pointer("/properties/patch").is_some()))
     }
 
+    fn direct_ui_repl(&self) -> Option<&str> {
+        self.direct_name("mcp__cua_repl.js")
+            .or_else(|| self.direct_name("mcp__cua_repl__js"))
+    }
+
+    // The caller's persistent REPL owns its UI handles. Grok rewrites
+    // separators in MCP names, but the JavaScript binding stays literal.
+    fn append_nested_ui(&self, text: &mut String) {
+        use liftgate_types::session_key::McpOrchestratorContract;
+        use std::fmt::Write as _;
+
+        if let Some(McpOrchestratorContract::CodexExec {
+            mcp_name, tools, ..
+        }) = self.catalog.orchestrator_contract()
+            && tools.nested_cua
+        {
+            let name = self.wire_name(mcp_name);
+            let _ = write!(
+                text,
+                " Browser and native UI belong to `tools.mcp__cua_repl__js` inside `{name}`."
+            );
+        }
+    }
+
     /// Grok can see a native Read even with an MCP-only session profile.
     /// Identify the caller in the first ACP prompt, where host tools and
     /// client tools can otherwise look interchangeable.
@@ -264,11 +288,12 @@ impl McpSessionHandle {
         let exec = match spec.orchestrator {
             Some(McpOrchestratorContract::CodexExec {
                 mcp_name, tools, ..
-            }) if tools.command.nested() => Some(mcp_name),
+            }) if tools.command.nested() || tools.nested_cua => Some(mcp_name),
             _ => None,
         };
         let command = self.direct_name("exec_command");
-        if exec.is_none() && command.is_none() {
+        let ui = self.direct_ui_repl();
+        if exec.is_none() && command.is_none() && ui.is_none() {
             return;
         }
         let server = &self.server_config.name;
@@ -299,6 +324,14 @@ impl McpSessionHandle {
                 head,
                 " CallDynamicTool toolName={name} arguments {{\"cmd\":\"...\"}} runs a shell command."
             );
+        }
+        if let Some(ui) = ui {
+            let _ = write!(
+                head,
+                " Browser and native UI use the caller's persistent JS toolName={ui} in namespace {server}. Respect access denials."
+            );
+        } else {
+            self.append_nested_ui(&mut head);
         }
         head.push_str("</caller_workspace>\n");
         prompt.insert_str(0, &head);
@@ -361,25 +394,13 @@ impl McpSessionHandle {
         if let Some(view) = self.direct_name("view_image") {
             let _ = write!(text, " ToolName=`{view}` {{\"path\":\"...\"}}.");
         }
-        // A provider can expose a similarly named REPL on a different server.
-        // Only the caller's current registration owns its UI session.
-        if let Some(ui) = self
-            .direct_name("mcp__cua_repl.js")
-            .or_else(|| self.direct_name("mcp__cua_repl__js"))
-        {
+        if let Some(ui) = self.direct_ui_repl() {
             let _ = write!(
                 text,
                 " Browser and native UI belong to ServerName=`{server}`, ToolName=`{ui}` (persistent JS). Respect access denials."
             );
-        } else if let Some(McpOrchestratorContract::CodexExec {
-            mcp_name, tools, ..
-        }) = exec
-            && tools.nested_cua
-        {
-            let _ = write!(
-                text,
-                " Browser and native UI belong to `tools.mcp__cua_repl__js` inside `{mcp_name}`."
-            );
+        } else {
+            self.append_nested_ui(text);
         }
         if self.catalog.has_context_spill_reader {
             let scope = if let Some(McpOrchestratorContract::CodexExec { tools, .. }) = exec

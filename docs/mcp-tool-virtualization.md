@@ -129,6 +129,11 @@ prompt. `CallDynamicTool` takes a bare `toolName` and `arguments` in namespace
 `lg`. Legacy `use_tool` takes `lg__<name>` and `tool_input`. The host profile
 requests a limited tool set. The gateway cannot enforce the host's tool list.
 
+For browser and desktop sessions the hint uses the caller's registered
+REPL name from `tools/list` (for example, Grok's `mcp_cua_repl_js`).
+If the REPL is available only through `exec`, the hint uses the literal
+JavaScript binding `tools.mcp__cua_repl__js`. It omits unavailable tools.
+
 When the client exposes both a direct shell tool and a nested command,
 providers that support parallel calls can run independent direct reads in
 one model turn. A Codex `exec` call runs alone and can batch work internally.
