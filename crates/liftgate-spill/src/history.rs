@@ -1,13 +1,16 @@
 //! Keep the original rendered history locally. Only the outbound text changes,
 //! never the message list used for prefix matching, continuation or media retention.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, CodexOutputLayout,
 };
-use liftgate_types::session_key::{SpillReaderName, fit_codex_tool_result};
+use liftgate_types::session_key::{
+    SpillReaderName, fit_codex_tool_result, is_conversational_user_message,
+};
 pub use liftgate_types::telemetry::HistoryScope;
 use liftgate_types::telemetry::{HistoryRange, SpillEvent, SpillKind, SpillReason, SpillStorage};
 use thiserror::Error;
@@ -83,10 +86,12 @@ impl HistorySpill {
 
     /// The first index is zero based. The user-facing file, notice and trace
     /// all use one-based numbers, even when the input is just a warm delta.
+    /// `text` is `messages` rendered, with one end for each.
     pub async fn fit(
         &self,
         text: String,
         ends: Vec<MessageEnd>,
+        messages: &[CanonicalMessage],
         first_index: usize,
         available: usize,
         scope: HistoryScope,
@@ -95,6 +100,12 @@ impl HistorySpill {
         let Some(reason) = spill_reason(text.len(), budget, ends.len()) else {
             return Ok(text);
         };
+        let from_user: Vec<_> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, msg)| is_conversational_user_message(msg))
+            .map(|(i, _)| i)
+            .collect();
         let this = self.clone();
         tokio::task::spawn_blocking(move || {
             let mut event = SpillEvent {
@@ -112,7 +123,7 @@ impl HistorySpill {
                     inline_from: None,
                 }),
             };
-            let result = this.excerpt(&text, &ends, first_index, budget, &mut event);
+            let result = this.excerpt(&text, &ends, &from_user, first_index, budget, &mut event);
             this.store.report(event);
             result
         })
@@ -124,6 +135,7 @@ impl HistorySpill {
         &self,
         text: &str,
         ends: &[MessageEnd],
+        from_user: &[usize],
         first: usize,
         budget: usize,
         event: &mut SpillEvent,
@@ -153,13 +165,42 @@ impl HistorySpill {
         // Prefer the newest complete messages. If the latest message alone is
         // too big, keep both its beginning and its end on UTF-8 boundaries.
         let room = budget.saturating_sub(NOTICE_ROOM);
-        let cut = ends
-            .iter()
-            .enumerate()
-            .find(|(i, msg)| {
-                ends.len() <= i + 1 + MAX_MESSAGES / 2 && text.len().saturating_sub(msg.end) <= room
-            })
-            .ok_or(HistoryError::Boundaries)?;
+        let last_omitted = |room: usize| {
+            ends.iter()
+                .enumerate()
+                .position(|(i, msg)| {
+                    ends.len() <= i + 1 + MAX_MESSAGES / 2
+                        && text.len().saturating_sub(msg.end) <= room
+                })
+                .ok_or(HistoryError::Boundaries)
+        };
+        let message = |i: usize| {
+            let start = i
+                .checked_sub(1)
+                .and_then(|i| ends.get(i))
+                .map_or(0, |msg| msg.end);
+            ends.get(i)
+                .and_then(|msg| text.get(start..msg.end))
+                .ok_or(HistoryError::Boundaries)
+        };
+        // A long tool loop pushes the request it works on out of the newest
+        // messages, and the model would not know what it is doing. What the
+        // user said before them may take a quarter of the room.
+        let mut cut = last_omitted(room - room / 4)?;
+        let mut said = Vec::new();
+        let mut taken = 0;
+        let before = |i: &&usize| **i <= cut && **i + 1 < ends.len();
+        for &i in from_user.iter().rev().filter(before) {
+            let kept = both_ends(message(i)?, room / 10);
+            let entry = format!("User message #{}:\n{kept}", first + i + 1);
+            if taken + entry.len() > room / 4 {
+                break;
+            }
+            taken += entry.len();
+            said.push((i, entry));
+        }
+        let room = room - taken;
+        cut = last_omitted(room)?;
         let mut inline = String::with_capacity(budget);
         let _ = writeln!(
             inline,
@@ -167,21 +208,19 @@ impl HistorySpill {
             first + 1,
             first + ends.len()
         );
-        if cut.0 + 1 < ends.len() {
-            let from = first + cut.0 + 2;
+        for (_, entry) in said.iter().rev().filter(|(i, _)| *i <= cut) {
+            inline.push_str(entry);
+        }
+        if cut + 1 < ends.len() {
+            let from = first + cut + 2;
             if let Some(range) = &mut event.history {
                 range.inline_from = Some(from);
             }
             let _ = writeln!(inline, "Recent messages from #{from}:");
-            inline.push_str(text.get(cut.1.end..).ok_or(HistoryError::Boundaries)?);
+            let kept = ends.get(cut).and_then(|msg| text.get(msg.end..));
+            inline.push_str(kept.ok_or(HistoryError::Boundaries)?);
         } else {
-            let latest_start = ends.iter().rev().nth(1).map_or(0, |msg| msg.end);
-            let latest = text.get(latest_start..).ok_or(HistoryError::Boundaries)?;
-            let head = latest.floor_char_boundary(room / 3);
-            let tail = latest.ceil_char_boundary(latest.len().saturating_sub(room - head));
-            inline.push_str(latest.get(..head).ok_or(HistoryError::Boundaries)?);
-            inline.push_str("\n[Middle omitted. Use read_context_spill for the full message.]\n");
-            inline.push_str(latest.get(tail..).ok_or(HistoryError::Boundaries)?);
+            inline.push_str(&both_ends(message(cut)?, room));
         }
         if inline.len() > budget {
             return Err(HistoryError::NoRoom);
@@ -296,6 +335,19 @@ impl HistorySpill {
     }
 }
 
+/// A message as it is, or both its ends when it is longer than `room`.
+fn both_ends(message: &str, room: usize) -> Cow<'_, str> {
+    if message.len() <= room {
+        return Cow::Borrowed(message);
+    }
+    let (head, rest) = message.split_at(message.floor_char_boundary(room / 3));
+    let tail = rest.ceil_char_boundary(rest.len().saturating_sub(room - head.len()));
+    Cow::Owned(format!(
+        "{head}\n[Middle omitted. Use read_context_spill for the full message.]\n{}",
+        rest.get(tail..).unwrap_or_default()
+    ))
+}
+
 /// Resolve a local call without ever forwarding an unknown reference to the client.
 pub async fn read_history(
     history: Option<&HistorySpill>,
@@ -324,9 +376,9 @@ pub async fn fit_replies<'a>(
     history: Option<&HistorySpill>,
     delta: &'a [CanonicalMessage],
     first: usize,
-) -> Result<std::borrow::Cow<'a, [CanonicalMessage]>, HistoryError> {
+) -> Result<Cow<'a, [CanonicalMessage]>, HistoryError> {
     let Some(history) = history else {
-        return Ok(std::borrow::Cow::Borrowed(delta));
+        return Ok(Cow::Borrowed(delta));
     };
     let mut total = 0usize;
     let mut count = 0usize;
@@ -341,7 +393,7 @@ pub async fn fit_replies<'a>(
         }
     }
     let Some(reason) = spill_reason(total, MAX_BYTES, delta.len()).filter(|_| count > 0) else {
-        return Ok(std::borrow::Cow::Borrowed(delta));
+        return Ok(Cow::Borrowed(delta));
     };
     let mut messages = delta.to_vec();
     let history = history.clone();
@@ -363,7 +415,7 @@ pub async fn fit_replies<'a>(
         };
         let result = history.shorten_replies(&mut messages, first, count, &mut event);
         history.store.report(event);
-        result.map(|()| std::borrow::Cow::Owned(messages))
+        result.map(|()| Cow::Owned(messages))
     })
     .await
     .map_err(HistoryError::Worker)?

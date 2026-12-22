@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - With Codex app-server, the model can use a tool that the client adds in the middle of a turn, as Claude Code does after a `ToolSearch`. Some of these tools, such as `NotebookEdit`, stayed out of reach for the rest of the session.
+- When Liftgate has to send a long conversation again to Codex app-server, Grok, CodeBuddy, Pi, Oh My Pi or Grok Bot, the prompt keeps what you said earlier. Only the newest messages were left before, so in the middle of a long run of tool calls the model no longer saw what it was working on.
 - When the client changes a tool's description or parameters between two turns, these agents no longer go on with the old version.
 
 ## [0.3.59] - 2026-12-23

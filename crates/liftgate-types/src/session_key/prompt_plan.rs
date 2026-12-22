@@ -898,4 +898,5 @@ fn compact_active_tool_result<S: TruncationSpillSink>(
 }
 
 mod archive;
+pub use archive::is_conversational_user_message;
 pub(super) use archive::*;

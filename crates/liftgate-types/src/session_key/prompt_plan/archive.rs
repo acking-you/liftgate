@@ -451,13 +451,20 @@ fn is_compaction_summary_message(msg: &CanonicalMessage) -> bool {
         })
 }
 
-pub(crate) fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {
+/// Whether the user says or shows something here, past tool results and what a harness adds.
+#[must_use]
+pub fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {
     if msg.role != CanonicalRole::User {
         return false;
     }
+    // A tool's images follow its result in the same message.
+    let has_results = msg
+        .parts
+        .iter()
+        .any(|part| matches!(part, CanonicalPart::ToolResult { .. }));
     for part in &msg.parts {
         match part {
-            CanonicalPart::ImageBase64 { .. } => return true,
+            CanonicalPart::ImageBase64 { .. } if !has_results => return true,
             CanonicalPart::Text(txt) => {
                 let cleaned = strip_unstable_harness_noise(txt);
                 let trimmed = cleaned.trim();
@@ -475,7 +482,8 @@ pub(crate) fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {
                 }
                 return true;
             }
-            CanonicalPart::Reasoning(_)
+            CanonicalPart::ImageBase64 { .. }
+            | CanonicalPart::Reasoning(_)
             | CanonicalPart::SignedThinking { .. }
             | CanonicalPart::RedactedThinking { .. }
             | CanonicalPart::ToolCall { .. }

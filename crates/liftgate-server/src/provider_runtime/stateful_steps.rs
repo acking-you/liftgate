@@ -290,7 +290,7 @@ async fn format_stateful_prompt_slice(
         liftgate_spill::HistoryScope::WarmDelta
     };
     let text = history
-        .fit(text, ends, start, usize::MAX, scope)
+        .fit(text, ends, msgs, start, usize::MAX, scope)
         .await
         .map_err(history_error)?;
     Ok((text, images))

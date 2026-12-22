@@ -232,9 +232,10 @@ a warm one. With spill enabled and a local reader available, the gateway
 writes the rendered text of those messages to `spills/history/` when it
 exceeds 32 messages or 96 KiB. Grok Bot first reserves space for its system
 instructions, tool catalog and any pending replies. The prompt keeps up to
-16 recent messages or both ends of one oversized message. An outstanding
-native tool round keeps each reply in its original slot with its call id.
-Images travel separately under the existing media policy.
+16 recent messages or both ends of one oversized message. What the user said
+before those comes first, newest messages preferred, in up to a quarter of the
+space. An outstanding native tool round keeps each reply in its original slot
+with its call id. Images travel separately under the existing media policy.
 
 The gateway serves `read_context_spill` locally. It can search for a message
 number or keyword and page by line or byte offset. Each live session retains
