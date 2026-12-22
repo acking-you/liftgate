@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.59] - 2026-12-23
+
 ### Fixed
 
 - Follow-ups on Codex app-server, Grok, CodeBuddy, Pi, Oh My Pi and Grok Bot no longer continue in another conversation's session when the two differ only in a tool result or image of equal length. The model could answer from a result that belonged to the other branch. Liftgate now compares results and images by content instead of length.
