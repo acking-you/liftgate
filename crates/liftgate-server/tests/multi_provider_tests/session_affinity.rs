@@ -26,6 +26,8 @@ for raw in sys.stdin:
         sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"userAgent":"warm-codex"}}}}) + "\n")
         sys.stdout.flush()
     elif method == "thread/start":
+        with open({turns_lit}, "a") as tf:
+            tf.write("TOOLS:" + json.dumps(msg["params"].get("dynamicTools")) + "\n")
         sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"thread":{{"id":"thr_live"}}}}}}) + "\n")
         sys.stdout.flush()
     elif method == "turn/start":
@@ -740,28 +742,66 @@ for raw in sys.stdin:
         let log = std::fs::read_to_string(&codex_spawns).unwrap();
         log.lines().count()
     };
-    let ask = async |picture: &str, rest: &[Value]| {
-        let mut input = vec![json!({"role":"user","content":[
+    let show = |picture: &str| {
+        json!({"role":"user","content":[
             {"type":"input_text","text":"Which file is this?"},
             {"type":"input_image","image_url":format!("data:image/png;base64,{picture}")}
-        ]})];
-        input.extend_from_slice(rest);
-        let body = json!({"model":"gpt-5.4","stream":false,"input":input,"tools":tool_decl});
-        let uri = "/p/codex-app-server/v1/responses";
-        let (status, _, answer) = api_with(&router, "POST", uri, &[], Some(body)).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        answer["output"][0].clone()
+        ]})
     };
-    let call = ask("AAAA", &[]).await;
-    let result =
-        json!({"type":"function_call_output","call_id":call["call_id"],"output":"[workspace]"});
+    // Returns the answer and what the client sends next: the call's result, or a new question.
+    let ask = async |input: &[Value], tools: &Value| {
+        let body = json!({"model":"gpt-5.4","stream":false,"input":input,"tools":tools});
+        let uri = "/p/codex-app-server/v1/responses";
+        let (status, _, body) = api_with(&router, "POST", uri, &[], Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answer = body["output"][0].clone();
+        let next = match &answer["call_id"] {
+            Value::Null => json!({"role":"user","content":"And the lexer?"}),
+            id => json!({"type":"function_call_output","call_id":id,"output":"[workspace]"}),
+        };
+        [answer, next]
+    };
+    let [call, result] = ask(&[show("AAAA")], &tool_decl).await;
     let before = spawns();
-    ask("BBBB", &[call, result]).await;
+    ask(&[show("BBBB"), call, result], &tool_decl).await;
     assert_eq!(
         spawns(),
         before + 1,
         "another picture may not resume this session"
     );
+
+    // Codex reads its tools once, so a conversation moves to a new process when they change,
+    // with a call open or between turns. The same tools again go on where they are.
+    let mut input = vec![json!({"role":"user","content":"Find the parser"})];
+    for (search_by, moves) in [
+        (None, 1),
+        (Some("pattern"), 1),
+        (Some("pattern"), 0),
+        (Some("regex"), 1),
+    ] {
+        let mut tools = tool_decl.clone();
+        tools
+            .as_array_mut()
+            .unwrap()
+            .extend(search_by.map(|parameter| {
+                json!({
+                    "type":"function", "name":"search",
+                    "parameters":{"type":"object","properties":{parameter:{"type":"string"}}}
+                })
+            }));
+        let before = spawns();
+        input.extend(ask(&input, &tools).await);
+        assert_eq!(spawns(), before + moves, "{tools}");
+        let log = std::fs::read_to_string(&codex_turns).unwrap();
+        let given = log
+            .lines()
+            .rfind(|line| line.starts_with("TOOLS:"))
+            .unwrap();
+        assert!(
+            search_by.is_none_or(|parameter| given.contains(parameter)),
+            "{given}"
+        );
+    }
 
     // The live ACP reader must reach the original batch via the reference
     // in the preview, without a second round trip to Codex.

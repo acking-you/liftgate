@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- With Codex app-server, the model can use a tool that the client adds in the middle of a turn, as Claude Code does after a `ToolSearch`. Some of these tools, such as `NotebookEdit`, stayed out of reach for the rest of the session.
+- When the client changes a tool's description or parameters between two turns, these agents no longer go on with the old version.
+
 ## [0.3.59] - 2026-12-23
 
 ### Fixed
