@@ -457,14 +457,12 @@ pub fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {
     if msg.role != CanonicalRole::User {
         return false;
     }
-    // A tool's images follow its result in the same message.
-    let has_results = msg
-        .parts
-        .iter()
-        .any(|part| matches!(part, CanonicalPart::ToolResult { .. }));
     for part in &msg.parts {
         match part {
-            CanonicalPart::ImageBase64 { .. } if !has_results => return true,
+            CanonicalPart::ImageBase64 {
+                in_tool_result: false,
+                ..
+            } => return true,
             CanonicalPart::Text(txt) => {
                 let cleaned = strip_unstable_harness_noise(txt);
                 let trimmed = cleaned.trim();

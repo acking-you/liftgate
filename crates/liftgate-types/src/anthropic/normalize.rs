@@ -262,7 +262,8 @@ pub fn normalize_anthropic_request_with_policy(
                                 output,
                                 is_error: is_error.unwrap_or(false),
                             });
-                            parts.extend(image_parts);
+                            parts
+                                .extend(image_parts.into_iter().map(CanonicalPart::in_tool_result));
                         }
                         AnthropicInputBlock::ServerToolUse { .. }
                         | AnthropicInputBlock::WebSearchToolResult { .. }

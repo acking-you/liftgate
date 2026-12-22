@@ -263,6 +263,7 @@ fn convert_part(part: &CanonicalPart, budget: &mut Budget) -> CapturedFullPart {
             media_type,
             data,
             declared_media_type,
+            in_tool_result: _,
         } => CapturedFullPart::Image {
             media_type: clip(media_type, METADATA_BYTES),
             declared_media_type: declared_media_type.clone(),

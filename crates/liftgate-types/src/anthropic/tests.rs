@@ -83,6 +83,12 @@ fn anthropic_normalization_preserves_hashes_across_tool_threshold_mutations_and_
 #[test]
 fn unknown_messages_clients_keep_their_system_prompt_and_tools() {
     let system = "You are Claude, created by Anthropic. Follow the studio style guide.";
+    let image = json!({
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
+    });
+    let lookup =
+        |id: &str| json!([{"type": "tool_use", "id": id, "name": "studio_lookup", "input": {}}]);
     let req = serde_json::from_value(json!({
         "model": "test",
         "system": system,
@@ -92,7 +98,17 @@ fn unknown_messages_clients_keep_their_system_prompt_and_tools() {
             {"name": "web_search", "type": "web_search_20250305"}
         ],
         "tool_choice": {"type": "tool", "name": "studio_lookup", "disable_parallel_tool_use":true},
-        "messages": [{"role": "user", "content": "Review the draft."}]
+        "messages": [
+            {"role": "user", "content": "Review the draft."},
+            {"role": "assistant", "content": lookup("a")},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": [image]}
+            ]},
+            {"role": "assistant", "content": lookup("b")},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "b", "content": "Found."}, image
+            ]}
+        ]
     }))
     .unwrap();
     let turn = normalize_anthropic_request(req).unwrap();
@@ -106,5 +122,15 @@ fn unknown_messages_clients_keep_their_system_prompt_and_tools() {
             .iter()
             .flat_map(|m| &m.parts)
             .any(|part| matches!(part, CanonicalPart::Text(text) if text.contains(system)))
+    );
+    // The picture in a tool result is the tool's. The one beside a result is the user's.
+    let from_user: Vec<_> = turn
+        .messages
+        .iter()
+        .map(crate::session_key::is_conversational_user_message)
+        .collect();
+    assert!(
+        from_user.ends_with(&[true, false, false, false, true]),
+        "{from_user:?}"
     );
 }
