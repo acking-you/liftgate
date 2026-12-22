@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.58] - 2026-12-23
+
 ### Fixed
 
 - When Liftgate restores an Antigravity conversation after an idle cleanup, an update or a restart, it tells the model the new MCP server name in every client. Only Codex received it before. In Pi, Claude Code and OpenCode the first tool calls could go to the old name and fail.
