@@ -243,6 +243,10 @@ pub fn normalize_anthropic_request_with_policy(
                                             }
                                         } else if let Some(t) = b.text {
                                             text_chunks.push(t);
+                                        } else if let Some(name) = b.tool_name {
+                                            // The client's tool search found this tool and
+                                            // declares it from now on.
+                                            text_chunks.push(format!("Loaded tool: {name}"));
                                         }
                                     }
                                     if text_chunks.is_empty() && !image_parts.is_empty() {

@@ -437,7 +437,10 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
                     {
                         "type": "tool_result",
                         "tool_use_id": toolu_id,
-                        "content": "# Hello World"
+                        "content": [
+                            { "type": "text", "text": "# Hello World" },
+                            { "type": "tool_reference", "tool_name": "NotebookEdit" }
+                        ]
                     }
                 ]
             }
@@ -468,6 +471,7 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
     assert_eq!(prompts[0].session_id, "sess_1");
     assert_eq!(prompts[1].session_id, "sess_1");
     assert!(prompts[1].text_joined.contains("# Hello World"));
+    assert!(prompts[1].text_joined.contains("NotebookEdit"));
     assert!(!prompts[1].text_joined.contains("<conversation_history>"));
 }
 
