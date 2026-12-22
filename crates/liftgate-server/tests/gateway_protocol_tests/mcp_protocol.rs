@@ -1546,6 +1546,7 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             "over-limit",
             "reaped",
             "reaped-edited",
+            "ambiguous",
             "closed",
             "changed",
             "literal",
@@ -1557,7 +1558,10 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             "duplicate",
             "missing",
         ] {
-            if !tool_call && matches!(case, "stale" | "duplicate" | "missing") {
+            // Only a completed prompt survives the loss of its worker.
+            if !tool_call && matches!(case, "stale" | "duplicate" | "missing")
+                || suspended && case == "ambiguous"
+            {
                 continue;
             }
             let plain = || MockScript::Immediate {
@@ -1654,7 +1658,8 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 json!({"role":"user","content":[{"type":"input_text","text":format!("[mem-cue] one turn {i}")}]})
             }));
             let first = format!("v1.00112233445566778899aabbccddeeff.1.{notices}");
-            let output = send(&input, marker.then_some(first.as_str())).await?;
+            let opening = input.clone();
+            let output = send(&opening, marker.then_some(first.as_str())).await?;
             if !suspended {
                 let hits = state.telemetry.low_cache_hits();
                 assert_eq!(
@@ -1672,15 +1677,18 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             if matches!(case, "edited" | "reaped-edited") {
                 input[0]["content"] = json!("open a ");
             }
-            // Only a completed prompt survives the loss of its worker.
             let restored = case == "reaped" && !suspended;
             if case == "closed" {
                 assert!(state.pool.close_idle_session("sess_1", backend.as_ref()));
-            } else if case.starts_with("reaped") {
+            } else if case.starts_with("reaped") || case == "ambiguous" {
                 let reaped = state
                     .pool
                     .reap_expired_idle_sessions(u64::MAX, 1, backend.as_ref());
                 assert_eq!(reaped, 1);
+            }
+            if case == "ambiguous" {
+                // The same step again: one candidate is stored, the other live.
+                send(&opening, Some(first.as_str())).await?;
             }
             if tool_call {
                 let call = output["output"]
@@ -1731,7 +1739,11 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 let prompts = backend.recorded_prompts.lock().unwrap();
                 assert_eq!(
                     prompts.len(),
-                    if warm && suspended { 1 } else { 2 },
+                    match case {
+                        "ambiguous" => 3,
+                        _ if warm && suspended => 1,
+                        _ => 2,
+                    },
                     "{mode} {case}"
                 );
                 assert_eq!(
@@ -1758,6 +1770,9 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 }
                 if matches!(case, "branch" | "session" | "over-limit" | "closed") {
                     assert_eq!(miss.prior_session_state, PriorSessionState::Missing);
+                }
+                if case == "ambiguous" {
+                    assert_eq!(miss.prior_session_state, PriorSessionState::Ambiguous);
                 }
                 if case == "partial" {
                     assert_eq!(miss.first_diff_index, Some(2));

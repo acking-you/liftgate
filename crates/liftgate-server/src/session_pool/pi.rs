@@ -56,32 +56,17 @@ impl StoredBranches {
     pub(super) fn retain_providers(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.0.retain(|branch| keep(&branch.record.provider_id));
     }
+}
 
-    fn find(
-        &self,
-        provider: &str,
-        matches: impl Fn(&Replay) -> bool,
-    ) -> Result<(usize, &StoredBranch), CacheMissDetails> {
-        let owned = |branch: &StoredBranch| branch.record.provider_id == provider;
-        unique(
-            self.0
-                .iter()
-                .enumerate()
-                .filter(|(_, branch)| owned(branch) && matches(&branch.proof)),
-        )
-    }
-
-    fn take(
-        &mut self,
-        provider: &str,
-        matches: impl Fn(&Replay) -> bool,
-    ) -> Result<StoredBranch, CacheMissDetails> {
-        let (index, _) = self.find(provider, matches)?;
-        self.0.remove(index).ok_or_else(missing)
-    }
+#[derive(Clone, Copy)]
+enum Place {
+    Idle,
+    Suspended,
+    Stored,
 }
 
 struct Predecessor<'a> {
+    place: Place,
     index: usize,
     proof: &'a Replay,
     model: &'a ModelId,
@@ -96,36 +81,14 @@ fn missing() -> CacheMissDetails {
     }
 }
 
-fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, CacheMissDetails> {
-    let entry = candidates.next().ok_or_else(missing)?;
-    if candidates.next().is_some() {
-        return Err(CacheMissDetails {
-            prior_session_state: PriorSessionState::Ambiguous,
-            close_reason: CacheMissReason::Ambiguous,
-            ..Default::default()
-        });
-    }
-    Ok(entry)
-}
-
-fn is_missing(miss: &CacheMissDetails) -> bool {
-    miss.prior_session_state == PriorSessionState::Missing
-}
-
 impl PoolInner {
     pub(super) fn pi_workspace_for(&self, provider: &str, marker: &PiReplayMarker) -> Option<bool> {
-        let precedes = |prior: &Replay| prior.precedes(marker);
-        let config = match self.pi_predecessor(provider, precedes) {
-            Ok(live) => live.config,
-            Err(miss) if is_missing(&miss) => {
-                let (_, stored) = self.pi_branches.find(provider, precedes).ok()?;
-                stored.record.config
-            }
-            Err(_) => return None,
-        };
-        Some(config.client_workspace)
+        self.pi_predecessor(provider, |prior| prior.precedes(marker))
+            .ok()
+            .map(|entry| entry.config.client_workspace)
     }
 
+    /// Find the one session that matches, whether it is live or stored.
     fn pi_predecessor(
         &self,
         provider: &str,
@@ -138,6 +101,7 @@ impl PoolInner {
             .filter_map(|(index, e)| {
                 let proof = e.pi_replay.as_ref()?;
                 (e.provider_id == provider && matches(proof)).then_some(Predecessor {
+                    place: Place::Idle,
                     index,
                     proof,
                     model: &e.model_id,
@@ -153,6 +117,7 @@ impl PoolInner {
                     let proof = e.pi_replay.as_ref()?;
                     (e.provider_id == provider && !e.cmd_tx.is_closed() && matches(proof))
                         .then_some(Predecessor {
+                            place: Place::Suspended,
                             index,
                             proof,
                             model: &e.model_id,
@@ -160,7 +125,36 @@ impl PoolInner {
                             pending: Some(&e.pending_calls),
                         })
                 });
-        unique(idle.chain(suspended))
+        let stored = self.pi_branches.0.iter().enumerate().filter_map(
+            |(index, StoredBranch { record, proof })| {
+                // An idle session keeps its stored copy until its next turn.
+                let is_idle = || {
+                    self.idle_sessions
+                        .iter()
+                        .any(|e| e.session_id == record.session_id)
+                };
+                (record.provider_id == provider && matches(proof) && !is_idle()).then_some(
+                    Predecessor {
+                        place: Place::Stored,
+                        index,
+                        proof,
+                        model: &record.model_id,
+                        config: record.config,
+                        pending: None,
+                    },
+                )
+            },
+        );
+        let mut candidates = idle.chain(suspended).chain(stored);
+        let entry = candidates.next().ok_or_else(missing)?;
+        if candidates.next().is_some() {
+            return Err(CacheMissDetails {
+                prior_session_state: PriorSessionState::Ambiguous,
+                close_reason: CacheMissReason::Ambiguous,
+                ..Default::default()
+            });
+        }
+        Ok(entry)
     }
 }
 
@@ -200,30 +194,17 @@ impl SessionPool {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pool.purge_closed_suspended();
-        let follows = |prior: &Replay| current.follows(prior);
         let Predecessor {
+            place,
             index,
             proof,
             model,
             config,
             pending,
-        } = match pool.pi_predecessor(provider, follows) {
-            Ok(live) => live,
-            // The pool closed the worker of a completed branch. Its record
-            // must pass the same checks, and is consumed either way.
-            Err(miss) if is_missing(&miss) => {
-                let StoredBranch { record, proof } = pool.pi_branches.take(provider, follows)?;
-                let same_config = record.config.client_workspace == backend.uses_client_workspace()
-                    && compatible(&record.model_id, record.config);
-                current.check(&proof, PriorSessionState::Idle, same_config, matched)?;
-                return Ok(PiCheckout::Stored(record));
-            }
-            Err(miss) => return Err(miss),
-        };
-        let state = if pending.is_some() {
-            PriorSessionState::Suspended
-        } else {
-            PriorSessionState::Idle
+        } = pool.pi_predecessor(provider, |prior| current.follows(prior))?;
+        let state = match place {
+            Place::Suspended => PriorSessionState::Suspended,
+            Place::Idle | Place::Stored => PriorSessionState::Idle,
         };
         // A worker upgrade or eviction can race the owner lookup. Never
         // remove or abort an ACP session through another worker.
@@ -239,30 +220,37 @@ impl SessionPool {
                 calls.len() == ids.len() && calls.iter().all(|c| ids.remove(c.call_id.as_str()))
             });
         let comparison = current.check(proof, state, compatible(model, config), pending_match);
-        let (checkout, bytes) = if pending.is_some() {
-            let entry = pool.suspended_sessions.remove(index).ok_or_else(missing)?;
-            let bytes = entry.retained_bytes;
-            (
-                PiCheckout::Suspended(SuspendedCheckoutGuard::new(
-                    entry,
-                    Arc::clone(self),
-                    backend,
-                )),
-                bytes,
-            )
-        } else {
-            let entry = pool.idle_sessions.remove(index).ok_or_else(missing)?;
-            // Take the stored copy under the same lock, so a duplicate request
-            // cannot restore a session that this one is about to prompt.
-            pool.pi_branches.forget(entry.session_id.as_str());
-            let bytes = entry.retained_bytes;
-            if comparison.is_ok() {
-                pool.total_sessions_reused += 1;
+        let (checkout, bytes) = match place {
+            Place::Suspended => {
+                let entry = pool.suspended_sessions.remove(index).ok_or_else(missing)?;
+                let bytes = entry.retained_bytes;
+                (
+                    PiCheckout::Suspended(SuspendedCheckoutGuard::new(
+                        entry,
+                        Arc::clone(self),
+                        backend,
+                    )),
+                    bytes,
+                )
             }
-            (
-                PiCheckout::Idle(IdleCheckoutGuard::new(entry, Arc::clone(self), backend)),
-                bytes,
-            )
+            Place::Idle => {
+                let entry = pool.idle_sessions.remove(index).ok_or_else(missing)?;
+                // Take the stored copy under the same lock, so a duplicate request
+                // cannot restore a session that this one is about to prompt.
+                pool.pi_branches.forget(entry.session_id.as_str());
+                let bytes = entry.retained_bytes;
+                if comparison.is_ok() {
+                    pool.total_sessions_reused += 1;
+                }
+                (
+                    PiCheckout::Idle(IdleCheckoutGuard::new(entry, Arc::clone(self), backend)),
+                    bytes,
+                )
+            }
+            Place::Stored => {
+                let branch = pool.pi_branches.0.remove(index).ok_or_else(missing)?;
+                (PiCheckout::Stored(branch.record), 0)
+            }
         };
         pool.last_activity_unix_ms = unix_timestamp_ms();
         pool.retained_idle_bytes = pool.retained_idle_bytes.saturating_sub(bytes);
