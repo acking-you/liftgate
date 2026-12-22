@@ -49,6 +49,7 @@ impl SessionPool {
                 resumable_ledger,
                 resumable_persist_seq: 0,
                 pending_snapshot: Default::default(),
+                pi_branches: Default::default(),
             }),
             codex_rollovers: RolloverLedger::default(),
             resumable_enabled,
@@ -226,7 +227,7 @@ impl SessionPool {
     }
 
     /// Retains persisted `session/resume` snapshots only for provider IDs satisfying `keep`.
-    pub fn retain_resumable_providers<F>(&self, keep: F)
+    pub fn retain_resumable_providers<F>(&self, mut keep: F)
     where
         F: FnMut(&str) -> bool,
     {
@@ -238,6 +239,7 @@ impl SessionPool {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            guard.pi_branches.retain_providers(&mut keep);
             let snap = guard.resumable_ledger.retain_providers(keep);
             guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
         };
@@ -904,6 +906,9 @@ impl SessionPool {
             } else {
                 None
             };
+            if let Some(session) = &found {
+                guard.pi_branches.forget(session.id.as_str());
+            }
             let snap = found
                 .as_ref()
                 .and_then(|session| guard.resumable_ledger.forget_session(session.id.as_str()));
@@ -1214,6 +1219,7 @@ impl SessionPool {
             } else {
                 // While an existing session has a turn in flight (or parked on MCP), drop its
                 // prior persisted snapshot so a mid-turn crash never resumes a half-written turn.
+                guard.pi_branches.forget(sid.as_str());
                 let snap = guard.resumable_ledger.forget_session(sid.as_str());
                 guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
             }
@@ -1381,8 +1387,13 @@ impl SessionPool {
 
         // A notice belongs to a single in-memory branch. Do not export
         // that session into the general restart/prefix index.
-        let resumable_record = (self.resumable_enabled && entry.pi_replay.is_none())
+        let record = self
+            .resumable_enabled
             .then(|| resumable::record_from_idle_entry(&entry));
+        let (resumable_record, pi_branch) = match &entry.pi_replay {
+            Some(proof) => (None, record.map(|record| (record, proof.clone()))),
+            None => (record, None),
+        };
 
         if entry_bytes > self.max_idle_retained_bytes {
             let should_spawn = {
@@ -1393,6 +1404,9 @@ impl SessionPool {
                 guard.last_activity_unix_ms = entry.last_active_unix_ms;
                 let _ = guard.active_leases.remove(entry.session_id.as_str());
                 guard.total_sessions_closed_or_evicted += 1;
+                if let Some((record, proof)) = pi_branch {
+                    guard.pi_branches.remember(record, proof);
+                }
                 guard.record_completion(&self.resumable_flusher, resumable_record)
             };
             if should_spawn {
@@ -1413,6 +1427,9 @@ impl SessionPool {
             guard.purge_closed_suspended();
             guard.last_activity_unix_ms = entry.last_active_unix_ms;
             let _ = guard.active_leases.remove(entry.session_id.as_str());
+            if let Some((record, proof)) = pi_branch {
+                guard.pi_branches.remember(record, proof);
+            }
             let should_spawn = guard.record_completion(&self.resumable_flusher, resumable_record);
             let mut evicted = Vec::new();
             while guard.cached_slot_count() >= self.limits.max_idle_sessions().get()

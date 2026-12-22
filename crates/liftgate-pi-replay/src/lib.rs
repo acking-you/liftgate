@@ -1,13 +1,15 @@
-//! A managed Pi branch can omit one hidden, non-persisted context item
-//! immediately before the last assistant reply. Keep exact in-memory digests
-//! for that branch only. Ordinary session hashes intentionally normalize more
-//! than is safe for this match (including tool-call IDs and whitespace).
+//! A managed Pi branch can omit a short run of hidden, non-persisted context
+//! items immediately before the last assistant reply. Keep exact in-memory
+//! digests for that branch only. Ordinary session hashes intentionally
+//! normalize more than is safe for this match (including tool-call IDs and
+//! whitespace).
 
-use std::io::Write;
+use std::{io::Write, num::NonZeroU8, ops::Range};
 
 use liftgate_types::{
     canonical::{
-        CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest, PiReplayMarker,
+        CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest, PiHiddenTail,
+        PiReplayMarker,
     },
     openai::{CreateResponseRequest, ResponseInput, ResponseMessageContent},
     telemetry::{CacheMissDetails, CacheMissReason, DiffRole, NoticeDelta, PriorSessionState},
@@ -16,6 +18,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 const MARKER: &str = "liftgate_pi_replay";
+/// The managed extension marks no more items than this.
+const MAX_HIDDEN: u8 = 4;
 type Fingerprint = [u8; 32];
 
 /// Consume the extension's private metadata before rendering or forwarding
@@ -45,9 +49,12 @@ pub fn take_marker(
         return None;
     }
     let step = parts.next()?.parse::<u64>().ok()?;
-    let hidden_tail = match parts.next()? {
-        "0" if step > 1 => None,
-        "1" if step > 0 && valid_tail(request, turn) => Some(fingerprint(turn.messages.last()?)?),
+    let hidden_tail = match NonZeroU8::new(parts.next()?.parse().ok()?) {
+        None if step > 1 => None,
+        Some(len) if step > 0 && len.get() <= MAX_HIDDEN => Some(PiHiddenTail {
+            len,
+            digest: fingerprint(&hidden_items(request, turn, len)?)?,
+        }),
         _ => return None,
     };
     if parts.next().is_some() {
@@ -66,29 +73,37 @@ pub fn take_marker(
     })
 }
 
-fn valid_tail(request: &CreateResponseRequest, turn: &NormalizedTurnRequest) -> bool {
+/// The last `len` messages, if each one is a user text item on the wire and a
+/// user message or tool result comes before them.
+fn hidden_items<'a>(
+    request: &CreateResponseRequest,
+    turn: &'a NormalizedTurnRequest,
+    len: NonZeroU8,
+) -> Option<&'a [CanonicalMessage]> {
+    let len = usize::from(len.get());
     let Some(ResponseInput::Items(items)) = &request.input else {
-        return false;
+        return None;
     };
-    let Some(item) = items.last() else {
-        return false;
-    };
-    let Some(ResponseMessageContent::Parts(parts)) = item.content.as_ref() else {
-        return false;
-    };
-    let [part] = parts.as_slice() else {
-        return false;
-    };
-    let [.., prior, tail] = turn.messages.as_slice() else {
-        return false;
-    };
-    item.role.as_deref() == Some("user")
-        && item.item_type.as_deref().is_none_or(|ty| ty == "message")
-        && part.part_type == "input_text"
-        && prior.role == CanonicalRole::User
-        && tail.role == CanonicalRole::User
-        && matches!(tail.parts.as_slice(), [CanonicalPart::Text(text)]
-            if !text.trim().is_empty() && part.text.as_ref() == Some(text))
+    let items = items.get(items.len().checked_sub(len)?..)?;
+    let (before, tail) = turn
+        .messages
+        .split_at_checked(turn.messages.len().checked_sub(len)?)?;
+    let sent = items.iter().zip(tail).all(|(item, message)| {
+        let Some(ResponseMessageContent::Parts(parts)) = &item.content else {
+            return false;
+        };
+        let ([part], [CanonicalPart::Text(text)]) = (parts.as_slice(), message.parts.as_slice())
+        else {
+            return false;
+        };
+        item.role.as_deref() == Some("user")
+            && item.item_type.as_deref().is_none_or(|ty| ty == "message")
+            && part.part_type == "input_text"
+            && message.role == CanonicalRole::User
+            && !text.trim().is_empty()
+            && part.text.as_ref() == Some(text)
+    });
+    (sent && before.last()?.role == CanonicalRole::User).then_some(tail)
 }
 
 // Avoid building JSON copies of tool output, schemas or base64 images.
@@ -123,6 +138,8 @@ pub struct Replay {
     settings: Option<Fingerprint>,
     has_pending_calls: bool,
     messages: Box<[Message]>,
+    /// Where the marked items sit, right before the reply they led to.
+    hidden: Option<Range<usize>>,
 }
 
 impl std::fmt::Debug for Replay {
@@ -162,6 +179,11 @@ impl Replay {
             })
             .flatten()
             .unwrap_or_default();
+        let hidden = marker.hidden_tail.and_then(|tail| {
+            let end = messages.len().checked_sub(1)?;
+            let run = end.checked_sub(usize::from(tail.len.get()))?..end;
+            (fingerprint(&prefix.get(run.clone())?)? == tail.digest).then_some(run)
+        });
         Some(Self {
             marker,
             settings,
@@ -171,6 +193,7 @@ impl Replay {
                     .any(|p| matches!(p, CanonicalPart::ToolCall { .. }))
             }),
             messages,
+            hidden,
         })
     }
 
@@ -192,7 +215,7 @@ impl Replay {
     }
 
     /// Compare the previous completed transcript with this request's prefix.
-    /// The sole permitted edit is omission of the prior marked tail. Both
+    /// The sole permitted edit is omission of the prior marked items. Both
     /// sides still include the previous assistant reply, including call IDs.
     pub fn check(
         &self,
@@ -208,19 +231,16 @@ impl Replay {
             .zip(new)
             .position(|(a, b)| a != b)
             .or_else(|| (old.len() != new.len()).then_some(old.len().min(new.len())));
-        let tail = old.len().checked_sub(2).filter(|&i| {
-            old.get(i).is_some_and(|m| {
-                m.role == CanonicalRole::User && prior.marker.hidden_tail == Some(m.digest)
-            })
+        // Either all marked items disappear or none of them.
+        let dropped = prior.hidden.as_ref().is_some_and(|run| {
+            old.len() == new.len() + run.len()
+                && old.get(..run.start) == new.get(..run.start)
+                && old.get(run.end..) == new.get(run.start..)
         });
-        let dropped = tail.is_some_and(|i| {
-            old.len() == new.len() + 1
-                && old.get(..i) == new.get(..i)
-                && old.get(i + 1..) == new.get(i..)
-        });
+        let in_run = |i| prior.hidden.as_ref().is_some_and(|run| run.contains(&i));
         let delta = if dropped {
             NoticeDelta::Dropped
-        } else if tail.is_some() && diff == tail {
+        } else if diff.is_some_and(in_run) {
             NoticeDelta::Changed
         } else if self.marker.hidden_tail.is_some() {
             NoticeDelta::Added

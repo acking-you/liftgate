@@ -1525,6 +1525,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
 
 /// Same stateless Responses transcript on either side of a Pi context hook,
 /// with a plain reply, a live MCP suspension or a completed XML tool prompt.
+/// The pool can also close the worker in between.
 #[tokio::test]
 async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1539,6 +1540,13 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             "absent",
             "kept",
             "dropped",
+            "dropped-2",
+            "dropped-4",
+            "partial",
+            "over-limit",
+            "reaped",
+            "reaped-edited",
+            "closed",
             "changed",
             "literal",
             "branch",
@@ -1586,8 +1594,14 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             };
             let mut mock = MockAcpBackend::new(vec![first, plain(), plain()]);
             mock.immediate_result.usage = mock_acp_usage(5000, 32, 0);
+            mock.resume_enabled = true.into();
             let backend = Arc::new(mock);
-            let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+            let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+            let dir = TestDir::new()?;
+            state.pool = Arc::new(SessionPool::with_resumable_store_path(
+                state.config.limits,
+                dir.0.join("resumable-sessions.json"),
+            ));
             if mode == "xml" {
                 state.config.mcp_tool_bridge.store(false, Ordering::Relaxed);
             }
@@ -1628,15 +1642,19 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 Ok(result)
             };
             let marker = !matches!(case, "absent" | "literal");
+            let notices = match case {
+                "absent" => 0,
+                "dropped-2" | "partial" | "reaped" => 2,
+                "dropped-4" => 4,
+                "over-limit" => 5,
+                _ => 1,
+            };
             let mut input = vec![json!({"role":"user","content":"open a"})];
-            if case != "absent" {
-                input.push(json!({"role":"user","content":[{"type":"input_text","text":"[mem-cue] one turn"}]}));
-            }
-            let output = send(
-                &input,
-                marker.then_some("v1.00112233445566778899aabbccddeeff.1.1"),
-            )
-            .await?;
+            input.extend((0..notices).map(|i| {
+                json!({"role":"user","content":[{"type":"input_text","text":format!("[mem-cue] one turn {i}")}]})
+            }));
+            let first = format!("v1.00112233445566778899aabbccddeeff.1.{notices}");
+            let output = send(&input, marker.then_some(first.as_str())).await?;
             if !suspended {
                 let hits = state.telemetry.low_cache_hits();
                 assert_eq!(
@@ -1645,13 +1663,24 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                     "{mode} {case}"
                 );
             }
-            if case == "changed" {
-                input[1]["content"][0]["text"] = json!("other");
-            } else if !matches!(case, "kept" | "absent" | "unmarked") {
-                input.pop();
+            match case {
+                "changed" => input[1]["content"][0]["text"] = json!("other"),
+                "partial" => input.truncate(notices),
+                "kept" | "absent" | "unmarked" => {}
+                _ => input.truncate(1),
             }
-            if case == "edited" {
+            if matches!(case, "edited" | "reaped-edited") {
                 input[0]["content"] = json!("open a ");
+            }
+            // Only a completed prompt survives the loss of its worker.
+            let restored = case == "reaped" && !suspended;
+            if case == "closed" {
+                assert!(state.pool.close_idle_session("sess_1", backend.as_ref()));
+            } else if case.starts_with("reaped") {
+                let reaped = state
+                    .pool
+                    .reap_expired_idle_sessions(u64::MAX, 1, backend.as_ref());
+                assert_eq!(reaped, 1);
             }
             if tool_call {
                 let call = output["output"]
@@ -1683,7 +1712,16 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 "v1.00112233445566778899aabbccddeeff.2.0"
             };
             send(&input, (marker && case != "unmarked").then_some(next)).await?;
-            let warm = matches!(case, "absent" | "kept" | "dropped");
+            let warm = restored
+                || matches!(
+                    case,
+                    "absent" | "kept" | "dropped" | "dropped-2" | "dropped-4"
+                );
+            assert_eq!(
+                backend.recorded_resumes.lock().unwrap().len(),
+                usize::from(restored),
+                "{mode} {case}"
+            );
             assert_eq!(
                 state.pool.snapshot().mcp_continuations,
                 u64::from(warm && suspended),
@@ -1718,15 +1756,23 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                     assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Changed);
                     assert_eq!(miss.has_pending_calls, Some(tool_call));
                 }
-                if matches!(case, "branch" | "session") {
+                if matches!(case, "branch" | "session" | "over-limit" | "closed") {
                     assert_eq!(miss.prior_session_state, PriorSessionState::Missing);
+                }
+                if case == "partial" {
+                    assert_eq!(miss.first_diff_index, Some(2));
+                    assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Changed);
+                }
+                if case == "reaped-edited" && !suspended {
+                    assert_eq!(miss.close_reason, CacheMissReason::PrefixMismatch);
+                    assert_eq!(miss.first_diff_index, Some(0));
                 }
                 if matches!(case, "stale" | "duplicate" | "missing") {
                     assert_eq!(miss.close_reason, CacheMissReason::PendingCallsMismatch);
                     assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Dropped);
                 }
             }
-            if case == "dropped" {
+            if case == "dropped" || restored {
                 send(&input, Some(next)).await?;
                 assert_eq!(
                     state.pool.snapshot().mcp_continuations,

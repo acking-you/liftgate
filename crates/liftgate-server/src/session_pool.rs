@@ -378,6 +378,7 @@ struct PoolInner {
     resumable_ledger: ResumableSessionLedger,
     resumable_persist_seq: u64,
     pending_snapshot: crate::scheduler::PendingSnapshot,
+    pi_branches: pi::StoredBranches,
 }
 
 impl PoolInner {
