@@ -42,6 +42,8 @@ pub enum GeminiAppRuntimeError {
     AccountUnavailable { status: AccountStatus },
     #[error("Gemini App `{rpc}` reply was incomplete")]
     Incomplete { rpc: &'static str },
+    #[error("Gemini App `{rpc}` stream ended without its end-of-stream frame")]
+    StreamTruncated { rpc: &'static str },
     #[error("the client fell behind the Gemini App turn")]
     Backpressure,
 }
@@ -74,6 +76,7 @@ impl GeminiAppRuntimeError {
             Self::Timeout { .. } => ErrorClass::Timeout,
             Self::Frame(_)
             | Self::Incomplete { .. }
+            | Self::StreamTruncated { .. }
             | Self::EmptyReply
             | Self::InvalidToolBatch { .. } => ErrorClass::Protocol,
             Self::InvalidEndpoint { .. } => ErrorClass::InvalidRequest,
@@ -97,6 +100,7 @@ impl GeminiAppRuntimeError {
             | Self::InvalidToolBatch { .. }
             | Self::AccountUnavailable { .. }
             | Self::Incomplete { .. }
+            | Self::StreamTruncated { .. }
             | Self::Backpressure => None,
         }
     }

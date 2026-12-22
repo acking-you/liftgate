@@ -248,7 +248,15 @@ async fn execute_inner(
         process_xml_items(items, &prep.catalog, &mut batch, tx)?;
     }
 
-    if !saw_completed && !saw_text_or_tool && batch.is_empty() && batch.issue().is_none() {
+    if !saw_completed {
+        // The upstream closed the stream before its end-of-stream frame. Whatever arrived
+        // before that is a partial reply: it must not be booked as a finished turn, nor kept
+        // as warm conversation state for the next one.
+        if saw_text_or_tool || !batch.is_empty() || batch.issue().is_some() {
+            return Err(GeminiAppRuntimeError::StreamTruncated {
+                rpc: "StreamGenerate",
+            });
+        }
         return Err(GeminiAppRuntimeError::EmptyReply);
     }
 

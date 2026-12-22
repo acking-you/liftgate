@@ -399,6 +399,81 @@ fn loopback_endpoint_is_only_the_bare_authority() {
 }
 
 #[tokio::test]
+async fn stream_ending_before_completed_fails_the_turn() {
+    let mock = MockGeminiApp::start().await;
+    mock.reply([
+        Reply::Truncated {
+            chunks: vec!["Half an answer".to_owned()],
+            metadata: ["c_trunc".to_owned(), "r_trunc".to_owned()],
+        },
+        Reply::Text {
+            chunks: vec!["Whole".to_owned()],
+            metadata: ["c_after".to_owned(), "r_after".to_owned()],
+        },
+    ]);
+    let pool = GeminiAppInstancePool::new();
+    let cfg = mock.config("gemini-test");
+    let request = |messages: Vec<CanonicalMessage>| GeminiAppTurnRequest {
+        model: "gemini-app-auto".to_owned(),
+        system_instructions: None,
+        messages,
+        client_tools: Vec::new(),
+        native_chat: false,
+        ephemeral: false,
+        timeout: Duration::from_secs(5),
+    };
+
+    let mut stream = pool
+        .execute_turn(&cfg, request(vec![user_msg("Hi")]))
+        .await
+        .expect("execute_turn");
+    let mut text = String::new();
+    let mut completed = false;
+    let mut error = None;
+    while let Some(ev) = stream.events_rx.recv().await {
+        match ev {
+            Ok(GeminiAppStreamEvent::TextDelta(t)) => text.push_str(&t),
+            Ok(GeminiAppStreamEvent::Completed { .. }) => completed = true,
+            Ok(_) => {}
+            Err(err) => error = Some(err),
+        }
+    }
+    assert_eq!(text, "Half an answer");
+    assert!(
+        !completed,
+        "a stream cut before its end frame must not report Completed"
+    );
+    let err = error.expect("incomplete stream error");
+    assert!(
+        matches!(
+            err,
+            GeminiAppRuntimeError::StreamTruncated {
+                rpc: "StreamGenerate"
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err.error_class(), ErrorClass::Protocol);
+
+    // The cut turn is not kept as warm conversation state for the next one.
+    let mut stream2 = pool
+        .execute_turn(&cfg, request(vec![user_msg("Hi"), user_msg("Again")]))
+        .await
+        .expect("turn 2");
+    assert!(
+        !stream2.reused_conversation,
+        "a truncated turn must not warm the conversation"
+    );
+    let mut text2 = String::new();
+    while let Some(ev) = stream2.events_rx.recv().await {
+        if let GeminiAppStreamEvent::TextDelta(t) = ev.expect("turn 2 event") {
+            text2.push_str(&t);
+        }
+    }
+    assert_eq!(text2, "Whole");
+}
+
+#[tokio::test]
 async fn off_origin_config_is_refused_before_any_request() {
     let pool = GeminiAppInstancePool::new();
     let cfg = GeminiAppInstanceConfig {
