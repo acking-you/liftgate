@@ -1,11 +1,11 @@
 //! The harness's tools on Grok Bot's wire, and the bot's own web activity.
 
 use base64::Engine as _;
-use liftgate_chat_tools::ToolBridge;
 use liftgate_grok_bot_proto::{
     desktop_mcp::ToolInfo, messages::AgentLiveActivity, transcript::ToolCallEntry,
 };
-use liftgate_provider_stateful::adapters::HostedWebActivity;
+use liftgate_provider_activity::HostedWebActivity;
+use liftgate_provider_chat::ToolBridge;
 use serde_json::Value;
 
 /// The tools the bot's `lg` desktop MCP server lists.
@@ -25,8 +25,7 @@ const ANTHROPIC_TOOL_ID_PREFIX: &str = "toolu_lg_gb_v1_";
 
 /// The id an Anthropic client sees for a Grok Bot tool call: a fixed prefix and the original id
 /// in URL-safe Base64, so any id becomes a valid, reversible `toolu_` id.
-#[must_use]
-pub fn anthropic_grok_bot_tool_id(original: &str) -> String {
+pub(crate) fn anthropic_grok_bot_tool_id(original: &str) -> String {
     format!(
         "{ANTHROPIC_TOOL_ID_PREFIX}{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(original)

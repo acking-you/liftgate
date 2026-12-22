@@ -1,11 +1,12 @@
+use liftgate_provider_gemini_app::GeminiAppInstancePool;
 use liftgate_provider_gemini_app::testing::{FakeReply, MockGeminiApp, TEST_COOKIE};
 
 use super::*;
 
 /// A registry whose built-in Gemini App instance signs in to `peer` with a stored cookie.
 fn gemini_app_registry(peer: &MockGeminiApp) -> ProviderRuntimeRegistry {
-    let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None);
-    registry.gemini_app_pool().use_test_peer(&peer.url);
+    let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None)
+        .with_gemini_app_pool(GeminiAppInstancePool::with_test_peer(&peer.url));
     let mut profile =
         ProviderProfileConfig::builtin(ProviderId::gemini_app(), ProviderDriverKind::GeminiApp);
     profile.auth = ApiKeySource::Stored;

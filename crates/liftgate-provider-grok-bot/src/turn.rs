@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use liftgate_chat_tools::{ClientToolCall, LocalAnswer, ToolBridge, prompt as chat};
 use liftgate_grok_bot_proto::{
     messages::{
         AgentLiveState, BoxStoreRead, ListTranscriptEntriesRequest, ListTranscriptEntriesResponse,
@@ -17,17 +16,19 @@ use liftgate_grok_bot_proto::{
     transcript::TranscriptBody,
 };
 use liftgate_provider_activity::{Report, project};
+use liftgate_provider_chat::{
+    ChatEnd, ChatEvent, ChatEvents, ChatStop, ClientToolCall, LocalAnswer, ToolBridge, XmlFraming,
+    message::{self, ChatMessage},
+};
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 use liftgate_xml_tools::{
     Delivery, IncrementalToolParser, ParsedStreamItem, Recovery, XmlBatch, XmlEvent,
-    correction_prompt,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    GrokBotStopReason, GrokBotStreamEvent,
     client::UNARY_TIMEOUT,
     error::GrokBotRuntimeError,
     prompt,
@@ -66,7 +67,7 @@ pub(crate) struct Turn {
     pub(crate) deadline: Instant,
 }
 
-type Events = mpsc::Sender<Result<GrokBotStreamEvent, GrokBotRuntimeError>>;
+type Events = ChatEvents<GrokBotRuntimeError>;
 
 /// Why the turn stopped early.
 enum End {
@@ -96,7 +97,7 @@ pub(crate) async fn drive(
     // filtering its stale calls even after the last tool was removed.
     let xml =
         (!turn.native_chat && !turn.bridge.native() && (!turn.tools.is_empty() || turn.turns > 0))
-            .then(|| IncrementalToolParser::new(&chat::xml_nonce(&turn.session_id), true));
+            .then(|| XmlFraming::of_session(&turn.session_id).parser());
     let mut driver = Driver {
         highest_seq: turn.transcript.seq,
         worker,
@@ -132,11 +133,12 @@ pub(crate) async fn drive(
     let outcome = driver.run().await;
     driver.worker.unregister(&driver.route);
     let last = match outcome {
-        Ok(reason) => {
+        Ok(stop) => {
             driver.commit(false);
-            Ok(GrokBotStreamEvent::Completed {
-                stop_reason: reason,
-            })
+            Ok(ChatEvent::Completed(ChatEnd {
+                stop,
+                context_bytes: None,
+            }))
         }
         Err(End::Client) => {
             driver
@@ -225,7 +227,7 @@ async fn until(at: Option<Instant>) {
 }
 
 impl Driver {
-    async fn run(&mut self) -> Result<GrokBotStopReason, End> {
+    async fn run(&mut self) -> Result<ChatStop, End> {
         loop {
             let event = tokio::select! {
                 biased;
@@ -237,9 +239,9 @@ impl Driver {
                 () = until(self.grace) => {
                     // News queued while the timer ran is read first: it may not be quiet yet.
                     if !self.handle_queued().await?
-                        && let Some(reason) = self.settle().await?
+                        && let Some(stop) = self.settle().await?
                     {
-                        return Ok(reason);
+                        return Ok(stop);
                     }
                     continue;
                 }
@@ -302,7 +304,7 @@ impl Driver {
         }
     }
 
-    async fn emit(&self, event: GrokBotStreamEvent) -> Result<(), End> {
+    async fn emit(&self, event: ChatEvent) -> Result<(), End> {
         match self.guarded(self.events.send(Ok(event))).await? {
             Ok(()) => Ok(()),
             Err(_) => Err(End::Client),
@@ -347,8 +349,7 @@ impl Driver {
             }
             RouteEvent::LocalTool(kind) => {
                 self.quiet();
-                self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
-                    .await
+                self.emit(ChatEvent::LocalTool(kind)).await
             }
             RouteEvent::Cancelled { request_id } => {
                 self.suspended.retain(|call| call.request_id != request_id);
@@ -435,8 +436,7 @@ impl Driver {
                             Report::Pending
                         };
                         // A later row may fill in a missing query or result for a live call.
-                        self.emit(GrokBotStreamEvent::HostedWeb(web, report))
-                            .await?;
+                        self.emit(ChatEvent::HostedWeb(web, report)).await?;
                     }
                 }
                 TranscriptBody::Other => {}
@@ -529,7 +529,7 @@ impl Driver {
             && web.id().len() <= 512
             && self.seen_live_web.insert(web.id().to_owned())
         {
-            self.emit(GrokBotStreamEvent::HostedWeb(web, Report::Pending))
+            self.emit(ChatEvent::HostedWeb(web, Report::Pending))
                 .await?;
         }
         if !live.session_id.is_empty() {
@@ -612,7 +612,7 @@ impl Driver {
                     || self.missing_reply()))
     }
 
-    async fn settle(&mut self) -> Result<Option<GrokBotStopReason>, End> {
+    async fn settle(&mut self) -> Result<Option<ChatStop>, End> {
         if self.needs_readback()
             && let Some(at) = self.settled
             && at.elapsed() < SETTLE_MAX
@@ -636,7 +636,7 @@ impl Driver {
     async fn text_delta(&mut self, delta: String) -> Result<(), End> {
         let Some(parser) = self.xml.as_mut() else {
             self.text.push_str(&delta);
-            return self.emit(GrokBotStreamEvent::TextDelta(delta)).await;
+            return self.emit(ChatEvent::Text(delta)).await;
         };
         self.parsed.clear();
         parser.feed_framed(&delta, &mut self.parsed);
@@ -651,7 +651,7 @@ impl Driver {
             match item {
                 ParsedStreamItem::TextDelta(text) => {
                     self.text.push_str(&text);
-                    self.emit(GrokBotStreamEvent::TextDelta(text)).await?;
+                    self.emit(ChatEvent::Text(text)).await?;
                 }
                 ParsedStreamItem::ToolCall(call) => {
                     let kind = self.turn.tools.xml_kind(&call.name);
@@ -672,8 +672,7 @@ impl Driver {
             .guarded(self.turn.tools.dispatch(calls, prompt::MAX_MESSAGE / 2))
             .await?;
         for kind in batch.local_kinds {
-            self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
-                .await?;
+            self.emit(ChatEvent::LocalTool(kind)).await?;
         }
         self.local_results = batch.local;
         for call in batch.client {
@@ -682,22 +681,25 @@ impl Driver {
         Ok(())
     }
 
-    async fn client_call(&mut self, call: ClientToolCall) -> Result<(), End> {
+    /// Hands a call to the harness, under the id it sees from here on.
+    async fn client_call(&mut self, mut call: ClientToolCall) -> Result<(), End> {
+        if self.anthropic_ids {
+            call.call_id = anthropic_grok_bot_tool_id(&call.call_id);
+        }
         self.calls.push(call.clone());
-        self.emit(GrokBotStreamEvent::ToolCall(call)).await
+        self.emit(ChatEvent::ToolCall(call)).await
     }
 
     /// The bot settled. Answers XML tool calls served here with another message, else ends
     /// the turn. With client calls too, those answers wait for the client's (see `commit`).
-    async fn finish(&mut self) -> Result<Option<GrokBotStopReason>, End> {
+    async fn finish(&mut self) -> Result<Option<ChatStop>, End> {
         self.grace = None;
         if let Some(parser) = self.xml.as_mut() {
             self.parsed.clear();
             parser.finish_framed(&mut self.parsed);
             self.flush_parsed().await?;
             if let Some(parser) = &self.xml {
-                self.emit(GrokBotStreamEvent::Xml(self.batch.report(parser)))
-                    .await?;
+                self.emit(ChatEvent::Xml(self.batch.report(parser))).await?;
             }
             if let Some(issue) = self.batch.issue() {
                 let recovery = issue.recovery(Delivery::ValidatedBatch {
@@ -708,20 +710,13 @@ impl Driver {
                         && self.suspended.is_empty(),
                     corrected: self.corrected,
                 });
-                self.emit(GrokBotStreamEvent::Xml(XmlEvent::Rejected {
-                    issue,
-                    recovery,
-                }))
-                .await?;
+                self.emit(ChatEvent::Xml(XmlEvent::Rejected { issue, recovery }))
+                    .await?;
                 if recovery == Recovery::RequestCorrection {
                     self.corrected = true;
                     self.batch = XmlBatch::default();
-                    let text = correction_prompt(
-                        &chat::xml_nonce(&self.turn.session_id),
-                        issue,
-                        !self.turn.tools.is_empty(),
-                        |name| self.turn.tools.has_custom(name),
-                    );
+                    let text = XmlFraming::of_session(&self.turn.session_id)
+                        .correction(&self.turn.tools, issue);
                     return self.follow_up(text).await;
                 }
                 if self.corrected {
@@ -751,17 +746,17 @@ impl Driver {
         }
         self.dispatch_xml().await?;
         if self.local_results.is_empty() || !self.calls.is_empty() {
-            return Ok(Some(self.stop_reason()));
+            return Ok(Some(ChatStop::after_calls(!self.calls.is_empty())));
         }
         if self.local_rounds >= MAX_LOCAL_ROUNDS {
             return Err(End::Failed(GrokBotRuntimeError::LocalToolLimit, false));
         }
         self.local_rounds = self.local_rounds.saturating_add(1);
-        let text = chat::local_answers(&std::mem::take(&mut self.local_results));
+        let text = message::local_answers(&std::mem::take(&mut self.local_results));
         self.follow_up(text).await
     }
 
-    async fn follow_up(&mut self, text: String) -> Result<Option<GrokBotStopReason>, End> {
+    async fn follow_up(&mut self, text: String) -> Result<Option<ChatStop>, End> {
         let ctx = crate::worker::TurnCtx {
             fingerprint: self.turn.fingerprint,
             native_chat: self.turn.native_chat,
@@ -772,7 +767,7 @@ impl Driver {
             .guarded(self.worker.send(
                 &self.turn.agent_id,
                 &self.turn.session_id,
-                chat::Message {
+                ChatMessage {
                     text,
                     images: Vec::new(),
                 },
@@ -780,10 +775,7 @@ impl Driver {
             ))
             .await?;
         self.turn.message_id = sent.map_err(|NotSent { error, .. }| End::Failed(error, false))?;
-        self.xml = Some(IncrementalToolParser::new(
-            &chat::xml_nonce(&self.turn.session_id),
-            true,
-        ));
+        self.xml = Some(XmlFraming::of_session(&self.turn.session_id).parser());
         self.turn.transcript.seq = self.highest_seq;
         self.round_start = self.text.len();
         self.busy = false;
@@ -794,17 +786,9 @@ impl Driver {
         Ok(None)
     }
 
-    fn stop_reason(&self) -> GrokBotStopReason {
-        if self.calls.is_empty() {
-            GrokBotStopReason::EndTurn
-        } else {
-            GrokBotStopReason::ToolUse
-        }
-    }
-
     /// The bot waits on tool calls: stop routing, take the calls already queued, and keep
     /// the bot for the turn that brings their results.
-    async fn suspend(&mut self) -> Result<GrokBotStopReason, End> {
+    async fn suspend(&mut self) -> Result<ChatStop, End> {
         // Calls the bot made together can come in the poll after the first one; a poll that
         // hangs holds the turn only so long.
         let mut polling = self.worker.polling.subscribe();
@@ -820,7 +804,7 @@ impl Driver {
             self.handle(event).await?;
         }
         // Only the native desktop MCP path can suspend.
-        Ok(GrokBotStopReason::ToolUse)
+        Ok(ChatStop::ToolUse)
     }
 
     /// Keeps the bot for the session's next turn (not for auxiliary turns).
@@ -842,11 +826,7 @@ impl Driver {
             parts.push(CanonicalPart::Text(std::mem::take(&mut self.text)));
         }
         parts.extend(self.calls.iter().map(|call| CanonicalPart::ToolCall {
-            call_id: if self.anthropic_ids {
-                anthropic_grok_bot_tool_id(&call.call_id)
-            } else {
-                call.call_id.clone()
-            },
+            call_id: call.call_id.clone(),
             name: call.name.clone(),
             arguments: call.arguments.clone(),
             is_custom: call.is_custom,
@@ -857,7 +837,7 @@ impl Driver {
         let retry_input = retry.then(|| {
             (
                 conversation.len(),
-                liftgate_types::session_key::hash_conversation_prefix(&conversation),
+                liftgate_provider_stateful::pool::hash_conversation_prefix(&conversation),
             )
         });
         if !parts.is_empty() {
@@ -879,7 +859,7 @@ impl Driver {
                 seq: self.highest_seq,
             },
             std::mem::take(&mut self.suspended),
-            chat::local_answers(&self.local_results),
+            message::local_answers(&self.local_results),
             std::mem::take(&mut self.turn.previews),
             self.turn.turns.saturating_add(1),
         );

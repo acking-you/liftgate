@@ -7,7 +7,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use liftgate_chat_tools::ToolCallOutcome;
+use liftgate_provider_chat::{ChatError as _, ToolCallOutcome};
 use tokio::time::Instant;
 
 use crate::{

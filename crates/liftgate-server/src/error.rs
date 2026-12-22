@@ -347,8 +347,8 @@ impl From<ProviderRegistryError> for GatewayError {
                 anthropic_type: "invalid_request_error",
                 message: source.to_string(),
             },
-            source @ (ProviderRegistryError::GeminiAppEndpoint { .. }
-            | ProviderRegistryError::GeminiAppCookie { .. }) => Self::UpstreamProviderHttp {
+            source @ (ProviderRegistryError::ForeignEndpoint { .. }
+            | ProviderRegistryError::UnusableSecret { .. }) => Self::UpstreamProviderHttp {
                 status: StatusCode::BAD_REQUEST,
                 openai_type: "invalid_request_error",
                 openai_code: "invalid_provider_settings",

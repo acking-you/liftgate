@@ -66,6 +66,13 @@ impl SessionCookie {
     }
 }
 
+/// Whether there is a Google session in `secret`, well formed or not. Such a secret is no key for
+/// any other service.
+#[must_use]
+pub fn holds_session(secret: &str) -> bool {
+    secret.contains(SESSION)
+}
+
 impl fmt::Debug for SessionCookie {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SessionCookie(..)")

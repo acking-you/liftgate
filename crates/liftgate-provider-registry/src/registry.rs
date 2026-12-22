@@ -5,7 +5,6 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use liftgate_gemini_app_proto::SessionCookie;
 use liftgate_proxy_registry::{ProxyRegistryConfig, ProxyRegistryError, ProxyView};
 use liftgate_types::acp::AvailableModel;
 use liftgate_types::canonical::{
@@ -15,7 +14,7 @@ use liftgate_types::config::{ModelId, ProxyId, ProxyUrl};
 use liftgate_types::provider::{
     ApiKeySource, OptimizationMode, OptimizationPolicy, ProviderCapabilities, ProviderDriverKind,
     ProviderId, ProviderModelEntry, ProviderProfileConfig, ProviderRegistryConfig,
-    ProviderRouteSource, ProxyChoice, is_official_gemini_app_endpoint,
+    ProviderRouteSource, ProxyChoice,
 };
 use liftgate_types::telemetry::{ProviderLaunchModel, ProviderReadiness, ProviderTelemetrySummary};
 use serde::{Deserialize, Serialize};
@@ -29,6 +28,7 @@ use crate::conversation::{ConversationTracker, ConversationTurn};
 use crate::error::ProviderRegistryError;
 use crate::files;
 use crate::persist::{PersistError, read_json_strict, write_json_private};
+use crate::secret;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredCredentialsFile {
@@ -418,33 +418,29 @@ impl RegistryInner {
         Ok(dir)
     }
 
-    /// Stores `secret` for `profile`: `None` keeps the vault, an empty one removes the stored
-    /// secret, and a Gemini App one must be a usable session cookie.
+    /// Stores `secret` for `profile`. An empty one removes what is stored; `None` keeps it, unless
+    /// the instance's driver may not use it.
     fn store_secret(
         &mut self,
         profile: &ProviderProfileConfig,
         secret: Option<&str>,
     ) -> Result<(), ProviderRegistryError> {
         let id = profile.id.as_str();
+        let keys = &mut self.credentials.keys;
         match secret.map(str::trim) {
-            None => {}
             Some("") => {
-                self.credentials.keys.remove(id);
+                keys.remove(id);
             }
             Some(secret) => {
-                let secret = if profile.driver == ProviderDriverKind::GeminiApp {
-                    SessionCookie::parse(secret)
-                        .map_err(|source| ProviderRegistryError::GeminiAppCookie {
-                            provider_id: id.to_owned(),
-                            source,
-                        })?
-                        .header()
-                        .to_owned()
-                } else {
-                    secret.to_owned()
-                };
-                self.credentials.keys.insert(id.to_owned(), secret);
+                keys.insert(id.to_owned(), secret::accept(profile, secret)?);
             }
+            None if keys
+                .get(id)
+                .is_some_and(|kept| !secret::is_for(profile.driver, kept)) =>
+            {
+                keys.remove(id);
+            }
+            None => {}
         }
         Ok(())
     }
@@ -1278,23 +1274,7 @@ impl ProviderRegistry {
                 return Err(ProviderRegistryError::LocalAccountBinding);
             }
             next.check_local_account(&profile)?;
-            if profile.driver == ProviderDriverKind::GeminiApp
-                && !profile
-                    .effective_endpoint()
-                    .is_none_or(is_official_gemini_app_endpoint)
-            {
-                return Err(ProviderRegistryError::GeminiAppEndpoint {
-                    provider_id: profile.id.as_str().to_owned(),
-                });
-            }
-            // A stored Google session is no key for another driver, so it goes with its own.
-            let id = profile.id.as_str();
-            if profile.driver != ProviderDriverKind::GeminiApp
-                && let Some(key) = next.credentials.keys.get(id)
-                && SessionCookie::parse(key).is_ok()
-            {
-                next.credentials.keys.remove(id);
-            }
+            secret::check_endpoint(&profile)?;
             next.store_secret(&profile, secret.as_deref())?;
             next.config.upsert(profile);
             Ok(true)
@@ -2086,9 +2066,8 @@ pub fn launch_revision(profile: &ProviderProfileConfig, proxy: Option<&ProxyUrl>
     format!("{revision:016x}")
 }
 
-/// Resolves the API key of `profile` at request time (`GEMINI_API_KEY` falls back to
-/// `GOOGLE_API_KEY`). A Google session cookie is a key for Gemini App alone: an instance whose
-/// driver was changed by hand has none.
+/// Resolves the secret of `profile` at request time (`GEMINI_API_KEY` falls back to
+/// `GOOGLE_API_KEY`), if its driver may use it: `providers.json` can be edited by hand.
 #[must_use]
 pub fn resolve_api_key(
     profile: &ProviderProfileConfig,
@@ -2112,9 +2091,7 @@ pub fn resolve_api_key(
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()),
     };
-    key.filter(|key| {
-        profile.driver == ProviderDriverKind::GeminiApp || SessionCookie::parse(key).is_err()
-    })
+    key.filter(|key| secret::is_for(profile.driver, key))
 }
 
 /// Finds `bin` (a bare name or a path) the way a shell would, including Windows `PATHEXT` shims.

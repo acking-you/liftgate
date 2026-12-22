@@ -886,10 +886,10 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             }
             ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
-            ProviderRegistryError::GeminiAppEndpoint { .. } => {
+            ProviderRegistryError::ForeignEndpoint { .. } => {
                 "Leave the endpoint out; only a proxy can be set for Gemini App.".to_owned()
             }
-            ProviderRegistryError::GeminiAppCookie { .. } => {
+            ProviderRegistryError::UnusableSecret { .. } => {
                 "Copy the `Cookie` request header of a signed-in gemini.google.com page from the browser's developer tools.".to_owned()
             }
             ProviderRegistryError::CorruptStateFile { .. }

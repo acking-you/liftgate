@@ -1,0 +1,21 @@
+[package]
+name = "liftgate-provider-chat"
+description = "What providers reached through a chat share: the turn they run, the harness's tools in a chat and its history as message text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-provider-activity.workspace = true
+liftgate-route-graph.workspace = true
+liftgate-spill.workspace = true
+liftgate-tool-virtualizer.workspace = true
+liftgate-types.workspace = true
+liftgate-xml-tools.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tokio-util.workspace = true
+uuid.workspace = true

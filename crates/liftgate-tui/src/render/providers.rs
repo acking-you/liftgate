@@ -227,69 +227,60 @@ fn provider_secret_input(
     state_paths: &StatePaths,
     action: Option<&ProviderCommand>,
 ) -> Result<SecretInput, CliError> {
-    // The credential to ask for: a new local-CLI or Grok Bot instance signs in on its own, a new
-    // API or Gemini App one takes what the person pastes.
-    let asked = match action {
-        Some(ProviderCommand::Login(args)) if args.env.is_some() || args.cli => None,
-        Some(ProviderCommand::Login(args)) => {
-            if let Some(raw) = args.driver.as_deref() {
-                ProviderDriverKind::from_slug(raw.trim())
-                    .filter(|d| {
-                        d.family() == liftgate_types::provider::ProviderFamily::StatelessHttp
-                            || *d == ProviderDriverKind::GeminiApp
-                    })
-                    .map(|d| (args.id.as_str(), d.credential_name()))
-            } else {
-                let driver = liftgate_types::provider::ProviderId::try_new(&args.id)
-                    .ok()
-                    .and_then(|id| stored_driver(state_paths, &id));
-                match driver {
-                    Some(
-                        ProviderDriverKind::AgyAcp
-                        | ProviderDriverKind::GrokBot
-                        | ProviderDriverKind::PiRpc
-                        | ProviderDriverKind::OmpRpc,
-                    ) => None,
-                    driver => Some((
-                        args.id.as_str(),
-                        driver.map_or("API key", ProviderDriverKind::credential_name),
-                    )),
-                }
-            }
-        }
-        Some(ProviderCommand::Add(args)) if args.api_key_stdin => {
-            let driver = args
-                .driver
-                .as_deref()
-                .or(args.id.as_deref())
-                .and_then(|raw| ProviderDriverKind::from_slug(raw.trim()));
-            Some((
-                args.id.as_deref().unwrap_or("provider"),
-                driver.map_or("API key", ProviderDriverKind::credential_name),
-            ))
-        }
-        _ => None,
-    };
-    let Some((id, credential)) = asked.filter(|_| stdin().is_terminal()) else {
+    let asked = action
+        .and_then(|action| takes_pasted_secret(state_paths, action))
+        .filter(|_| stdin().is_terminal());
+    let Some((id, driver)) = asked else {
         return Ok(SecretInput::Stdin);
     };
+    let credential = driver.map_or("API key", ProviderDriverKind::credential_name);
     let secret = ui::prompt_hidden(&format!("{credential} for `{id}` (input hidden): "))
         .map_err(|source| CliError::ReadApiKey { source })?;
     Ok(SecretInput::Provided(secret))
 }
 
-/// The driver of the instance `id` in the local registry.
-fn stored_driver(
+/// The instance `action` stores a pasted secret for, if it does, and its driver where known.
+fn takes_pasted_secret<'a>(
     state_paths: &StatePaths,
-    id: &liftgate_types::provider::ProviderId,
-) -> Option<ProviderDriverKind> {
+    action: &'a ProviderCommand,
+) -> Option<(&'a str, Option<ProviderDriverKind>)> {
+    use ProviderDriverKind as D;
+    match action {
+        ProviderCommand::Login(args) if args.env.is_none() && !args.cli => {
+            let (driver, pasted) = if let Some(raw) = args.driver.as_deref() {
+                // A new local-CLI or Grok Bot instance signs in on its own.
+                let driver = D::from_slug(raw.trim())?;
+                let pasted = driver == D::GeminiApp
+                    || driver.family() == liftgate_types::provider::ProviderFamily::StatelessHttp;
+                (Some(driver), pasted)
+            } else {
+                let driver = stored_driver(state_paths, &args.id);
+                let own = matches!(driver, Some(D::AgyAcp | D::GrokBot | D::PiRpc | D::OmpRpc));
+                (driver, !own)
+            };
+            pasted.then_some((args.id.as_str(), driver))
+        }
+        ProviderCommand::Add(args) if args.api_key_stdin => {
+            let named = args.driver.as_deref().or(args.id.as_deref());
+            Some((
+                args.id.as_deref().unwrap_or("provider"),
+                named.and_then(|raw| D::from_slug(raw.trim())),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The driver of the instance `id` in the local registry.
+fn stored_driver(state_paths: &StatePaths, id: &str) -> Option<ProviderDriverKind> {
+    let id = liftgate_types::provider::ProviderId::try_new(id).ok()?;
     let registry = liftgate_server::provider_runtime::ProviderRuntimeRegistry::load_from_dir(
         state_paths.root(),
         &liftgate_types::config::ModelId::fallback_primary(),
         None,
     )
     .ok()?;
-    registry.profile(id).map(|p| p.driver)
+    registry.profile(&id).map(|p| p.driver)
 }
 
 pub(super) const fn gateway_sync_label(sync: GatewaySync) -> &'static str {

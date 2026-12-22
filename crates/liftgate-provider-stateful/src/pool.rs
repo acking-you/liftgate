@@ -12,12 +12,14 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, NormalizedTurnRequest};
-use liftgate_types::session_key::{CodexWait, normalize_tool_call_stem};
-pub use liftgate_types::session_key::{hash_conversation_prefix, hash_system_instructions};
+use liftgate_types::canonical::{
+    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
+};
+use liftgate_types::session_key::CodexWait;
 
 use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
+    normalize_tool_call_stem,
 };
 use crate::stdio_rpc::StdioRpcPeer;
 
@@ -402,6 +404,73 @@ fn matches_idle_prefix(
         return false;
     };
     hash_conversation_prefix(prefix) == entry.conversation_hash
+}
+
+/// Computes a stable 64-bit fingerprint for normalized conversation prefix matching.
+#[must_use]
+pub fn hash_conversation_prefix(messages: &[CanonicalMessage]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    messages.len().hash(&mut hasher);
+    for msg in messages {
+        match msg.role {
+            CanonicalRole::User => 1u8.hash(&mut hasher),
+            CanonicalRole::Assistant => 2u8.hash(&mut hasher),
+        }
+        for part in &msg.parts {
+            match part {
+                CanonicalPart::Text(t) => {
+                    let stable = liftgate_types::session_key::strip_unstable_harness_noise(t);
+                    10u8.hash(&mut hasher);
+                    stable.trim().hash(&mut hasher);
+                }
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
+                    11u8.hash(&mut hasher);
+                    media_type.hash(&mut hasher);
+                    data.len().hash(&mut hasher);
+                }
+                CanonicalPart::ToolCall {
+                    call_id,
+                    name,
+                    arguments: _,
+                    is_custom: _,
+                } => {
+                    12u8.hash(&mut hasher);
+                    normalize_tool_call_stem(call_id).hash(&mut hasher);
+                    name.hash(&mut hasher);
+                }
+                CanonicalPart::ToolResult {
+                    call_id,
+                    output,
+                    is_error,
+                } => {
+                    13u8.hash(&mut hasher);
+                    normalize_tool_call_stem(call_id).hash(&mut hasher);
+                    output.len().hash(&mut hasher);
+                    is_error.hash(&mut hasher);
+                }
+                CanonicalPart::Reasoning(_)
+                | CanonicalPart::SignedThinking { .. }
+                | CanonicalPart::RedactedThinking { .. } => {}
+            }
+        }
+    }
+    hasher.finish()
+}
+
+/// Computes a stable 64-bit fingerprint for system instructions.
+#[must_use]
+pub fn hash_system_instructions(sys: Option<&str>, hosted_web: bool) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // CLI web access is set when starting the thread, not on individual prompts. An
+    // otherwise identical prompt must not reuse a process with a different permission.
+    hosted_web.hash(&mut hasher);
+    if let Some(s) = sys {
+        let stable = liftgate_types::session_key::strip_unstable_harness_noise(s);
+        stable.trim().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Computes a stable 64-bit fingerprint for declared client tool schemas.

@@ -4,8 +4,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+use liftgate_provider_stateful::pool::hash_conversation_prefix;
 use liftgate_types::canonical::{CanonicalMessage, CanonicalRole};
-use liftgate_types::session_key::hash_conversation_prefix;
 use tokio::time::Instant;
 
 /// How many finished sessions one instance keeps, and for how long.

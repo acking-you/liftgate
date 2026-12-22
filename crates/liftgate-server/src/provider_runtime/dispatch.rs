@@ -448,7 +448,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 .await
             }
             ProviderDriverKind::GrokBot => {
-                execute_grok_bot_turn(
+                execute_chat_turn::<GrokBot>(
                     self.telemetry,
                     self.cfg,
                     resolved,
@@ -459,7 +459,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 .await
             }
             ProviderDriverKind::GeminiApp => {
-                execute_gemini_app_turn(
+                execute_chat_turn::<GeminiApp>(
                     self.telemetry,
                     self.cfg,
                     resolved,

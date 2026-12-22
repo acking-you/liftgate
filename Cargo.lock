@@ -1490,18 +1490,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "liftgate-chat-tools"
-version = "0.3.58"
-dependencies = [
- "liftgate-spill",
- "liftgate-tool-virtualizer",
- "liftgate-types",
- "liftgate-xml-tools",
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "liftgate-cli-args"
 version = "0.3.58"
 dependencies = [
@@ -1733,6 +1721,14 @@ name = "liftgate-executable-path"
 version = "0.3.58"
 dependencies = [
  "dunce",
+]
+
+[[package]]
+name = "liftgate-gemini-app-auth"
+version = "0.3.58"
+dependencies = [
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -2056,13 +2052,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-provider-chat"
+version = "0.3.58"
+dependencies = [
+ "liftgate-provider-activity",
+ "liftgate-route-graph",
+ "liftgate-spill",
+ "liftgate-tool-virtualizer",
+ "liftgate-types",
+ "liftgate-xml-tools",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-provider-gemini-app"
 version = "0.3.58"
 dependencies = [
  "bytes",
- "liftgate-chat-tools",
+ "liftgate-gemini-app-auth",
  "liftgate-gemini-app-proto",
  "liftgate-http-transport",
+ "liftgate-provider-chat",
  "liftgate-route-graph",
  "liftgate-spill",
  "liftgate-tool-virtualizer",
@@ -2082,11 +2096,11 @@ version = "0.3.58"
 dependencies = [
  "base64",
  "bytes",
- "liftgate-chat-tools",
  "liftgate-grok-bot-auth",
  "liftgate-grok-bot-proto",
  "liftgate-http-transport",
  "liftgate-provider-activity",
+ "liftgate-provider-chat",
  "liftgate-provider-stateful",
  "liftgate-route-graph",
  "liftgate-spill",
@@ -2148,7 +2162,7 @@ name = "liftgate-provider-registry"
 version = "0.3.58"
 dependencies = [
  "dunce",
- "liftgate-gemini-app-proto",
+ "liftgate-gemini-app-auth",
  "liftgate-provider-instances",
  "liftgate-proxy-registry",
  "liftgate-types",
@@ -2353,7 +2367,6 @@ dependencies = [
  "liftgate-api-catalog",
  "liftgate-assistant",
  "liftgate-chat-completions",
- "liftgate-chat-tools",
  "liftgate-cli-install",
  "liftgate-codemode-js",
  "liftgate-codex-cell",
@@ -2379,6 +2392,7 @@ dependencies = [
  "liftgate-pi-setup",
  "liftgate-provider-activity",
  "liftgate-provider-agy-images",
+ "liftgate-provider-chat",
  "liftgate-provider-gemini-app",
  "liftgate-provider-grok-bot",
  "liftgate-provider-http",

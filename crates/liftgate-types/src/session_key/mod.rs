@@ -3,7 +3,6 @@
 mod codemode;
 mod codex_mail;
 pub use codex_mail::{CodexDelivery, CodexWait};
-mod prefix;
 mod prompt_plan;
 mod spill;
 mod system_append;
@@ -23,7 +22,6 @@ pub use codemode::{
     is_opencode_full_code_mode_exec, is_pi_codemode_orchestrator_tool,
     split_code_mode_ts_declaration,
 };
-pub use prefix::{hash_conversation_prefix, hash_system_instructions, normalize_tool_call_stem};
 pub use prompt_plan::{
     MAX_ACP_PROMPT_TEXT_BYTES, build_acp_prompt_blocks, build_acp_prompt_blocks_with_spill,
     build_acp_prompt_plan, build_acp_prompt_plan_with_options, build_acp_prompt_plan_with_spill,
@@ -181,6 +179,24 @@ pub fn hash_conversation_state(
         feed_message_hash(&mut hasher, msg);
     }
     hasher.finalize().into()
+}
+
+/// Hashes every prefix of `messages` in one pass, the empty one first: item `n` covers
+/// `system` and the first `n` messages, by content, as [`hash_conversation_state`] does.
+pub fn hash_conversation_prefixes<'a>(
+    system: Option<&str>,
+    messages: &'a [CanonicalMessage],
+) -> impl Iterator<Item = ConversationHash> + 'a {
+    let mut hasher = Sha256::new();
+    hasher.update(b"conversation-prefixes-v1\0");
+    if let Some(sys) = system {
+        hasher.update(strip_unstable_harness_noise(sys).trim().as_bytes());
+    }
+    let empty: ConversationHash = hasher.clone().finalize().into();
+    std::iter::once(empty).chain(messages.iter().map(move |message| {
+        feed_message_hash(&mut hasher, message);
+        hasher.clone().finalize().into()
+    }))
 }
 
 /// Computes a pure dialogue hash (`(model, non-developer-instruction parts)`) so harness

@@ -1,18 +1,22 @@
-//! The instances' clients, conversations and running turns.
+//! The instances' clients, sessions and running turns.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use liftgate_gemini_app_proto::ORIGIN;
+use liftgate_gemini_app_auth::ORIGIN;
+use liftgate_provider_chat::{ChatTurnRequest, ChatTurnStream};
 use liftgate_types::provider::ProviderId;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::{
-    GeminiAppTurnRequest, GeminiAppTurnStream, client::Client, config::GeminiAppInstanceConfig,
-    conversations::Conversations, error::GeminiAppRuntimeError, turn::Turn,
+    client::Client, config::GeminiAppInstanceConfig, error::GeminiAppRuntimeError,
+    sessions::Sessions, turn::Turn,
 };
+
+const EVENT_QUEUE: usize = 64;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -21,39 +25,38 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One instance at one configuration.
 pub(crate) struct Instance {
     pub(crate) client: Client,
-    pub(crate) conversations: Mutex<Conversations>,
+    pub(crate) sessions: Mutex<Sessions>,
 }
 
 /// The runtime of every Gemini App instance.
-#[derive(Default)]
 pub struct GeminiAppInstancePool {
+    origin: Cow<'static, str>,
     instances: Mutex<HashMap<ProviderId, Arc<Instance>>>,
     turns: TaskTracker,
     stop: CancellationToken,
-    #[cfg(any(test, feature = "test-support"))]
-    peer: std::sync::OnceLock<String>,
+}
+
+impl Default for GeminiAppInstancePool {
+    fn default() -> Self {
+        Self::at(Cow::Borrowed(ORIGIN))
+    }
 }
 
 impl GeminiAppInstancePool {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sends every request to the fake peer at `url` instead of Google.
+    /// A pool that talks to the loopback peer at `url` instead of Google.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn use_test_peer(&self, url: &str) {
-        self.peer
-            .set(url.to_owned())
-            .expect("the test peer is set once");
+    #[must_use]
+    pub fn with_test_peer(url: &str) -> Self {
+        Self::at(Cow::Owned(url.to_owned()))
     }
 
-    fn origin(&self) -> Cow<'static, str> {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(peer) = self.peer.get() {
-            return Cow::Owned(peer.clone());
+    fn at(origin: Cow<'static, str>) -> Self {
+        Self {
+            origin,
+            instances: Mutex::default(),
+            turns: TaskTracker::new(),
+            stop: CancellationToken::new(),
         }
-        Cow::Borrowed(ORIGIN)
     }
 
     /// The instance's runtime, new when its configuration changed.
@@ -65,8 +68,8 @@ impl GeminiAppInstancePool {
             return Arc::clone(instance);
         }
         let instance = Arc::new(Instance {
-            client: Client::new(cfg.clone(), self.origin()),
-            conversations: Mutex::default(),
+            client: Client::new(cfg.clone(), self.origin.clone()),
+            sessions: Mutex::default(),
         });
         instances.insert(cfg.instance_id.clone(), Arc::clone(&instance));
         instance
@@ -76,10 +79,13 @@ impl GeminiAppInstancePool {
     pub fn execute_turn(
         &self,
         cfg: &GeminiAppInstanceConfig,
-        req: GeminiAppTurnRequest,
-    ) -> GeminiAppTurnStream {
+        request: ChatTurnRequest,
+    ) -> ChatTurnStream<GeminiAppRuntimeError> {
         let cancel = self.stop.child_token();
-        let (turn, stream) = Turn::new(self.instance(cfg), req, cancel.clone());
+        let (events, events_rx) = mpsc::channel(EVENT_QUEUE);
+        let turn = Turn::new(self.instance(cfg), request, events);
+        let stream =
+            ChatTurnStream::new(turn.chat_session(), events_rx, cancel.clone().drop_guard());
         self.turns.spawn(turn.run(cancel));
         stream
     }

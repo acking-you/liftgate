@@ -3,13 +3,13 @@
 
 use base64::Engine as _;
 use bytes::Bytes;
-use liftgate_chat_tools::prompt::Image;
 use liftgate_grok_bot_proto::messages::{
     AttachmentUploadMode, AttachmentUploadRefusal, BeginAttachmentUploadRequest,
     BeginAttachmentUploadResponse, CompleteAttachmentUploadRequest,
     CompleteAttachmentUploadResponse, PresignUploadPartsRequest, PresignUploadPartsResponse,
     UploadAttachmentChunkRequest, UploadAttachmentChunkResponse, UploadPartChecksum, rpc,
 };
+use liftgate_provider_chat::message::Image;
 use sha2::{Digest as _, Sha256};
 
 use crate::{

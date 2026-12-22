@@ -276,7 +276,7 @@ fn failure_of(err: &CliError) -> (LoginFailureStage, LoginFailureKind) {
         | CliError::EmptyApiKey
         | CliError::ReadApiKey { .. }
         | CliError::ProviderRegistry {
-            source: ProviderRegistryError::GeminiAppCookie { .. },
+            source: ProviderRegistryError::UnusableSecret { .. },
         } => (Stage::UserAuth, Kind::InvalidCredentials),
         _ => (Stage::Preflight, Kind::InternalError),
     }

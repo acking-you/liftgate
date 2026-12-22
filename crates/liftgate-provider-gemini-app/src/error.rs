@@ -1,8 +1,10 @@
 //! Typed runtime errors, classified for route-graph failover and cooldowns from codes alone —
 //! never from upstream message text.
 
-use liftgate_gemini_app_proto::{CookieError, ORIGIN, Refusal, ReplyError};
+use liftgate_gemini_app_auth::{CookieError, ORIGIN};
+use liftgate_gemini_app_proto::{Refusal, ReplyError};
 use liftgate_http_transport::error::PlatformApiError;
+use liftgate_provider_chat::ChatError;
 use liftgate_route_graph::ErrorClass;
 use liftgate_spill::HistoryError;
 
@@ -72,9 +74,40 @@ impl GeminiAppRuntimeError {
         }
     }
 
-    /// The route-graph class: what failover and cooldowns act on.
-    #[must_use]
-    pub const fn error_class(&self) -> ErrorClass {
+    /// Whether a cached page token may be to blame. The service turned the request away before
+    /// it answered, so sending it once more with a new token is safe.
+    pub(crate) const fn may_be_stale_page(&self) -> bool {
+        matches!(
+            self,
+            Self::SignedOut { .. } | Self::Http { status: 400, .. }
+        )
+    }
+
+    /// Whether continuing the same conversation could fail the same way, so that a retry is
+    /// better off replaying the history into a new one.
+    pub(crate) const fn blames_conversation(&self) -> bool {
+        match self {
+            Self::Http { status, .. } => matches!(*status, 400..=428 | 430..=499),
+            Self::Reply(ReplyError::Refused(refusal)) => matches!(
+                refusal,
+                Refusal::ModelChanged | Refusal::ModelUnavailable | Refusal::Unknown(_)
+            ),
+            Self::EmptyReply | Self::InvalidToolBatch { .. } | Self::LocalToolLimit => true,
+            Self::UntrustedEndpoint { .. }
+            | Self::MissingCookie { .. }
+            | Self::InvalidCookie { .. }
+            | Self::InvalidModel { .. }
+            | Self::SignedOut { .. }
+            | Self::Transport { .. }
+            | Self::Reply(ReplyError::Incomplete | ReplyError::Oversized)
+            | Self::History(_)
+            | Self::Timeout { .. } => false,
+        }
+    }
+}
+
+impl ChatError for GeminiAppRuntimeError {
+    fn error_class(&self) -> ErrorClass {
         match self {
             Self::MissingCookie { .. } | Self::InvalidCookie { .. } | Self::SignedOut { .. } => {
                 ErrorClass::AuthFailed
@@ -109,43 +142,14 @@ impl GeminiAppRuntimeError {
         }
     }
 
-    /// How long the service asked to wait, if it did.
-    #[must_use]
-    pub const fn retry_after_ms(&self) -> Option<u64> {
+    fn retry_after_ms(&self) -> Option<u64> {
         match self {
             Self::Http { retry_after_ms, .. } => *retry_after_ms,
             _ => None,
         }
     }
 
-    /// Whether a cached page token may be to blame. The service turned the request away before
-    /// it answered, so sending it once more with a new token is safe.
-    pub(crate) const fn may_be_stale_page(&self) -> bool {
-        matches!(
-            self,
-            Self::SignedOut { .. } | Self::Http { status: 400, .. }
-        )
-    }
-
-    /// Whether continuing the same conversation could fail the same way, so that a retry is
-    /// better off replaying the history into a new one.
-    pub(crate) const fn blames_conversation(&self) -> bool {
-        match self {
-            Self::Http { status, .. } => matches!(*status, 400..=428 | 430..=499),
-            Self::Reply(ReplyError::Refused(refusal)) => matches!(
-                refusal,
-                Refusal::ModelChanged | Refusal::ModelUnavailable | Refusal::Unknown(_)
-            ),
-            Self::EmptyReply | Self::InvalidToolBatch { .. } | Self::LocalToolLimit => true,
-            Self::UntrustedEndpoint { .. }
-            | Self::MissingCookie { .. }
-            | Self::InvalidCookie { .. }
-            | Self::InvalidModel { .. }
-            | Self::SignedOut { .. }
-            | Self::Transport { .. }
-            | Self::Reply(ReplyError::Incomplete | ReplyError::Oversized)
-            | Self::History(_)
-            | Self::Timeout { .. } => false,
-        }
+    fn is_turn_timeout(&self) -> bool {
+        matches!(self, Self::Timeout { .. })
     }
 }

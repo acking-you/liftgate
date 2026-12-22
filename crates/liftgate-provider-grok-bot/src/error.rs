@@ -10,6 +10,7 @@ use liftgate_grok_bot_proto::{
     },
 };
 use liftgate_http_transport::error::PlatformApiError;
+use liftgate_provider_chat::ChatError;
 use liftgate_route_graph::ErrorClass;
 use liftgate_types::quota::{QuotaFailure, QuotaFailureKind};
 
@@ -188,10 +189,8 @@ impl RefusalKind {
     }
 }
 
-impl GrokBotRuntimeError {
-    /// The route-graph class: what failover and cooldowns act on.
-    #[must_use]
-    pub fn error_class(&self) -> ErrorClass {
+impl ChatError for GrokBotRuntimeError {
+    fn error_class(&self) -> ErrorClass {
         match self {
             Self::Auth { source } => source.error_class(),
             Self::InvalidEndpoint { .. } => ErrorClass::InvalidRequest,
@@ -225,22 +224,8 @@ impl GrokBotRuntimeError {
         }
     }
 
-    /// Whether upstream turned the request away without acting on it (a refusal, a rate or
-    /// quota limit, a rejected sign-in), so the bot it was for is as it was.
-    pub(crate) fn turned_away(&self) -> bool {
-        match self {
-            Self::Refused { .. } | Self::Auth { .. } | Self::AccessDenied { .. } => true,
-            Self::Rpc { .. } => matches!(
-                self.error_class(),
-                ErrorClass::RateLimited | ErrorClass::QuotaExhausted | ErrorClass::AuthFailed
-            ),
-            _ => false,
-        }
-    }
-
-    /// How long upstream asked us to wait, from an HTTP `Retry-After` only.
-    #[must_use]
-    pub fn retry_after_ms(&self) -> Option<u64> {
+    /// From an HTTP `Retry-After` only.
+    fn retry_after_ms(&self) -> Option<u64> {
         match self {
             Self::Auth { source } => source.retry_after_ms(),
             Self::Transport { source, .. } => match source {
@@ -278,6 +263,25 @@ impl GrokBotRuntimeError {
             | Self::ToolAnswerUnconfirmed
             | Self::TranscriptLost
             | Self::Stopped { .. } => None,
+        }
+    }
+
+    fn is_turn_timeout(&self) -> bool {
+        matches!(self, Self::Timeout { stage: "turn", .. })
+    }
+}
+
+impl GrokBotRuntimeError {
+    /// Whether upstream turned the request away without acting on it (a refusal, a rate or
+    /// quota limit, a rejected sign-in), so the bot it was for is as it was.
+    pub(crate) fn turned_away(&self) -> bool {
+        match self {
+            Self::Refused { .. } | Self::Auth { .. } | Self::AccessDenied { .. } => true,
+            Self::Rpc { .. } => matches!(
+                self.error_class(),
+                ErrorClass::RateLimited | ErrorClass::QuotaExhausted | ErrorClass::AuthFailed
+            ),
+            _ => false,
         }
     }
 

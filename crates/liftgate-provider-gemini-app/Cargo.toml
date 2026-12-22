@@ -15,9 +15,10 @@ test-support = ["dep:percent-encoding", "tokio/net", "tokio/io-util"]
 
 [dependencies]
 bytes.workspace = true
-liftgate-chat-tools.workspace = true
+liftgate-gemini-app-auth.workspace = true
 liftgate-gemini-app-proto.workspace = true
 liftgate-http-transport.workspace = true
+liftgate-provider-chat.workspace = true
 liftgate-route-graph.workspace = true
 liftgate-spill.workspace = true
 liftgate-tool-virtualizer.workspace = true

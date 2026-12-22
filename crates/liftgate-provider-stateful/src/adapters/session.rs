@@ -1144,7 +1144,14 @@ where
     }
 }
 
-pub use liftgate_types::session_key::normalize_tool_call_stem;
+/// Matches a client tool result against a provider `call_id` (handling `call_` <-> `toolu_` cross-protocol stems).
+#[must_use]
+pub fn normalize_tool_call_stem(call_id: &str) -> &str {
+    call_id
+        .strip_prefix("toolu_")
+        .or_else(|| call_id.strip_prefix("call_"))
+        .unwrap_or(call_id)
+}
 
 pub(super) fn find_matching_tool_output<'a>(
     outputs: &'a [ResumedToolOutput],

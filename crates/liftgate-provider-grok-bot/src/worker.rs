@@ -8,10 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use liftgate_chat_tools::{
-    ToolBridge,
-    prompt::{self as chat, Image, ImageSupport, Message},
-};
 use liftgate_grok_bot_proto::{
     ConnectErrorCode,
     desktop_mcp::{ContentBlock, DesktopMcpResult, MCP_SERVER_ID},
@@ -25,8 +21,12 @@ use liftgate_grok_bot_proto::{
         UserMessageDelivery, UserMessageInitiator, WithdrawPresenceRequest, rpc,
     },
 };
+use liftgate_provider_chat::{
+    ChatSession, ChatStartError, ChatTurnRequest, ChatTurnStream, ToolBridge,
+    message::{self, ChatMessage, Image, ImageSupport, Outgoing},
+};
+use liftgate_provider_stateful::pool::hash_system_instructions;
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
-use liftgate_types::session_key::hash_system_instructions;
 use serde_json::json;
 use tokio::sync::{OnceCell, watch};
 use tokio::time::Instant;
@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::{
-    GrokBotTurnRequest, GrokBotTurnStream,
+    GrokBotTurnRequest,
     client::{RpcClient, UNARY_TIMEOUT},
     config::GrokBotInstanceConfig,
     error::{GrokBotRuntimeError, RefusalKind},
@@ -149,28 +149,29 @@ impl Worker {
     pub(crate) async fn execute_turn(
         self: &Arc<Self>,
         req: GrokBotTurnRequest,
-    ) -> Result<GrokBotTurnStream, crate::GrokBotStartError> {
+    ) -> Result<ChatTurnStream<GrokBotRuntimeError>, ChatStartError<GrokBotRuntimeError>> {
         if self.stop.is_cancelled() || self.retiring.load(Ordering::Acquire) {
             return Err(self.stopped().into());
         }
         self.start();
-        let deadline = Instant::now()
-            .checked_add(req.timeout)
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 60 * 60));
+        let ChatTurnRequest {
+            system_instructions,
+            messages,
+            tools,
+            ephemeral,
+            ..
+        } = &req.chat;
+        let deadline = req.chat.deadline();
         let native_chat =
             req.native_chat || liftgate_types::model::is_grok_bot_chat_model(&req.model);
-        let tools = Arc::new(if native_chat {
-            ToolBridge::new(Vec::new(), None, None)
+        let tools = if native_chat {
+            Arc::default()
         } else {
-            ToolBridge::new(
-                req.client_tools.clone(),
-                req.virtualized_catalog.clone(),
-                req.history_spill.clone(),
-            )
-        });
+            Arc::clone(tools)
+        };
         let fingerprint = {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            hash_system_instructions(req.system_instructions.as_deref(), false).hash(&mut hasher);
+            hash_system_instructions(system_instructions.as_deref(), false).hash(&mut hasher);
             (native_chat, req.anthropic_tool_ids).hash(&mut hasher);
             hasher.finish()
         };
@@ -181,22 +182,23 @@ impl Worker {
             deadline,
         };
 
-        if !req.ephemeral {
-            let (found, expired) = lock(&self.warm).take(fingerprint, &req.messages);
+        if !ephemeral {
+            let (found, expired) = lock(&self.warm).take(fingerprint, messages);
             self.retire_sessions(expired);
             if let Some((session, start)) = found {
-                let warm = crate::GrokBotWarmStart {
-                    tool_transport: session.bridge.transport(!ctx.tools.is_empty()),
-                    session_id: session.session_id.clone(),
+                let warm = ChatSession {
+                    id: session.session_id.clone(),
+                    reused: true,
                     turn_index: session.turns.saturating_add(1),
-                    delta_start_index: start,
+                    delta_start: start,
+                    tool_transport: session.bridge.transport(!ctx.tools.is_empty()),
                 };
                 match self.continue_session(&req, &ctx, session, start).await {
                     Continued::Started(stream) => return Ok(*stream),
                     Continued::Failed(source) => {
-                        return Err(crate::GrokBotStartError {
+                        return Err(ChatStartError {
                             source,
-                            warm: Some(Box::new(warm)),
+                            session: Some(Box::new(warm)),
                         });
                     }
                     Continued::Restart => {}
@@ -238,12 +240,12 @@ impl Worker {
             let mut prefix = session.unsent.clone();
             if session.tools_fingerprint != ctx.tools.fingerprint() {
                 let note = if ctx.tools.is_empty() {
-                    chat::tools_changed(None)
+                    message::tools_changed(None)
                 } else if session.bridge.native() {
                     prompt::desktop_tools_changed()
                 } else {
-                    let catalog = prompt::xml_catalog(&ctx.tools, &session.session_id);
-                    chat::tools_changed(Some(&catalog))
+                    let list = prompt::xml_tool_list(&ctx.tools, &session.session_id);
+                    message::tools_changed(Some(&list))
                 };
                 prefix.push_str(&note);
             }
@@ -297,7 +299,7 @@ impl Worker {
                     .send(
                         &session.agent_id,
                         &session.session_id,
-                        Message { text, images },
+                        ChatMessage { text, images },
                         ctx,
                     )
                     .await
@@ -339,20 +341,20 @@ impl Worker {
         self: &Arc<Self>,
         req: &GrokBotTurnRequest,
         ctx: &TurnCtx,
-    ) -> Result<GrokBotTurnStream, GrokBotRuntimeError> {
+    ) -> Result<ChatTurnStream<GrokBotRuntimeError>, GrokBotRuntimeError> {
         let session_id = uuid::Uuid::new_v4().to_string();
         let has_tools = !ctx.tools.is_empty();
         let (lease, bridge) = self
-            .create_bot(&session_id, req.ephemeral, ctx.native_chat, has_tools)
+            .create_bot(&session_id, req.chat.ephemeral, ctx.native_chat, has_tools)
             .await?;
         let agent_id = lease.agent_id().to_owned();
         let (route, rx) = Route::new(agent_id.clone(), session_id.clone(), Arc::clone(&ctx.tools));
         let registration = self.register(route, bridge.native()).await?;
         // Rows from before this turn's message are not its reply.
         let baseline_seq = lock(&self.cursors).newest(&agent_id);
-        let catalog =
-            (has_tools && !bridge.native()).then(|| prompt::xml_catalog(&ctx.tools, &session_id));
-        let prefix = chat::opening(catalog.as_deref(), req.system_instructions.as_deref());
+        let list =
+            (has_tools && !bridge.native()).then(|| prompt::xml_tool_list(&ctx.tools, &session_id));
+        let prefix = message::opening(list.as_deref(), req.chat.system_instructions.as_deref());
         if let Some(history) = ctx.tools.history() {
             history.restore(&[]);
         }
@@ -375,7 +377,7 @@ impl Worker {
             },
             previews: Previews::default(),
             turns: 0,
-            ephemeral: req.ephemeral,
+            ephemeral: req.chat.ephemeral,
             deadline: ctx.deadline,
         };
         Ok(self.spawn_turn(turn, req, registration, rx, lease, false, 0))
@@ -394,13 +396,17 @@ impl Worker {
         lease: AgentLease,
         reused: bool,
         start: usize,
-    ) -> GrokBotTurnStream {
-        let tool_transport = turn.bridge.transport(!turn.tools.is_empty());
+    ) -> ChatTurnStream<GrokBotRuntimeError> {
+        let session = ChatSession {
+            id: turn.session_id.clone(),
+            reused,
+            turn_index: turn.turns.saturating_add(1),
+            delta_start: start,
+            tool_transport: turn.bridge.transport(!turn.tools.is_empty()),
+        };
         let (events_tx, events_rx) = tokio::sync::mpsc::channel(64);
         let cancel = CancellationToken::new();
-        let session_id = turn.session_id.clone();
-        let turn_index = turn.turns.saturating_add(1);
-        let history = (req.messages.clone(), req.anthropic_tool_ids);
+        let history = (req.chat.messages.clone(), req.anthropic_tool_ids);
         self.turns.spawn(turn::drive(
             Arc::clone(self),
             turn,
@@ -411,15 +417,7 @@ impl Worker {
             events_tx,
             cancel.clone(),
         ));
-        GrokBotTurnStream {
-            events_rx,
-            session_id,
-            reused_warm_session: reused,
-            tool_transport,
-            turn_index,
-            delta_start_index: start,
-            _cancel: cancel.drop_guard(),
-        }
+        ChatTurnStream::new(session, events_rx, cancel.drop_guard())
     }
 
     fn start(self: &Arc<Self>) {
@@ -785,7 +783,7 @@ impl Worker {
         &self,
         agent_id: &str,
         session_id: &str,
-        Message { mut text, images }: Message,
+        ChatMessage { mut text, images }: ChatMessage,
         ctx: &TurnCtx,
     ) -> Result<String, NotSent> {
         if text.len() > prompt::MAX_MESSAGE && text.encode_utf16().count() > prompt::MAX_MESSAGE {
@@ -987,27 +985,26 @@ pub(crate) struct TurnCtx {
 }
 
 impl TurnCtx {
-    /// `prefix`, then the messages from index `start` on, within one bot message.
+    /// `preamble`, then the messages from index `start` on, within one bot message.
     async fn message(
         &self,
-        prefix: String,
+        preamble: String,
         messages: &[CanonicalMessage],
         start: usize,
-    ) -> Result<Message, GrokBotRuntimeError> {
-        let message = chat::message(
-            prefix,
+    ) -> Result<ChatMessage, GrokBotRuntimeError> {
+        let outgoing = Outgoing {
+            preamble,
             messages,
             start,
-            ImageSupport::Attached,
-            self.tools.history(),
-            prompt::MAX_MESSAGE,
-        );
-        Ok(message.await?)
+            images: ImageSupport::Attached,
+            max_units: prompt::MAX_MESSAGE,
+        };
+        Ok(outgoing.render(self.tools.history()).await?)
     }
 }
 
 enum Continued {
-    Started(Box<GrokBotTurnStream>),
+    Started(Box<ChatTurnStream<GrokBotRuntimeError>>),
     Failed(GrokBotRuntimeError),
     /// The bot cannot continue; start a new one.
     Restart,

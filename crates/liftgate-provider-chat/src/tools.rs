@@ -2,6 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use liftgate_spill::HistorySpill;
 use liftgate_tool_virtualizer::{
     LocalReplyKind, McpSessionCatalog, McpWireTool, READ_CONTEXT_SPILL_MCP_NAME,
     VirtualizedCallDecision, normalize_mcp_object_schema,
@@ -24,12 +25,13 @@ pub struct ListedTool {
     pub input_schema_json: String,
 }
 
-/// The harness tools of one turn and how a call to one is answered.
+/// The harness's tools of one turn, and how a call to one is answered. The default has none.
+#[derive(Default)]
 pub struct ToolBridge {
     listed: Vec<ListedTool>,
     client_tools: Vec<CanonicalToolSpec>,
     catalog: Option<McpSessionCatalog>,
-    history: Option<liftgate_spill::HistorySpill>,
+    history: Option<HistorySpill>,
 }
 
 /// What a tool call becomes.
@@ -79,11 +81,13 @@ pub struct Dispatch {
 }
 
 impl ToolBridge {
+    /// `client_tools` as the harness declared them, behind `catalog` when they were virtualized.
+    /// `history` reads back the messages a turn left out.
     #[must_use]
     pub fn new(
         client_tools: Vec<CanonicalToolSpec>,
         catalog: Option<McpSessionCatalog>,
-        history: Option<liftgate_spill::HistorySpill>,
+        history: Option<HistorySpill>,
     ) -> Self {
         // Reserve the reader before either the count cap or the XML byte cap. A direct catalog
         // may contain hundreds of tools.
@@ -129,13 +133,25 @@ impl ToolBridge {
         }
     }
 
+    /// The tools the model is told about.
     #[must_use]
     pub fn listed(&self) -> &[ListedTool] {
         &self.listed
     }
 
+    /// The tools as the harness declared them.
     #[must_use]
-    pub fn history(&self) -> Option<&liftgate_spill::HistorySpill> {
+    pub fn client_tools(&self) -> &[CanonicalToolSpec] {
+        &self.client_tools
+    }
+
+    #[must_use]
+    pub const fn catalog(&self) -> Option<&McpSessionCatalog> {
+        self.catalog.as_ref()
+    }
+
+    #[must_use]
+    pub const fn history(&self) -> Option<&HistorySpill> {
         self.history.as_ref()
     }
 

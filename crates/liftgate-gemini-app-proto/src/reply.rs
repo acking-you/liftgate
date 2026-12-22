@@ -1,11 +1,12 @@
-//! A streamed `StreamGenerate` reply: length-prefixed frames, each with the whole answer so far.
+//! A streamed reply: frames that each hold the whole answer so far.
 
 use serde_json::Value;
 
-use crate::Conversation;
-
-/// The longest frame read, in UTF-16 units. Every frame repeats the answer so far.
-const MAX_FRAME_UNITS: usize = 16 * 1024 * 1024;
+use crate::{
+    Conversation,
+    frame::{self, FrameReader, Oversized},
+    provisional::settled,
+};
 
 /// One reply as far as it has arrived.
 #[derive(Debug, Default)]
@@ -26,8 +27,14 @@ pub enum ReplyError {
     Refused(Refusal),
     #[error("the reply ended before it was complete")]
     Incomplete,
-    #[error("the reply has a frame over {MAX_FRAME_UNITS} characters")]
+    #[error("the reply has a frame over {} characters", frame::MAX_UNITS)]
     Oversized,
+}
+
+impl From<Oversized> for ReplyError {
+    fn from(Oversized: Oversized) -> Self {
+        Self::Oversized
+    }
 }
 
 /// Why the service turned a message away.
@@ -82,7 +89,7 @@ impl Reply {
 
     /// Reads the next bytes of the body.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(), ReplyError> {
-        self.frames.buffer.extend_from_slice(bytes);
+        self.frames.push(bytes);
         while let Some(frame) = self.frames.next()? {
             for part in frame.as_array().into_iter().flatten() {
                 self.part(part)?;
@@ -171,100 +178,4 @@ impl Reply {
 
 fn nonempty(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).filter(|s| !s.is_empty())
-}
-
-/// An unfinished text without its provisional end: the service closes an open code fence and
-/// escapes an unpaired Markdown marker there, and takes both back in the next frame.
-fn settled(text: &str) -> &str {
-    let text = match text.rsplit_once('\n') {
-        // In a list or a quote, the fence is indented like its block.
-        Some((before, last)) if last.trim_start_matches([' ', '\t', '>']) == "```" => before,
-        _ => text,
-    };
-    let line = text.rfind('\n').map_or(0, |at| at + 1);
-    let escape = text
-        .get(line..)
-        .unwrap_or_default()
-        .match_indices('\\')
-        .find(|(at, _)| {
-            let marker = text.get(line + at..).unwrap_or_default();
-            let marker = marker.trim_start_matches('\\');
-            marker.is_empty() || marker.starts_with(['`', '*', '_', '~'])
-        });
-    escape
-        .and_then(|(at, _)| text.get(..line + at))
-        .unwrap_or(text)
-}
-
-/// Splits the body into frames: a line with the frame's length, then its JSON.
-#[derive(Debug, Default)]
-struct FrameReader {
-    buffer: Vec<u8>,
-    frame: Option<Frame>,
-}
-
-/// The frame being read, as far as it was measured.
-#[derive(Debug)]
-struct Frame {
-    /// UTF-16 units still to come.
-    units: usize,
-    /// Bytes measured; past the buffer's end while the last character is incomplete.
-    end: usize,
-}
-
-impl FrameReader {
-    /// The next complete frame. One that is not JSON is skipped: the next one repeats its text.
-    fn next(&mut self) -> Result<Option<Value>, ReplyError> {
-        loop {
-            let Some(frame) = &mut self.frame else {
-                let Some(newline) = self.buffer.iter().position(|b| *b == b'\n') else {
-                    return if self.buffer.len() > MAX_FRAME_UNITS {
-                        Err(ReplyError::Oversized)
-                    } else {
-                        Ok(None)
-                    };
-                };
-                let units = self
-                    .buffer
-                    .get(..newline)
-                    .and_then(|line| std::str::from_utf8(line).ok())
-                    .and_then(|line| line.trim().parse::<usize>().ok());
-                match units {
-                    Some(units) if units > MAX_FRAME_UNITS => return Err(ReplyError::Oversized),
-                    Some(units) => {
-                        // The length counts the newline after it.
-                        self.buffer.drain(..newline);
-                        self.frame = Some(Frame { units, end: 0 });
-                    }
-                    // A blank line, or the `)]}'` guard the body starts with.
-                    None => {
-                        self.buffer.drain(..=newline);
-                    }
-                }
-                continue;
-            };
-            while frame.units > 0 {
-                let Some(lead) = self.buffer.get(frame.end) else {
-                    return Ok(None);
-                };
-                let (bytes, units) = match lead {
-                    0xC0..=0xDF => (2, 1),
-                    0xE0..=0xEF => (3, 1),
-                    0xF0..=0xF7 => (4, 2),
-                    _ => (1, 1),
-                };
-                frame.end += bytes;
-                frame.units = frame.units.saturating_sub(units);
-            }
-            let Some(json) = self.buffer.get(..frame.end) else {
-                return Ok(None);
-            };
-            let parsed = serde_json::from_slice(json);
-            self.buffer.drain(..frame.end);
-            self.frame = None;
-            if let Ok(frame) = parsed {
-                return Ok(Some(frame));
-            }
-        }
-    }
 }

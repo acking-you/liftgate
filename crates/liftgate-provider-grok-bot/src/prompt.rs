@@ -1,21 +1,20 @@
 //! What Grok Bot's messages add to the shared chat rendering.
 
-use liftgate_chat_tools::{ToolBridge, prompt};
 use liftgate_grok_bot_proto::desktop_mcp::MCP_SERVER_ID;
+use liftgate_provider_chat::{ToolBridge, XmlFraming};
 
-/// Tools past this much XML catalog are listed by name only.
-const MAX_XML_CATALOG_BYTES: usize = 64 * 1024;
+/// Tools past this much of the XML list keep only their names.
+const MAX_XML_LIST_BYTES: usize = 64 * 1024;
 
 /// The desktop client's message limit, in UTF-16 units.
 pub(crate) const MAX_MESSAGE: usize = 200_000;
 
-/// Describes `tools` and how to call them as XML, for bots without the desktop MCP plugin.
-pub(crate) fn xml_catalog(tools: &ToolBridge, session_id: &str) -> String {
-    prompt::xml_catalog(
+/// Lists `tools` as XML, for a bot without the desktop MCP plugin.
+pub(crate) fn xml_tool_list(tools: &ToolBridge, session_id: &str) -> String {
+    XmlFraming::of_session(session_id).tool_list(
         tools,
-        &prompt::xml_nonce(session_id),
         "Do NOT call cloud sandbox, shell, file, status or plugin-catalog tools instead.",
-        MAX_XML_CATALOG_BYTES,
+        MAX_XML_LIST_BYTES,
     )
 }
 

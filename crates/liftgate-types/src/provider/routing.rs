@@ -265,16 +265,6 @@ pub fn is_official_grok_bot_endpoint(endpoint: &str) -> bool {
     extract_endpoint_host(endpoint).is_some_and(|h| h.eq_ignore_ascii_case("api2.cursor.sh"))
 }
 
-/// Returns `true` when `endpoint` is exactly the Gemini App web origin. A session cookie goes
-/// there, so another scheme, port, path or user-info part is not the same place.
-#[must_use]
-pub fn is_official_gemini_app_endpoint(endpoint: &str) -> bool {
-    endpoint
-        .trim()
-        .trim_end_matches('/')
-        .eq_ignore_ascii_case("https://gemini.google.com")
-}
-
 /// Builds concise bridge instructions specifically tailored for `codex app-server` dynamic tools.
 #[must_use]
 pub fn build_codex_app_server_bridge_rules(

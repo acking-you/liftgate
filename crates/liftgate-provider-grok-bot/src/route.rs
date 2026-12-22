@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use liftgate_chat_tools::{ClientToolCall, ToolBridge};
 use liftgate_grok_bot_proto::messages::{AgentLiveState, ReplyPreview, TranscriptRows, TurnFailed};
+use liftgate_provider_chat::{ClientToolCall, ToolBridge};
 use liftgate_tool_virtualizer::LocalReplyKind;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;

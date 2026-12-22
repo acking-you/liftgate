@@ -1,9 +1,10 @@
 //! One instance's session cookie, language, model and proxy.
 
-use liftgate_gemini_app_proto::{ModelSelector, SessionCookie};
+use liftgate_gemini_app_auth::{SessionCookie, is_origin};
+use liftgate_gemini_app_proto::ModelSelector;
 use liftgate_types::{
     config::ProxyUrl,
-    provider::{ProviderId, ProviderProfileConfig, is_official_gemini_app_endpoint},
+    provider::{ProviderId, ProviderProfileConfig},
 };
 use serde_json::Value;
 
@@ -11,8 +12,8 @@ use crate::error::GeminiAppRuntimeError;
 
 const DEFAULT_LANGUAGE: &str = "en";
 
-/// What an instance signs in with and asks for. Where it connects is not configurable: the
-/// cookie is a Google browser session, which only `gemini.google.com` may see.
+/// What an instance signs in with and asks for. Where it connects is no setting: the cookie is a
+/// Google browser session, which only `gemini.google.com` may see.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeminiAppInstanceConfig {
     pub instance_id: ProviderId,
@@ -34,10 +35,7 @@ impl GeminiAppInstanceConfig {
     ) -> Result<Self, GeminiAppRuntimeError> {
         let instance_id = || profile.id.as_str().to_owned();
         // The registry refuses another endpoint too, but `providers.json` can be edited by hand.
-        if !profile
-            .effective_endpoint()
-            .is_none_or(is_official_gemini_app_endpoint)
-        {
+        if !profile.effective_endpoint().is_none_or(is_origin) {
             return Err(GeminiAppRuntimeError::UntrustedEndpoint {
                 instance_id: instance_id(),
             });

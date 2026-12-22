@@ -1,7 +1,8 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use liftgate_chat_tools::ClientToolCall;
 use liftgate_gemini_app_proto::{Refusal, ReplyError};
+use liftgate_provider_chat::{ChatEvent, ChatStop, ChatTurnRequest, ClientToolCall, ToolBridge};
 use liftgate_types::{
     canonical::{
         CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolKind, CanonicalToolSpec,
@@ -10,10 +11,7 @@ use liftgate_types::{
 };
 
 use crate::testing::{FakeReply, MockGeminiApp, TEST_COOKIE};
-use crate::{
-    GeminiAppInstanceConfig, GeminiAppInstancePool, GeminiAppRuntimeError, GeminiAppStopReason,
-    GeminiAppStreamEvent, GeminiAppTurnRequest,
-};
+use crate::{GeminiAppInstanceConfig, GeminiAppInstancePool, GeminiAppRuntimeError};
 
 fn profile() -> ProviderProfileConfig {
     ProviderProfileConfig::builtin(ProviderId::gemini_app(), ProviderDriverKind::GeminiApp)
@@ -42,7 +40,41 @@ struct Outcome {
     text: String,
     calls: Vec<ClientToolCall>,
     reused: bool,
-    end: Option<Result<GeminiAppStopReason, GeminiAppRuntimeError>>,
+    end: Option<Result<ChatStop, GeminiAppRuntimeError>>,
+}
+
+impl Outcome {
+    /// The turn as the harness sends it back: the reply, with the arguments it `edited`, and what
+    /// each call `returned`.
+    fn echo(
+        self,
+        edited: impl Fn(String) -> String,
+        returned: impl Fn(&str) -> String,
+    ) -> Vec<CanonicalMessage> {
+        let mut reply = message(CanonicalRole::Assistant, CanonicalPart::Text(self.text));
+        let mut results = CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: Vec::new(),
+        };
+        for call in self.calls {
+            results.parts.push(CanonicalPart::ToolResult {
+                call_id: call.call_id.clone(),
+                output: returned(&call.name),
+                is_error: false,
+            });
+            reply.parts.push(CanonicalPart::ToolCall {
+                call_id: call.call_id,
+                name: call.name,
+                arguments: edited(call.arguments),
+                is_custom: call.is_custom,
+            });
+        }
+        if results.parts.is_empty() {
+            vec![reply]
+        } else {
+            vec![reply, results]
+        }
+    }
 }
 
 async fn turn(
@@ -52,27 +84,23 @@ async fn turn(
 ) -> Outcome {
     let mut stream = pool.execute_turn(
         &config(),
-        GeminiAppTurnRequest {
+        ChatTurnRequest {
             system_instructions: None,
             messages: messages.to_vec(),
-            client_tools: client_tools.to_vec(),
-            virtualized_catalog: None,
-            history_spill: None,
+            tools: Arc::new(ToolBridge::new(client_tools.to_vec(), None, None)),
             ephemeral: false,
             timeout: Duration::from_secs(20),
         },
     );
     let mut out = Outcome {
-        reused: stream.reused_conversation,
+        reused: stream.session.reused,
         ..Outcome::default()
     };
-    while let Some(event) = stream.events_rx.recv().await {
+    while let Some(event) = stream.next().await {
         match event {
-            Ok(GeminiAppStreamEvent::TextDelta(text)) => out.text.push_str(&text),
-            Ok(GeminiAppStreamEvent::ToolCall(call)) => out.calls.push(call),
-            Ok(GeminiAppStreamEvent::Completed { stop_reason, .. }) => {
-                out.end = Some(Ok(stop_reason));
-            }
+            Ok(ChatEvent::Text(text)) => out.text.push_str(&text),
+            Ok(ChatEvent::ToolCall(call)) => out.calls.push(call),
+            Ok(ChatEvent::Completed(end)) => out.end = Some(Ok(end.stop)),
             Ok(_) => {}
             Err(err) => out.end = Some(Err(err)),
         }
@@ -80,39 +108,46 @@ async fn turn(
     out
 }
 
+fn read_file() -> CanonicalToolSpec {
+    CanonicalToolSpec {
+        name: "read_file".to_owned(),
+        description: Some("Read a file".to_owned()),
+        kind: CanonicalToolKind::Function {
+            parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"}}}"#
+                .to_owned(),
+        },
+    }
+}
+
+fn call(body: &str) -> String {
+    format!("<agy_tool_call_$nonce>{body}</agy_tool_call_$nonce>")
+}
+
+const READ: &str = r#"{"name": "read_file", "arguments": {"path": "a.txt"}}"#;
+
 #[tokio::test]
 async fn tool_calls_are_checked_as_a_batch_and_answered_in_the_same_conversation() {
     let peer = MockGeminiApp::start().await;
-    let pool = GeminiAppInstancePool::new();
-    pool.use_test_peer(&peer.url);
+    let pool = GeminiAppInstancePool::with_test_peer(&peer.url);
     let tools = [
-        CanonicalToolSpec {
-            name: "read_file".to_owned(),
-            description: Some("Read a file".to_owned()),
-            kind: CanonicalToolKind::Function {
-                parameters_json: r#"{"type":"object","properties":{"path":{"type":"string"}}}"#
-                    .to_owned(),
-            },
-        },
+        read_file(),
         CanonicalToolSpec {
             name: "apply_patch".to_owned(),
             description: None,
             kind: CanonicalToolKind::Custom { format_json: None },
         },
     ];
-    let call = |body: &str| format!("<agy_tool_call_$nonce>{body}</agy_tool_call_$nonce>");
-    let read = r#"{"name": "read_file", "arguments": {"path": "a.txt"}}"#;
     let patch = "*** Begin Patch\n*** Add File: b.txt\n+b\n*** End Patch";
     peer.reply([
         // An unknown tool holds back its valid sibling, and is corrected once.
         FakeReply::answer(&format!(
             "Let me look 😀.\n{}{}",
-            call(read),
+            call(READ),
             call(r#"{"name": "rm", "arguments": {}}"#)
         )),
         FakeReply::answer(&format!(
             "{}\n{}",
-            call(read),
+            call(READ),
             call(&format!("\napply_patch\n{patch}\n"))
         )),
         // An open code fence and an unpaired marker are closed provisionally in each frame.
@@ -124,13 +159,13 @@ async fn tool_calls_are_checked_as_a_batch_and_answered_in_the_same_conversation
         // A rewrite of what was shown already does not swallow the call after it.
         FakeReply::Answer(vec![
             "I will now read the file once more to be sure of it.".repeat(4),
-            format!("Checking.\n{}", call(read)),
+            format!("Checking.\n{}", call(READ)),
         ]),
     ]);
 
     let mut messages = vec![user("Read a.txt")];
     let first = turn(&pool, &messages, &tools).await;
-    assert!(matches!(first.end, Some(Ok(GeminiAppStopReason::ToolUse))));
+    assert!(matches!(first.end, Some(Ok(ChatStop::ToolUse))));
     assert_eq!(first.text.trim(), "Let me look 😀.");
     let [read_call, patch_call] = first.calls.as_slice() else {
         panic!("expected two calls: {first:?}");
@@ -140,38 +175,22 @@ async fn tool_calls_are_checked_as_a_batch_and_answered_in_the_same_conversation
     assert!(patch_call.is_custom);
     assert_eq!(patch_call.arguments.trim(), patch);
 
-    let mut reply = message(CanonicalRole::Assistant, CanonicalPart::Text(first.text));
-    let mut results = CanonicalMessage {
-        role: CanonicalRole::User,
-        parts: Vec::new(),
-    };
-    for call in first.calls {
-        results.parts.push(CanonicalPart::ToolResult {
-            call_id: call.call_id.clone(),
-            output: format!("ran {}", call.name),
-            is_error: false,
-        });
-        reply.parts.push(CanonicalPart::ToolCall {
-            call_id: call.call_id,
-            name: call.name,
-            arguments: call.arguments,
-            is_custom: call.is_custom,
-        });
-    }
-    messages.extend([reply, results]);
+    // A harness may fill in the arguments it was given before it sends them back.
+    messages.extend(first.echo(
+        |arguments| arguments.replace('}', r#","limit":null}"#),
+        |tool| format!("ran {tool}"),
+    ));
     // The page's token expires between the turns.
     peer.expire_tokens();
     let second = turn(&pool, &messages, &tools).await;
     assert!(second.reused);
-    assert!(matches!(second.end, Some(Ok(GeminiAppStopReason::EndTurn))));
+    assert!(matches!(second.end, Some(Ok(ChatStop::EndTurn))));
     assert_eq!(
         second.text,
         "Use:\n- ```rust\n  let a = 1;\n  ```\nand *so on*."
     );
-    messages.extend([
-        message(CanonicalRole::Assistant, CanonicalPart::Text(second.text)),
-        user("Again"),
-    ]);
+    messages.extend(second.echo(|arguments| arguments, str::to_owned));
+    messages.push(user("Again"));
     let third = turn(&pool, &messages, &tools).await;
     assert!(third.reused);
     assert_eq!(third.calls.len(), 1, "{third:?}");
@@ -191,10 +210,52 @@ async fn tool_calls_are_checked_as_a_batch_and_answered_in_the_same_conversation
 }
 
 #[tokio::test]
+async fn histories_that_differ_only_in_a_call_id_or_result_keep_their_own_conversations() {
+    let peer = MockGeminiApp::start().await;
+    let pool = GeminiAppInstancePool::with_test_peer(&peer.url);
+    let tools = [read_file()];
+    peer.reply([
+        FakeReply::answer(&call(READ)),
+        FakeReply::answer(&call(READ)),
+        FakeReply::answer("Noted."),
+        FakeReply::answer("Noted."),
+        FakeReply::answer("It said yes."),
+    ]);
+    // Two sessions start alike. Only the ids of their calls tell them apart.
+    let opening = vec![user("Read a.txt")];
+    let call = turn(&pool, &opening, &tools).await.calls;
+    assert!(!turn(&pool, &opening, &tools).await.reused);
+    // The first one's call came back with two results of one length, and got the same answer.
+    let mut histories = Vec::new();
+    for result in ["yes", "no!"] {
+        let echoed = Outcome {
+            calls: call.clone(),
+            ..Outcome::default()
+        }
+        .echo(|arguments| arguments, |_| result.to_owned());
+        let mut messages = [opening.clone(), echoed].concat();
+        let noted = turn(&pool, &messages, &tools).await;
+        messages.extend(noted.echo(|arguments| arguments, str::to_owned));
+        messages.push(user("What did it say?"));
+        histories.push(messages);
+    }
+
+    let said = turn(&pool, &histories[0], &tools).await;
+    assert!(said.reused);
+    let received = peer.received();
+    let [_, _, yes, no, asked] = received.as_slice() else {
+        panic!("expected five messages: {received:?}");
+    };
+    assert_eq!(yes.continues, ["c_1", "r_1", "rc_1"]);
+    assert_eq!(no.continues, ["", "", ""]);
+    assert_eq!(asked.continues, ["c_1", "r_3", "rc_3"]);
+    assert_eq!(asked.prompt, "What did it say?");
+}
+
+#[tokio::test]
 async fn an_unfinished_or_refused_reply_fails_and_a_retry_continues_the_conversation() {
     let peer = MockGeminiApp::start().await;
-    let pool = GeminiAppInstancePool::new();
-    pool.use_test_peer(&peer.url);
+    let pool = GeminiAppInstancePool::with_test_peer(&peer.url);
     peer.reply([
         FakeReply::answer("Hello."),
         FakeReply::Cut(vec!["Half an ans".to_owned()]),
@@ -203,10 +264,8 @@ async fn an_unfinished_or_refused_reply_fails_and_a_retry_continues_the_conversa
     ]);
     let mut messages = vec![user("Hi")];
     let first = turn(&pool, &messages, &[]).await;
-    messages.extend([
-        message(CanonicalRole::Assistant, CanonicalPart::Text(first.text)),
-        user("How are you?"),
-    ]);
+    messages.extend(first.echo(|arguments| arguments, str::to_owned));
+    messages.push(user("How are you?"));
 
     let cut = turn(&pool, &messages, &[]).await;
     assert_eq!(cut.text, "Half an ans");

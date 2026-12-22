@@ -1,11 +1,11 @@
-//! Canonical history, system instructions and the tool catalog as the text of one message.
+//! What the harness sends, as the text of one chat message.
 
 use std::fmt::Write as _;
 
 use liftgate_spill::{HistoryError, HistoryScope, HistorySpill, MessageEnd};
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 
-use crate::{LocalAnswer, ToolBridge};
+use crate::LocalAnswer;
 
 /// A base64 image to attach to a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,7 +14,14 @@ pub struct Image {
     pub data_base64: String,
 }
 
-/// What the chat does with the images of a message.
+/// The text of a message and the images to attach to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
+/// What the chat does with images.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageSupport {
     /// They are attached, in the order the text numbers them.
@@ -23,49 +30,54 @@ pub enum ImageSupport {
     TextOnly,
 }
 
-/// The message text and the images to attach to it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Message {
-    pub text: String,
-    pub images: Vec<Image>,
+/// The harness's messages from `start` on, on their way to the chat.
+pub struct Outgoing<'a> {
+    /// What goes ahead of them: instructions, the tool list, answers from here. It is never cut.
+    pub preamble: String,
+    pub messages: &'a [CanonicalMessage],
+    /// Where they start in the whole history.
+    pub start: usize,
+    pub images: ImageSupport,
+    /// The longest message the chat takes, in UTF-16 units.
+    pub max_units: usize,
 }
 
-/// `prefix` and then `messages`, the ones from index `start` on. The conversation is cut to an
-/// excerpt with a reference to the rest when `history` can archive it and it does not fit in
-/// `max_units` UTF-16 units; the system contract, the catalog and pending local results in
-/// `prefix` never are.
-pub async fn message(
-    mut prefix: String,
-    messages: &[CanonicalMessage],
-    start: usize,
-    images: ImageSupport,
-    history: Option<&HistorySpill>,
-    max_units: usize,
-) -> Result<Message, HistoryError> {
-    let (mut body, images, ends) = render(messages, images);
-    if let Some(history) = history {
-        let scope = if start == 0 {
-            HistoryScope::ColdReplay
-        } else {
-            HistoryScope::WarmDelta
-        };
-        // Count UTF-8 bytes conservatively when budgeting the excerpt.
-        let available = max_units.saturating_sub(prefix.encode_utf16().count() + 2);
-        body = history.fit(body, ends, start, available, scope).await?;
-    }
-    let text = if prefix.is_empty() {
-        body
-    } else {
-        if !body.trim().is_empty() {
-            prefix.push_str("\n\n");
-            prefix.push_str(&body);
+impl Outgoing<'_> {
+    /// The message. When it would not fit and `history` can archive the harness's messages, they
+    /// are cut to an excerpt that says where to read the rest.
+    pub async fn render(self, history: Option<&HistorySpill>) -> Result<ChatMessage, HistoryError> {
+        let Self {
+            mut preamble,
+            messages,
+            start,
+            images,
+            max_units,
+        } = self;
+        let (mut body, images, ends) = render(messages, images);
+        if let Some(history) = history {
+            let scope = if start == 0 {
+                HistoryScope::ColdReplay
+            } else {
+                HistoryScope::WarmDelta
+            };
+            // Count UTF-8 bytes conservatively when budgeting the excerpt.
+            let available = max_units.saturating_sub(preamble.encode_utf16().count() + 2);
+            body = history.fit(body, ends, start, available, scope).await?;
         }
-        prefix
-    };
-    Ok(Message { text, images })
+        let text = if preamble.is_empty() {
+            body
+        } else {
+            if !body.trim().is_empty() {
+                preamble.push_str("\n\n");
+                preamble.push_str(&body);
+            }
+            preamble
+        };
+        Ok(ChatMessage { text, images })
+    }
 }
 
-/// Renders `messages`. A lone plain user message is sent as is; anything else is tagged by role.
+/// A lone plain user message is sent as is; anything else is tagged by role.
 fn render(
     messages: &[CanonicalMessage],
     support: ImageSupport,
@@ -181,10 +193,10 @@ pub fn local_answers(answers: &[LocalAnswer]) -> String {
         .collect()
 }
 
-/// What a conversation starts with: the tool catalog, then the harness's system instructions.
+/// What a session starts with: the tool list, then the harness's system instructions.
 #[must_use]
-pub fn opening(catalog: Option<&str>, system_instructions: Option<&str>) -> String {
-    let mut out = catalog.unwrap_or_default().to_owned();
+pub fn opening(tool_list: Option<&str>, system_instructions: Option<&str>) -> String {
+    let mut out = tool_list.unwrap_or_default().to_owned();
     if let Some(sys) = system_instructions
         .map(str::trim)
         .filter(|sys| !sys.is_empty())
@@ -200,62 +212,13 @@ pub fn opening(catalog: Option<&str>, system_instructions: Option<&str>) -> Stri
     out
 }
 
-/// The note that the tool list changed, with the new list, or that no tools are left.
+/// The note that the tools changed, with the new list, or that none are left.
 #[must_use]
-pub fn tools_changed(catalog: Option<&str>) -> String {
-    match catalog {
-        Some(catalog) => format!(
-            "<client_tools_update>\nThe available client tools changed for this turn.\n{catalog}\n</client_tools_update>"
+pub fn tools_changed(tool_list: Option<&str>) -> String {
+    match tool_list {
+        Some(list) => format!(
+            "<client_tools_update>\nThe available client tools changed for this turn.\n{list}\n</client_tools_update>"
         ),
         None => "<client_tools_update>No client tools are available this turn. Answer in plain text without tool calls.</client_tools_update>".to_owned(),
     }
-}
-
-/// The nonce that frames tool calls in the session, for the shared XML parser.
-#[must_use]
-pub fn xml_nonce(session_id: &str) -> String {
-    let nonce: String = session_id
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .take(8)
-        .collect();
-    if nonce.is_empty() {
-        "lg000001".to_owned()
-    } else {
-        nonce
-    }
-}
-
-/// Describes `tools` and how to call them as XML. `host_rule` keeps the model off the chat
-/// host's own tools. Tools past `max_bytes` keep their names, so none disappears unsaid.
-#[must_use]
-pub fn xml_catalog(tools: &ToolBridge, nonce: &str, host_rule: &str, max_bytes: usize) -> String {
-    let mut out = String::from("<client_tools>\n");
-    liftgate_xml_tools::append_invocation_rules(&mut out, nonce, |name| tools.has_custom(name));
-    let _ = writeln!(
-        out,
-        "The host answers with <tool_result>. {host_rule}\n\nTools:"
-    );
-    let mut listed = tools.listed().iter();
-    let mut line = String::new();
-    for tool in listed.by_ref() {
-        line.clear();
-        let _ = write!(line, "- {}", tool.name);
-        if let Some(desc) = &tool.description {
-            let _ = write!(line, ": {desc}");
-        }
-        let _ = writeln!(line, " | parameters: {}", tool.input_schema_json);
-        if out.len().saturating_add(line.len()) > max_bytes {
-            let _ = write!(out, "Named only, to save space: {}", tool.name);
-            for tool in listed.by_ref() {
-                let _ = write!(out, ", {}", tool.name);
-            }
-            out.push('\n');
-            break;
-        }
-        out.push_str(&line);
-    }
-    out.push_str("</client_tools>");
-    out
 }

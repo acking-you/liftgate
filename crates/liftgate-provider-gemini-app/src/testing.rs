@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use liftgate_gemini_app_proto::{BOOTSTRAP_PATH, GENERATE_PATH};
+use liftgate_gemini_app_proto::{GENERATE_PATH, PAGE_PATH};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -164,7 +164,7 @@ async fn read_request(
 
 fn answer(state: &mut State, request: &HttpRequest) -> (u16, String) {
     let token = format!("token_{}", state.tokens);
-    if request.path == BOOTSTRAP_PATH {
+    if request.path == PAGE_PATH {
         let token = if state.signed_out {
             String::new()
         } else {
