@@ -426,7 +426,15 @@ pub(super) async fn execute_stateful_dialect_turn(
         joined_system_instructions.as_deref(),
         effective_native_web_search,
     );
-    let tools_fp = hash_tool_specs(&dynamic_tools, forwarded_tool_count);
+    let tools_fp = hash_tool_specs(
+        &dynamic_tools,
+        fresh_mcp_catalog.as_ref().map_or(&[], |c| &c.wire_tools),
+    );
+    let tools_fixed = !dialect.takes_new_tools()
+        && !fresh_mcp_catalog
+            .as_ref()
+            .or(dynamic_catalog.as_ref())
+            .is_some_and(|c| c.has_virtualized_dispatch);
     // An auxiliary turn neither continues a session nor keeps one.
     let (checkout, mut conv_hashes) = if req.auxiliary_task.is_some() {
         (StatefulCheckout::ColdNew, ConversationHashes::default())
@@ -443,6 +451,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                 conv_msgs: &conv_msgs,
                 system_fingerprint: system_fp,
                 tools_fingerprint: tools_fp,
+                tools_fixed,
             })
     };
     // The parent and its child may alternate several times. Waking an

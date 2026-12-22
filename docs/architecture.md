@@ -167,6 +167,14 @@ and images in full and drops clocks and counters from message text. The
 arguments of earlier calls are left out, because a harness may edit its own
 copy: Claude Code fills in defaults and trims what it writes.
 
+A CLI session must also hold the client's current tools. When a definition
+changed between turns, the next turn starts a new session with the whole
+history. When tools change while a call is open, Pi and Oh My Pi take the new
+list. Grok and CodeBuddy keep theirs and reach an added tool through
+`call_client_tool`. Codex reads its tools only when a thread starts, so the
+conversation moves to a new thread, unless its tools are folded and it has
+that dispatcher too.
+
 Pi converts a hidden `custom` item into ordinary user text. The managed
 extension records how the saved conversation ends and looks for the same
 messages in the final Responses input. It marks up to four text items that
@@ -224,9 +232,10 @@ a warm one. With spill enabled and a local reader available, the gateway
 writes the rendered text of those messages to `spills/history/` when it
 exceeds 32 messages or 96 KiB. Grok Bot first reserves space for its system
 instructions, tool catalog and any pending replies. The prompt keeps up to
-16 recent messages or both ends of one oversized message. An outstanding
-native tool round keeps each reply in its original slot with its call id.
-Images travel separately under the existing media policy.
+16 recent messages or both ends of one oversized message. What the user said
+before those comes first, newest messages preferred, in up to a quarter of the
+space. An outstanding native tool round keeps each reply in its original slot
+with its call id. Images travel separately under the existing media policy.
 
 The gateway serves `read_context_spill` locally. It can search for a message
 number or keyword and page by line or byte offset. Each live session retains

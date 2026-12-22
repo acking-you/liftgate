@@ -565,6 +565,28 @@ text('missing closing tag')
                 && msg.text.contains("History unavailable")
                 && !msg.text.contains("MARKER-桃"))
     );
+    // A long tool loop pushes the user's request out of the newest messages. A new bot in the
+    // middle of it still has to be told what the work is about.
+    let mut input = vec![json!({"role":"user","content":"Rename the MARKER-莓 module."})];
+    for i in 0..20 {
+        let id = format!("call_loop_{i}");
+        input.push(json!({"type":"function_call","call_id":id,"name":"read_file","arguments":"{\"path\":\"a\"}"}));
+        input.push(json!({"type":"function_call_output","call_id":id,"output":"unchanged"}));
+        if i == 3 {
+            input.push(json!({"role":"user","content":"Go on."}));
+        }
+    }
+    xml.reply([Reply::Text("Renamed.".into())]);
+    let (status, looped) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({"model":"grok-bot-auto","input":input,"tools":tools,"stream":false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{looped}");
+    assert!(xml.sent().last().is_some_and(|msg| {
+        msg.text.contains("<history_spill>") && msg.text.matches("MARKER-莓").count() == 1
+    }));
     telemetry.context_captures_written().await;
     let _ = std::fs::remove_dir_all(dir);
 

@@ -373,7 +373,7 @@ pub(super) fn convert_tool_output_parts(
         output: summary_text,
         is_error: false,
     });
-    out.extend(image_parts);
+    out.extend(image_parts.into_iter().map(CanonicalPart::in_tool_result));
     Ok(out)
 }
 

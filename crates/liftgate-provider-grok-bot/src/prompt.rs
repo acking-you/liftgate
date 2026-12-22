@@ -38,6 +38,7 @@ pub(crate) async fn prepare(
             .fit(
                 body,
                 ends,
+                messages,
                 start,
                 MAX_MESSAGE.saturating_sub(prefix.encode_utf16().count() + 2),
                 scope,

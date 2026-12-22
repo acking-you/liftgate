@@ -275,6 +275,9 @@ pub struct AnthropicToolResultBlock {
     pub block_type: String,
     #[serde(default)]
     pub text: Option<String>,
+    /// The tool in a `tool_reference` block.
+    #[serde(default)]
+    pub tool_name: Option<String>,
     #[serde(default)]
     pub source: Option<AnthropicImageSource>,
 }

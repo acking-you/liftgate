@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, NormalizedTurnRequest};
-use liftgate_types::session_key::CodexWait;
+use liftgate_types::session_key::{CodexWait, McpWireTool};
 
 use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
@@ -132,6 +132,9 @@ pub struct StatefulLookup<'a> {
     pub conv_msgs: &'a [CanonicalMessage],
     pub system_fingerprint: u64,
     pub tools_fingerprint: u64,
+    /// The model can only use the tools its session opened with: the CLI takes no others later,
+    /// and there is no dispatcher that calls them by name.
+    pub tools_fixed: bool,
 }
 
 /// Result of matching an incoming conversation turn against [`StatefulSessionPool`].
@@ -219,6 +222,7 @@ impl StatefulSessionPool {
             conv_msgs,
             system_fingerprint,
             tools_fingerprint,
+            tools_fixed,
         } = lookup;
         let previous_response_id = request.previous_response_id.as_deref();
         let delivery = CodexWait::delivery(request, model);
@@ -239,6 +243,11 @@ impl StatefulSessionPool {
                 && entry.dialect == dialect
                 && entry.system_fingerprint == system_fingerprint
         };
+        // The request answers a suspended session's open calls, so nobody else will come for one
+        // that lacks the current tools: it is dropped, and a new session gets the whole history.
+        let has_tools = |session: &PooledDialectSession| {
+            !tools_fixed || session.tools_fingerprint == tools_fingerprint
+        };
 
         // 1. Priority match: suspended session awaiting tool results for its open turn.
         if let Some(idx) = guard.entries.iter().rposition(|entry| {
@@ -247,6 +256,7 @@ impl StatefulSessionPool {
                 && entry.is_suspended()
                 && matches_suspended_entry(entry, previous_response_id, conv_msgs, conv_hashes)
         }) && let Some(session) = guard.entries.remove(idx)
+            && has_tools(&session)
         {
             let delta_start = session.conversation_len.min(conv_msgs.len());
             return StatefulCheckout::ResumedSuspended {
@@ -267,6 +277,7 @@ impl StatefulSessionPool {
                     && entry.pending_tool_call_ids.len() == 1
             })
             && let Some(session) = guard.entries.remove(idx)
+            && has_tools(&session)
             && let [id] = session.pending_tool_call_ids.as_slice()
         {
             drop(guard);
@@ -528,15 +539,11 @@ pub fn hash_system_instructions(sys: Option<&str>, hosted_web: bool) -> u64 {
     hasher.finish()
 }
 
-/// Computes a stable 64-bit fingerprint for declared client tool schemas.
+/// Computes a 64-bit fingerprint for the tools a CLI is given, natively or over loopback MCP, with
+/// their descriptions and schemas.
 #[must_use]
-pub fn hash_tool_specs(tools: &[StatefulClientToolSpec], mcp_count: usize) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    mcp_count.hash(&mut hasher);
-    tools.len().hash(&mut hasher);
-    for t in tools {
-        t.name.hash(&mut hasher);
-        t.is_custom_freeform.hash(&mut hasher);
-    }
+pub fn hash_tool_specs(tools: &[StatefulClientToolSpec], mcp_tools: &[McpWireTool]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (tools, mcp_tools).hash(&mut hasher);
     hasher.finish()
 }

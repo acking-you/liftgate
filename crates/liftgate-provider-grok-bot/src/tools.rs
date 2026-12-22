@@ -124,13 +124,10 @@ impl ToolBridge {
         }
     }
 
-    /// Changes when the tool names or schemas change.
+    /// Changes when a tool's name, description or schema changes.
     pub(crate) fn fingerprint(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for tool in &self.listed {
-            tool.name.hash(&mut hasher);
-            tool.input_schema_json.hash(&mut hasher);
-        }
+        self.listed.hash(&mut hasher);
         hasher.finish()
     }
 
