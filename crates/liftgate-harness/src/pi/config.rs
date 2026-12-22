@@ -261,7 +261,7 @@ pub fn write_or_update_pi_config_with_ledger(
                 });
             }
         }
-        build_pi_provider_extension_ts(params, true)?
+        build_pi_provider_extension_ts(params, true, None)?
     };
 
     let settings_rendered = render_json_map_pretty(&paths.config_path, &settings_obj)?;

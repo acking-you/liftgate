@@ -4,9 +4,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use liftgate_harness::pi::{
-    PI_EPHEMERAL_API_KEY_ENV, PI_PROVIDER_ID, PiInvocationKind, build_pi_provider_extension_ts,
-    classify_pi_invocation, pi_args_specify_model, pi_args_specify_provider,
-    pi_args_specify_tools_or_disable_extensions, pi_explicit_model_includes_provider,
+    LaunchMcp, PI_EPHEMERAL_API_KEY_ENV, PI_PROVIDER_ID, PiInvocationKind,
+    build_pi_provider_extension_ts, classify_pi_invocation, pi_args_specify_model,
+    pi_args_specify_provider, pi_args_specify_tools_or_disable_extensions,
+    pi_explicit_model_includes_provider,
 };
 use liftgate_proxy_env::merge_endpoint_no_proxy;
 
@@ -118,18 +119,14 @@ pub(super) async fn build_pi_invocation(
         discovered_models,
     };
 
-    let mut provider_ts = build_pi_provider_extension_ts(&sync_params, true)?;
-    if let Some((server, program, mcp_args)) =
-        target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
-    {
-        // Pi registers MCP servers an extension names for the session it runs.
-        provider_ts = liftgate_harness::pi::extension_with_mcp_server(
-            &provider_ts,
-            server,
-            &program,
-            &mcp_args,
-        );
-    }
+    let mcp = target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?;
+    // Pi registers MCP servers an extension names for the session it runs.
+    let mcp = mcp.as_ref().map(|(name, command, args)| LaunchMcp {
+        name,
+        command,
+        args,
+    });
+    let provider_ts = build_pi_provider_extension_ts(&sync_params, true, mcp)?;
     let provider_guard =
         EphemeralFileGuard::create(state_paths, "pi-provider", "ts", provider_ts.as_bytes())?;
 

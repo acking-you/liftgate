@@ -28,8 +28,8 @@ use liftgate_provider_stateful::{
         resume_suspended_session_step, start_dialect_session_with_auth,
     },
     pool::{
-        PooledDialectSession, StatefulCheckout, StatefulLookup, StatefulSessionPool,
-        hash_conversation_prefix, hash_system_instructions, hash_tool_specs,
+        ConversationHashes, PooledDialectSession, StatefulCheckout, StatefulLookup,
+        StatefulSessionPool, hash_system_instructions, hash_tool_specs,
     },
     stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, UpstreamFailure},
 };

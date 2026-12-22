@@ -1,10 +1,10 @@
 //! Finished sessions kept for their next turn, and the reply-preview state a session carries
 //! across turns.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::Duration;
 
-use liftgate_provider_stateful::pool::hash_conversation_prefix;
+use liftgate_provider_stateful::pool::ConversationHashes;
 use liftgate_types::canonical::{CanonicalMessage, CanonicalRole};
 use tokio::time::Instant;
 
@@ -91,7 +91,7 @@ impl WarmSession {
         bridge: Bridge,
         fingerprint: u64,
         tools_fingerprint: u64,
-        conversation: &[CanonicalMessage],
+        hashes: &ConversationHashes,
         message_id: String,
         transcript: TranscriptPosition,
         suspended: Vec<SuspendedCall>,
@@ -105,8 +105,8 @@ impl WarmSession {
             bridge,
             fingerprint,
             tools_fingerprint,
-            conversation_len: conversation.len(),
-            conversation_hash: hash_conversation_prefix(conversation),
+            conversation_len: hashes.len(),
+            conversation_hash: hashes.whole(),
             retry_input: None,
             history_refs: Vec::new(),
             message_id,
@@ -142,9 +142,9 @@ impl WarmCache {
         &mut self,
         fingerprint: u64,
         messages: &[CanonicalMessage],
+        hashes: &ConversationHashes,
     ) -> (Option<(WarmSession, usize)>, Vec<WarmSession>) {
         let expired = self.prune();
-        let mut hashes: HashMap<usize, u64> = HashMap::new();
         let found = self
             .entries
             .iter()
@@ -152,13 +152,8 @@ impl WarmCache {
             .rev()
             .filter(|(_, e)| e.fingerprint == fingerprint)
             .filter_map(|(i, e)| {
-                let mut matches = |len, expected| {
-                    let prefix = messages.get(..len)?;
-                    let actual = hashes
-                        .entry(len)
-                        .or_insert_with(|| hash_conversation_prefix(prefix));
-                    (len > 0 && *actual == expected).then_some((len, i))
-                };
+                let matches =
+                    |len, expected| (hashes.prefix(len) == Some(expected)).then_some((len, i));
                 if (messages.len() > e.conversation_len || e.retry_input.is_some())
                     && (e.retry_input.is_none()
                         || messages
