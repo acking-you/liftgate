@@ -379,6 +379,8 @@ struct PoolInner {
     resumable_persist_seq: u64,
     pending_snapshot: crate::scheduler::PendingSnapshot,
     pi_branches: pi::StoredBranches,
+    /// When a provider last lost its records, for example to a new sign-in.
+    records_cleared_at: BTreeMap<String, u64>,
 }
 
 impl PoolInner {
@@ -395,11 +397,23 @@ impl PoolInner {
     fn record_completion(
         &mut self,
         flusher: &ResumableFlusher,
-        record: Option<liftgate_resumable_sessions::ResumableSessionRecord>,
+        record: Option<ResumableSessionRecord>,
+        pi_replay: Option<liftgate_pi_replay::Replay>,
     ) -> bool {
-        let Some(record) = record else {
+        // A turn can outlive a sign-in. Its session belongs to the old account.
+        let Some(record) = record.filter(|r| {
+            self.records_cleared_at
+                .get(&r.provider_id)
+                .is_none_or(|&cleared| r.created_at_unix_ms > cleared)
+        }) else {
             return false;
         };
+        // A notice belongs to a single in-memory branch. Do not export
+        // that session into the general restart/prefix index.
+        if let Some(proof) = pi_replay {
+            self.pi_branches.remember(record, proof);
+            return false;
+        }
         if !self.resumable_ledger.record_completion(record) || self.pending_snapshot.defer() {
             return false;
         }

@@ -50,6 +50,7 @@ impl SessionPool {
                 resumable_persist_seq: 0,
                 pending_snapshot: Default::default(),
                 pi_branches: Default::default(),
+                records_cleared_at: Default::default(),
             }),
             codex_rollovers: RolloverLedger::default(),
             resumable_enabled,
@@ -221,8 +222,14 @@ impl SessionPool {
         Some(record)
     }
 
-    /// Purges persisted `session/resume` snapshots owned by `provider_id` (e.g. when a provider instance is removed).
+    /// Purges persisted `session/resume` snapshots owned by `provider_id` (when it signs in again
+    /// or is removed), and keeps sessions that are still running from adding new ones.
     pub fn forget_provider_resumable_sessions(&self, provider_id: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .records_cleared_at
+            .insert(provider_id.to_owned(), unix_timestamp_ms());
         self.retain_resumable_providers(|pid| pid != provider_id);
     }
 
@@ -1385,15 +1392,10 @@ impl SessionPool {
         }
         entry.retained_bytes = entry_bytes;
 
-        // A notice belongs to a single in-memory branch. Do not export
-        // that session into the general restart/prefix index.
         let record = self
             .resumable_enabled
             .then(|| resumable::record_from_idle_entry(&entry));
-        let (resumable_record, pi_branch) = match &entry.pi_replay {
-            Some(proof) => (None, record.map(|record| (record, proof.clone()))),
-            None => (record, None),
-        };
+        let pi_replay = entry.pi_replay.clone();
 
         if entry_bytes > self.max_idle_retained_bytes {
             let should_spawn = {
@@ -1404,10 +1406,7 @@ impl SessionPool {
                 guard.last_activity_unix_ms = entry.last_active_unix_ms;
                 let _ = guard.active_leases.remove(entry.session_id.as_str());
                 guard.total_sessions_closed_or_evicted += 1;
-                if let Some((record, proof)) = pi_branch {
-                    guard.pi_branches.remember(record, proof);
-                }
-                guard.record_completion(&self.resumable_flusher, resumable_record)
+                guard.record_completion(&self.resumable_flusher, record, pi_replay)
             };
             if should_spawn {
                 self.resumable_flusher.spawn_drain();
@@ -1427,10 +1426,7 @@ impl SessionPool {
             guard.purge_closed_suspended();
             guard.last_activity_unix_ms = entry.last_active_unix_ms;
             let _ = guard.active_leases.remove(entry.session_id.as_str());
-            if let Some((record, proof)) = pi_branch {
-                guard.pi_branches.remember(record, proof);
-            }
-            let should_spawn = guard.record_completion(&self.resumable_flusher, resumable_record);
+            let should_spawn = guard.record_completion(&self.resumable_flusher, record, pi_replay);
             let mut evicted = Vec::new();
             while guard.cached_slot_count() >= self.limits.max_idle_sessions().get()
                 || (guard.cached_slot_count() > 0

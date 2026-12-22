@@ -1192,16 +1192,18 @@ async fn try_resume_persisted_session<B: AcpBackend>(
                 || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt)))
     };
 
-    let by_hash: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = routing
-        .prefix_lookup
+    // Taking a ledger record removes it, so leave it alone for a stored branch.
+    let ledger_plan = stored_pi_branch.is_none().then_some(routing);
+    let by_hash: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = ledger_plan
+        .and_then(|plan| plan.prefix_lookup)
         .filter(|&(_, delta_start)| delta_start <= msg_count)
         .and_then(|(hash, delta_start)| {
             pool.take_resumable_by_hash_if(provider_id, &hash, compat_turn)
                 .map(|rec| (rec, hash, delta_start, false))
         })
         .or_else(|| {
-            routing
-                .cancelled_turn_lookup
+            ledger_plan
+                .and_then(|plan| plan.cancelled_turn_lookup)
                 .filter(|&(_, delta_start)| delta_start <= msg_count)
                 .and_then(|(hash, delta_start)| {
                     pool.take_resumable_by_hash_if(provider_id, &hash, compat_turn)
@@ -1209,8 +1211,8 @@ async fn try_resume_persisted_session<B: AcpBackend>(
                 })
         })
         .or_else(|| {
-            routing
-                .prefix_lookup
+            ledger_plan
+                .and_then(|plan| plan.prefix_lookup)
                 .filter(|&(_, delta_start)| delta_start <= msg_count)
                 .and_then(|(hash, delta_start)| {
                     pool.take_resumable_by_alt_hash_if(provider_id, &hash, compat_turn)
@@ -1218,8 +1220,8 @@ async fn try_resume_persisted_session<B: AcpBackend>(
                 })
         })
         .or_else(|| {
-            routing
-                .compaction_lookup
+            ledger_plan
+                .and_then(|plan| plan.compaction_lookup)
                 .filter(|&(_, delta_start)| delta_start <= msg_count)
                 .and_then(|(hash, delta_start)| {
                     pool.take_resumable_by_dialogue_hash_if(provider_id, &hash, compat_compaction)

@@ -244,9 +244,8 @@ impl<B: AcpBackend> AppState<B> {
             if let Some(backend) = self.agy_backends.cached_backend(instance) {
                 self.evict_agy_sessions(instance, &backend);
             }
+            self.pool.forget_provider_resumable_sessions(instance);
         }
-        self.pool
-            .retain_resumable_providers(|pid| !affected.iter().any(|id| id.as_str() == pid));
         registry.forget_removed_quota(&profiles);
         for instance in affected
             .iter()

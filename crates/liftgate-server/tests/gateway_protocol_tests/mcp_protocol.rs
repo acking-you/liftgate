@@ -142,8 +142,14 @@ async fn chat_tool_choice_reaches_only_the_current_acp_prompt_and_still_rejects_
 #[tokio::test]
 async fn agy_resume_registers_current_tools_and_names_the_live_server()
 -> Result<(), Box<dyn std::error::Error>> {
-    use liftgate_types::telemetry::ClientToolTransport;
+    use liftgate_resumable_sessions::ResumableSessionLedger;
+    use liftgate_types::{provider::ProviderId, telemetry::ClientToolTransport};
 
+    enum Before {
+        Nothing,
+        Restart,
+        SignIn,
+    }
     let tool = |name: &str, properties: Value| {
         json!({"type":"function","function":{
             "name":name, "parameters":{"type":"object","properties":properties}
@@ -188,13 +194,19 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         let hub = Arc::clone(&state.telemetry);
         let mut send = async |messages: &[Value],
                               choice: &Value,
-                              restart: bool|
+                              before: Before|
                -> Result<_, Box<dyn std::error::Error>> {
-            if restart {
-                state.pool = Arc::new(SessionPool::with_resumable_store_path(
-                    state.config.limits,
-                    path.clone(),
-                ));
+            match before {
+                Before::Nothing => {}
+                Before::Restart => {
+                    state.pool = Arc::new(SessionPool::with_resumable_store_path(
+                        state.config.limits,
+                        path.clone(),
+                    ));
+                }
+                Before::SignIn => state
+                    .pool
+                    .forget_provider_resumable_sessions(ProviderId::AGY),
             }
             let body = json!({
                 "model":"gemini-4-carbon-high",
@@ -216,7 +228,10 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         };
         let transport = || hub.snapshot_tasks().3[0].tool_transport;
         let ok = json!({"role":"assistant","content":"OK"});
-        assert_eq!(send(&messages, first, true).await?, StatusCode::OK);
+        assert_eq!(
+            send(&messages, first, Before::Restart).await?,
+            StatusCode::OK
+        );
         assert_eq!(transport() == ClientToolTransport::None, first == &none);
         messages.extend([ok.clone(), json!({"role":"user","content":"Get the code"})]);
         // The text-only mock must still be rejected on a required step.
@@ -225,11 +240,22 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         } else {
             StatusCode::OK
         };
-        assert_eq!(send(&messages, choice, true).await?, status);
+        assert_eq!(send(&messages, choice, Before::Restart).await?, status);
         assert_eq!(transport(), ClientToolTransport::Mcp);
         if choice == &auto {
-            messages.extend([ok, json!({"role":"user","content":"Again"})]);
-            assert_eq!(send(&messages, choice, false).await?, StatusCode::OK);
+            messages.extend([ok.clone(), json!({"role":"user","content":"Again"})]);
+            assert_eq!(
+                send(&messages, choice, Before::Nothing).await?,
+                StatusCode::OK
+            );
+            assert!(!ResumableSessionLedger::open(path.clone())?.is_empty());
+            // A session can stay live across a sign-in, but must not outlive its worker.
+            messages.extend([ok, json!({"role":"user","content":"Once more"})]);
+            assert_eq!(
+                send(&messages, choice, Before::SignIn).await?,
+                StatusCode::OK
+            );
+            assert!(ResumableSessionLedger::open(path.clone())?.is_empty());
         }
         let resumes = backend.recorded_resumes.lock().unwrap();
         let [(_, append, servers)] = resumes.as_slice() else {
@@ -252,6 +278,7 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         assert!(restored.contains(&format!("ServerName=`{live}`")));
         assert_eq!(restored.contains("Inline limit"), codex, "{tools:?}");
         assert!(!prompts[2].text_joined.contains("<caller_workspace>"));
+        assert_eq!(prompts[3].session_id, prompts[2].session_id);
     }
     Ok(())
 }
