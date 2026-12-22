@@ -134,10 +134,15 @@ async fn gemini_app_runs_a_client_tool_round_in_one_conversation_and_reports_ref
 
 #[test]
 fn a_gemini_app_cookie_is_checked_and_never_becomes_another_api_key() {
-    let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None);
+    let dir = std::env::temp_dir().join(format!("lg-gemini-app-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let load = || {
+        ProviderRuntimeRegistry::load_from_dir(&dir, &ModelId::fallback_primary(), None).unwrap()
+    };
     let id = ProviderId::gemini_app();
     let mut profile = ProviderProfileConfig::builtin(id.clone(), ProviderDriverKind::GeminiApp);
     profile.auth = ApiKeySource::Stored;
+    let registry = load();
     assert!(
         registry
             .upsert_provider(profile.clone(), Some("not a cookie".to_owned()))
@@ -146,11 +151,20 @@ fn a_gemini_app_cookie_is_checked_and_never_becomes_another_api_key() {
     registry
         .upsert_provider(profile.clone(), Some(TEST_COOKIE.to_owned()))
         .unwrap();
-    assert!(registry.has_stored_key(&id));
+    assert!(registry.probe_target(&id).unwrap().1.is_some());
+
+    // Another driver by hand: the cookie is still stored, but is no key for it.
+    let file = dir.join("providers.json");
+    let edited = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace(r#""gemini_app""#, r#""openai_responses""#);
+    std::fs::write(&file, &edited).unwrap();
+    assert_eq!(load().probe_target(&id).unwrap().1, None);
 
     profile.endpoint = Some("https://relay.test".to_owned());
     assert!(registry.upsert_provider(profile.clone(), None).is_err());
     profile.driver = ProviderDriverKind::OpenAiResponses;
     registry.upsert_provider(profile, None).unwrap();
     assert!(!registry.has_stored_key(&id));
+    let _ = std::fs::remove_dir_all(dir);
 }

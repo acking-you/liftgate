@@ -247,7 +247,7 @@ impl RegistryInner {
         Ok(ResolvedProvider {
             catalog_generation: self.catalog_generation(id),
             capabilities: profile.capabilities(),
-            api_key: resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys),
+            api_key: resolve_api_key(&profile, &self.credentials.keys),
             effective_proxy: self.effective_proxy(&profile),
             profile,
             route: source,
@@ -274,7 +274,7 @@ impl RegistryInner {
                 ) || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
             }
             ApiKeySource::Env { .. } | ApiKeySource::Stored => {
-                resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys).is_some()
+                resolve_api_key(profile, &self.credentials.keys).is_some()
             }
         }
     }
@@ -1287,12 +1287,13 @@ impl ProviderRegistry {
                     provider_id: profile.id.as_str().to_owned(),
                 });
             }
-            // A stored Google session must not become the key of another API.
-            if secret.is_none()
-                && profile.driver != ProviderDriverKind::GeminiApp
-                && old.is_some_and(|p| p.driver == ProviderDriverKind::GeminiApp)
+            // A stored Google session is no key for another driver, so it goes with its own.
+            let id = profile.id.as_str();
+            if profile.driver != ProviderDriverKind::GeminiApp
+                && let Some(key) = next.credentials.keys.get(id)
+                && SessionCookie::parse(key).is_ok()
             {
-                next.credentials.keys.remove(profile.id.as_str());
+                next.credentials.keys.remove(id);
             }
             next.store_secret(&profile, secret.as_deref())?;
             next.config.upsert(profile);
@@ -1895,7 +1896,7 @@ impl ProviderRegistry {
             .cloned()
             .ok_or_else(|| unknown_provider(id))?;
         guard.check_local_account(&profile)?;
-        let api_key = resolve_api_key(&profile.id, &profile.auth, &guard.credentials.keys);
+        let api_key = resolve_api_key(&profile, &guard.credentials.keys);
         let proxy = guard.effective_proxy(&profile);
         Ok((profile, api_key, proxy))
     }
@@ -2085,11 +2086,12 @@ pub fn launch_revision(profile: &ProviderProfileConfig, proxy: Option<&ProxyUrl>
     format!("{revision:016x}")
 }
 
-/// Resolves the API key of `auth` at request time (`GEMINI_API_KEY` falls back to `GOOGLE_API_KEY`).
+/// Resolves the API key of `profile` at request time (`GEMINI_API_KEY` falls back to
+/// `GOOGLE_API_KEY`). A Google session cookie is a key for Gemini App alone: an instance whose
+/// driver was changed by hand has none.
 #[must_use]
 pub fn resolve_api_key(
-    id: &ProviderId,
-    auth: &ApiKeySource,
+    profile: &ProviderProfileConfig,
     stored: &BTreeMap<String, String>,
 ) -> Option<String> {
     let env_value = |var: &str| {
@@ -2098,7 +2100,7 @@ pub fn resolve_api_key(
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     };
-    match auth {
+    let key = match &profile.auth {
         ApiKeySource::None => None,
         ApiKeySource::Env { var } => env_value(var).or_else(|| {
             (var == "GEMINI_API_KEY")
@@ -2106,10 +2108,13 @@ pub fn resolve_api_key(
                 .flatten()
         }),
         ApiKeySource::Stored => stored
-            .get(id.as_str())
+            .get(profile.id.as_str())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()),
-    }
+    };
+    key.filter(|key| {
+        profile.driver == ProviderDriverKind::GeminiApp || SessionCookie::parse(key).is_err()
+    })
 }
 
 /// Finds `bin` (a bare name or a path) the way a shell would, including Windows `PATHEXT` shims.

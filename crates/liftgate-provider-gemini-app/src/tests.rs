@@ -117,9 +117,14 @@ async fn tool_calls_are_checked_as_a_batch_and_answered_in_the_same_conversation
         )),
         // An open code fence and an unpaired marker are closed provisionally in each frame.
         FakeReply::Answer(vec![
-            "Use:\n```rust\nlet a\n```".to_owned(),
-            "Use:\n```rust\nlet a = 1;\n```\nand \\*so".to_owned(),
-            "Use:\n```rust\nlet a = 1;\n```\nand *so on*.".to_owned(),
+            "Use:\n- ```rust\n  let a\n  ```".to_owned(),
+            "Use:\n- ```rust\n  let a = 1;\n  ```\nand \\*so".to_owned(),
+            "Use:\n- ```rust\n  let a = 1;\n  ```\nand *so on*.".to_owned(),
+        ]),
+        // A rewrite of what was shown already does not swallow the call after it.
+        FakeReply::Answer(vec![
+            "I will now read the file once more to be sure of it.".repeat(4),
+            format!("Checking.\n{}", call(read)),
         ]),
     ]);
 
@@ -159,11 +164,21 @@ async fn tool_calls_are_checked_as_a_batch_and_answered_in_the_same_conversation
     let second = turn(&pool, &messages, &tools).await;
     assert!(second.reused);
     assert!(matches!(second.end, Some(Ok(GeminiAppStopReason::EndTurn))));
-    assert_eq!(second.text, "Use:\n```rust\nlet a = 1;\n```\nand *so on*.");
+    assert_eq!(
+        second.text,
+        "Use:\n- ```rust\n  let a = 1;\n  ```\nand *so on*."
+    );
+    messages.extend([
+        message(CanonicalRole::Assistant, CanonicalPart::Text(second.text)),
+        user("Again"),
+    ]);
+    let third = turn(&pool, &messages, &tools).await;
+    assert!(third.reused);
+    assert_eq!(third.calls.len(), 1, "{third:?}");
 
     let received = peer.received();
-    let [opening, correction, results] = received.as_slice() else {
-        panic!("expected three messages: {received:?}");
+    let [opening, correction, results, _] = received.as_slice() else {
+        panic!("expected four messages: {received:?}");
     };
     assert!(received.iter().all(|m| m.cookie == TEST_COOKIE));
     assert_eq!(opening.continues, ["", "", ""]);

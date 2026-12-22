@@ -137,10 +137,21 @@ impl Reply {
         }
     }
 
-    /// The model's thoughts, as far as the service shows them.
+    /// The model's thoughts, as far as the service shows them. They are whole once the answer
+    /// has begun; until then, the part a later frame is not expected to change.
     #[must_use]
     pub fn thoughts(&self) -> &str {
-        &self.thoughts
+        if self.is_answering() {
+            &self.thoughts
+        } else {
+            settled(&self.thoughts)
+        }
+    }
+
+    /// Whether the answer has begun.
+    #[must_use]
+    pub const fn is_answering(&self) -> bool {
+        self.complete || !self.text.is_empty()
     }
 
     #[must_use]
@@ -162,10 +173,14 @@ fn nonempty(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// An unfinished answer without its provisional end: the service closes an open code fence and
+/// An unfinished text without its provisional end: the service closes an open code fence and
 /// escapes an unpaired Markdown marker there, and takes both back in the next frame.
 fn settled(text: &str) -> &str {
-    let text = text.strip_suffix("\n```").unwrap_or(text);
+    let text = match text.rsplit_once('\n') {
+        // In a list or a quote, the fence is indented like its block.
+        Some((before, last)) if last.trim_start_matches([' ', '\t', '>']) == "```" => before,
+        _ => text,
+    };
     let line = text.rfind('\n').map_or(0, |at| at + 1);
     let escape = text
         .get(line..)

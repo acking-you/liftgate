@@ -335,9 +335,6 @@ impl ProviderId {
             "omp-agent" | "omp_agent" | "omp-rpc" | "omp_rpc" | "oh-my-pi" | "oh_my_pi" => {
                 Self::OMP.to_owned()
             }
-            "gemini-app" | "gemini_app" | "geminiapp" | "gemini-web" | "gemini_web" => {
-                Self::GEMINI_APP.to_owned()
-            }
             _ => lower,
         }
     }
@@ -627,9 +624,7 @@ impl ProviderDriverKind {
                 Some(Self::CodeBuddyAcp)
             }
             "grok-bot" | "grok_bot" | "grokbot" => Some(Self::GrokBot),
-            "gemini-app" | "gemini_app" | "geminiapp" | "gemini-web" | "gemini_web" => {
-                Some(Self::GeminiApp)
-            }
+            "gemini-app" | "gemini_app" | "geminiapp" => Some(Self::GeminiApp),
             "pi" | "pi_rpc" | "pi-rpc" | "pi-agent" | "pi_agent" => Some(Self::PiRpc),
             "omp" | "omp_rpc" | "omp-rpc" | "omp-agent" | "omp_agent" | "oh-my-pi" | "oh_my_pi" => {
                 Some(Self::OmpRpc)

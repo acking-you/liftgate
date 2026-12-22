@@ -3,7 +3,7 @@
 use liftgate_chat_tools::{ToolBridge, prompt};
 use liftgate_grok_bot_proto::desktop_mcp::MCP_SERVER_ID;
 
-/// The XML client-tool catalog stays below this size.
+/// Tools past this much XML catalog are listed by name only.
 const MAX_XML_CATALOG_BYTES: usize = 64 * 1024;
 
 /// The desktop client's message limit, in UTF-16 units.

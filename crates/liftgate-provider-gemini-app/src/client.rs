@@ -20,7 +20,8 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the page's tokens are used before the page is read again.
 const PAGE_TTL: Duration = Duration::from_secs(30 * 60);
-/// The page is only served in full to a browser.
+/// The page is read the way a browser reads it. Google serves it to other clients too, but a
+/// signed-in read has only been checked with this one.
 const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
 
 pub(crate) struct Client {

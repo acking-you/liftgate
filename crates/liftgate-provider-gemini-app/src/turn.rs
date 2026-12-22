@@ -308,7 +308,7 @@ impl Turn {
             }
             // A thought between two pieces of prose would split them into separate items at the
             // harness, whose history would then no longer match this conversation.
-            let new = thoughts.advance(reply.thoughts(), false);
+            let new = thoughts.advance(reply.thoughts(), reply.is_answering());
             if !new.is_empty() && self.text.is_empty() {
                 let gap = if std::mem::take(&mut self.thought_ended) {
                     "\n\n"
@@ -327,7 +327,12 @@ impl Turn {
             self.deliver(&new, parser.as_mut(), &mut batch).await?;
         }
         if reply.is_complete() {
-            let rest = text.advance(reply.text(), true).to_owned();
+            // A rewritten answer may skip prose, but never any of the calls after it.
+            let prose = parser
+                .as_ref()
+                .map_or(reply.text(), |p| p.preview_prefix(reply.text()));
+            let calls = reply.text().get(prose.len()..).unwrap_or_default();
+            let rest = format!("{}{calls}", text.advance(prose, true));
             self.deliver(&rest, parser.as_mut(), &mut batch).await?;
         }
         self.context_bytes.0 = self.context_bytes.1 + message.len();
@@ -447,31 +452,33 @@ impl Delivered {
     /// What `text` adds. A frame may rewrite what an earlier one said, which cannot be taken
     /// back: go on after the last words shown, and at the `last` frame after as many characters.
     fn advance<'t>(&mut self, text: &'t str, last: bool) -> &'t str {
-        const ANCHOR_BYTES: usize = 48;
-        if self.0.starts_with(text) {
+        let shown = self.0.as_str();
+        if shown.starts_with(text) {
             return "";
         }
-        let shown = self.0.as_str();
         let from = if text.starts_with(shown) {
             shown.len()
+        } else if let Some(end) = end_of_shown(shown, text) {
+            end
+        } else if last {
+            text.char_indices()
+                .nth(shown.chars().count())
+                .map_or(text.len(), |(at, _)| at)
         } else {
-            let anchor = shown
-                .get(shown.ceil_char_boundary(shown.len().saturating_sub(ANCHOR_BYTES))..)
-                .unwrap_or_default();
-            let found = text
-                .match_indices(anchor)
-                .map(|(at, _)| at + anchor.len())
-                .min_by_key(|end| end.abs_diff(shown.len()));
-            match found {
-                Some(end) => end,
-                None if last => text
-                    .char_indices()
-                    .nth(shown.chars().count())
-                    .map_or(text.len(), |(at, _)| at),
-                None => return "",
-            }
+            return "";
         };
         text.clone_into(&mut self.0);
         text.get(from..).unwrap_or_default()
     }
+}
+
+/// Where the last words of `shown` end in the rewritten `text`: the longest of them it still has,
+/// at the place nearest to where they were.
+fn end_of_shown(shown: &str, text: &str) -> Option<usize> {
+    [48, 24, 12].into_iter().find_map(|bytes| {
+        let words = shown.get(shown.ceil_char_boundary(shown.len().saturating_sub(bytes))..)?;
+        text.match_indices(words)
+            .map(|(at, _)| at + words.len())
+            .min_by_key(|end| end.abs_diff(shown.len()))
+    })
 }
