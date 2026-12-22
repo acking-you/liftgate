@@ -485,7 +485,14 @@ impl HostedWebPolicy {
 pub struct PiReplayMarker {
     pub branch: [u8; 32],
     pub step: u64,
-    pub hidden_tail: Option<[u8; 32]>,
+    pub hidden_tail: Option<PiHiddenTail>,
+}
+
+/// The run of request-only items that ends a marked request.
+#[derive(Clone, Copy)]
+pub struct PiHiddenTail {
+    pub len: std::num::NonZeroU8,
+    pub digest: [u8; 32],
 }
 
 impl std::fmt::Debug for PiReplayMarker {

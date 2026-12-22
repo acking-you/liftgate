@@ -142,8 +142,14 @@ async fn chat_tool_choice_reaches_only_the_current_acp_prompt_and_still_rejects_
 #[tokio::test]
 async fn agy_resume_registers_current_tools_and_names_the_live_server()
 -> Result<(), Box<dyn std::error::Error>> {
-    use liftgate_types::telemetry::ClientToolTransport;
+    use liftgate_resumable_sessions::ResumableSessionLedger;
+    use liftgate_types::{provider::ProviderId, telemetry::ClientToolTransport};
 
+    enum Before {
+        Nothing,
+        Restart,
+        SignIn,
+    }
     let tool = |name: &str, properties: Value| {
         json!({"type":"function","function":{
             "name":name, "parameters":{"type":"object","properties":properties}
@@ -188,13 +194,19 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         let hub = Arc::clone(&state.telemetry);
         let mut send = async |messages: &[Value],
                               choice: &Value,
-                              restart: bool|
+                              before: Before|
                -> Result<_, Box<dyn std::error::Error>> {
-            if restart {
-                state.pool = Arc::new(SessionPool::with_resumable_store_path(
-                    state.config.limits,
-                    path.clone(),
-                ));
+            match before {
+                Before::Nothing => {}
+                Before::Restart => {
+                    state.pool = Arc::new(SessionPool::with_resumable_store_path(
+                        state.config.limits,
+                        path.clone(),
+                    ));
+                }
+                Before::SignIn => state
+                    .pool
+                    .forget_provider_resumable_sessions(ProviderId::AGY),
             }
             let body = json!({
                 "model":"gemini-4-carbon-high",
@@ -216,7 +228,10 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         };
         let transport = || hub.snapshot_tasks().3[0].tool_transport;
         let ok = json!({"role":"assistant","content":"OK"});
-        assert_eq!(send(&messages, first, true).await?, StatusCode::OK);
+        assert_eq!(
+            send(&messages, first, Before::Restart).await?,
+            StatusCode::OK
+        );
         assert_eq!(transport() == ClientToolTransport::None, first == &none);
         messages.extend([ok.clone(), json!({"role":"user","content":"Get the code"})]);
         // The text-only mock must still be rejected on a required step.
@@ -225,11 +240,22 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         } else {
             StatusCode::OK
         };
-        assert_eq!(send(&messages, choice, true).await?, status);
+        assert_eq!(send(&messages, choice, Before::Restart).await?, status);
         assert_eq!(transport(), ClientToolTransport::Mcp);
         if choice == &auto {
-            messages.extend([ok, json!({"role":"user","content":"Again"})]);
-            assert_eq!(send(&messages, choice, false).await?, StatusCode::OK);
+            messages.extend([ok.clone(), json!({"role":"user","content":"Again"})]);
+            assert_eq!(
+                send(&messages, choice, Before::Nothing).await?,
+                StatusCode::OK
+            );
+            assert!(!ResumableSessionLedger::open(path.clone())?.is_empty());
+            // A session can stay live across a sign-in, but must not outlive its worker.
+            messages.extend([ok, json!({"role":"user","content":"Once more"})]);
+            assert_eq!(
+                send(&messages, choice, Before::SignIn).await?,
+                StatusCode::OK
+            );
+            assert!(ResumableSessionLedger::open(path.clone())?.is_empty());
         }
         let resumes = backend.recorded_resumes.lock().unwrap();
         let [(_, append, servers)] = resumes.as_slice() else {
@@ -252,6 +278,7 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         assert!(restored.contains(&format!("ServerName=`{live}`")));
         assert_eq!(restored.contains("Inline limit"), codex, "{tools:?}");
         assert!(!prompts[2].text_joined.contains("<caller_workspace>"));
+        assert_eq!(prompts[3].session_id, prompts[2].session_id);
     }
     Ok(())
 }
@@ -1525,6 +1552,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
 
 /// Same stateless Responses transcript on either side of a Pi context hook,
 /// with a plain reply, a live MCP suspension or a completed XML tool prompt.
+/// The pool can also close the worker in between.
 #[tokio::test]
 async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1539,6 +1567,14 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             "absent",
             "kept",
             "dropped",
+            "dropped-2",
+            "dropped-4",
+            "partial",
+            "over-limit",
+            "reaped",
+            "reaped-edited",
+            "ambiguous",
+            "closed",
             "changed",
             "literal",
             "branch",
@@ -1549,7 +1585,10 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             "duplicate",
             "missing",
         ] {
-            if !tool_call && matches!(case, "stale" | "duplicate" | "missing") {
+            // Only a completed prompt survives the loss of its worker.
+            if !tool_call && matches!(case, "stale" | "duplicate" | "missing")
+                || suspended && case == "ambiguous"
+            {
                 continue;
             }
             let plain = || MockScript::Immediate {
@@ -1586,8 +1625,14 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
             };
             let mut mock = MockAcpBackend::new(vec![first, plain(), plain()]);
             mock.immediate_result.usage = mock_acp_usage(5000, 32, 0);
+            mock.resume_enabled = true.into();
             let backend = Arc::new(mock);
-            let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+            let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+            let dir = TestDir::new()?;
+            state.pool = Arc::new(SessionPool::with_resumable_store_path(
+                state.config.limits,
+                dir.0.join("resumable-sessions.json"),
+            ));
             if mode == "xml" {
                 state.config.mcp_tool_bridge.store(false, Ordering::Relaxed);
             }
@@ -1628,15 +1673,20 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 Ok(result)
             };
             let marker = !matches!(case, "absent" | "literal");
+            let notices = match case {
+                "absent" => 0,
+                "dropped-2" | "partial" | "reaped" => 2,
+                "dropped-4" => 4,
+                "over-limit" => 5,
+                _ => 1,
+            };
             let mut input = vec![json!({"role":"user","content":"open a"})];
-            if case != "absent" {
-                input.push(json!({"role":"user","content":[{"type":"input_text","text":"[mem-cue] one turn"}]}));
-            }
-            let output = send(
-                &input,
-                marker.then_some("v1.00112233445566778899aabbccddeeff.1.1"),
-            )
-            .await?;
+            input.extend((0..notices).map(|i| {
+                json!({"role":"user","content":[{"type":"input_text","text":format!("[mem-cue] one turn {i}")}]})
+            }));
+            let first = format!("v1.00112233445566778899aabbccddeeff.1.{notices}");
+            let opening = input.clone();
+            let output = send(&opening, marker.then_some(first.as_str())).await?;
             if !suspended {
                 let hits = state.telemetry.low_cache_hits();
                 assert_eq!(
@@ -1645,13 +1695,27 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                     "{mode} {case}"
                 );
             }
-            if case == "changed" {
-                input[1]["content"][0]["text"] = json!("other");
-            } else if !matches!(case, "kept" | "absent" | "unmarked") {
-                input.pop();
+            match case {
+                "changed" => input[1]["content"][0]["text"] = json!("other"),
+                "partial" => input.truncate(notices),
+                "kept" | "absent" | "unmarked" => {}
+                _ => input.truncate(1),
             }
-            if case == "edited" {
+            if matches!(case, "edited" | "reaped-edited") {
                 input[0]["content"] = json!("open a ");
+            }
+            let restored = case == "reaped" && !suspended;
+            if case == "closed" {
+                assert!(state.pool.close_idle_session("sess_1", backend.as_ref()));
+            } else if case.starts_with("reaped") || case == "ambiguous" {
+                let reaped = state
+                    .pool
+                    .reap_expired_idle_sessions(u64::MAX, 1, backend.as_ref());
+                assert_eq!(reaped, 1);
+            }
+            if case == "ambiguous" {
+                // The same step again: one candidate is stored, the other live.
+                send(&opening, Some(first.as_str())).await?;
             }
             if tool_call {
                 let call = output["output"]
@@ -1683,7 +1747,16 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 "v1.00112233445566778899aabbccddeeff.2.0"
             };
             send(&input, (marker && case != "unmarked").then_some(next)).await?;
-            let warm = matches!(case, "absent" | "kept" | "dropped");
+            let warm = restored
+                || matches!(
+                    case,
+                    "absent" | "kept" | "dropped" | "dropped-2" | "dropped-4"
+                );
+            assert_eq!(
+                backend.recorded_resumes.lock().unwrap().len(),
+                usize::from(restored),
+                "{mode} {case}"
+            );
             assert_eq!(
                 state.pool.snapshot().mcp_continuations,
                 u64::from(warm && suspended),
@@ -1693,7 +1766,11 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                 let prompts = backend.recorded_prompts.lock().unwrap();
                 assert_eq!(
                     prompts.len(),
-                    if warm && suspended { 1 } else { 2 },
+                    match case {
+                        "ambiguous" => 3,
+                        _ if warm && suspended => 1,
+                        _ => 2,
+                    },
                     "{mode} {case}"
                 );
                 assert_eq!(
@@ -1718,15 +1795,26 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
                     assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Changed);
                     assert_eq!(miss.has_pending_calls, Some(tool_call));
                 }
-                if matches!(case, "branch" | "session") {
+                if matches!(case, "branch" | "session" | "over-limit" | "closed") {
                     assert_eq!(miss.prior_session_state, PriorSessionState::Missing);
+                }
+                if case == "ambiguous" {
+                    assert_eq!(miss.prior_session_state, PriorSessionState::Ambiguous);
+                }
+                if case == "partial" {
+                    assert_eq!(miss.first_diff_index, Some(2));
+                    assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Changed);
+                }
+                if case == "reaped-edited" && !suspended {
+                    assert_eq!(miss.close_reason, CacheMissReason::PrefixMismatch);
+                    assert_eq!(miss.first_diff_index, Some(0));
                 }
                 if matches!(case, "stale" | "duplicate" | "missing") {
                     assert_eq!(miss.close_reason, CacheMissReason::PendingCallsMismatch);
                     assert_eq!(miss.ephemeral_notice_delta, NoticeDelta::Dropped);
                 }
             }
-            if case == "dropped" {
+            if case == "dropped" || restored {
                 send(&input, Some(next)).await?;
                 assert_eq!(
                     state.pool.snapshot().mcp_continuations,

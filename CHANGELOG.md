@@ -4,10 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.58] - 2026-12-23
+
 ### Fixed
 
 - When Liftgate restores an Antigravity conversation after an idle cleanup, an update or a restart, it tells the model the new MCP server name in every client. Only Codex received it before. In Pi, Claude Code and OpenCode the first tool calls could go to the old name and fail.
 - Responses and Chat Completions clients no longer count the same cached tokens again when Antigravity makes several tool calls in one model step. `total_tokens` still shows the context size. Messages has no such field, so its clients keep seeing the repeated cache reads.
+- Managed Pi sessions keep their Antigravity session when an extension adds a hidden notice in `context_with_system`, or when up to four notices arrive in one turn. Only a single notice from the `context` hook worked before. After an idle cleanup Liftgate can restore these sessions. After a gateway restart they start again from the full history.
+- A turn that is still running while you sign in to Antigravity with another account no longer leaves its conversation to be restored later. Until now, a message after an idle cleanup could continue the conversation from the previous account.
 
 ## [0.3.57] - 2026-12-22
 
