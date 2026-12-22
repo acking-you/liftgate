@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Follow-ups on Codex app-server, Grok, CodeBuddy, Pi, Oh My Pi and Grok Bot no longer continue in another conversation's session when the two differ only in a tool result or image of equal length. The model could answer from a result that belonged to the other branch. Liftgate now compares results and images by content instead of length.
+- Follow-ups on Codex app-server, Grok, CodeBuddy, Pi, Oh My Pi and Grok Bot no longer continue in another conversation's session when the two differ only in a tool result or image of equal length. The model could answer from a result that belonged to the other conversation. Liftgate now compares results and images by content instead of length.
 - `lg omp` starts again. Since v0.3.56 every launch stopped at `Failed to load extension: "await" can only be used inside an "async" function` unless `LIFTGATE_IMAGES=0` turned the image tool off.
 
 ## [0.3.58] - 2026-12-23

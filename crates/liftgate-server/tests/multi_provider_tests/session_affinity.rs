@@ -734,6 +734,35 @@ for raw in sys.stdin:
             .contains("Still there?")
     );
 
+    // The same question about another picture of equal size is another conversation,
+    // even while the first one waits for the result of the same call.
+    let spawns = || {
+        let log = std::fs::read_to_string(&codex_spawns).unwrap();
+        log.lines().count()
+    };
+    let ask = async |picture: &str, rest: &[Value]| {
+        let mut input = vec![json!({"role":"user","content":[
+            {"type":"input_text","text":"Which file is this?"},
+            {"type":"input_image","image_url":format!("data:image/png;base64,{picture}")}
+        ]})];
+        input.extend_from_slice(rest);
+        let body = json!({"model":"gpt-5.4","stream":false,"input":input,"tools":tool_decl});
+        let uri = "/p/codex-app-server/v1/responses";
+        let (status, _, answer) = api_with(&router, "POST", uri, &[], Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer["output"][0].clone()
+    };
+    let call = ask("AAAA", &[]).await;
+    let result =
+        json!({"type":"function_call_output","call_id":call["call_id"],"output":"[workspace]"});
+    let before = spawns();
+    ask("BBBB", &[call, result]).await;
+    assert_eq!(
+        spawns(),
+        before + 1,
+        "another picture may not resume this session"
+    );
+
     // The live ACP reader must reach the original batch via the reference
     // in the preview, without a second round trip to Codex.
     let uri = "/p/grok-acp/v1/responses";
