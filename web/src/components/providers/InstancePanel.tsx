@@ -32,6 +32,7 @@ import { harnessMeta } from "@/lib/harness";
 import { useWebAccess } from "@/hooks/webAccess";
 import { useI18n } from "@/lib/i18n";
 import {
+  connectionKind,
   driverLabel,
   isBuiltinProvider,
   isLoopbackPage,
@@ -39,7 +40,6 @@ import {
   providerLoginCommand,
   providerReadiness,
   signInKind,
-  signsInWithCookie,
   supportsWebSignIn,
 } from "@/lib/provider";
 import type {
@@ -50,6 +50,9 @@ import type {
   ProviderUsage,
 } from "@/types/telemetry";
 import { CredentialLabel, READINESS_TONE, titleOf } from "./parts";
+
+/** Stateful drivers that never report a plan quota. */
+const WITHOUT_PLAN_QUOTA: ReadonlySet<string> = new Set(["pi_rpc", "gemini_app"]);
 
 function Section({ title, children }: { title: string; children: React.ReactNode }): React.JSX.Element {
   return (
@@ -222,13 +225,8 @@ function SignIn({
     );
   }
 
-  const hint = !webCapable
-    ? t.panel.hostOnlyHint
-    : kind === "key"
-      ? t.panel.keyHint
-      : kind === "cookie"
-        ? t.panel.cookieHint
-        : t.sheet.loginHint;
+  const secret = kind === "login" ? null : t.secret[kind];
+  const hint = !webCapable ? t.panel.hostOnlyHint : (secret?.replaceHint ?? t.sheet.loginHint);
   return (
     <Section title={t.sheet.login}>
       <div className="flex flex-col gap-2.5 rounded-lg border border-line p-3">
@@ -242,8 +240,8 @@ function SignIn({
         {webCapable ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button size="sm" variant="primary" onClick={() => onOpenSignIn()}>
-              {kind === "login" ? <LogIn /> : <KeyRound />}
-              {kind === "key" ? t.panel.updateKey : kind === "cookie" ? t.panel.updateCookie : t.login}
+              {secret ? <KeyRound /> : <LogIn />}
+              {secret?.replace ?? t.login}
             </Button>
             <details className="min-w-0 text-[11.5px] text-fg-3">
               <summary className="cursor-pointer select-none hover:text-fg-2">{t.panel.cliFallbackLabel}</summary>
@@ -327,7 +325,7 @@ export function InstancePanel({
       </>,
     ],
     [t.endpoint, p.endpoint ?? t.localCli, p.endpoint ?? undefined],
-    [t.credentials, p.uses_local_account ? m.accounts.linkedLabel : <CredentialLabel source={p.auth_source} cookie={signsInWithCookie(p.driver)} />],
+    [t.credentials, p.uses_local_account ? m.accounts.linkedLabel : <CredentialLabel p={p} />],
     [
       t.proxyFact,
       <a href="#/proxies" className="lg-link">
@@ -358,7 +356,7 @@ export function InstancePanel({
           </div>
           <div className="mt-0.5 truncate text-[12px] text-fg-3">
             <code className="lg-num">{p.id}</code> · {driverLabel(p.driver)} ·{" "}
-            {signsInWithCookie(p.driver) ? t.kind.chat : isStatefulProvider(p) ? t.kind.stateful : t.kind.http}
+            {t.kind[connectionKind(p)]}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -504,7 +502,7 @@ export function InstancePanel({
             </Section>
           )}
 
-          {isStatefulProvider(p) && p.driver !== "pi_rpc" && (
+          {isStatefulProvider(p) && !WITHOUT_PLAN_QUOTA.has(p.driver) && (
             <Section title={t.sheet.quota}>
               <InstanceQuota provider={p} />
             </Section>
