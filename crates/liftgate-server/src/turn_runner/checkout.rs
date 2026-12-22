@@ -186,6 +186,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     //    reply). Either resumes directly inside the live `session/prompt` or gracefully unwinds via
     //    `session/cancel` onto the warm session continuation path.
     let mut pre_unwound_resp_checkout: Option<IdleCheckoutGuard<B>> = None;
+    let mut stored_pi_branch: Option<(ResumableSessionRecord, usize)> = None;
     let mut pre_unwound_prefix_checkout: Option<(IdleCheckoutGuard<B>, ConversationHash, usize)> =
         None;
     let mut pre_unwound_compaction_checkout: Option<(
@@ -337,6 +338,9 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             delta_start: prefix.len(),
                             checkout: guard.with_agy_backends(agy_backends.clone()),
                         });
+                    }
+                    Ok(PiCheckout::Stored(record)) => {
+                        stored_pi_branch = Some((record, prefix.len()));
                     }
                     Err(miss) => task_guard.cache_miss = miss,
                 }
@@ -924,9 +928,10 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 ));
             }
 
-            if !scoped_pi
+            if (stored_pi_branch.is_some() || !scoped_pi)
                 && pool.has_resumable_store()
                 && let Some(resumed) = try_resume_persisted_session(
+                    stored_pi_branch,
                     &provider_id,
                     &backend,
                     agy_backends.clone(),
@@ -1136,13 +1141,15 @@ type CheckoutSetupTuple<B> = (
 
 /// Attempts to transparently rehydrate a persisted ACP session from disk via `session/resume`
 /// when the in-memory `SessionPool` missed (e.g. after a 45-minute idle reap, `agy` update,
-/// or gateway/host restart). Returns `Ok(None)` on any mismatch or RPC error so the caller
-/// cleanly falls back to `ColdSessionPlan`.
+/// or gateway/host restart). `stored_pi_branch` is a record that its Pi proof already matched to
+/// this transcript. Returns `Ok(None)` on any mismatch or RPC error so the caller cleanly falls
+/// back to `ColdSessionPlan`.
 #[expect(
     clippy::too_many_arguments,
     reason = "rehydrates a persisted ACP session using the same checkout inputs as warm continuation"
 )]
 async fn try_resume_persisted_session<B: AcpBackend>(
+    stored_pi_branch: Option<(ResumableSessionRecord, usize)>,
     provider_id: &str,
     backend: &Arc<B>,
     agy_backends: Option<Arc<crate::agy_instances::AgyBackendPool<B>>>,
@@ -1185,16 +1192,18 @@ async fn try_resume_persisted_session<B: AcpBackend>(
                 || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt)))
     };
 
-    let matched: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = routing
-        .prefix_lookup
+    // Taking a ledger record removes it, so leave it alone for a stored branch.
+    let ledger_plan = stored_pi_branch.is_none().then_some(routing);
+    let by_hash: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = ledger_plan
+        .and_then(|plan| plan.prefix_lookup)
         .filter(|&(_, delta_start)| delta_start <= msg_count)
         .and_then(|(hash, delta_start)| {
             pool.take_resumable_by_hash_if(provider_id, &hash, compat_turn)
                 .map(|rec| (rec, hash, delta_start, false))
         })
         .or_else(|| {
-            routing
-                .cancelled_turn_lookup
+            ledger_plan
+                .and_then(|plan| plan.cancelled_turn_lookup)
                 .filter(|&(_, delta_start)| delta_start <= msg_count)
                 .and_then(|(hash, delta_start)| {
                     pool.take_resumable_by_hash_if(provider_id, &hash, compat_turn)
@@ -1202,8 +1211,8 @@ async fn try_resume_persisted_session<B: AcpBackend>(
                 })
         })
         .or_else(|| {
-            routing
-                .prefix_lookup
+            ledger_plan
+                .and_then(|plan| plan.prefix_lookup)
                 .filter(|&(_, delta_start)| delta_start <= msg_count)
                 .and_then(|(hash, delta_start)| {
                     pool.take_resumable_by_alt_hash_if(provider_id, &hash, compat_turn)
@@ -1211,14 +1220,20 @@ async fn try_resume_persisted_session<B: AcpBackend>(
                 })
         })
         .or_else(|| {
-            routing
-                .compaction_lookup
+            ledger_plan
+                .and_then(|plan| plan.compaction_lookup)
                 .filter(|&(_, delta_start)| delta_start <= msg_count)
                 .and_then(|(hash, delta_start)| {
                     pool.take_resumable_by_dialogue_hash_if(provider_id, &hash, compat_compaction)
                         .map(|rec| (rec, hash, delta_start, true))
                 })
         });
+
+    // A stored Pi branch has no hash. Its proof already covers the transcript.
+    let matched = stored_pi_branch
+        .filter(|(record, _)| compat_turn(record))
+        .map(|(record, delta_start)| (record, None, delta_start, false))
+        .or_else(|| by_hash.map(|(rec, hash, start, compact)| (rec, Some(hash), start, compact)));
 
     let Some((mut record, matched_hash, delta_start, is_compaction_resume)) = matched else {
         return Ok(None);
@@ -1346,7 +1361,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         && !record.config.passthrough
         && !is_compaction_resume
     {
-        handle.append_codex_workspace(&mut tools_delta, req.tool_constraints.as_deref());
+        handle.append_workspace(&mut tools_delta, req.tool_constraints.as_deref(), true);
     }
 
     let (prompt_blocks, directive_xml, distill_harness) = if is_compaction_resume {
@@ -1418,7 +1433,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         previous_session_context_tokens: record.last_context_used,
         model_switched,
         previous_model,
-        prefix_hash_hex: Some(format_conversation_hash_hex(&matched_hash)),
+        prefix_hash_hex: matched_hash.as_ref().map(format_conversation_hash_hex),
         base_state_hash_hex: format_conversation_hash_hex(&routing.base_state_hash_before_reply),
         acp_system_append: Some(record.system_append.to_string()),
         tools_delta_xml: directive_xml,

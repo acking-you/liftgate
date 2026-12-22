@@ -165,15 +165,22 @@ summarization turns match the warm coding session via a dialogue hash and retire
 it cleanly afterward.
 
 Pi converts a hidden `custom` item into ordinary user text. The managed
-extension observes the typed context and checks the final Responses input
-before marking a single non-persisted text item. After the first such item
-the AGY session is private to that Pi process, session and tree branch.
+extension records how the saved conversation ends and looks for the same
+messages in the final Responses input. It marks up to four text items that
+follow them, including those that other extensions add in
+`context_with_system`. If another extension changed those messages, it only
+trusts items it saw itself. After the first marked item the AGY session is
+private to that Pi process, session and tree branch.
+
 The pool checks the immediate predecessor under its lock. The provider,
 model, client session keys, settings, remaining canonical messages and
-pending call IDs must agree. Only the previously marked item can disappear.
-A changed notice, replayed step, ambiguous match or missing proof starts
-cold. Branch metadata stays out of model input and the restart ledger.
-The gateway keeps bounded per-message digests in memory for this check.
+pending call IDs must agree. Only the marked items can disappear, and only
+all at once. A changed notice, replayed step, ambiguous match or missing
+proof starts cold. Branch metadata stays out of model input and the restart
+ledger. The gateway keeps bounded per-message digests in memory for this
+check. It also remembers the last 16 completed branches, so `session/resume`
+can restore one whose worker was closed. A gateway restart forgets them, and
+the next turn starts cold.
 
 A low-cache cold start needs a prior assistant message to qualify as a
 mid-conversation rebuild. Its optional `cache_miss` object reports the

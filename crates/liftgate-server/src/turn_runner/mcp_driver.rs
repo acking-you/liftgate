@@ -775,6 +775,10 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     }
                 }
 
+                let hosted_image = step.req.hosted_image_tool
+                    && pending_infos
+                        .iter()
+                        .any(|info| info.client_name == liftgate_types::openai::HOSTED_IMAGE_TOOL);
                 let u_k = state.turn_peak_context_used;
                 let (telemetry_step_usage, wire_step_usage, step_primary_prompt, step_primary_cr) =
                     if u_k > 0 {
@@ -800,8 +804,18 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                             primary_u.cached_read_tokens,
                         )
                     } else {
+                        // agy runs the calls of one model step in sequence. The first
+                        // response already reported that step, so this one adds only
+                        // the context size. Cache reads carry it where the total
+                        // cannot: Messages has none, and a hosted image adds its own
+                        // tokens to this response.
                         let wire_u = AcpUsage {
-                            cached_read_tokens: usage.latest_context_used,
+                            cached_read_tokens: match protocol {
+                                TaskProtocol::OpenaiResponses if !hosted_image => 0,
+                                TaskProtocol::OpenaiResponses | TaskProtocol::AnthropicMessages => {
+                                    usage.latest_context_used
+                                }
+                            },
                             total_tokens: usage.latest_context_used,
                             ..AcpUsage::default()
                         };
@@ -876,11 +890,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     step.req.auxiliary_task.is_none().then_some(diag),
                 );
 
-                if step.req.hosted_image_tool
-                    && pending_infos
-                        .iter()
-                        .any(|info| info.client_name == liftgate_types::openai::HOSTED_IMAGE_TOOL)
-                {
+                if hosted_image {
                     // A hosted call has no client tool_result continuation.
                     // Release the planner before the image CLI needs its slot.
                     drop(parked_replies);

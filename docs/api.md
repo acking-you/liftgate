@@ -424,6 +424,14 @@ print(reply.output_text)
   Gemini's safety stops) is `incomplete` (reason `content_filter`), cap or not. A response the
   upstream ends early keeps its reason even after a tool call, and no
   gateway-local tool continues it.
+- `usage`: Antigravity runs the tool calls of one model step in sequence, so
+  each can arrive in its own response. The first one reports the tokens of that
+  step. The others report zero input and output, and `total_tokens` holds the
+  context size. Chat Completions behaves the same way. Anthropic Messages has
+  no total, so its later responses repeat the context size in
+  `cache_read_input_tokens`. Skip the ones without uncached input and output
+  when you add up cache reads. A hosted image in such a response reports the
+  context as cached input next to its own tokens.
 
 ## OpenAI Chat Completions
 
