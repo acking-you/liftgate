@@ -161,6 +161,12 @@ tools changed, or `session/set_model` if effort/model changed). Local `/compact`
 summarization turns match the warm coding session via a dialogue hash and retire
 it cleanly afterward.
 
+Grok Bot, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi find a session
+by a separate hash of the history, kept in memory only. It covers tool results
+and images in full and drops clocks and counters from message text. The
+arguments of earlier calls are left out, because a harness may edit its own
+copy: Claude Code fills in defaults and trims what it writes.
+
 Pi converts a hidden `custom` item into ordinary user text. The managed
 extension records how the saved conversation ends and looks for the same
 messages in the final Responses input. It marks up to four text items that

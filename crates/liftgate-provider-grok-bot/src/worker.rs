@@ -21,7 +21,7 @@ use liftgate_grok_bot_proto::{
         UserMessageDelivery, UserMessageInitiator, WithdrawPresenceRequest, rpc,
     },
 };
-use liftgate_provider_stateful::pool::hash_system_instructions;
+use liftgate_provider_stateful::pool::{ConversationHashes, hash_system_instructions};
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 use serde_json::json;
 use tokio::sync::{OnceCell, watch};
@@ -178,29 +178,50 @@ impl Worker {
             deadline,
         };
 
-        if !req.ephemeral {
-            let (found, expired) = lock(&self.warm).take(fingerprint, &req.messages);
-            self.retire_sessions(expired);
-            if let Some((session, start)) = found {
-                let warm = crate::GrokBotWarmStart {
-                    tool_transport: session.bridge.transport(!ctx.tools.is_empty()),
-                    session_id: session.session_id.clone(),
-                    turn_index: session.turns.saturating_add(1),
-                    delta_start_index: start,
-                };
-                match self.continue_session(&req, &ctx, session, start).await {
-                    Continued::Started(stream) => return Ok(*stream),
-                    Continued::Failed(source) => {
-                        return Err(crate::GrokBotStartError {
-                            source,
-                            warm: Some(Box::new(warm)),
-                        });
-                    }
-                    Continued::Restart => {}
+        // An auxiliary turn neither continues a session nor keeps one.
+        let (found, hashes) = if req.ephemeral {
+            (None, ConversationHashes::default())
+        } else {
+            self.take_warm(fingerprint, &req.messages)
+        };
+        if let Some((session, start)) = found {
+            let warm = crate::GrokBotWarmStart {
+                tool_transport: session.bridge.transport(!ctx.tools.is_empty()),
+                session_id: session.session_id.clone(),
+                turn_index: session.turns.saturating_add(1),
+                delta_start_index: start,
+            };
+            match self
+                .continue_session(&req, &ctx, &hashes, session, start)
+                .await
+            {
+                Continued::Started(stream) => return Ok(*stream),
+                Continued::Failed(source) => {
+                    return Err(crate::GrokBotStartError {
+                        source,
+                        warm: Some(Box::new(warm)),
+                    });
                 }
+                Continued::Restart => {}
             }
         }
-        self.start_session(&req, &ctx).await.map_err(Into::into)
+        self.start_session(&req, &ctx, hashes)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Takes the kept session that `messages` continue, with the index where the new ones start.
+    /// The hashes of `messages` come back too, for the turn to add its reply to.
+    fn take_warm(
+        &self,
+        fingerprint: u64,
+        messages: &[CanonicalMessage],
+    ) -> (Option<(WarmSession, usize)>, ConversationHashes) {
+        // A history can run to megabytes: read it before the cache is locked.
+        let hashes = ConversationHashes::new(messages);
+        let (found, expired) = lock(&self.warm).take(fingerprint, messages, &hashes);
+        self.retire_sessions(expired);
+        (found, hashes)
     }
 
     /// A turn on the session's existing bot: answers its waiting tool calls, or sends the new
@@ -210,6 +231,7 @@ impl Worker {
         self: &Arc<Self>,
         req: &GrokBotTurnRequest,
         ctx: &TurnCtx,
+        hashes: &ConversationHashes,
         session: WarmSession,
         start: usize,
     ) -> Continued {
@@ -313,6 +335,7 @@ impl Worker {
             previews: session.previews,
             turns: session.turns,
             ephemeral: false,
+            hashes: hashes.clone(),
             deadline: ctx.deadline,
         };
         Continued::Started(Box::new(self.spawn_turn(
@@ -331,6 +354,7 @@ impl Worker {
         self: &Arc<Self>,
         req: &GrokBotTurnRequest,
         ctx: &TurnCtx,
+        hashes: ConversationHashes,
     ) -> Result<GrokBotTurnStream, GrokBotRuntimeError> {
         let session_id = uuid::Uuid::new_v4().to_string();
         let has_tools = !ctx.tools.is_empty();
@@ -384,6 +408,7 @@ impl Worker {
             previews: Previews::default(),
             turns: 0,
             ephemeral: req.ephemeral,
+            hashes,
             deadline: ctx.deadline,
         };
         Ok(self.spawn_turn(turn, req, registration, rx, lease, false, 0))
@@ -408,11 +433,10 @@ impl Worker {
         let cancel = CancellationToken::new();
         let session_id = turn.session_id.clone();
         let turn_index = turn.turns.saturating_add(1);
-        let history = (req.messages.clone(), req.anthropic_tool_ids);
         self.turns.spawn(turn::drive(
             Arc::clone(self),
             turn,
-            history,
+            req.anthropic_tool_ids,
             registration,
             rx,
             lease,
