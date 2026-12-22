@@ -7,6 +7,7 @@ use liftgate_harness::omp::{
     OmpInvocationKind, classify_omp_invocation, collect_existing_omp_extensions,
     merge_omp_config_files_env,
 };
+use liftgate_harness::pi::LaunchMcp;
 use liftgate_proxy_env::merge_endpoint_no_proxy;
 
 use crate::cli::{OmpArgs, PLACEHOLDER_API_KEY, normalize_optional_api_key};
@@ -141,20 +142,16 @@ pub(super) async fn build_omp_invocation(
     } else {
         collect_existing_omp_extensions(cwd.as_deref())
     };
-    let mut provider_ts =
-        build_omp_provider_extension_ts(&sync_params, Some(OMP_EPHEMERAL_API_KEY_ENV))?;
-    if let Some((server, program, mcp_args)) =
-        target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?
-    {
-        // Registered by the session's own extension (when this Oh My Pi offers
-        // `pi.registerMcpServer`): `~/.omp/agent/mcp.json` and the project stay untouched.
-        provider_ts = liftgate_harness::pi::extension_with_mcp_server(
-            &provider_ts,
-            server,
-            &program,
-            &mcp_args,
-        );
-    }
+    let mcp = target.harness_mcp(state_paths, args.mcp, args.image_provider.as_deref())?;
+    // Registered by the session's own extension (when this Oh My Pi offers
+    // `pi.registerMcpServer`): `~/.omp/agent/mcp.json` and the project stay untouched.
+    let mcp = mcp.as_ref().map(|(name, command, args)| LaunchMcp {
+        name,
+        command,
+        args,
+    });
+    let provider_ts =
+        build_omp_provider_extension_ts(&sync_params, Some(OMP_EPHEMERAL_API_KEY_ENV), mcp)?;
     let provider_guard =
         EphemeralFileGuard::create(state_paths, "omp-provider", "ts", provider_ts.as_bytes())?;
 

@@ -140,9 +140,11 @@ pub fn build_pi_provider_json(
 /// Generates a self-contained TypeScript extension registering `agy` via `pi.registerProvider(...)`.
 ///
 /// When `use_env_key` is true, uses Pi's environment interpolation for project and temporary files.
+/// `mcp` is for a single launch, never for a project's file.
 pub fn build_pi_provider_extension_ts(
     params: &HarnessSyncParams,
     use_env_key: bool,
+    mcp: Option<LaunchMcp<'_>>,
 ) -> Result<String, HarnessError> {
     let key_expr = use_env_key.then(|| format!("${PI_EPHEMERAL_API_KEY_ENV}"));
     let provider_val = build_pi_provider_json(params, key_expr.as_deref())?;
@@ -169,41 +171,46 @@ pub fn build_pi_provider_extension_ts(
     }
     out.push_str(");\n");
     out.push_str(hooks);
-    out.push_str("}\n");
+    close_extension(&mut out, mcp);
     Ok(out)
 }
 
-/// Extend this launch's provider only. Keep the optional management server on
-/// native MCP. Image-only launches also work on headless Pi and Oh My Pi.
-#[must_use]
-pub fn extension_with_mcp_server(
-    extension: &str,
-    name: &str,
-    command: &str,
-    args: &[String],
-) -> String {
-    let config = serde_json::json!({ "command": command, "args": args });
-    let Some(body) = extension.trim_end().strip_suffix('}') else {
-        return extension.to_owned();
+/// An MCP server that one launch registers from its generated extension.
+#[derive(Clone, Copy, Debug)]
+pub struct LaunchMcp<'a> {
+    pub name: &'a str,
+    pub command: &'a str,
+    pub args: &'a [String],
+}
+
+/// Ends the extension's function, after registering this launch's server in it.
+/// The optional management server stays on native MCP. Image-only launches also
+/// work on headless Pi and Oh My Pi.
+///
+/// The image lookup is returned, not awaited: both clients wait for a promise
+/// from an extension's function, and neither extension declares its function
+/// `async`.
+pub(crate) fn close_extension(out: &mut String, mcp: Option<LaunchMcp<'_>>) {
+    let Some(mcp) = mcp else {
+        out.push_str("}\n");
+        return;
     };
-    let body = body.replacen(
-        PI_EXTENSION_EXPORT_HEAD,
-        "export default async function liftgateAgyProvider(pi) {",
-        1,
-    );
-    let register = if name == "liftgate_images" {
-        format!("  await registerLiftgateImages(pi, {config});")
+    let server = serde_json::json!({ "command": mcp.command, "args": mcp.args });
+    let register = if mcp.name == "liftgate_images" {
+        format!("  return registerLiftgateImages(pi, {server});")
     } else {
-        let name = serde_json::to_string(name).unwrap_or_else(|_| "\"liftgate\"".to_owned());
+        let name = Value::from(mcp.name);
         format!(
-            r#"  const server = {config};
+            r#"  const server = {server};
   if (typeof pi.registerMcpServer === "function") {{
     pi.registerMcpServer({name}, server);
   }} else {{
     server.args.push("--images-only");
-    await registerLiftgateImages(pi, server);
+    return registerLiftgateImages(pi, server);
   }}"#
         )
     };
-    format!("{body}{register}\n}}\n{}", include_str!("images.ts"))
+    out.push_str(&register);
+    out.push_str("\n}\n");
+    out.push_str(include_str!("images.ts"));
 }

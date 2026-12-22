@@ -195,7 +195,7 @@ pub fn write_or_update_omp_config_with_ledger(
         rec.previous_providers_header_rhs = prev_header_rhs;
         merged_models
     } else {
-        build_omp_provider_extension_ts(params, None)?
+        build_omp_provider_extension_ts(params, None, None)?
     };
 
     if !print_only {
