@@ -10,7 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- When the XML tool catalog for a chat provider runs out of room, the remaining tools are listed by name instead of disappearing.
+- When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.
+- Quota errors no longer name Antigravity when another provider refused the request.
 
 ## [0.3.58] - 2026-12-23
 

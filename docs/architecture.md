@@ -322,6 +322,12 @@ the answer is marked complete fails the turn. The server's ids for the
 conversation, the last reply and its draft name the exact place to continue
 from, so a turn that failed can be tried again from the same place.
 
+A Gemini App session is recognized by the last exchange it finished. Everything
+the harness had sent up to then is compared by content, tool results included.
+The reply that follows must have the same words and the call ids that were given
+out here. The arguments of its calls are not compared, because a harness may edit
+its own copy: Claude Code fills in defaults and trims what it writes.
+
 Antigravity, Grok Bot and Gemini App share the XML fallback instructions, nonce-delimited
 parser, argument checks, duplicate detection and recovery policy. A reply
 can contain multiple calls. Only declared custom tools accept literal
@@ -343,13 +349,14 @@ the repaired history. This history is private to the serving provider and
 is omitted for `store: false` or when it exceeds the cache byte budget.
 
 Grok Bot and Gemini App wait for the closing tag and validate the entire batch before
-releasing client calls. Both list the harness's tools, resolve calls and render
-history through `liftgate-chat-tools`. A delivered envelope repair also retires that bot.
-The same bot can correct one rejected batch after the transcript settles, and
-so can a Gemini App conversation. If a settled Grok Bot reply still fails validation and has released no client call,
-a retry can match the original input or the input with the streamed assistant
-text appended. An interrupted run or a run with outstanding calls cannot use
-this shortcut.
+releasing client calls. Both run behind the turn contract of `liftgate-provider-chat`,
+which also lists the harness's tools, resolves calls and renders history as message
+text. A delivered envelope repair retires that bot. A Gemini App session goes on from
+the place before the repaired reply. The same bot can correct one rejected batch after
+the transcript settles, and so can a Gemini App conversation. If a settled Grok Bot
+reply still fails validation and has released no client call, a retry can match the
+original input or the input with the streamed assistant text appended. An interrupted
+run or a run with outstanding calls cannot use this shortcut.
 
 ## Dashboard assistant
 
@@ -420,9 +427,10 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-process-group` | shared child-process supervision on Unix and Windows |
 | `crates/liftgate-spill` | bounded local spill files, session-scoped history references, search and paged reads |
 | `crates/liftgate-http-transport` | bounded HTTP, SSE and binary transport shared by the native HTTP, Grok Bot and Gemini App providers |
-| `crates/liftgate-chat-tools` | client tools over a chat, shared by Grok Bot and Gemini App: the tool catalog, call resolution, local answers and history rendered as message text |
-| `crates/liftgate-gemini-app-proto` | the Gemini App web chat protocol: the validated session cookie, the page's tokens, `StreamGenerate` requests and the streamed reply decoder; no async runtime, HTTP client or I/O |
-| `crates/liftgate-provider-gemini-app` | the Gemini App runtime (`GeminiAppInstancePool`): one Google conversation per session, reuse by history prefix, turns and the sign-in check |
+| `crates/liftgate-provider-chat` | what the providers reached through a chat share, Grok Bot and Gemini App: the turn they run (request, events, session and error traits), the harness's tools in a chat, and history rendered as message text |
+| `crates/liftgate-gemini-app-auth` | Gemini App sign-in: the validated session cookie and the one origin it may go to |
+| `crates/liftgate-gemini-app-proto` | the Gemini App web chat protocol: the page's tokens, `StreamGenerate` requests and the streamed reply decoder; no credentials, async runtime, HTTP client or I/O |
+| `crates/liftgate-provider-gemini-app` | the Gemini App runtime (`GeminiAppInstancePool`): one Google conversation per session, how a session is recognized, turns and the sign-in check |
 | `crates/liftgate-grok-bot-proto` | Grok Bot wire formats: the `aiserver.v1` messages liftgate uses (`prost`), Connect framing and errors, the desktop app's request headers, transcript and desktop MCP JSON; no async runtime, HTTP or I/O |
 | `crates/liftgate-grok-bot-auth` | Grok Bot sign-in: the desktop app's `sand-secrets.json` (Chromium `safeStorage`; re-read, never refreshed), Cursor's browser PKCE login, the stored credential and the per-instance session cache that refreshes stored sessions |
 | `crates/liftgate-provider-grok-bot` | the Grok Bot runtime (`GrokBotInstancePool`): a hidden bot per session, the transcript stream, the reverse desktop MCP tool bridge with its XML fallback, warm reuse by history prefix, the connection test and plan quota |
@@ -521,7 +529,7 @@ liftgate-package-manager   -> liftgate-executable-path, liftgate-types
 liftgate-server            -> liftgate-chat-completions -> liftgate-types
 liftgate-server            -> liftgate-provider-registry, liftgate-provider-http,
                               liftgate-provider-grok-bot, liftgate-provider-gemini-app,
-                              liftgate-chat-tools, liftgate-provider-quota,
+                              liftgate-provider-chat, liftgate-provider-quota,
                               liftgate-task-runner, liftgate-scheduler, liftgate-provider-stateful,
                               liftgate-tool-virtualizer, liftgate-tool-failures,
                               liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
@@ -547,10 +555,12 @@ liftgate-cli-install       -> liftgate-pi-setup, liftgate-executable-path, liftg
                               liftgate-proxy-env, liftgate-transfer-progress
 liftgate-provider-grok-bot -> liftgate-grok-bot-auth, liftgate-grok-bot-proto,
                               liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph,
-                              liftgate-xml-tools, liftgate-tool-virtualizer, liftgate-chat-tools
-liftgate-provider-gemini-app -> liftgate-gemini-app-proto, liftgate-chat-tools,
-                              liftgate-http-transport, liftgate-route-graph
-liftgate-chat-tools        -> liftgate-tool-virtualizer, liftgate-xml-tools, liftgate-spill,
+                              liftgate-xml-tools, liftgate-tool-virtualizer, liftgate-provider-chat
+liftgate-provider-gemini-app -> liftgate-gemini-app-auth, liftgate-gemini-app-proto,
+                              liftgate-provider-chat, liftgate-http-transport, liftgate-route-graph,
+                              liftgate-xml-tools, liftgate-tool-virtualizer
+liftgate-provider-chat     -> liftgate-provider-activity, liftgate-route-graph,
+                              liftgate-tool-virtualizer, liftgate-xml-tools, liftgate-spill,
                               liftgate-types
 liftgate-grok-bot-auth     -> liftgate-http-transport, liftgate-process-group,
                               liftgate-route-graph, liftgate-types
@@ -565,7 +575,7 @@ liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, J
                               liftgate-agy-home
 liftgate-provider-instances -> liftgate-agy-home
 liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry,
-                              liftgate-gemini-app-proto (cookie check)
+                              liftgate-gemini-app-auth (cookie and endpoint check)
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
                               liftgate-prompt-compact, liftgate-codemode-js,
