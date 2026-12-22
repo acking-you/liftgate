@@ -40,7 +40,10 @@ impl GeminiAppInstanceConfig {
             .trim()
             .trim_end_matches('/')
             .to_owned();
-        if !endpoint.starts_with("https://") && !endpoint.starts_with("http://") {
+        // The credential is a Google browser session cookie, not a token issued for whatever
+        // host the endpoint names, so production talks only to Gemini's own origin over HTTPS.
+        // A loopback fake peer is reachable only in test builds (see `endpoint_is_trusted`).
+        if !endpoint_is_trusted(&endpoint) {
             return Err(GeminiAppRuntimeError::InvalidEndpoint {
                 instance_id: profile.id.as_str().to_owned(),
             });
@@ -73,6 +76,17 @@ impl GeminiAppInstanceConfig {
             force_direct_proxy: profile.force_direct_proxy,
             language,
             model_selector,
+        })
+    }
+
+    /// Refuses an endpoint that may not receive the cookie. [`Self::from_profile`] already
+    /// checks this; the client calls it again so a config built by hand cannot bypass it.
+    pub(crate) fn check_endpoint(&self) -> Result<(), GeminiAppRuntimeError> {
+        if endpoint_is_trusted(&self.endpoint) {
+            return Ok(());
+        }
+        Err(GeminiAppRuntimeError::InvalidEndpoint {
+            instance_id: self.instance_id.as_str().to_owned(),
         })
     }
 
@@ -155,6 +169,32 @@ impl GeminiAppInstanceConfig {
         }
         hex
     }
+}
+
+/// Whether `endpoint` may receive the instance's cookie. Only Gemini's own HTTPS origin
+/// qualifies; a loopback fake peer (`testing::MockGeminiApp`) is accepted in test builds,
+/// where `cfg(test)` or the `test-support` feature is on.
+fn endpoint_is_trusted(endpoint: &str) -> bool {
+    endpoint == DEFAULT_ENDPOINT || test_loopback_endpoint(endpoint)
+}
+
+/// `http://127.0.0.1:<port>` or `http://[::1]:<port>` with a real port and nothing else —
+/// no path, query, userinfo or host suffix.
+#[cfg(any(test, feature = "test-support"))]
+fn test_loopback_endpoint(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("http://") else {
+        return false;
+    };
+    let port = rest
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| rest.strip_prefix("[::1]:"))
+        .unwrap_or("");
+    matches!(port.parse::<u16>(), Ok(port) if port != 0)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn test_loopback_endpoint(_endpoint: &str) -> bool {
+    false
 }
 
 fn parse_model_selector(value: Option<&serde_json::Value>) -> Option<ModelSelector> {

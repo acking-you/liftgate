@@ -44,6 +44,7 @@ impl GeminiAppClient {
         cfg: &GeminiAppInstanceConfig,
         cookie: &str,
     ) -> Result<Bootstrap, GeminiAppRuntimeError> {
+        cfg.check_endpoint()?;
         let cache_key = format!("{}|{}", cfg.endpoint, cfg.revision());
         {
             let guard = self
@@ -111,6 +112,7 @@ impl GeminiAppClient {
         cookie: &str,
         boot: &Bootstrap,
     ) -> Result<AccountStatus, GeminiAppRuntimeError> {
+        cfg.check_endpoint()?;
         let req_uuid = Uuid::new_v4().to_string().to_uppercase();
         let batch = BatchRequest::user_status(&cfg.language, req_uuid);
         let url = format!("{}{BATCH_EXEC_PATH}?{}", cfg.endpoint, batch.query(0, boot));
@@ -159,6 +161,7 @@ impl GeminiAppClient {
         req: &GenerateRequest,
         deadline: Instant,
     ) -> Result<GenerateStream, GeminiAppRuntimeError> {
+        cfg.check_endpoint()?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         let total_timeout = remaining.max(Duration::from_millis(1));
         let url = format!(

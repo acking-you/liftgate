@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use crate::testing::{MockGeminiApp, Reply};
 use crate::{
-    GeminiAppInstancePool, GeminiAppRuntimeError, GeminiAppStopReason, GeminiAppStreamEvent,
-    GeminiAppTurnRequest,
+    GeminiAppInstanceConfig, GeminiAppInstancePool, GeminiAppRuntimeError, GeminiAppStopReason,
+    GeminiAppStreamEvent, GeminiAppTurnRequest,
 };
 use liftgate_gemini_app_proto::GENERATE_PATH;
 use liftgate_gemini_app_proto::error::AccountStatus;
@@ -12,6 +12,7 @@ use liftgate_route_graph::ErrorClass;
 use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolKind, CanonicalToolSpec,
 };
+use liftgate_types::provider::{ProviderDriverKind, ProviderId, ProviderProfileConfig};
 use serde_json::{Value, json};
 
 fn user_msg(text: &str) -> CanonicalMessage {
@@ -318,5 +319,125 @@ async fn quota_refusal_surfaced_without_retry() {
             .filter(|r| r.path == GENERATE_PATH)
             .count(),
         1
+    );
+}
+
+const TEST_COOKIE: &str = "__Secure-1PSID=test_psid; __Secure-1PSIDTS=test_psidts";
+
+fn gemini_profile(endpoint: Option<&str>) -> ProviderProfileConfig {
+    let mut profile = ProviderProfileConfig::builtin(
+        ProviderId::try_new("gemini-test").expect("provider id"),
+        ProviderDriverKind::GeminiApp,
+    );
+    profile.endpoint = endpoint.map(str::to_owned);
+    profile
+}
+
+#[test]
+fn endpoint_must_be_the_trusted_gemini_origin() {
+    let cfg = GeminiAppInstanceConfig::from_profile(&gemini_profile(None), Some(TEST_COOKIE), None)
+        .expect("the default endpoint is accepted");
+    assert_eq!(cfg.endpoint, "https://gemini.google.com");
+
+    for bad in [
+        "http://gemini.google.com",
+        "https://gemini.google.com.evil.example",
+        "https://gemini.google.com/app",
+        "https://evil.example",
+        "https://user@gemini.google.com",
+        "gemini.google.com",
+    ] {
+        let err = GeminiAppInstanceConfig::from_profile(
+            &gemini_profile(Some(bad)),
+            Some(TEST_COOKIE),
+            None,
+        )
+        .expect_err("an off-origin endpoint must be refused");
+        assert!(
+            matches!(err, GeminiAppRuntimeError::InvalidEndpoint { .. }),
+            "{bad} -> {err:?}"
+        );
+        assert_eq!(err.error_class(), ErrorClass::InvalidRequest);
+    }
+}
+
+/// Loopback is accepted in test builds only (`cfg(test)` here, `test-support` for the
+/// integration and server tests), and only as a bare authority with a real port.
+#[test]
+fn loopback_endpoint_is_only_the_bare_authority() {
+    for ok in ["http://127.0.0.1:1234", "http://[::1]:1234"] {
+        assert!(
+            GeminiAppInstanceConfig::from_profile(
+                &gemini_profile(Some(ok)),
+                Some(TEST_COOKIE),
+                None
+            )
+            .is_ok(),
+            "{ok} should be accepted in tests"
+        );
+    }
+    for bad in [
+        "http://127.0.0.1.evil.example:1234",
+        "http://127.0.0.1:1234/app",
+        "http://127.0.0.1:0",
+        "http://10.0.0.1:1234",
+        "https://127.0.0.1:1234",
+        "http://localhost:1234",
+    ] {
+        assert!(
+            matches!(
+                GeminiAppInstanceConfig::from_profile(
+                    &gemini_profile(Some(bad)),
+                    Some(TEST_COOKIE),
+                    None
+                ),
+                Err(GeminiAppRuntimeError::InvalidEndpoint { .. })
+            ),
+            "{bad} should be refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn off_origin_config_is_refused_before_any_request() {
+    let pool = GeminiAppInstancePool::new();
+    let cfg = GeminiAppInstanceConfig {
+        instance_id: ProviderId::try_new("gemini-test").expect("provider id"),
+        endpoint: "https://evil.example".to_owned(),
+        credential: TEST_COOKIE.to_owned(),
+        proxy: None,
+        force_direct_proxy: true,
+        language: "en".to_owned(),
+        model_selector: None,
+    };
+
+    let err = pool
+        .probe(&cfg)
+        .await
+        .expect_err("off-origin probe must fail");
+    assert!(
+        matches!(err, GeminiAppRuntimeError::InvalidEndpoint { .. }),
+        "{err:?}"
+    );
+
+    let mut stream = pool
+        .execute_turn(
+            &cfg,
+            GeminiAppTurnRequest {
+                model: "gemini-app-auto".to_owned(),
+                system_instructions: None,
+                messages: vec![user_msg("Hi")],
+                client_tools: Vec::new(),
+                native_chat: false,
+                ephemeral: false,
+                timeout: Duration::from_secs(5),
+            },
+        )
+        .await
+        .expect("turn start");
+    let first = stream.events_rx.recv().await.expect("event");
+    assert!(
+        matches!(first, Err(GeminiAppRuntimeError::InvalidEndpoint { .. })),
+        "{first:?}"
     );
 }
