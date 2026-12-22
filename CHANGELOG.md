@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- When Liftgate restores an Antigravity conversation after an idle cleanup, an update or a restart, it tells the model the new MCP server name in every client. Only Codex received it before. In Pi, Claude Code and OpenCode the first tool calls could go to the old name and fail.
+- Responses and Chat Completions clients no longer count the same cached tokens again when Antigravity makes several tool calls in one model step. `total_tokens` still shows the context size. Messages has no such field, so its clients keep seeing the repeated cache reads.
+
 ## [0.3.57] - 2026-12-22
 
 ### Added

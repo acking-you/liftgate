@@ -120,8 +120,10 @@ enhancements retains declarations embedded in `exec`.
 
 On a fresh or resumed Codex ACP registration, the first prompt identifies
 the current public server name for lazy calls and the available argument
-shapes. It stays out of the reusable system instructions. Named tool
-choices, passthrough and compaction skip this hint.
+shapes. Other harnesses get the name after `session/resume`, because the
+restored calls still show the previous one. The hint stays out of the
+reusable system instructions. Named tool choices, passthrough and
+compaction skip it.
 
 Grok ACP can expose a host file reader alongside the caller's workspace.
 The bridge names the active MCP namespace and tool names in the first

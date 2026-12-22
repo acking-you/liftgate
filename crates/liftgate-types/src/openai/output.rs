@@ -228,6 +228,11 @@ impl From<AcpUsage> for ResponsesUsage {
             .input_tokens
             .saturating_add(u.cached_read_tokens)
             .saturating_add(u.cached_write_tokens);
+        // A response that consumed nothing can still report the context size.
+        let total_tokens = match input_tokens.saturating_add(u.output_tokens) {
+            0 => u.total_tokens,
+            spent => spent,
+        };
         Self {
             input_tokens,
             input_tokens_details: InputTokensDetails {
@@ -238,7 +243,7 @@ impl From<AcpUsage> for ResponsesUsage {
             output_tokens_details: OutputTokensDetails {
                 reasoning_tokens: u.thought_tokens.min(u.output_tokens),
             },
-            total_tokens: input_tokens.saturating_add(u.output_tokens),
+            total_tokens,
         }
     }
 }

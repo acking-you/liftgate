@@ -1346,7 +1346,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         && !record.config.passthrough
         && !is_compaction_resume
     {
-        handle.append_codex_workspace(&mut tools_delta, req.tool_constraints.as_deref());
+        handle.append_workspace(&mut tools_delta, req.tool_constraints.as_deref(), true);
     }
 
     let (prompt_blocks, directive_xml, distill_harness) = if is_compaction_resume {
