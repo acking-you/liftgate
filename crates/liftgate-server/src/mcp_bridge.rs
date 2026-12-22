@@ -344,24 +344,40 @@ impl McpSessionHandle {
 
     /// A lazy MCP host can omit its server heading. Bind this registration's
     /// public name in the first request, outside the reusable system prompt.
-    pub(crate) fn append_codex_workspace(
+    /// Codex needs it in every ACP session. After `session/resume` any harness
+    /// does, because the restored calls still show the previous name.
+    pub(crate) fn append_workspace(
         &self,
         directive: &mut Option<String>,
         constraints: Option<&liftgate_types::canonical::ToolCallConstraints>,
+        restored: bool,
     ) {
+        let codex = self.catalog.prompt_spec().is_codex;
         // A named choice already supplies its own exact server and tool.
-        if !self.catalog.prompt_spec().is_codex
+        if !(codex || restored)
             || self.catalog.is_empty()
             || constraints.and_then(|c| c.named()).is_some()
         {
             return;
         }
-        let server = &self.server_config().name;
         let text = directive.get_or_insert_with(String::new);
+        text.push_str("\n<caller_workspace>");
+        if restored {
+            text.push_str("This conversation was restored. MCP server names in its earlier calls no longer work. Call direct tools by their listed names. ");
+        }
         let _ = write!(
             text,
-            "\n<caller_workspace>Lazy MCP tools use `call_mcp_tool` with ServerName=`{server}`, ToolName and Arguments."
+            "Lazy MCP tools use `call_mcp_tool` with ServerName=`{}`, ToolName and Arguments.",
+            self.server_config().name
         );
+        if codex {
+            self.append_codex_inputs(text);
+        }
+        text.push_str("</caller_workspace>\n");
+    }
+
+    fn append_codex_inputs(&self, text: &mut String) {
+        let server = &self.server_config().name;
         let exec = match self.catalog.orchestrator_contract() {
             Some(McpOrchestratorContract::CodexExec {
                 mcp_name, tools, ..
@@ -399,7 +415,6 @@ impl McpSessionHandle {
                 liftgate_types::provider::AGY_ACP_TOOL_RESULT_SPILL_BYTES
             );
         }
-        text.push_str("</caller_workspace>\n");
     }
 
     pub(crate) fn append_codex_binding_changes(

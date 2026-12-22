@@ -137,74 +137,224 @@ async fn chat_tool_choice_reaches_only_the_current_acp_prompt_and_still_rejects_
     );
 }
 
+/// A restored transcript still shows calls to the previous registration. Every
+/// harness must learn the live name once, from the prompt that restores it.
 #[tokio::test]
-async fn agy_resume_registers_current_tools_after_a_tool_free_step()
+async fn agy_resume_registers_current_tools_and_names_the_live_server()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDir::new()?;
-    let path = dir.0.join("resumable-sessions.json");
-    let backend = Arc::new(MockAcpBackend::new(Vec::new()));
-    backend.resume_enabled.store(true, Ordering::SeqCst);
-    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
-    let mut messages = vec![json!({"role":"user","content":"Ready?"})];
-    let hub = Arc::clone(&state.telemetry);
-    let mut send = async |messages: &[Value],
-                          choice: Value|
-           -> Result<_, Box<dyn std::error::Error>> {
-        state.pool = Arc::new(SessionPool::with_resumable_store_path(
-            state.config.limits,
-            path.clone(),
-        ));
-        let body = json!({
-            "model":"gemini-4-carbon-high",
-            "messages":messages,
-            "tools":[{"type":"function","function":{"name":"lookup.code","parameters":{"type":"object"}}}],
-            "tool_choice":choice
-        });
-        let response = build_router(state.clone())
-            .oneshot(
-                Request::post("/v1/chat/completions")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))?,
-            )
-            .await?;
-        let status = response.status();
-        response.into_body().collect().await?;
-        state.pool.flush_resumable_sessions().await;
-        Ok(status)
+    use liftgate_types::telemetry::ClientToolTransport;
+
+    let tool = |name: &str, properties: Value| {
+        json!({"type":"function","function":{
+            "name":name, "parameters":{"type":"object","properties":properties}
+        }})
     };
-    assert_eq!(send(&messages, json!("none")).await?, StatusCode::OK);
-    assert_eq!(
-        hub.snapshot_tasks().3[0].tool_transport,
-        liftgate_types::telemetry::ClientToolTransport::None
-    );
-    messages.extend([
-        json!({"role":"assistant","content":"OK"}),
-        json!({"role":"user","content":"Get the code"}),
-    ]);
+    let text = json!({"type":"string"});
+    let edits = json!({"type":"array","items":{
+        "type":"object","properties":{"oldText":text,"newText":text}
+    }});
+    let lookup = vec![tool("lookup.code", json!({}))];
+    let pi = vec![
+        tool("read", json!({"path":text})),
+        tool("edit", json!({"path":text,"edits":edits})),
+    ];
+    let claude = vec![
+        tool("Read", json!({"file_path":text})),
+        tool("Edit", json!({"file_path":text,"old_string":text})),
+        tool("Bash", json!({"command":text})),
+    ];
+    let opencode = vec![
+        tool("read", json!({"filePath":text})),
+        tool("edit", json!({"filePath":text,"oldString":text})),
+        tool("bash", json!({"command":text})),
+        tool("glob", json!({"pattern":text})),
+    ];
     let named = json!({"type":"function","function":{"name":"lookup.code"}});
-    // The text-only mock must still be rejected on a required step.
-    assert_eq!(send(&messages, named).await?, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        hub.snapshot_tasks().3[0].tool_transport,
-        liftgate_types::telemetry::ClientToolTransport::Mcp
-    );
-    let resumes = backend.recorded_resumes.lock().unwrap();
-    let [(_, append, servers)] = resumes.as_slice() else {
-        panic!("expected one session/resume")
+    let (none, auto) = (json!("none"), json!("auto"));
+    // A catalog without a known harness takes the Codex profile.
+    for (tools, first, choice, codex) in [
+        (&lookup, &none, &named, true),
+        (&lookup, &auto, &auto, true),
+        (&pi, &auto, &auto, false),
+        (&claude, &auto, &auto, false),
+        (&opencode, &auto, &auto, false),
+    ] {
+        let dir = TestDir::new()?;
+        let path = dir.0.join("resumable-sessions.json");
+        let backend = Arc::new(MockAcpBackend::new(Vec::new()));
+        backend.resume_enabled.store(true, Ordering::SeqCst);
+        let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+        let mut messages = vec![json!({"role":"user","content":"Ready?"})];
+        let hub = Arc::clone(&state.telemetry);
+        let mut send = async |messages: &[Value],
+                              choice: &Value,
+                              restart: bool|
+               -> Result<_, Box<dyn std::error::Error>> {
+            if restart {
+                state.pool = Arc::new(SessionPool::with_resumable_store_path(
+                    state.config.limits,
+                    path.clone(),
+                ));
+            }
+            let body = json!({
+                "model":"gemini-4-carbon-high",
+                "messages":messages,
+                "tools":tools,
+                "tool_choice":choice
+            });
+            let response = build_router(state.clone())
+                .oneshot(
+                    Request::post("/v1/chat/completions")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))?,
+                )
+                .await?;
+            let status = response.status();
+            response.into_body().collect().await?;
+            state.pool.flush_resumable_sessions().await;
+            Ok(status)
+        };
+        let transport = || hub.snapshot_tasks().3[0].tool_transport;
+        let ok = json!({"role":"assistant","content":"OK"});
+        assert_eq!(send(&messages, first, true).await?, StatusCode::OK);
+        assert_eq!(transport() == ClientToolTransport::None, first == &none);
+        messages.extend([ok.clone(), json!({"role":"user","content":"Get the code"})]);
+        // The text-only mock must still be rejected on a required step.
+        let status = if choice == &named {
+            StatusCode::BAD_GATEWAY
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(send(&messages, choice, true).await?, status);
+        assert_eq!(transport(), ClientToolTransport::Mcp);
+        if choice == &auto {
+            messages.extend([ok, json!({"role":"user","content":"Again"})]);
+            assert_eq!(send(&messages, choice, false).await?, StatusCode::OK);
+        }
+        let resumes = backend.recorded_resumes.lock().unwrap();
+        let [(_, append, servers)] = resumes.as_slice() else {
+            panic!("expected one session/resume")
+        };
+        let live = &servers[0].name;
+        let old = &backend.session_mcp_servers.lock().unwrap()[0].1[0].name;
+        assert_ne!(old, live);
+        assert!(!append.contains(live));
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        let restored = &prompts[1].text_joined;
+        assert!(!restored.contains(old));
+        if choice == &named {
+            assert!(append.contains("lookup__code"));
+            assert!(restored.contains(&format!("ServerName={live}")));
+            assert!(restored.contains("ToolName=lookup__code"));
+            continue;
+        }
+        assert!(restored.contains("earlier calls no longer work"));
+        assert!(restored.contains(&format!("ServerName=`{live}`")));
+        assert_eq!(restored.contains("Inline limit"), codex, "{tools:?}");
+        assert!(!prompts[2].text_joined.contains("<caller_workspace>"));
+    }
+    Ok(())
+}
+
+/// agy sends the calls of one model step in separate responses. The later ones
+/// consumed nothing, yet each client must still see how full the context is.
+#[tokio::test]
+async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
+-> Result<(), Box<dyn std::error::Error>> {
+    let step = |usage_used, path: &str| McpMockStep::CallTool {
+        usage_used,
+        thoughts: vec![],
+        pre_text_templates: vec![],
+        mcp_name: "Read".to_owned(),
+        arguments: json!({"file_path":path}),
+        expect_reply_substrings: vec!["contents"],
     };
-    let name = &servers[0].name;
-    assert!(append.contains("lookup__code") && !append.contains(name));
-    assert_ne!(
-        backend.session_mcp_servers.lock().unwrap()[0].1[0].name,
-        *name
-    );
-    let prompts = backend.recorded_prompts.lock().unwrap();
-    assert!(
-        prompts[1]
-            .text_joined
-            .contains(&format!("ServerName={name}"))
-    );
-    assert!(prompts[1].text_joined.contains("ToolName=lookup__code"));
+    let wires = ["/v1/responses", "/v1/chat/completions", "/v1/messages"];
+    let backend = Arc::new(MockAcpBackend::new(
+        wires
+            .iter()
+            .map(|_| MockScript::McpInteractive {
+                steps: vec![step(9_800, "a.rs"), step(0, "b.rs")],
+                cancelled_usage: AcpUsage::default(),
+            })
+            .collect(),
+    ));
+    let app = build_router(test_state_with_mcp(backend, 30, None).await);
+    let schema = json!({"type":"object","properties":{"file_path":{"type":"string"}}});
+    for wire in wires {
+        let mut turns = vec![json!({"role":"user","content":"Compare a.rs and b.rs"})];
+        let mut usage = Vec::new();
+        for _ in 0..2 {
+            let mut body = json!({"model":"gemini-4-carbon-high","max_tokens":1024});
+            let (history, tool) = match wire {
+                "/v1/responses" => (
+                    "input",
+                    json!({"type":"function","name":"Read","parameters":schema}),
+                ),
+                "/v1/chat/completions" => (
+                    "messages",
+                    json!({"type":"function","function":{"name":"Read","parameters":schema}}),
+                ),
+                _ => ("messages", json!({"name":"Read","input_schema":schema})),
+            };
+            body[history] = json!(turns);
+            body["tools"] = json!([tool]);
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post(wire)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))?,
+                )
+                .await?;
+            let status = response.status();
+            let bytes = response.into_body().collect().await?.to_bytes();
+            let reply: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(status, StatusCode::OK, "{wire} {reply}");
+            usage.push(reply["usage"].clone());
+            match wire {
+                "/v1/responses" => {
+                    let call = &reply["output"][0];
+                    turns.extend([
+                        call.clone(),
+                        json!({"type":"function_call_output","call_id":call["call_id"],"output":"contents"}),
+                    ]);
+                }
+                "/v1/chat/completions" => {
+                    let message = &reply["choices"][0]["message"];
+                    turns.extend([
+                        message.clone(),
+                        json!({"role":"tool","tool_call_id":message["tool_calls"][0]["id"],"content":"contents"}),
+                    ]);
+                }
+                _ => turns.extend([
+                    json!({"role":"assistant","content":reply["content"]}),
+                    json!({"role":"user","content":[
+                        {"type":"tool_result","tool_use_id":reply["content"][0]["id"],"content":"contents"}
+                    ]}),
+                ]),
+            }
+        }
+        let expected = match wire {
+            "/v1/responses" => json!({
+                "input_tokens":0, "input_tokens_details":{"cached_tokens":0},
+                "output_tokens":0, "output_tokens_details":{"reasoning_tokens":0},
+                "total_tokens":9_800
+            }),
+            "/v1/chat/completions" => json!({
+                "prompt_tokens":0, "prompt_tokens_details":{"cached_tokens":0},
+                "completion_tokens":0, "completion_tokens_details":{"reasoning_tokens":0},
+                "total_tokens":9_800
+            }),
+            // Without a total, these clients measure the window by cache reads.
+            _ => json!({
+                "input_tokens":0, "cache_creation_input_tokens":0,
+                "cache_read_input_tokens":9_800, "output_tokens":0
+            }),
+        };
+        assert_ne!(usage[0], expected, "{wire}");
+        assert_eq!(usage[1], expected, "{wire}");
+    }
     Ok(())
 }
 
