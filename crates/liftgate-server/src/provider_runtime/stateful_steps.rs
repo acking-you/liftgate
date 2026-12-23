@@ -506,6 +506,8 @@ fn extract_resumed_tool_outputs(
 )]
 pub(super) async fn drive_stateful_session_step<F, Fut>(
     checkout: StatefulCheckout,
+    pool: &StatefulSessionPool,
+    shared_process: Option<&ProcessKey>,
     spawn_cfg: &StdioSpawnConfig,
     dialect: StatefulDialect,
     provider_id: &str,
@@ -701,7 +703,10 @@ where
                         Err(p) => *p.into_inner() = None,
                     }
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    session.peer.blame(&err);
+                    return Err(err);
+                }
             }
         }
         StatefulCheckout::WarmIdle {
@@ -767,13 +772,16 @@ where
                         Err(p) => *p.into_inner() = None,
                     }
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    session.peer.blame(&err);
+                    return Err(err);
+                }
             }
         }
         StatefulCheckout::ColdNew => {}
     }
 
-    // Render cold history only when a new process will actually receive it.
+    // Render cold history only when a new session will actually receive it.
     cold_attempt.store(true, Ordering::Relaxed);
     if let Some(history) = history {
         history.restore(&[]);
@@ -854,7 +862,6 @@ where
         ));
         token
     });
-    let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
     let credentials = match &pi_sync_token {
         Some(token) => SessionCredentials::PiSyncToken(token),
         None => spawn_cfg
@@ -863,55 +870,113 @@ where
             .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()))
             .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey),
     };
-    let mut handle = start_dialect_session_with_auth(
-        &peer,
-        &turn_input,
-        enable_native_web_search,
-        is_grok_native,
-        credentials,
-    )
-    .await?;
-    if let Some(mut catalog) = codebuddy_catalog
-        && !matches!(
-            tokio::time::timeout(Duration::from_secs(5), catalog.wait_for(|ready| *ready)).await,
-            Ok(Ok(_))
-        )
-    {
-        return Err(StatefulRpcError::CodeBuddyMcp {
-            reason: "the CLI did not fetch the lg tool catalog before the first prompt",
-        });
+    // A process that ran before this request can have died, hang, or hold a sign-in that was
+    // replaced meanwhile. Then the conversation gets a second try in a new one.
+    let mut second_try = false;
+    loop {
+        let shared = match shared_process {
+            Some(key) => pool.share_process(key, dialect, credentials).await?,
+            None => None,
+        };
+        let may_be_stale = !second_try && shared.as_ref().is_some_and(|s| s.was_running);
+        let (peer, opened) = match shared {
+            Some(SharedPeer { peer, init, .. }) => {
+                let opened = open_dialect_session(
+                    &peer,
+                    &init,
+                    &turn_input,
+                    enable_native_web_search,
+                    is_grok_native,
+                )
+                .await;
+                (peer, opened)
+            }
+            None => {
+                let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
+                let opened = start_dialect_session_with_auth(
+                    &peer,
+                    &turn_input,
+                    enable_native_web_search,
+                    is_grok_native,
+                    credentials,
+                )
+                .await;
+                (peer, opened)
+            }
+        };
+        let finished = match opened {
+            Ok(mut handle) => {
+                if let Some(catalog) = &mut codebuddy_catalog
+                    && !matches!(
+                        tokio::time::timeout(
+                            Duration::from_secs(5),
+                            catalog.wait_for(|ready| *ready)
+                        )
+                        .await,
+                        Ok(Ok(_))
+                    )
+                {
+                    return Err(StatefulRpcError::CodeBuddyMcp {
+                        reason: "the CLI did not fetch the lg tool catalog before the first prompt",
+                    });
+                }
+                execute_session_turn_step(
+                    &peer,
+                    &mut handle,
+                    custom_tool_names,
+                    model,
+                    effort,
+                    system_instructions,
+                    &turn_input.prompt_text,
+                    &turn_input.images,
+                    st_tx,
+                    &mut external_mcp_suspend,
+                    on_tool_call,
+                )
+                .await
+                .map(|outcome| (handle, outcome))
+            }
+            Err(err) => Err(err),
+        };
+        match finished {
+            Ok((handle, outcome)) => {
+                let session = Box::new(PooledDialectSession::new(
+                    provider_id.to_owned(),
+                    account_generation,
+                    dialect,
+                    peer,
+                    handle,
+                    system_fp,
+                    tools_fp,
+                    custom_tool_names.clone(),
+                    None,
+                ));
+                return Ok(StatefulStepCompletion {
+                    session,
+                    outcome,
+                    reused: false,
+                    delta_start: 0,
+                    idle_ms: None,
+                });
+            }
+            Err(err) => {
+                peer.blame(&err);
+                let new_one_may_do = is_retryable_dead_peer_error(&err)
+                    || matches!(
+                        err,
+                        StatefulRpcError::Timeout { .. }
+                            | StatefulRpcError::Upstream {
+                                kind: UpstreamFailure::AuthRequired,
+                                ..
+                            }
+                    );
+                if !(may_be_stale && new_one_may_do)
+                    || any_client_event_emitted.load(Ordering::Acquire)
+                {
+                    return Err(err);
+                }
+                second_try = true;
+            }
+        }
     }
-    let outcome = execute_session_turn_step(
-        &peer,
-        &mut handle,
-        custom_tool_names,
-        model,
-        effort,
-        system_instructions,
-        &turn_input.prompt_text,
-        &turn_input.images,
-        st_tx,
-        &mut external_mcp_suspend,
-        on_tool_call,
-    )
-    .await?;
-
-    let session = Box::new(PooledDialectSession::new(
-        provider_id.to_owned(),
-        account_generation,
-        dialect,
-        peer,
-        handle,
-        system_fp,
-        tools_fp,
-        custom_tool_names.clone(),
-        None,
-    ));
-    Ok(StatefulStepCompletion {
-        session,
-        outcome,
-        reused: false,
-        delta_start: 0,
-        idle_ms: None,
-    })
 }

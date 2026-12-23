@@ -6,6 +6,8 @@ pub mod omp;
 pub mod pi;
 pub use liftgate_process_group as job;
 pub mod pool;
+mod sessions;
+pub mod shared;
 pub mod stdio_rpc;
 
 #[cfg(test)]

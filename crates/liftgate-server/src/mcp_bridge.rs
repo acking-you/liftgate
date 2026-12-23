@@ -69,7 +69,13 @@ pub(crate) const CODEBUDDY_MCP_INSTRUCTIONS: &str = "Use the registered mcp__lg_
 
 const INITIAL_MCP_BODY_ALLOC_CAP: usize = 64 * 1024;
 const MCP_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call stays open once its session is over, for the CLI to drop it first. The
+/// `session/cancel` of `agy acp` closes the socket after about a millisecond. An error in its
+/// place would leave a spurious `GENERIC status=ERROR` step in the session's transcript.
 const MCP_CANCEL_SOCKET_GRACE: Duration = Duration::from_millis(50);
+/// Grok closes a session after it has opened the ones asked for before. Until then it would take
+/// the error to the model, for an answer that nobody reads.
+const GROK_CANCEL_SOCKET_GRACE: Duration = Duration::from_secs(60);
 const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// Structured content block returned inside an MCP `tools/call` `CallToolResult`.
@@ -152,6 +158,17 @@ struct RegisteredMcpSession {
     wire_tools: Arc<[McpWireTool]>,
     call_tx: mpsc::Sender<IncomingMcpToolCall>,
     peer: McpPeer,
+}
+
+impl RegisteredMcpSession {
+    /// Leaves time to drop a call of a session that is over. That ends its request here.
+    async fn await_hang_up(&self, shutdown_rx: &mut watch::Receiver<bool>) {
+        let grace = match self.peer {
+            McpPeer::Grok => GROK_CANCEL_SOCKET_GRACE,
+            McpPeer::Agy | McpPeer::Standard | McpPeer::CodeBuddy(_) => MCP_CANCEL_SOCKET_GRACE,
+        };
+        let _ = tokio::time::timeout(grace, wait_mcp_shutdown(shutdown_rx)).await;
+    }
 }
 
 type SessionRegistryMap = Mutex<HashMap<u64, Arc<RegisteredMcpSession>>>;
@@ -1142,43 +1159,22 @@ async fn handle_mcp_post(
                 res = session.call_tx.send(call_msg) => res.is_ok(),
             };
             if !sent {
-                tokio::select! {
-                    biased;
-                    () = wait_mcp_shutdown(&mut shutdown_rx) => {}
-                    () = tokio::time::sleep(MCP_CANCEL_SOCKET_GRACE) => {}
-                }
+                session.await_hang_up(&mut shutdown_rx).await;
                 return json_rpc_error_response(&req_id, -32000, "Session closed");
             }
 
-            tokio::select! {
+            let reply = tokio::select! {
                 biased;
                 () = wait_mcp_shutdown(&mut shutdown_rx) => {
-                    json_rpc_error_response(&req_id, -32000, "Server shutting down")
+                    return json_rpc_error_response(&req_id, -32000, "Server shutting down");
                 }
-                reply_res = reply_rx => {
-                    match reply_res {
-                        Ok(reply) => json_rpc_result_response(
-                            &req_id,
-                            McpCallToolWireResult {
-                                content: reply.content,
-                                is_error: reply.is_error,
-                            },
-                        ),
-                        Err(_) => {
-                            // Give `session/cancel` (`+1.23ms` socket abort inside `agy acp`) a
-                            // 50ms head start before sending `-32000`, avoiding a spurious
-                            // `GENERIC status=ERROR` step in `agy`'s session transcript.
-                            let mut grace_shutdown_rx = state.shutdown_rx.clone();
-                            tokio::select! {
-                                biased;
-                                () = wait_mcp_shutdown(&mut grace_shutdown_rx) => {}
-                                () = tokio::time::sleep(MCP_CANCEL_SOCKET_GRACE) => {}
-                            }
-                            json_rpc_error_response(&req_id, -32000, "Tool call cancelled")
-                        }
-                    }
-                }
-            }
+                reply = reply_rx => reply,
+            };
+            let Ok(McpToolCallReply { content, is_error }) = reply else {
+                session.await_hang_up(&mut shutdown_rx).await;
+                return json_rpc_error_response(&req_id, -32000, "Tool call cancelled");
+            };
+            json_rpc_result_response(&req_id, McpCallToolWireResult { content, is_error })
         }
         _ => json_rpc_error_response(&req_id, -32601, "Method not found"),
     }

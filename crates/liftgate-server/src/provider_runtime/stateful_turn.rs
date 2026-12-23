@@ -454,6 +454,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                 tools_fixed,
             })
     };
+    let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
+    // A process belongs to one sign-in. Its sessions keep the conversations of that account apart.
+    let shared_process = (dialect == StatefulDialect::CodexAppServer
+        || (dialect == StatefulDialect::GrokAcp && is_grok_native))
+        .then(|| ProcessKey {
+            provider_id: provider_id_str.clone(),
+            account_generation: resolved.catalog_generation,
+            launch: spawn_cfg.clone(),
+        });
     // The parent and its child may alternate several times. Waking an
     // existing CLI needs no new worker. Keep its peer warm for the next
     // message unless we need the memory or a cold start is unavoidable.
@@ -462,7 +471,10 @@ pub(super) async fn execute_stateful_dialect_turn(
             || ProviderRuntimeRegistry::cli_under_pressure()
         {
             park.await;
-            telemetry.provider_registry().release_idle_cli().await;
+            telemetry
+                .provider_registry()
+                .release_idle_cli(shared_process.as_ref())
+                .await;
         }
         Some(permit)
     } else {
@@ -504,7 +516,6 @@ pub(super) async fn execute_stateful_dialect_turn(
     let enable_native_web_search = effective_native_web_search;
     let client_emits_web_search = req.caller_web_search();
     let client_emits_web_fetch = req.caller_web_fetch();
-    let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
     let upstream_wire = UpstreamWireSummary {
         provider_id: provider_id_str.clone(),
         driver: resolved.profile.driver,
@@ -582,6 +593,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         let shared_mcp_handle: Arc<Mutex<Option<Arc<McpSessionHandle>>>> =
             Arc::new(Mutex::new(None));
         let shared_mcp_for_run = Arc::clone(&shared_mcp_handle);
+        let stateful_pool = telemetry_for_worker.provider_registry();
         let any_client_event_emitted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let any_emitted_for_run = Arc::clone(&any_client_event_emitted);
 
@@ -691,6 +703,8 @@ pub(super) async fn execute_stateful_dialect_turn(
                 deadline,
                 drive_stateful_session_step(
                     checkout,
+                    stateful_pool.stateful_pool(),
+                    shared_process.as_ref(),
                     &spawn_cfg,
                     dialect,
                     &provider_id_for_run,
@@ -1245,7 +1259,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     && !fin.session.is_suspended()
                     && fin.session.pending_tool_call_ids.is_empty()
                 {
-                    pool.retire_idle();
+                    pool.retire_idle(shared_process.as_ref());
                 }
                 pool.checkin(fin.session);
             }

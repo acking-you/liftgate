@@ -37,7 +37,7 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 1. 打开 **Provider**，切到 **Antigravity** 标签，点列表末尾的 **添加实例**（或点 **添加 Provider** 再选 **Antigravity**）。保留建议的 ID（例如 `agy-2`）或自己填写，点 **登录并创建**。新实例有自己的登录目录 `~/.liftgate/providers/agy-2`，不会沿用其他实例的账号；默认路由保持不变。
 2. 在本机面板或已登录的 [HTTPS 远程面板](remote.zh-CN.md) 中打开登录对话框给出的链接。网关会在后台运行官方的 `agy acp --login`。完成 Google 授权后，如需输入授权码，回到同一个对话框填写即可。服务器无需桌面环境。Liftgate 会通过该实例的 ACP 模型列表或 `agy usage --json` 确认登录成功，再创建实例。点 **取消登录** 可终止流程。
    如果面板提示在网关主机运行命令，请按提示操作。自定义启动命令、参数、代理、端点或状态目录的实例可能需要通过 CLI 登录。普通的第二个实例也可以在网关主机运行 `lg provider login agy-2 --driver agy_acp`。
-3. 每次登录（无论来自面板还是 `lg provider login`）结束后都会自动测试，测试不通过的实例会被立即禁用（默认 Provider 不会被禁用，只报告失败）。**测试** 按钮随时做同样的检查：agy 实例要能建立会话；Codex、Grok 实例要 `codex login status`、`grok whoami` 显示已登录；API 实例的端点要能用它的密钥访问。账号由 CLI 自己管理，网关从不读取令牌。agy 实例在自己的 HOME 里建立会话，所以它在那里登录之前，测试都会失败。
+3. 每次登录（无论来自面板还是 `lg provider login`）结束后都会自动测试，测试不通过的实例会被立即禁用（默认 Provider 不会被禁用，只报告失败）。**测试** 按钮随时做同样的检查：agy 实例要能建立会话；Codex、Grok 实例要 `codex login status`、`grok whoami` 显示已登录；API 实例的端点要能用它的密钥访问。账号由 CLI 自己管理，网关从不读取令牌。通过 Liftgate 登录后，下一条消息就使用新账号。运行中的 Codex 和 Grok 会一直沿用启动时的账号。所以自己在终端里运行 `codex login` 或 `grok login` 后，已有的对话仍用原来的账号，新对话在 30 分钟内也可能用到它。agy 实例在自己的 HOME 里建立会话，所以它在那里登录之前，测试都会失败。
 4. 用 `lg cx -P agy-2` 为新客户端指定实例，或点 **设为默认**。可通过 `#/providers/agy-2` 直接打开这个实例。它正在处理请求时，连线上会有流动的圆点，实例行显示「回答中」和请求数。
 5. 实例面板会显示它的套餐额度和费用：网关用实例自己的登录状态执行 ACP `/usage` 或 `agy usage --json`。
 
@@ -365,7 +365,7 @@ Liftgate 会提供只读的 `search_client_tools`，例如用 `{"names":["edit"]
 
 | | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`codebuddy`、`pi`、`grok-bot`、`gemini-app`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
 | --- | --- | --- |
-| 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot；`gemini-app`：HTTPS 请求，每个会话一个 Google 对话 | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
+| 进程 / 传输 | 本地 CLI：受监管子进程（隔离空目录），Codex 和 Grok 每个登录一个，其他 CLI 每个会话一个；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot；`gemini-app`：HTTPS 请求，每个会话一个 Google 对话 | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
 | 复用 | 热会话池，只发送新一轮或工具结果 | 从 `~/.liftgate/continuations.json` 恢复 `previous_response_id` 历史 |
 | 工具 | `agy` 使用[按端点注册的 MCP 名称](harness-tools.zh-CN.md)，Grok 使用 `lg__*`，CodeBuddy 使用 `mcp__lg__*`；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`）；`gemini-app`：对话里的 XML 块 | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |

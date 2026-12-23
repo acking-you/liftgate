@@ -1,0 +1,202 @@
+//! Which session of a shared CLI process each message is for.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::stdio_rpc::{RpcInboundMessage, StatefulRpcError};
+
+/// Messages a session may leave unread. A long answer to a client that has stopped reading fits.
+pub(crate) const MAX_UNREAD_MESSAGES: usize = 64 * 1024;
+
+/// How a CLI names its sessions, and how one of them ends while the process goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionKind {
+    /// The threads of `codex app-server`.
+    CodexThread,
+    /// The sessions of an ACP agent.
+    Acp,
+}
+
+/// Requests for the CLI whose answers nobody needs.
+pub(crate) type Requests = Vec<(&'static str, Value)>;
+
+impl SessionKind {
+    /// Whether a CLI that started with `init` can end one session and go on with the others.
+    pub(crate) fn can_share(self, init: &Value) -> bool {
+        match self {
+            Self::CodexThread => true,
+            Self::Acp => init
+                .pointer("/agentCapabilities/sessionCapabilities/close")
+                .is_some_and(|close| !close.is_null()),
+        }
+    }
+
+    /// The session a message belongs to.
+    fn of(self, params: &Value) -> Option<&str> {
+        let name = match self {
+            Self::CodexThread => "threadId",
+            Self::Acp => "sessionId",
+        };
+        params.get(name)?.as_str()
+    }
+
+    /// The session that the answer to an opening request names.
+    fn opened(self, result: &Value) -> Option<&str> {
+        let name = match self {
+            Self::CodexThread => "/thread/id",
+            Self::Acp => "/sessionId",
+        };
+        result.pointer(name)?.as_str()
+    }
+
+    /// Ends `session` with whatever it is doing.
+    fn end(self, session: &str) -> Requests {
+        match self {
+            // A thread goes on with its turn when nobody listens anymore, so the turn is stopped
+            // first. An empty id stands for the turn that is running.
+            Self::CodexThread => vec![
+                (
+                    "turn/interrupt",
+                    json!({ "threadId": session, "turnId": "" }),
+                ),
+                ("thread/unsubscribe", json!({ "threadId": session })),
+            ],
+            Self::Acp => vec![("session/close", json!({ "sessionId": session }))],
+        }
+    }
+}
+
+pub(crate) type Outcome = Result<Value, StatefulRpcError>;
+
+/// Who gets the messages of a session.
+pub(crate) struct Listener {
+    /// The id of its peer.
+    pub(crate) peer: u64,
+    pub(crate) inbox: mpsc::Sender<RpcInboundMessage>,
+}
+
+/// Someone waiting for the answer to a request.
+struct Waiter {
+    reply: oneshot::Sender<Outcome>,
+    /// Set for a request that opens a session.
+    opens_for: Option<Listener>,
+}
+
+/// Where a message goes.
+pub(crate) enum Delivery {
+    /// It reached its session, or nobody needs it.
+    Done,
+    /// To the one peer of a connection that is not shared.
+    Peer(RpcInboundMessage),
+    /// The CLI asks something for a session that nobody has.
+    Unanswered(Value),
+    /// The session has too many messages unread.
+    Overrun(Requests),
+}
+
+/// The requests waiting for an answer and the sessions that share the connection. Once the
+/// reader has stopped, no answer will come, so a new request fails at once.
+#[derive(Default)]
+pub(crate) struct Routes {
+    pub(crate) reader_gone: bool,
+    waiters: HashMap<u64, Waiter>,
+    /// Set when sessions share the connection.
+    kind: Option<SessionKind>,
+    sessions: HashMap<String, Listener>,
+}
+
+impl Routes {
+    /// Sorts the messages by session from now on.
+    pub(crate) fn share(&mut self, kind: SessionKind) {
+        self.kind = Some(kind);
+    }
+
+    /// Registers request `id`, or returns `None` when no answer can come. The session it opens
+    /// goes to `opens_for`.
+    pub(crate) fn wait(
+        &mut self,
+        id: u64,
+        opens_for: Option<Listener>,
+    ) -> Option<oneshot::Receiver<Outcome>> {
+        if self.reader_gone {
+            return None;
+        }
+        let (reply, answer) = oneshot::channel();
+        self.waiters.insert(id, Waiter { reply, opens_for });
+        Some(answer)
+    }
+
+    /// Hands out the answer to request `id`. Returns what ends a session nobody waits for anymore.
+    pub(crate) fn answer(&mut self, id: u64, mut outcome: Outcome) -> Requests {
+        let mut unwanted = Requests::new();
+        let Some(Waiter { reply, opens_for }) = self.waiters.remove(&id) else {
+            return unwanted;
+        };
+        if let (Some(listener), Some(kind)) = (opens_for, self.kind) {
+            match outcome.as_ref().map(|result| kind.opened(result)) {
+                Ok(Some(session)) if listener.inbox.is_closed() => unwanted = kind.end(session),
+                Ok(Some(session)) => {
+                    self.sessions.insert(session.to_owned(), listener);
+                }
+                Ok(None) => {
+                    outcome = Err(StatefulRpcError::Rpc {
+                        code: -32603,
+                        message: "the provider CLI opened a session without naming it".to_owned(),
+                    });
+                }
+                Err(_) => {}
+            }
+        }
+        let _ = reply.send(outcome);
+        unwanted
+    }
+
+    /// Passes a message on to the session it names.
+    pub(crate) fn deliver(&mut self, message: RpcInboundMessage) -> Delivery {
+        let Some(kind) = self.kind else {
+            return Delivery::Peer(message);
+        };
+        let session = kind.of(&message.params);
+        let Some(Listener { peer, inbox }) = session.and_then(|name| self.sessions.get(name))
+        else {
+            return message.id.map_or(Delivery::Done, Delivery::Unanswered);
+        };
+        let peer = *peer;
+        match inbox.try_send(message) {
+            Ok(()) => Delivery::Done,
+            // A peer that far behind loses its session, so that it does not hold up the others.
+            Err(_) => Delivery::Overrun(self.leave(peer)),
+        }
+    }
+
+    /// Lets `peer` go. Returns what ends the session it had.
+    pub(crate) fn leave(&mut self, peer: u64) -> Requests {
+        for waiter in self.waiters.values_mut() {
+            if let Some(listener) = &mut waiter.opens_for
+                && listener.peer == peer
+            {
+                // A closed inbox: the session ends as soon as it is open.
+                (listener.inbox, _) = mpsc::channel(1);
+            }
+        }
+        let mut sessions = self.sessions.iter();
+        let session = sessions.find(|(_, listener)| listener.peer == peer);
+        let (Some((session, _)), Some(kind)) = (session, self.kind) else {
+            return Requests::new();
+        };
+        let session = session.clone();
+        self.sessions.remove(&session);
+        kind.end(&session)
+    }
+
+    /// The reader has stopped: fails every waiter and closes every inbox.
+    pub(crate) fn close(&mut self, error: impl Fn() -> StatefulRpcError) {
+        self.reader_gone = true;
+        self.sessions.clear();
+        for (_, waiter) in self.waiters.drain() {
+            let _ = waiter.reply.send(Err(error()));
+        }
+    }
+}

@@ -540,24 +540,92 @@ pub async fn start_dialect_session_with_auth(
     is_grok_native: bool,
     credentials: SessionCredentials<'_>,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
+    match (input.dialect, credentials) {
+        (StatefulDialect::PiRpc, SessionCredentials::PiSyncToken(token)) => {
+            pi::start_pi_session(peer, input, token).await
+        }
+        (StatefulDialect::PiRpc, _) => Err(crate::pi::pi_protocol_error(
+            "a pi session needs the sync token its process was started with",
+        )),
+        (StatefulDialect::OmpRpc, SessionCredentials::PiSyncToken(token)) => {
+            omp::start_omp_session(peer, input, token).await
+        }
+        (StatefulDialect::OmpRpc, _) => Err(crate::omp::omp_protocol_error(
+            "an omp session needs the sync token its process was started with",
+        )),
+        (dialect, _) => {
+            let system = input.system_instructions.as_deref();
+            let init =
+                initialize_process(peer, dialect, is_grok_native, system, credentials).await?;
+            open_dialect_session(peer, &init, input, enable_native_web_search, is_grok_native).await
+        }
+    }
+}
+
+/// Tells a new `codex app-server` or ACP process what holds for all its sessions, and returns
+/// what it answers. `system_instructions` are for a Grok process that serves just one session.
+pub async fn initialize_process(
+    peer: &StdioRpcPeer,
+    dialect: StatefulDialect,
+    is_grok_native: bool,
+    system_instructions: Option<&str>,
+    credentials: SessionCredentials<'_>,
+) -> Result<Value, StatefulRpcError> {
+    if dialect == StatefulDialect::CodexAppServer {
+        initialize_codex(peer).await?;
+        if let SessionCredentials::CodexApiKey(key) = credentials
+            && !key.trim().is_empty()
+        {
+            let _: Value = peer
+                .request(
+                    "account/login/start",
+                    &json!({
+                        "type": "apiKey",
+                        "apiKey": key.trim(),
+                    }),
+                )
+                .await?;
+        }
+        return Ok(Value::Null);
+    }
+    let mut init_params = json!({
+        "protocolVersion": ACP_PROTOCOL_VERSION,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false
+        },
+        "clientInfo": {
+            "name": "liftgate",
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    });
+    if is_grok_native
+        && dialect == StatefulDialect::GrokAcp
+        && let Some(init_obj) = init_params.as_object_mut()
+    {
+        let mut init_meta = serde_json::Map::new();
+        init_meta.insert("startupHints".to_owned(), json!({ "nonInteractive": true }));
+        if let Some(sys) = system_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+            init_meta.insert(
+                "systemPromptOverride".to_owned(),
+                Value::String(sys.to_owned()),
+            );
+        }
+        init_obj.insert("_meta".to_owned(), Value::Object(init_meta));
+    }
+    peer.request("initialize", &init_params).await
+}
+
+/// Opens a `codex app-server` thread or an ACP session in a process that answered `init`.
+pub async fn open_dialect_session(
+    peer: &StdioRpcPeer,
+    init: &Value,
+    input: &StatefulTurnInput,
+    enable_native_web_search: bool,
+    is_grok_native: bool,
+) -> Result<DialectSessionHandle, StatefulRpcError> {
     match input.dialect {
         StatefulDialect::CodexAppServer => {
-            initialize_codex(peer).await?;
-            if let SessionCredentials::CodexApiKey(key) = credentials
-                && !key.trim().is_empty()
-            {
-                let key = key.trim();
-                let _: Value = peer
-                    .request(
-                        "account/login/start",
-                        &json!({
-                            "type": "apiKey",
-                            "apiKey": key,
-                        }),
-                    )
-                    .await?;
-            }
-
             let mut thread_params = json!({
                 "model": input.model,
                 "cwd": input.cwd.to_string_lossy(),
@@ -595,7 +663,7 @@ pub async fn start_dialect_session_with_auth(
                 }
             }
 
-            let thread_res: Value = peer.request("thread/start", &thread_params).await?;
+            let thread_res = peer.open_session("thread/start", &thread_params).await?;
             let thread_id = thread_res
                 .get("thread")
                 .and_then(|t| t.get("id"))
@@ -621,32 +689,8 @@ pub async fn start_dialect_session_with_auth(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
 
-            let mut init_params = json!({
-                "protocolVersion": ACP_PROTOCOL_VERSION,
-                "clientCapabilities": {
-                    "fs": { "readTextFile": false, "writeTextFile": false },
-                    "terminal": false
-                },
-                "clientInfo": {
-                    "name": "liftgate",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            });
-            if grok_native && let Some(init_obj) = init_params.as_object_mut() {
-                let mut init_meta = serde_json::Map::new();
-                init_meta.insert("startupHints".to_owned(), json!({ "nonInteractive": true }));
-                if let Some(sys) = trimmed_sys {
-                    init_meta.insert(
-                        "systemPromptOverride".to_owned(),
-                        Value::String(sys.to_owned()),
-                    );
-                }
-                init_obj.insert("_meta".to_owned(), Value::Object(init_meta));
-            }
-
-            let init_res: Value = peer.request("initialize", &init_params).await?;
             let mut initial = AcpModels::default();
-            initial.absorb(&init_res);
+            initial.absorb(init);
             let initial_target_model =
                 select_supported_acp_model(&input.model, &initial, initial.current.as_deref());
 
@@ -714,8 +758,8 @@ pub async fn start_dialect_session_with_auth(
             }
 
             // ACP's "authentication required" code: the CLI is signed out.
-            let new_res: Value = peer
-                .request("session/new", &session_new_params)
+            let new_res = peer
+                .open_session("session/new", &session_new_params)
                 .await
                 .map_err(|err| match err {
                     StatefulRpcError::Rpc { code, message }
@@ -786,22 +830,9 @@ pub async fn start_dialect_session_with_auth(
                 codebuddy_tools,
             })
         }
-        StatefulDialect::PiRpc => {
-            let SessionCredentials::PiSyncToken(token) = credentials else {
-                return Err(crate::pi::pi_protocol_error(
-                    "a pi session needs the sync token its process was started with",
-                ));
-            };
-            pi::start_pi_session(peer, input, token).await
-        }
-        StatefulDialect::OmpRpc => {
-            let SessionCredentials::PiSyncToken(token) = credentials else {
-                return Err(crate::omp::omp_protocol_error(
-                    "an omp session needs the sync token its process was started with",
-                ));
-            };
-            omp::start_omp_session(peer, input, token).await
-        }
+        StatefulDialect::PiRpc | StatefulDialect::OmpRpc => Err(crate::pi::pi_protocol_error(
+            "this CLI has the one session it starts with",
+        )),
     }
 }
 

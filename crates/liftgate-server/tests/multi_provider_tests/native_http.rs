@@ -672,8 +672,8 @@ for raw in sys.stdin:
             sys.stdin.readline()
             break
         else:
-            delta = {{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"Read README successfully."}}}}
-            done = {{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}
+            delta = {{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"threadId":"thr_mock","delta":"Read README successfully."}}}}
+            done = {{"jsonrpc":"2.0","method":"turn/completed","params":{{"threadId":"thr_mock","turn":{{"status":"completed"}}}}}}
             sys.stdout.write(json.dumps(delta) + "\n" + json.dumps(done) + "\n")
             sys.stdout.flush()
             break

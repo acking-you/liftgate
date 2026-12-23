@@ -8,12 +8,16 @@ All notable changes to this project will be documented in this file.
 
 - Run any harness on the Gemini App with `lg cx -P gemini-app`. It works on Google's own page in the browser you use, through a Liftgate extension the dashboard connects, so your sign-in stays there. Pick Carbon, Neon or Helium and a thinking level in the harness's model menu. All sessions share a modest pace, so that Google is less likely to ask for a human check or limit the account. **Plan quota** and `lg quota` show its 5-hour and weekly limits. Read the [caveats](docs/providers.md#built-in-providers) first: Google's terms restrict automated access and the account is yours. ([#114](https://github.com/acking-you/liftgate/issues/114))
 
+### Changed
+
+- All conversations on the same Codex app-server or Grok sign-in now share one CLI process. Each keeps a session of its own, so instructions, tools and results stay apart. Nine conversations take about 110 MB instead of 850 MB on Codex and about 130 MB instead of 650 MB on Grok, and a new Grok conversation starts in about 0.2 seconds instead of 2. Every sign-in still has its own process. If you sign in with `codex login` or `grok login` in your own terminal, new conversations can stay on the previous account for up to 30 minutes. CodeBuddy, Pi and Oh My Pi keep one process per conversation, because each of their processes serves only one at a time.
+
 ### Fixed
 
 - When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.
 - Quota errors no longer name Antigravity when another provider refused the request.
-- When Claude Code loads an MCP tool in the middle of a turn, the Codex app-server, Grok or CodeBuddy process that the conversation leaves behind ends at once. Until now each such tool left one more process running.
-- Idle Codex app-server, Grok, CodeBuddy, Pi and Oh My Pi processes end after 45 minutes. They used to run on until the next request to one of these agents.
+- When Claude Code loads an MCP tool in the middle of a turn, the conversation leaves nothing running behind on Codex app-server, Grok or CodeBuddy. Until now each such tool left one more process.
+- Conversations on Codex app-server, Grok, CodeBuddy, Pi and Oh My Pi end after 45 minutes without use, and their processes with them. They used to stay until the next request to one of these agents.
 
 ## [0.3.60] - 2026-12-23
 

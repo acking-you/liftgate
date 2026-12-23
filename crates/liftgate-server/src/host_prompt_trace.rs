@@ -225,7 +225,7 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
     let mut suppressed_or_neutralized = Vec::new();
     if overridden {
         suppressed_or_neutralized.push(
-            "Default host prompt replaced (`_meta.systemPromptOverride` on `initialize` and `session/new`)"
+            "Default host prompt replaced (`_meta.systemPromptOverride` on `session/new`)"
                 .to_owned(),
         );
     }
@@ -247,7 +247,7 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
         },
         session_reused: turn.session_reused,
         session_wire_field: if overridden {
-            "initialize + session/new → _meta.systemPromptOverride"
+            "session/new → _meta.systemPromptOverride"
         } else if turn.has_session_prompt {
             "first session/prompt → <developer_instructions> block"
         } else {

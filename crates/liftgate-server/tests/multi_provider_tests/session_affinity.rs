@@ -12,49 +12,63 @@ async fn warm_codex_grok_and_pi_stateful_pools_reuse_single_child_process_across
     let codex_script = tmp_dir.join("warm_codex.py");
     let codex_spawns = tmp_dir.join("codex_spawns.txt");
     let codex_turns = tmp_dir.join("codex_turns.log");
+    // Names the process whose sign-in has expired.
+    let codex_expired = tmp_dir.join("codex_expired.txt");
     let codex_py = format!(
         r#"#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 with open({spawns_lit}, "a") as sf:
-    sf.write("1\n")
-turn_idx = 0
+    sf.write(f"{{os.getpid()}}\n")
+turns = {{}}
+asked = {{}}
+def send(rec):
+    sys.stdout.write(json.dumps({{"jsonrpc":"2.0", **rec}}) + "\n")
+    sys.stdout.flush()
+def note(line):
+    with open({turns_lit}, "a") as tf:
+        tf.write(line + "\n")
+def say(thread, text):
+    send({{"method":"item/agentMessage/delta","params":{{"threadId":thread,"delta":text}}}})
+    send({{"method":"turn/completed","params":{{"threadId":thread,"turn":{{"status":"completed"}}}}}})
 for raw in sys.stdin:
     msg = json.loads(raw)
     method = msg.get("method", "")
     mid = msg.get("id")
+    params = msg.get("params") or {{}}
+    thread = params.get("threadId")
     if method == "initialize":
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"userAgent":"warm-codex"}}}}) + "\n")
-        sys.stdout.flush()
+        send({{"id":mid,"result":{{"userAgent":"warm-codex"}}}})
     elif method == "thread/start":
-        with open({turns_lit}, "a") as tf:
-            tf.write("TOOLS:" + json.dumps(msg["params"].get("dynamicTools")) + "\n")
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"thread":{{"id":"thr_live"}}}}}}) + "\n")
-        sys.stdout.flush()
+        thread = f"thr_{{len(turns) + 1}}"
+        turns[thread] = 0
+        note("TOOLS:" + json.dumps(params.get("dynamicTools")))
+        send({{"id":mid,"result":{{"thread":{{"id":thread}}}}}})
     elif method == "turn/start":
-        turn_idx += 1
-        txt = msg["params"]["input"][0]["text"]
-        with open({turns_lit}, "a") as tf:
-            tf.write(f"TURN_{{turn_idx}}:" + json.dumps(txt) + "\n")
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"turn":{{"id":f"t_{{turn_idx}}"}}}}}}) + "\n")
-        sys.stdout.flush()
-        if turn_idx == 1:
-            call = {{"jsonrpc":"2.0","id":401,"method":"item/tool/call","params":{{"callId":"call_warm_1","threadId":"thr_live","turnId":"t_1","tool":"read_file","arguments":{{"path":"Cargo.toml"}}}}}}
-            sys.stdout.write(json.dumps(call) + "\n")
-            sys.stdout.flush()
+        turns[thread] += 1
+        txt = params["input"][0]["text"]
+        note(f"TURN_{{turns[thread]}}:" + json.dumps(txt))
+        send({{"id":mid,"result":{{"turn":{{"id":f"t_{{turns[thread]}}"}}}}}})
+        if os.path.exists({expired_lit}) and open({expired_lit}).read() == str(os.getpid()):
+            error = {{"message":"signed out","codexErrorInfo":"unauthorized"}}
+            send({{"method":"turn/completed","params":{{"threadId":thread,"turn":{{"status":"failed","error":error}}}}}})
+        elif turns[thread] == 1:
+            asked[400 + len(turns)] = thread
+            send({{"id":400 + len(turns),"method":"item/tool/call","params":{{"callId":"call_warm_1","threadId":thread,"turnId":"t_1","tool":"read_file","arguments":{{"path":"Cargo.toml"}}}}}})
         else:
-            delta = {{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"Codex Turn 3 delta OK: " + txt}}}}
-            done = {{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}
-            sys.stdout.write(json.dumps(delta) + "\n" + json.dumps(done) + "\n")
-            sys.stdout.flush()
-    elif mid == 401 and "result" in msg:
-        tool_text = msg["result"]["contentItems"][0]["text"]
-        delta = {{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"Codex resumed: " + tool_text}}}}
-        done = {{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}
-        sys.stdout.write(json.dumps(delta) + "\n" + json.dumps(done) + "\n")
-        sys.stdout.flush()
+            say(thread, "Codex Turn 3 delta OK: " + txt)
+    elif method == "thread/unsubscribe":
+        note("END:" + thread)
+        send({{"id":mid,"result":{{"status":"unsubscribed"}}}})
+    elif method:
+        if mid is not None:
+            send({{"id":mid,"result":{{}}}})
+    elif mid in asked and "result" in msg:
+        thread = asked.pop(mid)
+        say(thread, "Codex resumed: " + msg["result"]["contentItems"][0]["text"])
 "#,
         spawns_lit = serde_json::to_string(&codex_spawns.to_string_lossy().into_owned()).unwrap(),
         turns_lit = serde_json::to_string(&codex_turns.to_string_lossy().into_owned()).unwrap(),
+        expired_lit = serde_json::to_string(&codex_expired.to_string_lossy().into_owned()).unwrap(),
     );
     std::fs::write(&codex_script, codex_py).unwrap();
     std::fs::set_permissions(&codex_script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -64,75 +78,78 @@ for raw in sys.stdin:
     let grok_turns = tmp_dir.join("grok_turns.log");
     let grok_py = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, urllib.request
-mcp_url = None
-prompt_idx = 0
+import json, os, sys, threading, urllib.request
+sessions = {{}}
+writing = threading.Lock()
+def send(rec):
+    with writing:
+        sys.stdout.write(json.dumps({{"jsonrpc":"2.0", **rec}}) + "\n")
+        sys.stdout.flush()
+def note(path, line):
+    with open(path, "a") as log:
+        log.write(line + "\n")
+def say(session, kind, text):
+    update = {{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}
+    send({{"method":"session/update","params":{{"sessionId":session,"update":update}}}})
+def use(url, name, arguments):
+    call = {{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":name,"arguments":arguments}}}}
+    req = urllib.request.Request(url, data=json.dumps(call).encode(), headers={{"Content-Type":"application/json"}})
+    # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+    with direct.open(req, timeout=10) as resp:
+        return json.load(resp)["result"]["content"][0]["text"]
+def prompt(mid, session, url, txt):
+    sessions[session][1] += 1
+    note({turns_lit}, f"PROMPT_{{sessions[session][1]}}:" + json.dumps(txt))
+    if sessions[session][1] == 1 and url:
+        if "Read Cargo.toml" in txt:
+            for kind, text in [("agent_message_chunk", "Looking"), ("agent_thought_chunk", "fixture"), ("agent_message_chunk", "Reading")]:
+                say(session, kind, text)
+        name, arguments = "exec", {{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}
+        if "wait for a peer" in txt:
+            name, arguments = "wait_agent", {{}}
+        if "Queued batch" in txt:
+            arguments["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
+        if "Wait for cell" in txt:
+            name, arguments = "wait", {{"cell_id":"1"}}
+        tool_out = use(url, name, arguments)
+        if "Queued batch" in txt:
+            assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
+            tool_out = "complete batch"
+        if "Large batch" in txt or "Wait for cell" in txt:
+            assert "hidden row" not in tool_out and "short reply" in tool_out
+            ref = tool_out.split("with path `")[1].split("`")[0]
+            tool_out = use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}})
+        if name == "wait_agent":
+            tool_out = session + " " + tool_out
+        say(session, "agent_message_chunk", "Grok MCP resumed: " + tool_out)
+    else:
+        say(session, "agent_message_chunk", "Grok Turn 3 delta OK: " + txt)
+    send({{"id":mid,"result":{{"stopReason":"end_turn"}}}})
 for raw in sys.stdin:
     msg = json.loads(raw)
     method = msg.get("method", "")
     mid = msg.get("id")
+    params = msg.get("params") or {{}}
     if method == "initialize":
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"protocolVersion":1}}}}) + "\n")
-        sys.stdout.flush()
+        assert "systemPromptOverride" not in params.get("_meta", {{}}), "instructions belong to a session"
+        send({{"id":mid,"result":{{"protocolVersion":1,"agentCapabilities":{{"sessionCapabilities":{{"close":{{}}}}}}}}}})
     elif method == "session/new":
+        session = f"grok_{{os.getpid()}}_{{len(sessions) + 1}}"
         # Sign-in refresh can also open a read-only catalog session. Count
         # every inference session, whether or not it registered client tools.
-        if msg["params"].get("_meta", {{}}).get("modelId"):
-            with open({spawns_lit}, "a") as sf:
-                sf.write(str(os.getpid()) + "\n")
-        servers = msg["params"].get("mcpServers") or []
-        if servers:
-            assert servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
-            mcp_url = servers[0].get("url")
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"sessionId":"grok_live"}}}}) + "\n")
-        sys.stdout.flush()
-    elif method == "session/set_model":
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{}}}}) + "\n")
-        sys.stdout.flush()
+        if params.get("_meta", {{}}).get("modelId"):
+            note({spawns_lit}, session)
+        servers = params.get("mcpServers") or []
+        assert not servers or servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
+        sessions[session] = [servers[0].get("url") if servers else None, 0]
+        send({{"id":mid,"result":{{"sessionId":session}}}})
     elif method == "session/prompt":
-        prompt_idx += 1
-        txt = msg["params"]["prompt"][0]["text"]
-        with open({turns_lit}, "a") as tf:
-            tf.write(f"PROMPT_{{prompt_idx}}:" + json.dumps(txt) + "\n")
-        if prompt_idx == 1 and mcp_url:
-            if "Read Cargo.toml" in txt:
-                for kind, text in [("agent_message_chunk", "Looking"), ("agent_thought_chunk", "fixture"), ("agent_message_chunk", "Reading")]:
-                    update = {{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}
-                    print(json.dumps({{"jsonrpc":"2.0","method":"session/update","params":{{"update":update}}}}), flush=True)
-            params = ({{"name":"wait_agent","arguments":{{}}}} if "wait for a peer" in txt
-                      else {{"name":"exec","arguments":{{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}}})
-            if "Queued batch" in txt:
-                params["arguments"]["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
-            if "Wait for cell" in txt:
-                params = {{"name":"wait","arguments":{{"cell_id":"1"}}}}
-            payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
-            req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
-            # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
-            direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
-            with direct.open(req, timeout=10) as resp:
-                mcp_res = json.loads(resp.read().decode("utf-8"))
-            tool_out = mcp_res["result"]["content"][0]["text"]
-            if "Queued batch" in txt:
-                assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
-                tool_out = "complete batch"
-            if "Large batch" in txt or "Wait for cell" in txt:
-                assert "hidden row" not in tool_out and "short reply" in tool_out
-                ref = tool_out.split("with path `")[1].split("`")[0]
-                lookup = {{"name":"read_context_spill","arguments":{{"path":ref,"query":"hidden row"}}}}
-                payload = json.dumps({{"jsonrpc":"2.0","id":12,"method":"tools/call","params":lookup}}).encode()
-                with direct.open(urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json"}}), timeout=10) as resp:
-                    tool_out = json.load(resp)["result"]["content"][0]["text"]
-            if params["name"] == "wait_agent":
-                tool_out = str(os.getpid()) + " " + tool_out
-            chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok MCP resumed: " + tool_out}}}}}}}}
-            done = {{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn"}}}}
-            sys.stdout.write(json.dumps(chunk) + "\n" + json.dumps(done) + "\n")
-            sys.stdout.flush()
-        else:
-            chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok Turn 3 delta OK: " + txt}}}}}}}}
-            done = {{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn"}}}}
-            sys.stdout.write(json.dumps(chunk) + "\n" + json.dumps(done) + "\n")
-            sys.stdout.flush()
+        session = params["sessionId"]
+        work = (mid, session, sessions[session][0], params["prompt"][0]["text"])
+        threading.Thread(target=prompt, args=work, daemon=True).start()
+    elif mid is not None:
+        send({{"id":mid,"result":{{}}}})
 "#,
         spawns_lit = serde_json::to_string(&grok_spawns.to_string_lossy().into_owned()).unwrap(),
         turns_lit = serde_json::to_string(&grok_turns.to_string_lossy().into_owned()).unwrap(),
@@ -526,7 +543,7 @@ for raw in sys.stdin:
         };
         // A small host can retire unrelated idle CLIs without losing the
         // outstanding tool RPC. The follow-up below must still be a delta.
-        registry.stateful_pool().retire_idle();
+        registry.stateful_pool().retire_idle(None);
         // Another instance signing in meanwhile leaves this suspended session where it is.
         state
             .refresh_signed_in(&ProviderId::try_new(other).unwrap())
@@ -736,11 +753,19 @@ for raw in sys.stdin:
             .contains("Still there?")
     );
 
-    // The same question about another picture of equal size is another conversation,
-    // even while the first one waits for the result of the same call.
+    // The same question about another picture of equal size is another conversation, even while
+    // the first one waits for the result of the same call. Both run in one process.
     let spawns = || {
         let log = std::fs::read_to_string(&codex_spawns).unwrap();
         log.lines().count()
+    };
+    let running = || {
+        let log = std::fs::read_to_string(&codex_spawns).unwrap();
+        log.lines().last().unwrap().to_owned()
+    };
+    let logged = |what: &str| {
+        let log = std::fs::read_to_string(&codex_turns).unwrap();
+        log.lines().filter(|line| line.starts_with(what)).count()
     };
     let show = |picture: &str| {
         json!({"role":"user","content":[
@@ -764,25 +789,38 @@ for raw in sys.stdin:
         [answer, next]
     };
     let [call, result] = ask("", &[show("AAAA")], &tool_decl).await;
-    let before = spawns();
-    ask("", &[show("BBBB"), call, result], &tool_decl).await;
+    let before = (logged("TOOLS:"), spawns());
+    ask(
+        "",
+        &[show("BBBB"), call.clone(), result.clone()],
+        &tool_decl,
+    )
+    .await;
     assert_eq!(
-        spawns(),
-        before + 1,
+        (logged("TOOLS:"), spawns()),
+        (before.0 + 1, before.1),
         "another picture may not resume this session"
     );
+    let [answer, _] = ask("", &[show("AAAA"), call, result], &tool_decl).await;
+    assert!(
+        answer.to_string().contains("Codex resumed: [workspace]"),
+        "{answer}"
+    );
+    assert_eq!(logged("TOOLS:"), before.0 + 1, "the first one goes on");
 
-    // Codex reads its instructions and tools once, so a conversation moves to a new process when
+    // A thread reads its instructions and tools once, so a conversation moves to a new one when
     // they change, with a call open or between turns. The same ones again go on where they are.
+    // A thread left with a call open ends. One left between turns stays for another branch. When
+    // the process dies, the conversation goes on in a new one.
     let pool = registry.stateful_pool();
-    pool.evict_provider("codex-app-server");
     let mut input = vec![json!({"role":"user","content":"Find the parser"})];
-    for (instructions, search_by, moves) in [
-        ("Be brief.", None, 1),
-        ("Be brief.", Some("pattern"), 1),
-        ("Be brief.", Some("pattern"), 0),
-        ("Be brief.", Some("regex"), 1),
-        ("Be exact.", Some("regex"), 1),
+    for (instructions, search_by, dies, opens, ends) in [
+        ("Be brief.", None, false, 1, 0),
+        ("Be brief.", Some("pattern"), false, 1, 1),
+        ("Be brief.", Some("pattern"), false, 0, 0),
+        ("Be brief.", Some("regex"), false, 1, 0),
+        ("Be exact.", Some("regex"), false, 1, 1),
+        ("Be exact.", Some("regex"), true, 1, 0),
     ] {
         let mut tools = tool_decl.clone();
         tools
@@ -794,9 +832,21 @@ for raw in sys.stdin:
                     "parameters":{"type":"object","properties":{parameter:{"type":"string"}}}
                 })
             }));
-        let before = spawns();
+        let before = (logged("TOOLS:"), logged("END:"), spawns());
+        if dies {
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.args(["-9", &running()]).status().unwrap().success());
+        }
         input.extend(ask(instructions, &input, &tools).await);
-        assert_eq!(spawns(), before + moves, "{instructions} {tools}");
+        assert_eq!(
+            (logged("TOOLS:"), logged("END:"), spawns()),
+            (
+                before.0 + opens,
+                before.1 + ends,
+                before.2 + usize::from(dies)
+            ),
+            "{instructions} {tools}"
+        );
         let log = std::fs::read_to_string(&codex_turns).unwrap();
         let given = log
             .lines()
@@ -807,9 +857,13 @@ for raw in sys.stdin:
             "{given}"
         );
     }
-    // A process that the conversation left with a call open ended at once. The one that had
-    // finished its turn stays for another branch, next to the newest.
-    assert_eq!(pool.evict_provider("codex-app-server"), 2);
+    // A running process can hold a sign-in that has expired. The client then gets its answer from
+    // a new one.
+    std::fs::write(&codex_expired, running()).unwrap();
+    let before = spawns();
+    ask("", &[show("CCCC")], &tool_decl).await;
+    assert_eq!(spawns(), before + 1);
+    pool.evict_provider("codex-app-server");
 
     // The live ACP reader must reach the original batch via the reference
     // in the preview, without a second round trip to Codex.
@@ -947,14 +1001,21 @@ for raw in sys.stdin:
             "wait_agent"
         );
     }
-    for (thread, pid) in waiting {
+    for (thread, session) in waiting {
         let mail = json!({"type":"agent_message","author":"/root/reviewer","content":thread});
         let answer = inbox(thread, &wait_agent, Some(mail), false)
             .await
             .to_string();
         assert!(
-            answer.contains(&format!("Grok MCP resumed: {pid} ")) && answer.contains(thread),
+            answer.contains(&format!("Grok MCP resumed: {session} ")) && answer.contains(thread),
             "{answer}"
         );
     }
+    // One process for each sign-in. Grok signed in again while another provider ran, and every
+    // conversation since then was a session of its second process.
+    let log = std::fs::read_to_string(&grok_spawns).unwrap();
+    let process = |session: &str| session.rsplit_once('_').unwrap().0.to_owned();
+    let mut processes: Vec<_> = log.lines().map(process).collect();
+    processes.dedup();
+    assert_eq!(processes.len(), 2, "{log}");
 }

@@ -19,9 +19,10 @@ use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
     normalize_tool_call_stem,
 };
+use crate::shared::{ProcessKey, Processes};
 use crate::stdio_rpc::StdioRpcPeer;
 
-/// Default cap on resident non-`agy` stateful child processes across providers.
+/// Default cap on resident non-`agy` stateful sessions across providers.
 pub const DEFAULT_MAX_POOLED_STATEFUL_SESSIONS: usize = 16;
 /// Default idle TTL (`45 minutes`) before an untouched stateful session is reaped.
 pub const DEFAULT_STATEFUL_IDLE_TTL: Duration = Duration::from_secs(45 * 60);
@@ -157,6 +158,7 @@ pub enum StatefulCheckout {
 #[derive(Default)]
 struct PoolInner {
     entries: VecDeque<Box<PooledDialectSession>>,
+    processes: Processes,
 }
 
 impl PoolInner {
@@ -165,6 +167,7 @@ impl PoolInner {
         self.entries.retain(|entry| {
             !entry.peer.is_closed() && now.saturating_duration_since(entry.last_active) <= idle_ttl
         });
+        self.processes.drop_stale();
     }
 
     /// Takes out the suspended session that waits for this request. Branches can wait for the same
@@ -222,6 +225,14 @@ impl StatefulSessionPool {
             max_sessions: max_sessions.max(1),
             idle_ttl,
         }
+    }
+
+    pub(crate) fn with_processes<T>(&self, act: impl FnOnce(&mut Processes) -> T) -> T {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        act(&mut guard.processes)
     }
 
     /// Checks out either a suspended tool-continuation session or an idle prefix-matched warm session.
@@ -353,18 +364,30 @@ impl StatefulSessionPool {
         guard.entries.push_back(session);
     }
 
-    /// Hand a small machine's idle CLI capacity to the next provider.
+    /// Hand a small machine's idle CLI capacity to the next provider, and return how many
+    /// processes end. The one for `keep` stays with its sessions, which cost little beside it.
     /// Checked-out peers are outside the pool. Never drop a live tool call.
-    pub fn retire_idle(&self) -> usize {
+    pub fn retire_idle(&self, keep: Option<&ProcessKey>) -> usize {
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = guard.entries.len();
-        guard
-            .entries
-            .retain(|entry| entry.is_suspended() || !entry.pending_tool_call_ids.is_empty());
-        before - guard.entries.len()
+        let PoolInner { entries, processes } = &mut *guard;
+        let kept = keep.and_then(|key| processes.next(key));
+        let (stay, end): (VecDeque<_>, VecDeque<_>) = entries.drain(..).partition(|entry| {
+            entry.is_suspended()
+                || !entry.pending_tool_call_ids.is_empty()
+                || kept
+                    .as_ref()
+                    .is_some_and(|kept| entry.peer.is_with(&kept.peer))
+        });
+        *entries = stay;
+        let mut ended = 0;
+        for session in end {
+            // The last session of a process that takes no more takes the process with it.
+            ended += usize::from(session.peer.is_alone());
+        }
+        ended + processes.retire_unused(kept.as_ref())
     }
 
     /// Ends the sessions past their idle time, returning the number removed. Every lookup does this
@@ -389,6 +412,7 @@ impl StatefulSessionPool {
         guard
             .entries
             .retain(|entry| entry.provider_id != provider_id);
+        guard.processes.evict_provider(provider_id);
         before.saturating_sub(guard.entries.len())
     }
 
@@ -400,6 +424,7 @@ impl StatefulSessionPool {
         };
         let count = guard.entries.len();
         guard.entries.clear();
+        guard.processes.clear();
         count
     }
 }

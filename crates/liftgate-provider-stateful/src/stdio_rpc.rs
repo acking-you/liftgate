@@ -1,12 +1,12 @@
 //! Cancel-safe JSON-RPC 2.0 stdio framing and request/notification multiplexer.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -25,6 +25,9 @@ use tokio_util::{
 };
 
 use crate::job::{ProcessGroupError, ProcessGroupGuard, configure_command_group};
+use crate::sessions::{
+    Delivery, Listener, MAX_UNREAD_MESSAGES, Outcome, Requests, Routes, SessionKind,
+};
 
 /// Typed errors produced by a stateful JSON-RPC stdio session.
 #[derive(Debug, Error)]
@@ -74,6 +77,37 @@ pub enum StatefulRpcError {
 }
 
 impl StatefulRpcError {
+    pub(crate) fn timeout(limit: Duration) -> Self {
+        Self::Timeout {
+            elapsed_ms: u64::try_from(limit.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Whether the next conversation should get another process than the one that failed so: it
+    /// may be broken, or still hold a sign-in that was replaced meanwhile.
+    #[must_use]
+    pub const fn discredits_process(&self) -> bool {
+        match self {
+            Self::ChannelClosed
+            | Self::Timeout { .. }
+            | Self::OutputTooLarge { .. }
+            | Self::RateLimited { .. }
+            | Self::Upstream {
+                kind:
+                    UpstreamFailure::QuotaExhausted
+                    | UpstreamFailure::RateLimited
+                    | UpstreamFailure::AuthRequired,
+                ..
+            } => true,
+            Self::Spawn { .. }
+            | Self::ProcessGroup(_)
+            | Self::Json(_)
+            | Self::Rpc { .. }
+            | Self::CodeBuddyMcp { .. }
+            | Self::Upstream { .. } => false,
+        }
+    }
+
     /// Classifies whether an error can be retried idempotently (never retries 429 / capacity).
     #[must_use]
     pub const fn is_retryable(&self) -> bool {
@@ -161,7 +195,7 @@ impl UpstreamFailure {
 }
 
 /// Spawn parameters for a stateful stdio provider child process.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StdioSpawnConfig {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -238,33 +272,94 @@ pub struct RpcInboundMessage {
     pub params: Value,
 }
 
-type Waiter = oneshot::Sender<Result<Value, StatefulRpcError>>;
+/// How long a CLI may take to open a session in a process that others use too.
+const SESSION_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The requests waiting on a response, and whether the reader has stopped: once it has, no
-/// response will come, so a new request fails at once instead of waiting forever.
-#[derive(Default)]
-struct Pending {
-    reader_gone: bool,
-    waiters: HashMap<u64, Waiter>,
-}
-
-type PendingMap = Mutex<Pending>;
-
-fn lock_pending(pending: &PendingMap) -> std::sync::MutexGuard<'_, Pending> {
-    pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Active JSON-RPC 2.0 duplex session backed by either a child process or an async test stream.
-pub struct StdioRpcPeer {
+/// What goes to the child, one JSON object per line.
+struct Outbox {
     next_id: AtomicU64,
     tx: mpsc::Sender<Bytes>,
-    pending: Arc<PendingMap>,
-    inbound_rx: tokio::sync::Mutex<mpsc::Receiver<RpcInboundMessage>>,
+}
+
+impl Outbox {
+    fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn line(value: &Value) -> Result<Bytes, StatefulRpcError> {
+        let mut line = serde_json::to_vec(value)?;
+        line.push(b'\n');
+        Ok(Bytes::from(line))
+    }
+
+    async fn send(&self, value: &Value) -> Result<(), StatefulRpcError> {
+        self.tx
+            .send(Self::line(value)?)
+            .await
+            .map_err(|_| StatefulRpcError::ChannelClosed)
+    }
+
+    /// Sends from where nothing can wait: a full queue is waited for in the background.
+    fn push(&self, value: &Value) {
+        let Ok(line) = Self::line(value) else { return };
+        if let Err(mpsc::error::TrySendError::Full(line)) = self.tx.try_send(line)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let tx = self.tx.clone();
+            runtime.spawn(async move {
+                let _ = tx.send(line).await;
+            });
+        }
+    }
+
+    /// Sends requests whose answers nobody needs.
+    fn push_requests(&self, requests: Requests) {
+        for (method, params) in requests {
+            self.push(&request(self.next_id(), method, &params));
+        }
+    }
+}
+
+fn request<P: Serialize>(id: u64, method: &str, params: &P) -> Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    })
+}
+
+fn lock(routes: &Mutex<Routes>) -> MutexGuard<'_, Routes> {
+    routes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A connection with a child process or an async test stream. It ends with its last peer.
+struct Connection {
+    out: Arc<Outbox>,
+    routes: Arc<Mutex<Routes>>,
+    /// Set when no further session should open here.
+    retired: AtomicBool,
     _tasks: JoinSet<()>,
     _cancel_guard: DropGuard,
     _group_guard: Option<ProcessGroupGuard>,
+}
+
+/// The end of a JSON-RPC 2.0 connection that one session talks through: all of a process of its
+/// own, or its share of one that serves several sessions.
+pub struct StdioRpcPeer {
+    connection: Arc<Connection>,
+    inbound_rx: tokio::sync::Mutex<mpsc::Receiver<RpcInboundMessage>>,
+    /// What the connection knows this peer by, if it shares its process.
+    shares_as: Option<u64>,
+}
+
+impl Drop for StdioRpcPeer {
+    fn drop(&mut self) {
+        if let Some(peer) = self.shares_as {
+            let end = lock(&self.connection.routes).leave(peer);
+            self.connection.out.push_requests(end);
+        }
+    }
 }
 
 impl StdioRpcPeer {
@@ -294,17 +389,70 @@ impl StdioRpcPeer {
         let stdin = child.stdin.take().ok_or(StatefulRpcError::ChannelClosed)?;
         let stdout = child.stdout.take().ok_or(StatefulRpcError::ChannelClosed)?;
 
-        let mut peer = Self::from_io_with_framing(
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(Self::connect(
+            tasks,
             stdout,
             stdin,
             cfg.max_line_bytes,
             Some(group_guard),
             cfg.framing,
-        );
-        peer._tasks.spawn(async move {
-            let _ = child.wait().await;
-        });
+        ))
+    }
+
+    /// Spawns a process whose sessions each talk through a peer of their own ([`Self::share`]).
+    pub(crate) fn spawn_shared(
+        cfg: &StdioSpawnConfig,
+        kind: SessionKind,
+    ) -> Result<Self, StatefulRpcError> {
+        let peer = Self::spawn(cfg)?;
+        lock(&peer.connection.routes).share(kind);
         Ok(peer)
+    }
+
+    /// A peer for another session of this process. It gets nothing until [`Self::open_session`]
+    /// names the session, and ends that session when it is dropped.
+    #[must_use]
+    pub(crate) fn share(&self) -> Self {
+        let (_, inbound_rx) = mpsc::channel(1);
+        Self {
+            connection: Arc::clone(&self.connection),
+            inbound_rx: tokio::sync::Mutex::new(inbound_rx),
+            shares_as: Some(self.connection.out.next_id()),
+        }
+    }
+
+    /// Whether this is the only peer left of its process.
+    #[must_use]
+    pub(crate) fn is_alone(&self) -> bool {
+        Arc::strong_count(&self.connection) == 1
+    }
+
+    /// Whether both peers talk to one process.
+    #[must_use]
+    pub(crate) fn is_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.connection, &other.connection)
+    }
+
+    /// Lets the sessions of this process finish, and no other open in it.
+    pub(crate) fn retire(&self) {
+        self.connection.retired.store(true, Ordering::Relaxed);
+    }
+
+    /// Takes note of a failure: no other session opens in a process that may be its cause.
+    pub fn blame(&self, err: &StatefulRpcError) {
+        if err.discredits_process() {
+            self.retire();
+        }
+    }
+
+    /// Whether another session may open in this process.
+    #[must_use]
+    pub(crate) fn takes_sessions(&self) -> bool {
+        !self.connection.retired.load(Ordering::Relaxed) && !self.is_closed()
     }
 
     /// Constructs a JSON-RPC peer over arbitrary async reader and writer streams.
@@ -332,6 +480,28 @@ impl StdioRpcPeer {
     #[must_use]
     pub fn from_io_with_framing<R, W>(
         reader: R,
+        writer: W,
+        max_line_bytes: usize,
+        group_guard: Option<ProcessGroupGuard>,
+        framing: RpcFraming,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::connect(
+            JoinSet::new(),
+            reader,
+            writer,
+            max_line_bytes,
+            group_guard,
+            framing,
+        )
+    }
+
+    fn connect<R, W>(
+        mut tasks: JoinSet<()>,
+        reader: R,
         mut writer: W,
         max_line_bytes: usize,
         group_guard: Option<ProcessGroupGuard>,
@@ -343,13 +513,16 @@ impl StdioRpcPeer {
     {
         let (write_tx, mut write_rx) = mpsc::channel::<Bytes>(128);
         let (inbound_tx, inbound_rx) = mpsc::channel::<RpcInboundMessage>(256);
-        let pending: Arc<PendingMap> = Arc::new(Mutex::new(Pending::default()));
+        let routes = Arc::new(Mutex::new(Routes::default()));
+        let out = Arc::new(Outbox {
+            next_id: AtomicU64::new(1),
+            tx: write_tx,
+        });
         let cancel = CancellationToken::new();
         let cancel_writer = cancel.clone();
         let cancel_reader = cancel.clone();
         let cancel_guard = cancel.drop_guard();
 
-        let mut tasks = JoinSet::new();
         tasks.spawn(async move {
             loop {
                 tokio::select! {
@@ -368,7 +541,8 @@ impl StdioRpcPeer {
             }
         });
 
-        let pending_reader = Arc::clone(&pending);
+        let answers = Arc::clone(&routes);
+        let out_reader = Arc::clone(&out);
         tasks.spawn(async move {
             let mut lines =
                 FramedRead::new(reader, LinesCodec::new_with_max_length(max_line_bytes));
@@ -404,10 +578,7 @@ impl StdioRpcPeer {
                             }
                             match record {
                                 PiRecord::Response { id, outcome } => {
-                                    let waiter = lock_pending(&pending_reader).waiters.remove(&id);
-                                    if let Some(waiter) = waiter {
-                                        let _ = waiter.send(outcome);
-                                    }
+                                    lock(&answers).answer(id, outcome);
                                 }
                                 PiRecord::Inbound(msg) => {
                                     if inbound_tx.send(msg).await.is_err() {
@@ -427,49 +598,57 @@ impl StdioRpcPeer {
                                 method,
                                 params: frame.params.unwrap_or(Value::Null),
                             };
-                            if inbound_tx.send(msg).await.is_err() {
-                                break;
+                            let delivery = lock(&answers).deliver(msg);
+                            match delivery {
+                                Delivery::Done => {}
+                                Delivery::Peer(msg) => {
+                                    if inbound_tx.send(msg).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Delivery::Overrun(end) => out_reader.push_requests(end),
+                                // The CLI may wait for this answer before it goes on.
+                                Delivery::Unanswered(id) => out_reader.push(&serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": { "code": -32601, "message": "No session takes this request." },
+                                })),
                             }
                         } else if let Some(id_val) = frame.id
                             && let Some(id_num) = id_val.as_u64()
                         {
-                            let tx_opt = lock_pending(&pending_reader).waiters.remove(&id_num);
-                            if let Some(waiter) = tx_opt {
-                                let outcome = if let Some(err) = frame.error {
-                                    Err(rpc_error(&err))
-                                } else {
-                                    Ok(frame.result.unwrap_or(Value::Null))
-                                };
-                                let _ = waiter.send(outcome);
-                            }
+                            let outcome = match frame.error {
+                                Some(err) => Err(rpc_error(&err)),
+                                None => Ok(frame.result.unwrap_or(Value::Null)),
+                            };
+                            let unwanted = lock(&answers).answer(id_num, outcome);
+                            out_reader.push_requests(unwanted);
                         }
                     }
                 }
             }
-            let waiters: Vec<Waiter> = {
-                let mut pending = lock_pending(&pending_reader);
-                pending.reader_gone = true;
-                pending.waiters.drain().map(|(_, w)| w).collect()
-            };
-            for w in waiters {
-                let _ = w.send(Err(if too_large {
+            lock(&answers).close(|| {
+                if too_large {
                     StatefulRpcError::OutputTooLarge {
                         limit: PI_MAX_CHUNKED_RECORD_BYTES,
                     }
                 } else {
                     StatefulRpcError::ChannelClosed
-                }));
-            }
+                }
+            });
         });
 
         Self {
-            next_id: AtomicU64::new(1),
-            tx: write_tx,
-            pending,
+            connection: Arc::new(Connection {
+                out,
+                routes,
+                retired: AtomicBool::new(false),
+                _tasks: tasks,
+                _cancel_guard: cancel_guard,
+                _group_guard: group_guard,
+            }),
             inbound_rx: tokio::sync::Mutex::new(inbound_rx),
-            _tasks: tasks,
-            _cancel_guard: cancel_guard,
-            _group_guard: group_guard,
+            shares_as: None,
         }
     }
 
@@ -477,25 +656,58 @@ impl StdioRpcPeer {
     /// output has ended (it exited, or its output broke).
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.tx.is_closed() || lock_pending(&self.pending).reader_gone
+        self.connection.out.tx.is_closed() || lock(&self.connection.routes).reader_gone
     }
 
-    /// Registers request `id`'s waiter, unless the reader has stopped.
-    fn register(
+    /// Sends `message` as request `id`. The session it opens goes to `opens_for`.
+    async fn send_request(
         &self,
         id: u64,
-    ) -> Result<oneshot::Receiver<Result<Value, StatefulRpcError>>, StatefulRpcError> {
-        let (tx, rx) = oneshot::channel();
-        let mut pending = lock_pending(&self.pending);
-        if pending.reader_gone {
-            return Err(StatefulRpcError::ChannelClosed);
-        }
-        pending.waiters.insert(id, tx);
-        Ok(rx)
+        message: &Value,
+        opens_for: Option<Listener>,
+    ) -> Result<oneshot::Receiver<Outcome>, StatefulRpcError> {
+        let line = Outbox::line(message)?;
+        let Connection { out, routes, .. } = &*self.connection;
+        // Nothing waits for an answer before its request is certain to go out.
+        let room = out.tx.reserve().await;
+        let room = room.map_err(|_| StatefulRpcError::ChannelClosed)?;
+        let answer = lock(routes).wait(id, opens_for);
+        let answer = answer.ok_or(StatefulRpcError::ChannelClosed)?;
+        room.send(line);
+        Ok(answer)
     }
 
-    fn unregister(&self, id: u64) {
-        lock_pending(&self.pending).waiters.remove(&id);
+    async fn start_rpc<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        opens_for: Option<Listener>,
+    ) -> Result<oneshot::Receiver<Outcome>, StatefulRpcError> {
+        let id = self.connection.out.next_id();
+        self.send_request(id, &request(id, method, params), opens_for)
+            .await
+    }
+
+    /// Sends the request that opens this peer's session and returns the CLI's answer. In a shared
+    /// process, the messages of that session come to this peer from then on.
+    pub async fn open_session<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+    ) -> Result<Value, StatefulRpcError> {
+        let Some(peer) = self.shares_as else {
+            return self.request(method, params).await;
+        };
+        let (inbox, inbound_rx) = mpsc::channel(MAX_UNREAD_MESSAGES);
+        *self.inbound_rx.lock().await = inbound_rx;
+        let opened = async {
+            let listener = Some(Listener { peer, inbox });
+            let answer = self.start_rpc(method, params, listener).await?;
+            answer.await.map_err(|_| StatefulRpcError::ChannelClosed)?
+        };
+        tokio::time::timeout(SESSION_OPEN_TIMEOUT, opened)
+            .await
+            .map_err(|_| StatefulRpcError::timeout(SESSION_OPEN_TIMEOUT))?
     }
 
     /// Dispatches a JSON-RPC 2.0 request and returns a `'static` response receiver so callers
@@ -504,23 +716,8 @@ impl StdioRpcPeer {
         &self,
         method: &str,
         params: &P,
-    ) -> Result<oneshot::Receiver<Result<Value, StatefulRpcError>>, StatefulRpcError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let rx = self.register(id)?;
-
-        let payload = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let mut encoded = serde_json::to_vec(&payload)?;
-        encoded.push(b'\n');
-        if self.tx.send(Bytes::from(encoded)).await.is_err() {
-            self.unregister(id);
-            return Err(StatefulRpcError::ChannelClosed);
-        }
-        Ok(rx)
+    ) -> Result<oneshot::Receiver<Outcome>, StatefulRpcError> {
+        self.start_rpc(method, params, None).await
     }
 
     /// Sends a JSON-RPC 2.0 request and awaits the correlated response.
@@ -540,17 +737,12 @@ impl StdioRpcPeer {
         method: &str,
         params: &P,
     ) -> Result<(), StatefulRpcError> {
-        let payload = serde_json::json!({
+        let message = serde_json::json!({
             "jsonrpc": "2.0",
             "method": method,
             "params": params,
         });
-        let mut encoded = serde_json::to_vec(&payload)?;
-        encoded.push(b'\n');
-        self.tx
-            .send(Bytes::from(encoded))
-            .await
-            .map_err(|_| StatefulRpcError::ChannelClosed)
+        self.connection.out.send(&message).await
     }
 
     /// Sends a JSON-RPC 2.0 response to a server-initiated request (such as permission approval).
@@ -559,17 +751,12 @@ impl StdioRpcPeer {
         id: Value,
         result: &R,
     ) -> Result<(), StatefulRpcError> {
-        let payload = serde_json::json!({
+        let message = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": result,
         });
-        let mut encoded = serde_json::to_vec(&payload)?;
-        encoded.push(b'\n');
-        self.tx
-            .send(Bytes::from(encoded))
-            .await
-            .map_err(|_| StatefulRpcError::ChannelClosed)
+        self.connection.out.send(&message).await
     }
 
     /// Receives the next inbound notification or server-initiated request.
@@ -592,19 +779,12 @@ impl StdioRpcPeer {
         command: &str,
         fields: &Value,
     ) -> Result<(String, Value), StatefulRpcError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.connection.out.next_id();
         let sent_id = id.to_string();
         let mut record = fields.as_object().cloned().unwrap_or_default();
         record.insert("id".to_owned(), Value::String(sent_id.clone()));
         record.insert("type".to_owned(), Value::String(command.to_owned()));
-        let mut encoded = serde_json::to_vec(&Value::Object(record))?;
-        encoded.push(b'\n');
-
-        let rx = self.register(id)?;
-        if self.tx.send(Bytes::from(encoded)).await.is_err() {
-            self.unregister(id);
-            return Err(StatefulRpcError::ChannelClosed);
-        }
+        let rx = self.send_request(id, &Value::Object(record), None).await?;
         let data = rx.await.map_err(|_| StatefulRpcError::ChannelClosed)??;
         Ok((sent_id, data))
     }
@@ -621,12 +801,7 @@ impl StdioRpcPeer {
 
     /// Sends a Pi RPC record the CLI does not answer (a dialog's or a host tool call's result).
     pub async fn send_pi_record(&self, record: &Value) -> Result<(), StatefulRpcError> {
-        let mut encoded = serde_json::to_vec(record)?;
-        encoded.push(b'\n');
-        self.tx
-            .send(Bytes::from(encoded))
-            .await
-            .map_err(|_| StatefulRpcError::ChannelClosed)
+        self.connection.out.send(record).await
     }
 
     /// Answers Pi's extension dialog `ui_id`: with `value`, or cancelled when `None`.
