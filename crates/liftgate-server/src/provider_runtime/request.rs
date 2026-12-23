@@ -32,7 +32,11 @@ pub(crate) fn codex_effort(
     };
     match profile.driver {
         ProviderDriverKind::AgyAcp => Effort::Variants,
-        ProviderDriverKind::GrokBot | ProviderDriverKind::GeminiApp => Effort::Fixed,
+        ProviderDriverKind::GrokBot => Effort::Fixed,
+        // The thinking levels of the chat's menu.
+        ProviderDriverKind::GeminiApp => {
+            configured(None).unwrap_or_else(|| Effort::field(&["low", "medium", "high"]))
+        }
         ProviderDriverKind::AnthropicMessages => codec(
             liftgate_provider_http::codecs::anthropic_reasoning_levels(model),
         ),

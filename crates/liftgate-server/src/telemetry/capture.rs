@@ -304,6 +304,7 @@ pub(super) fn build_full_request_payload(
                     media_type,
                     data,
                     declared_media_type,
+                    in_tool_result: _,
                 } => {
                     parts.push(CapturedFullPart::Image {
                         media_type: media_type.clone(),

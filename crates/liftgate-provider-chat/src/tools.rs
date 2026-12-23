@@ -18,7 +18,7 @@ const MAX_DESCRIPTION_BYTES: usize = 32 * 1024;
 const MAX_SCHEMA_BYTES: usize = 256 * 1024;
 
 /// A tool as the chat model sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ListedTool {
     pub name: String,
     pub description: Option<String>,
@@ -185,14 +185,11 @@ impl ToolBridge {
         }
     }
 
-    /// Changes when the tool names or schemas change.
+    /// Changes when a tool's name, description or schema changes.
     #[must_use]
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        for tool in &self.listed {
-            tool.name.hash(&mut hasher);
-            tool.input_schema_json.hash(&mut hasher);
-        }
+        self.listed.hash(&mut hasher);
         hasher.finish()
     }
 

@@ -47,7 +47,7 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 | <img src="assets/readme/codex.svg" width="18" alt=""> | **Codex** | `codex` | 你的 ChatGPT 订阅，经官方 `codex app-server` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Build** | `grok` | 你的 Grok 订阅，经官方 `grok agent stdio` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Bot** | `grok-bot` | Grok Bot 桌面应用或 Cursor 的登录（[说明](docs/providers.zh-CN.md#内置-provider)） |
-| <img src="assets/readme/gemini.svg" width="18" alt=""> | **Gemini App** | `gemini-app` | gemini.google.com 的网页聊天，用你粘贴的 Cookie 登录（[说明与注意事项](docs/providers.zh-CN.md#内置-provider)） |
+| <img src="assets/readme/gemini.svg" width="18" alt=""> | **Gemini App** | `gemini-app` | 在你的浏览器里使用 Gemini 官方页面（[说明与注意事项](docs/providers.zh-CN.md#内置-provider)） |
 | <img src="assets/readme/codebuddy.svg" width="18" alt=""> | **CodeBuddy** | `codebuddy` | 你的 WorkBuddy / CodeBuddy 订阅，经官方 `codebuddy --acp`（[说明](docs/providers.zh-CN.md#codebuddyworkbuddy-套餐)） |
 | <img src="assets/readme/pi.svg" width="18" alt=""> | **Pi** | `pi` | Pi 登录的任何账号（Google AI Ultra、ChatGPT、Claude、Copilot、Token Plan、API Key），经官方 `pi --mode rpc`（[说明](docs/providers.zh-CN.md#pipi---mode-rpc)） |
 | <img src="assets/readme/omp.svg" width="18" alt=""> | **Oh My Pi** | `omp` | Oh My Pi 登录的任何账号（Google AI Ultra、ChatGPT、Claude、Copilot、Cursor、Token Plan、API Key），经官方 `omp --mode rpc`（[说明](docs/providers.zh-CN.md#oh-my-piomp---mode-rpc)） |

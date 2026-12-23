@@ -3,6 +3,7 @@ resolver = "3"
 exclude = ["deps/better_mimalloc_rs"]
 members = [
     "crates/liftgate-bench-core",
+    "crates/liftgate-browser-bridge",
     "crates/liftgate-bench-compare",
     "crates/liftgate-bench-search",
     "crates/liftgate-bench-store",
@@ -33,7 +34,6 @@ members = [
     "crates/liftgate-v4a",
     "crates/liftgate-ts-sdk-compact",
     "crates/liftgate-http-transport",
-    "crates/liftgate-gemini-app-proto",
     "crates/liftgate-grok-bot-proto",
     "crates/liftgate-grounding-redirect",
     "crates/liftgate-codemode-js",
@@ -79,7 +79,6 @@ members = [
     "crates/liftgate-local-accounts",
     "crates/liftgate-agy-instances",
     "crates/liftgate-grok-bot-auth",
-    "crates/liftgate-gemini-app-auth",
     "crates/liftgate-provider-chat",
     "crates/liftgate-provider-gemini-app",
     "crates/liftgate-provider-grok-bot",
@@ -118,7 +117,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.58"
+version = "0.3.60"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -166,7 +165,6 @@ liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }
 liftgate-ts-sdk-compact = { path = "crates/liftgate-ts-sdk-compact" }
 liftgate-http-transport = { path = "crates/liftgate-http-transport" }
-liftgate-gemini-app-proto = { path = "crates/liftgate-gemini-app-proto" }
 liftgate-grok-bot-proto = { path = "crates/liftgate-grok-bot-proto", default-features = false }
 liftgate-grounding-redirect = { path = "crates/liftgate-grounding-redirect" }
 liftgate-desktop-catalog = { path = "crates/liftgate-desktop-catalog" }
@@ -213,7 +211,6 @@ liftgate-local-accounts = { path = "crates/liftgate-local-accounts" }
 liftgate-agy-instances = { path = "crates/liftgate-agy-instances", default-features = false }
 liftgate-grok-bot-auth = { path = "crates/liftgate-grok-bot-auth", default-features = false }
 liftgate-provider-grok-bot = { path = "crates/liftgate-provider-grok-bot", default-features = false }
-liftgate-gemini-app-auth = { path = "crates/liftgate-gemini-app-auth" }
 liftgate-provider-chat = { path = "crates/liftgate-provider-chat" }
 liftgate-provider-gemini-app = { path = "crates/liftgate-provider-gemini-app" }
 liftgate-provider-quota = { path = "crates/liftgate-provider-quota", default-features = false }
@@ -243,6 +240,7 @@ liftgate-upgrade = { path = "crates/liftgate-upgrade" }
 liftgate-web-build = { path = "crates/liftgate-web-build" }
 liftgate-config-defaults = { path = "crates/liftgate-config-defaults" }
 liftgate-cli-args = { path = "crates/liftgate-cli-args" }
+liftgate-browser-bridge = { path = "crates/liftgate-browser-bridge" }
 liftgate-core = { path = "crates/liftgate-core", default-features = false }
 liftgate-cli-ui = { path = "crates/liftgate-cli-ui", default-features = false }
 liftgate-routing-cli = { path = "crates/liftgate-routing-cli", default-features = false }

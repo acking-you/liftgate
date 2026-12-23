@@ -20,7 +20,6 @@ pub mod conversation;
 pub mod error;
 pub mod persist;
 pub mod registry;
-mod secret;
 
 pub use affinity::push_affinity_key;
 pub use continuation::{

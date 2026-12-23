@@ -4,7 +4,7 @@ import { Activity, GitBranch, Globe, Link2, Plus, Star } from "lucide-react";
 import { LiftgateMark, ProviderLogo } from "@/components/Brand";
 import { Button, Dot } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { driverLabel, endpointHost, providerReadiness } from "@/lib/provider";
+import { driverLabel, endpointHost, providerReadiness, worksInBrowser } from "@/lib/provider";
 import { cn } from "@/lib/utils";
 import type { ProviderTelemetrySummary } from "@/types/telemetry";
 import { type Lane, type LaneGroup, accountCount, laneGroups, laneOf } from "./model";
@@ -187,7 +187,7 @@ function InstanceRow({
         {readiness === "missing_credentials" && live === 0 && <Dot tone="warn" />}
         {/* A narrow row keeps the dot; the words need room. */}
         <span className={cn((live > 0 || readiness === "missing_credentials") && "sr-only @sm/row:not-sr-only")}>
-          {live > 0 ? t.page.live(live) : readiness === "ready" ? t.flow.idle : t.status[readiness]}
+          {live > 0 ? t.page.live(live) : readiness === "ready" ? t.flow.idle : worksInBrowser(p.driver) && readiness === "missing_credentials" ? t.browser.missing : t.status[readiness]}
         </span>
       </span>
     </button>
@@ -363,7 +363,8 @@ export function InstanceFlow({
                 />
               </li>
             ))}
-            <li>
+            {/* Another instance would work in the same browser, on the same account. */}
+            {!(lane !== "custom" && worksInBrowser(lane) && instances.length > 0) && <li>
               <button
                 type="button"
                 data-instance={ADD}
@@ -375,7 +376,7 @@ export function InstanceFlow({
                 {t.flow.add}
                 <span className="text-[12px] font-normal text-fg-3">· {t.flow.addHint[group]}</span>
               </button>
-            </li>
+            </li>}
           </ul>
         </div>
       </div>

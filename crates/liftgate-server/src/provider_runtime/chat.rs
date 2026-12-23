@@ -36,6 +36,7 @@ pub(super) trait ChatProvider: Sized {
         resolved: &ResolvedRequestProvider,
         protocol: TaskProtocol,
         model: &ModelId,
+        effort: Option<ReasoningEffort>,
     ) -> Result<Self, Self::Error>;
 
     /// Whether the person chats with the provider itself: without the harness's tools and
@@ -66,13 +67,13 @@ pub(super) async fn execute_chat_turn<P: ChatProvider>(
     prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
 
     let registry = telemetry.provider_registry();
-    let (model, _) = resolve_non_agy_model_and_effort(
+    let (model, effort) = resolve_non_agy_model_and_effort(
         &resolved.profile,
         registry.catalog_for(&resolved.profile.id).as_deref(),
         &req,
     );
     let timeout = Duration::from_secs(cfg.limits.turn_timeout_secs().get());
-    let provider = P::set_up(&registry, &resolved, protocol, &model).map_err(|err| {
+    let provider = P::set_up(&registry, &resolved, protocol, &model, effort).map_err(|err| {
         let err = GatewayError::Acp {
             source: acp_error(&err, &model, timeout),
         };
@@ -93,6 +94,10 @@ pub(super) async fn execute_chat_turn<P: ChatProvider>(
         messages: prompt.messages,
         tools: Arc::clone(&tools.bridge),
         ephemeral: req.auxiliary_task.is_some(),
+        dispensable: matches!(
+            req.auxiliary_task,
+            Some(AuxiliaryTaskKind::SessionTitleOrTopic | AuxiliaryTaskKind::AwayRecapOrSuggestion)
+        ),
         timeout,
     };
     let turn = ChatTurn {

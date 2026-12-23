@@ -1,12 +1,13 @@
-use liftgate_provider_gemini_app::{GeminiAppInstanceConfig, GeminiAppRuntimeError};
+use liftgate_provider_gemini_app::{GeminiAppError, Level, Mode};
+use liftgate_types::model::GEMINI_APP_MODEL_PREFIX;
 
 use super::*;
 
 /// A turn on a Gemini App instance (the web chat of `gemini.google.com`).
-pub(in crate::provider_runtime) struct GeminiApp(GeminiAppInstanceConfig);
+pub(in crate::provider_runtime) struct GeminiApp(Mode);
 
 impl ChatProvider for GeminiApp {
-    type Error = GeminiAppRuntimeError;
+    type Error = GeminiAppError;
 
     const LABEL: &'static str = "gemini-app";
     /// The tools are listed in a message, so they are held to the budget of a chat session rather
@@ -15,16 +16,26 @@ impl ChatProvider for GeminiApp {
 
     fn set_up(
         _: &ProviderRuntimeRegistry,
-        resolved: &ResolvedRequestProvider,
+        _: &ResolvedRequestProvider,
         _: TaskProtocol,
-        _: &ModelId,
-    ) -> Result<Self, GeminiAppRuntimeError> {
-        GeminiAppInstanceConfig::from_profile(
-            &resolved.profile,
-            resolved.api_key.as_deref(),
-            resolved.effective_proxy.clone(),
-        )
-        .map(Self)
+        model: &ModelId,
+        effort: Option<ReasoningEffort>,
+    ) -> Result<Self, GeminiAppError> {
+        let name = model.as_str().to_ascii_lowercase();
+        Ok(Self(Mode {
+            model: name
+                .strip_prefix(GEMINI_APP_MODEL_PREFIX)
+                .unwrap_or(&name)
+                .to_owned(),
+            level: match effort {
+                None
+                | Some(ReasoningEffort::Off | ReasoningEffort::Minimal | ReasoningEffort::Low) => {
+                    Level::Low
+                }
+                Some(ReasoningEffort::Medium) => Level::Medium,
+                Some(_) => Level::High,
+            },
+        }))
     }
 
     fn bridge_rules(&self, tools: &ToolBridge, _: bool) -> Option<String> {
@@ -42,7 +53,7 @@ impl ChatProvider for GeminiApp {
         self,
         registry: &ProviderRuntimeRegistry,
         request: ChatTurnRequest,
-    ) -> Result<ChatTurnStream<GeminiAppRuntimeError>, ChatStartError<GeminiAppRuntimeError>> {
-        Ok(registry.gemini_app_pool().execute_turn(&self.0, request))
+    ) -> Result<ChatTurnStream<GeminiAppError>, ChatStartError<GeminiAppError>> {
+        Ok(registry.gemini_app().execute_turn(self.0, request))
     }
 }

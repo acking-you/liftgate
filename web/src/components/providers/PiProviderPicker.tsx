@@ -265,7 +265,7 @@ export function PiProviderPicker({
                   ? t.methods.cli_oauth
                   : mk === "cli_device_code"
                     ? t.methods.cli_device_code
-                    : m.providers.secret.key.method}
+                    : t.methods.api_key}
               </button>
             ))}
           </div>

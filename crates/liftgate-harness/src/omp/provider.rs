@@ -13,6 +13,7 @@ use crate::omp::{
     OMP_DEFAULT_MAX_OUTPUT_TOKENS, OMP_LOCAL_EXTENSION_FILENAME, OMP_MANAGED_EXTENSION_SENTINEL,
     OMP_PROVIDER_ID,
 };
+use crate::pi::provider::{LaunchMcp, close_extension};
 use crate::strip_agy_provider_prefix;
 use crate::yaml_edit::render_json_entry_as_yaml;
 
@@ -186,9 +187,11 @@ pub fn build_omp_provider_json(
 
 /// Builds a self-contained Oh My Pi TypeScript extension registering the `agy` provider via
 /// `pi.registerProvider("agy", ...)` (used by `lg omp` ephemeral launch and project `.omp/`).
+/// `mcp` is for a single launch, never for a project's file.
 pub fn build_omp_provider_extension_ts(
     params: &HarnessSyncParams,
     api_key_override: Option<&str>,
+    mcp: Option<LaunchMcp<'_>>,
 ) -> Result<String, HarnessError> {
     let provider_val = build_omp_provider_json(params, api_key_override);
     let pretty_json =
@@ -196,9 +199,11 @@ pub fn build_omp_provider_extension_ts(
             path: PathBuf::from(OMP_LOCAL_EXTENSION_FILENAME),
             source,
         })?;
-    Ok(format!(
-        "{OMP_MANAGED_EXTENSION_SENTINEL}\n{OMP_EXTENSION_EXPORT_HEAD}\n  pi.registerProvider({OMP_PROVIDER_ID:?}, {pretty_json});\n}}\n"
-    ))
+    let mut out = format!(
+        "{OMP_MANAGED_EXTENSION_SENTINEL}\n{OMP_EXTENSION_EXPORT_HEAD}\n  pi.registerProvider({OMP_PROVIDER_ID:?}, {pretty_json});\n"
+    );
+    close_extension(&mut out, mcp);
+    Ok(out)
 }
 
 /// Renders `providers.agy` as a 2-space indented YAML block (`  agy:\n    ...`).

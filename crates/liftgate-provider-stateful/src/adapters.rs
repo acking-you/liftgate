@@ -43,10 +43,20 @@ impl StatefulDialect {
             Self::CodexAppServer | Self::PiRpc | Self::OmpRpc => false,
         }
     }
+
+    /// Whether a running session can be given other tools. The rest read theirs once, when the
+    /// session opens.
+    #[must_use]
+    pub const fn takes_new_tools(self) -> bool {
+        match self {
+            Self::PiRpc | Self::OmpRpc => true,
+            Self::CodexAppServer | Self::GrokAcp | Self::CodeBuddyAcp => false,
+        }
+    }
 }
 
 /// Client tool declaration bridged into a stateful stdio session (`dynamicTools` or ACP tool catalog).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct StatefulClientToolSpec {
     pub name: String,
     pub description: String,

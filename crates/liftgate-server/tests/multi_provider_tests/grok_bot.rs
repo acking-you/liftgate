@@ -565,6 +565,62 @@ text('missing closing tag')
                 && msg.text.contains("History unavailable")
                 && !msg.text.contains("MARKER-桃"))
     );
+    // A long tool loop pushes the user's request out of the newest messages. A new bot in the
+    // middle of it still has to be told what the work is about.
+    let mut input = vec![json!({"role":"user","content":"Rename the MARKER-莓 module."})];
+    for i in 0..20 {
+        let id = format!("call_loop_{i}");
+        input.push(json!({"type":"function_call","call_id":id,"name":"read_file","arguments":"{\"path\":\"a\"}"}));
+        input.push(json!({"type":"function_call_output","call_id":id,"output":"unchanged"}));
+        if i == 3 {
+            input.push(json!({"role":"user","content":"Go on."}));
+        }
+    }
+    xml.reply([Reply::Text("Renamed.".into())]);
+    let (status, looped) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({"model":"grok-bot-auto","input":input,"tools":tools,"stream":false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{looped}");
+    assert!(xml.sent().last().is_some_and(|msg| {
+        msg.text.contains("<history_spill>") && msg.text.matches("MARKER-莓").count() == 1
+    }));
     telemetry.context_captures_written().await;
     let _ = std::fs::remove_dir_all(dir);
+
+    // One call ends differently in two branches, with results of equal length.
+    // Each branch must go on with the bot that read its own.
+    let forked = MockGrokBot::start().await;
+    forked.reply([
+        read_file_reply(),
+        Reply::Text("A workspace.".into()),
+        Reply::Text("One.".into()),
+        Reply::Text("Two.".into()),
+    ]);
+    let (router, _) = build_test_router(grok_bot_registry(&[("grok-bot", &forked)]), None);
+    let turn = async |input: &[Value]| {
+        let body = json!({"model":"grok-bot-auto","input":input,"tools":tools,"stream":false});
+        let (status, answer) = post(&router, "/p/grok-bot/v1/responses", body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer["output"].as_array().cloned().unwrap_or_default()
+    };
+    let mut history = vec![json!({"role":"user","content":"Inspect Cargo.toml"})];
+    history.extend(turn(&history).await);
+    let call_id = history[1]["call_id"].clone();
+    let mut branches = Vec::new();
+    for output in ["SECRET-aaa", "SECRET-bbb"] {
+        let mut branch = history.clone();
+        branch.push(json!({"type":"function_call_output","call_id":call_id,"output":output}));
+        branch.extend(turn(&branch).await);
+        branch.push(json!({"role":"user","content":"What did it say?"}));
+        branches.push(branch);
+    }
+    for branch in &branches {
+        turn(branch).await;
+    }
+    let sent = forked.sent();
+    let bots: Vec<_> = sent.iter().map(|message| &message.agent_id).collect();
+    assert_eq!(bots, ["bot-1", "bot-2", "bot-1", "bot-2"]);
 }

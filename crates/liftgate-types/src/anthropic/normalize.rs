@@ -243,6 +243,10 @@ pub fn normalize_anthropic_request_with_policy(
                                             }
                                         } else if let Some(t) = b.text {
                                             text_chunks.push(t);
+                                        } else if let Some(name) = b.tool_name {
+                                            // The client's tool search found this tool and
+                                            // declares it from now on.
+                                            text_chunks.push(format!("Loaded tool: {name}"));
                                         }
                                     }
                                     if text_chunks.is_empty() && !image_parts.is_empty() {
@@ -258,7 +262,8 @@ pub fn normalize_anthropic_request_with_policy(
                                 output,
                                 is_error: is_error.unwrap_or(false),
                             });
-                            parts.extend(image_parts);
+                            parts
+                                .extend(image_parts.into_iter().map(CanonicalPart::in_tool_result));
                         }
                         AnthropicInputBlock::ServerToolUse { .. }
                         | AnthropicInputBlock::WebSearchToolResult { .. }

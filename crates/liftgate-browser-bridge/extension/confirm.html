@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+  body { margin: 0; padding: 22px; font: 14px/1.55 system-ui, sans-serif; }
+  h1 { margin: 0 0 12px; font-size: 17px; }
+  p { margin: 0 0 12px; }
+  code { display: block; margin-bottom: 12px; padding: 10px 12px; border: 1px solid GrayText; border-radius: 8px; font-size: 14px; overflow-wrap: anywhere; }
+  .note { color: GrayText; font-size: 12.5px; }
+  footer { display: flex; justify-content: flex-end; gap: 8px; }
+  button { padding: 8px 18px; border: 1px solid GrayText; border-radius: 8px; background: none; font: inherit; cursor: pointer; }
+  #allow { border-color: #3b7ddd; background: #3b7ddd; color: #fff; }
+</style>
+<h1 data-text="title"></h1>
+<p data-text="body"></p>
+<code id="origin"></code>
+<p class="note" data-text="note"></p>
+<footer>
+  <button id="cancel" data-text="cancel"></button>
+  <button id="allow" data-text="allow"></button>
+</footer>
+<script src="confirm.js"></script>

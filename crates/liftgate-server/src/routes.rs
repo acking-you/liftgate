@@ -456,6 +456,12 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             post(handle_add_driver_instance::<B>),
         )
         .route(
+            "/api/telemetry/browser",
+            get(handle_get_browser::<B>).post(handle_pair_browser::<B>),
+        )
+        .route("/api/browser/next", post(handle_browser_next::<B>))
+        .route("/api/browser/report", post(handle_browser_report::<B>))
+        .route(
             "/api/telemetry/providers/login",
             post(handle_native_login::<B>),
         )
@@ -890,7 +896,9 @@ mod routing_api;
 use routing_api::*;
 
 mod agent_api;
+mod browser;
 use agent_api::*;
+use browser::*;
 
 mod settings_api;
 use settings_api::*;

@@ -426,9 +426,18 @@ pub(super) async fn execute_stateful_dialect_turn(
         joined_system_instructions.as_deref(),
         effective_native_web_search,
     );
-    let tools_fp = hash_tool_specs(&dynamic_tools, forwarded_tool_count);
-    let checkout = if req.auxiliary_task.is_some() {
-        StatefulCheckout::ColdNew
+    let tools_fp = hash_tool_specs(
+        &dynamic_tools,
+        fresh_mcp_catalog.as_ref().map_or(&[], |c| &c.wire_tools),
+    );
+    let tools_fixed = !dialect.takes_new_tools()
+        && !fresh_mcp_catalog
+            .as_ref()
+            .or(dynamic_catalog.as_ref())
+            .is_some_and(|c| c.has_virtualized_dispatch);
+    // An auxiliary turn neither continues a session nor keeps one.
+    let (checkout, mut conv_hashes) = if req.auxiliary_task.is_some() {
+        (StatefulCheckout::ColdNew, ConversationHashes::default())
     } else {
         telemetry
             .provider_registry()
@@ -442,6 +451,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                 conv_msgs: &conv_msgs,
                 system_fingerprint: system_fp,
                 tools_fingerprint: tools_fp,
+                tools_fixed,
             })
     };
     // The parent and its child may alternate several times. Waking an
@@ -602,10 +612,8 @@ pub(super) async fn execute_stateful_dialect_turn(
         let dyn_heals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dyn_searches_c = Arc::clone(&dyn_searches);
         let dyn_heals_c = Arc::clone(&dyn_heals);
-        let conv_msgs_for_run = retain_outbound_media(
-            std::borrow::Cow::Borrowed(&conv_msgs),
-            &resolved.optimization,
-        );
+        let conv_msgs_for_run =
+            retain_outbound_media(std::borrow::Cow::Owned(conv_msgs), &resolved.optimization);
         let reads = std::sync::atomic::AtomicUsize::new(0);
         let cold_attempt = std::sync::atomic::AtomicBool::new(!initial_reused);
         let provider_id_for_run = provider_id_str.clone();
@@ -1120,22 +1128,17 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
         final_parts.extend(assistant_tool_calls);
 
-        let mut committed_conv = conv_msgs.clone();
-        if !final_parts.is_empty() {
-            committed_conv.push(CanonicalMessage {
-                role: CanonicalRole::Assistant,
-                parts: final_parts.clone(),
-            });
+        let reply = (!final_parts.is_empty()).then_some(CanonicalMessage {
+            role: CanonicalRole::Assistant,
+            parts: final_parts,
+        });
+        if let Some(reply) = &reply {
+            conv_hashes.push(reply);
         }
 
         if req.auxiliary_task.is_none() && req.retain_response_history {
             let mut accumulated = req.messages.clone();
-            if !final_parts.is_empty() {
-                accumulated.push(CanonicalMessage {
-                    role: CanonicalRole::Assistant,
-                    parts: final_parts,
-                });
-            }
+            accumulated.extend(reply.clone());
             telemetry_for_worker.provider_registry().save_continuation(
                 response_id_for_store.clone(),
                 StoredResponseContinuation {
@@ -1215,7 +1218,7 @@ pub(super) async fn execute_stateful_dialect_turn(
             fin.session.last_response_id = Some(response_id_for_store);
             fin.session.codex_thread.clone_from(&req.codex_thread);
             fin.session.codex_wait = if pending_ids.len() == 1 {
-                committed_conv.get(conv_msgs.len()).and_then(|reply| {
+                reply.as_ref().and_then(|reply| {
                     liftgate_types::session_key::CodexWait::pending(
                         &req,
                         resolved_model_worker.as_str(),
@@ -1228,8 +1231,8 @@ pub(super) async fn execute_stateful_dialect_turn(
             };
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
-            fin.session.conversation_len = committed_conv.len();
-            fin.session.conversation_hash = hash_conversation_prefix(&committed_conv);
+            fin.session.conversation_len = conv_hashes.len();
+            fin.session.conversation_hash = conv_hashes.whole();
 
             let registry = telemetry_for_worker.provider_registry();
             if req.auxiliary_task.is_none()

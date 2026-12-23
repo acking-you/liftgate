@@ -54,7 +54,7 @@ script and patch repair for its Code Mode tool
 | <img src="assets/readme/codex.svg" width="18" alt=""> | **Codex** | `codex` | your ChatGPT plan, via the official `codex app-server` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Build** | `grok` | your Grok plan, via the official `grok agent stdio` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Bot** | `grok-bot` | the Grok Bot app's or Cursor's sign-in ([details](docs/providers.md#built-in-providers)) |
-| <img src="assets/readme/gemini.svg" width="18" alt=""> | **Gemini App** | `gemini-app` | the web chat of gemini.google.com, with a cookie you paste ([details and caveats](docs/providers.md#built-in-providers)) |
+| <img src="assets/readme/gemini.svg" width="18" alt=""> | **Gemini App** | `gemini-app` | Google's own chat page, in the browser you use ([details and caveats](docs/providers.md#built-in-providers)) |
 | <img src="assets/readme/codebuddy.svg" width="18" alt=""> | **CodeBuddy** | `codebuddy` | your WorkBuddy / CodeBuddy plan, via the official `codebuddy --acp` ([details](docs/providers.md#codebuddy-workbuddy-plans)) |
 | <img src="assets/readme/pi.svg" width="18" alt=""> | **Pi** | `pi` | whatever Pi signs in to (Google AI Ultra, ChatGPT, Claude, Copilot, Token Plans, API keys), via the official `pi --mode rpc` ([details](docs/providers.md#pi-pi---mode-rpc)) |
 | <img src="assets/readme/omp.svg" width="18" alt=""> | **Oh My Pi** | `omp` | whatever Oh My Pi signs in to (Google AI Ultra, ChatGPT, Claude, Copilot, Cursor, Token Plans, API keys), via the official `omp --mode rpc` ([details](docs/providers.md#oh-my-pi-omp---mode-rpc)) |

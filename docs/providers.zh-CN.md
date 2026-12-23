@@ -65,7 +65,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 | `codex-app-server` | 本地 CLI 会话 | `codex app-server`（stdio JSON-RPC） | Codex CLI 自身登录，或保存的 OpenAI Key |
 | `grok-acp` | 本地 CLI 会话 | `grok agent stdio`（ACP） | `grok` CLI 自身登录，或保存/导出的 `XAI_API_KEY` |
 | `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | Grok Bot 桌面应用的登录，或用 `lg provider login` 走 Cursor 浏览器登录 |
-| `gemini-app` | 网页聊天会话 | `gemini.google.com` 聊天（`StreamGenerate`） | 用 `lg provider login gemini-app` 粘贴 Google 会话 Cookie |
+| `gemini-app` | 网页聊天 | 你浏览器里的 `gemini.google.com` 聊天页面 | 那个浏览器的登录，由面板连接 |
 | `codebuddy` | 本地 CLI 会话 | `codebuddy --acp`（CodeBuddy Code，ACP） | `codebuddy` CLI 自身登录（WorkBuddy / CodeBuddy 套餐），或保存的 `CODEBUDDY_API_KEY` |
 | `pi` | 本地 CLI 会话 | `pi --mode rpc`（Pi coding agent，JSONL RPC） | `pi auth login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot 等），或 Pi 自己保存的 API Key |
 | `omp` | 本地 CLI 会话 | `omp --mode rpc`（Oh My Pi coding agent，JSONL RPC） | `omp login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot、Cursor 等），或 Oh My Pi 自己保存的 API Key |
@@ -83,15 +83,19 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 如果上游已结束本轮但回复还没送达，Liftgate 会回读同一个 Bot 的会话记录，不重发用户消息。模拟工具调用需要正式记录确认参数，预览不会触发执行。Bot 报告的网页搜索、读取和返回内容可在工具记录中查看。
 
-**Gemini App（`gemini-app`）。** Gemini App 没有公开 API，这个需要主动登录才能用的 Provider 走的是 `gemini.google.com` 网页聊天本身：只用 `/app` 页面和 `StreamGenerate`，不碰其他接口。Google 并没有为这种用法开放网页聊天，它的[服务条款](https://policies.google.com/terms)限制自动化访问，也可能限制或停用账号，请自行判断是否用自己的账号。官方支持的方式是 [Gemini API](https://ai.google.dev/)（`gemini`）。
+**Gemini App（`gemini-app`）。** Gemini App 没有公开 API，这个需要主动连接才能用的 Provider 和人一样工作：在你平时用的浏览器里，用 Google 官方的 `gemini.google.com` 页面对话。Liftgate 的扩展在后台标签页打开页面、写入消息、选择模型并读取回答。所有请求都由页面自己发出，登录信息不会离开浏览器。Google 并没有为这种用法开放网页聊天，它的[服务条款](https://policies.google.com/terms)限制自动化访问，也可能限制或停用账号，请自行判断是否用自己的账号。官方支持的方式是 [Gemini API](https://ai.google.dev/)（`gemini`）。
 
-登录方式是粘贴 Cookie：打开已登录的 gemini.google.com，在浏览器开发者工具里选中任一发往 gemini.google.com 的请求，复制请求头 `Cookie` 的值（必须包含 `__Secure-1PSID`，通常还需要 `__Secure-1PSIDTS`），然后粘贴到 `lg provider login gemini-app` 的隐藏输入里，或在面板中粘贴。Cookie 等同于你的 Google 登录状态，因此像 API Key 一样保存，并且只会发给 `https://gemini.google.com`，这个实例不接受其他端点。Google 会不定期更换 Cookie，网关不会替你续期；过期后会报登录错误，重新粘贴一份即可。
+连接方法：在网关所在的电脑上，用 Chrome、Edge、Brave 或 Vivaldi 打开面板，选择 **Gemini App**，点击**连接浏览器**。第一次需要按对话框的提示加载扩展：在浏览器的扩展页打开开发人员模式，点击「加载解压缩的扩展」，选择 Liftgate 状态目录里的 `browser-extension` 文件夹。随后浏览器会请你允许这个网关。扩展随 Liftgate 自动更新，它只能访问 `gemini.google.com` 和本机的网关。
 
-- **模型。** `gemini-app-auto` 就是账号的默认模型。在 `providers.json` 里给实例加上 `"model": {"id": "…", "capacity_tail": 1, "model_number": 3}`，可以按网页端发送的 id 指定其他模型；这些 id 属于 Google 内部，随时可能变化。`"language"` 设置界面语言（默认 `en`）。图片不会发送，提示词里会说明这一点。
-- **会话。** 每个会话对应一个 Google 对话，会出现在账号的 Gemini 历史里，Harness 生成标题之类的辅助请求也一样。每轮只发送新增内容；Harness 的历史对不上时，会带着完整历史新开一个对话。
-- **工具。** 网页聊天没有工具接口，所以 Harness 的工具写在提示词里，由模型在回复文本中调用。一次回复里的调用会先整批校验，再交给 Harness；格式有误时会退回给模型修正一次。
+- **保持浏览器打开。** 页面是名为 **Liftgate** 的标签组里的一个标签页，五分钟没有任务就会关闭。页面打开期间，浏览器会提示 Liftgate 正在调试，这样后台标签页才能全速运行；点击取消会关闭该标签页。
+- **节奏。** 编码 Agent 发消息远比人多，所以 Liftgate 会主动放慢。所有会话共用一条队列：同一时间只发一条，每次答完至少停 5 秒，页面出问题后停得更久。最多连续发 30 条，之后每 90 秒恢复一条，相当于第一小时约 70 条，之后每小时约 40 条，长任务从这里开始会变慢。30 条用掉一半后，标题、回顾和建议就不再发送。
+- **模型。** `gemini-app-carbon`、`gemini-app-neon` 和 `gemini-app-helium` 对应网页的模型菜单，思考强度 low、medium、high 对应菜单里的思考等级。有哪些取决于你的订阅，菜单里的其他名称可以写成 `gemini-app-<名称>`。网页会记住最后一次的选择，你自己对话时也会沿用。
+- **对话。** 每次请求都是一个独立的对话，带上会话的完整历史，答完即删。Harness 生成标题之类的小任务使用临时对话，由 Gemini 自己选择模型。
+- **速度。** Gemini 开始回答前大约需要 5 秒，在它自己的网页上也一样。编码 Agent 的每一步大约 10 到 20 秒。
+- **工具。** 网页聊天没有工具接口，所以 Harness 的工具写在提示词里，由模型在回复文本中调用。一次回复里的调用会先整批校验，再交给 Harness；格式有误时会退回给模型修正一次。图片不会发送，提示词里会说明这一点。
 - **上下文。** Google 给网页聊天的窗口是[无订阅 32k、AI Plus 128k、更高套餐 1M](https://support.google.com/gemini/answer/16275805)，装不下的内容会被直接丢掉。Liftgate 按 128k 处理，可在实例设置的**模型与上下文**里改成实际值。网页聊天不返回 Token 数，因此客户端拿到的是用于触发压缩的估算值，用量页面不计。
-- **拒绝。** 遇到登录失效或用量上限会如实报错。除非你自己配置的路由图这样安排，请求不会转到 Gemini API。
+- **人工验证。** Google 仍可能要求确认是真人在使用。它也会看网络地址，所以多人共用的代理或 VPN 更容易触发。Liftgate 不会代答，并且不再发送任何消息。请在那个浏览器里打开 `gemini.google.com` 完成验证，再测试一次实例，之后会从慢速重新开始。
+- **限额。** **套餐额度**和 `lg quota` 显示 Gemini 用量页上的 5 小时和每周限额，有人查看时才读取，最多每五分钟一次。编码 Agent 消耗得很快。某个模型用完时会报限额错误，并给出恢复时间。
 
 ### Antigravity 生图
 

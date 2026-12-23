@@ -42,8 +42,8 @@ pub const GROK_BOT_AUTO_MODEL_ID: &str = "grok-bot-auto";
 /// Grok Bot's native chat model: no caller tools or bridge rules, Grok Bot's own tools only.
 pub const GROK_BOT_CHAT_MODEL_ID: &str = "grok-bot-chat";
 
-/// The Gemini App account's default model, or the one its instance selects.
-pub const GEMINI_APP_AUTO_MODEL_ID: &str = "gemini-app-auto";
+/// What the ids of the Gemini App's models begin with. A name of its menu follows.
+pub const GEMINI_APP_MODEL_PREFIX: &str = "gemini-app-";
 
 /// `true` when `model`, without an `@<instance>` qualifier, a context-window tag and an effort
 /// suffix, is [`GROK_BOT_CHAT_MODEL_ID`] (ASCII case ignored).

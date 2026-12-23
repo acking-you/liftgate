@@ -62,7 +62,9 @@ impl Outgoing<'_> {
             };
             // Count UTF-8 bytes conservatively when budgeting the excerpt.
             let available = max_units.saturating_sub(preamble.encode_utf16().count() + 2);
-            body = history.fit(body, ends, start, available, scope).await?;
+            body = history
+                .fit(body, ends, messages, start, available, scope)
+                .await?;
         }
         let text = if preamble.is_empty() {
             body

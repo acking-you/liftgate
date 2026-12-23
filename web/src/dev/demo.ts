@@ -1360,8 +1360,13 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
 
 /** Built-in models of a demo provider; `edited` applies one user override to show the limits editor. */
 function demoModelCatalog(defaultModel: string, edited: boolean): ProviderModelEntry[] {
-  if (defaultModel === "gemini-app-auto") {
-    return [{ id: defaultModel, display_name: "Gemini App Auto", context_window_tokens: 128_000, auto_compact_token_limit: 108_800 }];
+  if (defaultModel === "gemini-app-carbon") {
+    return ["Carbon", "Neon", "Helium"].map((name) => ({
+      id: `gemini-app-${name.toLowerCase()}`,
+      display_name: `Gemini App ${name}`,
+      context_window_tokens: 128_000,
+      auto_compact_token_limit: 108_800,
+    }));
   }
   if (defaultModel === "grok-bot-auto" || defaultModel === "grok-bot-chat") {
     return [
@@ -2291,9 +2296,9 @@ export function createDemoClient(): GatewayClient {
       auth_configured: false,
       auth_source: "cli/none",
       endpoint: "https://gemini.google.com",
-      default_model: "gemini-app-auto",
-      fast_model: "gemini-app-auto",
-      title_model: "gemini-app-auto",
+      default_model: "gemini-app-carbon",
+      fast_model: "gemini-app-helium",
+      title_model: "gemini-app-helium",
       spill_enabled: false,
       web_login: true,
     },
@@ -2713,6 +2718,7 @@ export function createDemoClient(): GatewayClient {
       DEMO_PROVIDERS.push({ ...source, id, display_name: fork.display_name ?? id, active: false, is_builtin: false, builtin: false, shares_sign_in_with: group });
       return wait({ provider_id: id });
     },
+    pairBrowser: async () => ({ key: "demo", folder: "/Users/demo/.liftgate/browser-extension" }),
     startLogin({ provider_id, driver }) {
       const existing = DEMO_PROVIDERS.find((p) => p.id === provider_id);
       const kind = driver ?? existing?.driver;

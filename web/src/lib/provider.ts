@@ -177,17 +177,6 @@ export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" 
   return loginCommand(p.id, p.driver, opensLoginTerminal(p));
 }
 
-/** What a person pastes to sign an instance in: an API key, or the cookie of a signed-in browser. */
-export type SecretKind = "key" | "cookie";
-
-export const secretKind = (driver: ProviderDriverKind | null): SecretKind => (driver === "gemini_app" ? "cookie" : "key");
-
-/** How the gateway reaches an instance: a web chat, a session it keeps open, or an API. */
-export function connectionKind(p: ProviderTelemetrySummary): "chat" | "stateful" | "http" {
-  if (p.driver === "gemini_app") return "chat";
-  return isStatefulProvider(p) ? "stateful" : "http";
-}
-
 /** Drivers that sign in through their CLI (Grok Bot: in the browser) when no key is given. */
 const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "grok_acp", "codebuddy_acp", "grok_bot"]);
 
@@ -256,11 +245,17 @@ export function supportsWebSignIn(
   return p.native_login ?? opensLoginTerminal(p);
 }
 
-/** How an instance signs in: its CLI's own login, a pasted secret, or nothing at all (a keyless endpoint). */
-export function signInKind(
-  p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family">,
-): "login" | SecretKind | null {
-  if (secretKind(p.driver) === "cookie") return "cookie";
+/** Whether instances of this driver work on a website, in a browser the dashboard connects. */
+export const worksInBrowser = (driver: ProviderDriverKind | null): boolean => driver === "gemini_app";
+
+/** How the gateway reaches an instance: a web chat, a session it keeps open, or an API. */
+export function connectionKind(p: ProviderTelemetrySummary): "chat" | "stateful" | "http" {
+  if (worksInBrowser(p.driver)) return "chat";
+  return isStatefulProvider(p) ? "stateful" : "http";
+}
+
+/** How an instance signs in: its CLI's own login, a key, or nothing at all (a keyless endpoint). */
+export function signInKind(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family">): "login" | "key" | null {
   if (opensLoginTerminal(p)) return "login";
   if (p.auth_source !== "cli/none") return "key";
   return p.family === "stateful_session" ? "login" : null;

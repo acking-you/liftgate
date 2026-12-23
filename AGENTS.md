@@ -24,11 +24,13 @@ Antigravity is official-CLI-only. There are two narrow exceptions. Do not extend
 them to other providers or expand their scope:
 
 - **Grok Bot:** the existing integration.
-- **Gemini App:** the visible chat of `gemini.google.com`, which means the `/app`
-  page and `StreamGenerate`, with a session cookie the user pastes. The cookie goes
-  to that origin only. Emulate client tools in the conversation, call no other
-  internal service, and report sign-in and usage refusals instead of working
-  around them or switching to the Gemini API.
+- **Gemini App:** the visible chat of `gemini.google.com`, on Google's own page in the
+  browser the user already uses and is signed in to. Liftgate's browser extension opens
+  the page, writes the message, reads the answer and deletes the chat it made, once the
+  user has allowed that. The page makes every request. Never take the session out of the
+  browser, call Google's services beside the page, hide the automation or answer a
+  check that a person should. All messages share one modest pace. Report sign-in and
+  usage refusals instead of working around them or switching to the Gemini API.
 
 Never bypass authentication, inspect private credential stores or reverse-engineer
 closed binaries outside those exceptions. Never expose secrets in arguments, logs,

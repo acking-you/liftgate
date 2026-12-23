@@ -5,17 +5,15 @@
 
 use std::any::Any;
 use std::collections::{HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 
-use liftgate_types::canonical::{
-    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
-};
-use liftgate_types::session_key::CodexWait;
+use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, NormalizedTurnRequest};
+use liftgate_types::session_key::{CodexWait, McpWireTool};
 
 use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
@@ -134,6 +132,9 @@ pub struct StatefulLookup<'a> {
     pub conv_msgs: &'a [CanonicalMessage],
     pub system_fingerprint: u64,
     pub tools_fingerprint: u64,
+    /// The model can only use the tools its session opened with: the CLI takes no others later,
+    /// and there is no dispatcher that calls them by name.
+    pub tools_fixed: bool,
 }
 
 /// Result of matching an incoming conversation turn against [`StatefulSessionPool`].
@@ -199,8 +200,19 @@ impl StatefulSessionPool {
     }
 
     /// Checks out either a suspended tool-continuation session or an idle prefix-matched warm session.
+    /// The hashes of `conv_msgs` come back with it, for the turn to add its reply to.
     #[must_use]
-    pub fn checkout(&self, lookup: StatefulLookup<'_>) -> StatefulCheckout {
+    pub fn checkout(&self, lookup: StatefulLookup<'_>) -> (StatefulCheckout, ConversationHashes) {
+        // A history can run to megabytes: read it before the pool is locked.
+        let hashes = ConversationHashes::new(lookup.conv_msgs);
+        (self.take(lookup, &hashes), hashes)
+    }
+
+    fn take(
+        &self,
+        lookup: StatefulLookup<'_>,
+        conv_hashes: &ConversationHashes,
+    ) -> StatefulCheckout {
         let StatefulLookup {
             provider_id,
             account_generation,
@@ -210,6 +222,7 @@ impl StatefulSessionPool {
             conv_msgs,
             system_fingerprint,
             tools_fingerprint,
+            tools_fixed,
         } = lookup;
         let previous_response_id = request.previous_response_id.as_deref();
         let delivery = CodexWait::delivery(request, model);
@@ -230,14 +243,20 @@ impl StatefulSessionPool {
                 && entry.dialect == dialect
                 && entry.system_fingerprint == system_fingerprint
         };
+        // The request answers a suspended session's open calls, so nobody else will come for one
+        // that lacks the current tools: it is dropped, and a new session gets the whole history.
+        let has_tools = |session: &PooledDialectSession| {
+            !tools_fixed || session.tools_fingerprint == tools_fingerprint
+        };
 
         // 1. Priority match: suspended session awaiting tool results for its open turn.
         if let Some(idx) = guard.entries.iter().rposition(|entry| {
             matches_launch(entry)
                 && entry.codex_thread == request.codex_thread
                 && entry.is_suspended()
-                && matches_suspended_entry(entry, previous_response_id, conv_msgs)
+                && matches_suspended_entry(entry, previous_response_id, conv_msgs, conv_hashes)
         }) && let Some(session) = guard.entries.remove(idx)
+            && has_tools(&session)
         {
             let delta_start = session.conversation_len.min(conv_msgs.len());
             return StatefulCheckout::ResumedSuspended {
@@ -258,6 +277,7 @@ impl StatefulSessionPool {
                     && entry.pending_tool_call_ids.len() == 1
             })
             && let Some(session) = guard.entries.remove(idx)
+            && has_tools(&session)
             && let [id] = session.pending_tool_call_ids.as_slice()
         {
             drop(guard);
@@ -274,7 +294,7 @@ impl StatefulSessionPool {
                 && entry.codex_thread == request.codex_thread
                 && !entry.is_suspended()
                 && entry.tools_fingerprint == tools_fingerprint
-                && matches_idle_prefix(entry, previous_response_id, conv_msgs)
+                && matches_idle_prefix(entry, previous_response_id, conv_hashes)
         }) && let Some(session) = guard.entries.remove(idx)
         {
             let delta_start = session.conversation_len;
@@ -357,6 +377,7 @@ fn matches_suspended_entry(
     entry: &PooledDialectSession,
     previous_response_id: Option<&str>,
     conv_msgs: &[CanonicalMessage],
+    conv_hashes: &ConversationHashes,
 ) -> bool {
     if entry.pending_tool_call_ids.is_empty() || conv_msgs.len() <= entry.conversation_len {
         return false;
@@ -383,16 +404,15 @@ fn matches_suspended_entry(
     if let Some(prev_id) = previous_response_id {
         return entry.last_response_id.as_deref() == Some(prev_id);
     }
-    let prefix_slice = conv_msgs.get(..entry.conversation_len).unwrap_or(&[]);
-    hash_conversation_prefix(prefix_slice) == entry.conversation_hash
+    conv_hashes.prefix(entry.conversation_len) == Some(entry.conversation_hash)
 }
 
 fn matches_idle_prefix(
     entry: &PooledDialectSession,
     previous_response_id: Option<&str>,
-    conv_msgs: &[CanonicalMessage],
+    conv_hashes: &ConversationHashes,
 ) -> bool {
-    if entry.conversation_len == 0 || conv_msgs.len() <= entry.conversation_len {
+    if entry.conversation_len == 0 || conv_hashes.len() <= entry.conversation_len {
         return false;
     }
     if let Some(prev_id) = previous_response_id
@@ -400,63 +420,109 @@ fn matches_idle_prefix(
     {
         return true;
     }
-    let Some(prefix) = conv_msgs.get(..entry.conversation_len) else {
-        return false;
-    };
-    hash_conversation_prefix(prefix) == entry.conversation_hash
+    conv_hashes.prefix(entry.conversation_len) == Some(entry.conversation_hash)
 }
 
-/// Computes a stable 64-bit fingerprint for normalized conversation prefix matching.
-#[must_use]
-pub fn hash_conversation_prefix(messages: &[CanonicalMessage]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    messages.len().hash(&mut hasher);
-    for msg in messages {
-        match msg.role {
-            CanonicalRole::User => 1u8.hash(&mut hasher),
-            CanonicalRole::Assistant => 2u8.hash(&mut hasher),
+/// The hash of every prefix of a conversation, by which a request finds the session it continues.
+///
+/// Each message is read once: comparing another session is a lookup, and the reply that ends the
+/// turn only adds to what is already hashed. Sessions keep these hashes in memory alone, so how
+/// they are computed may change between versions.
+#[derive(Clone, Debug, Default)]
+pub struct ConversationHashes {
+    hasher: DefaultHasher,
+    /// Item `n` covers the first `n + 1` messages.
+    prefixes: Vec<u64>,
+}
+
+impl ConversationHashes {
+    #[must_use]
+    pub fn new(messages: &[CanonicalMessage]) -> Self {
+        let mut hashes = Self::default();
+        for message in messages {
+            hashes.push(message);
         }
-        for part in &msg.parts {
-            match part {
-                CanonicalPart::Text(t) => {
-                    let stable = liftgate_types::session_key::strip_unstable_harness_noise(t);
-                    10u8.hash(&mut hasher);
-                    stable.trim().hash(&mut hasher);
-                }
-                CanonicalPart::ImageBase64 {
-                    media_type, data, ..
-                } => {
-                    11u8.hash(&mut hasher);
-                    media_type.hash(&mut hasher);
-                    data.len().hash(&mut hasher);
-                }
-                CanonicalPart::ToolCall {
-                    call_id,
-                    name,
-                    arguments: _,
-                    is_custom: _,
-                } => {
-                    12u8.hash(&mut hasher);
-                    normalize_tool_call_stem(call_id).hash(&mut hasher);
-                    name.hash(&mut hasher);
-                }
-                CanonicalPart::ToolResult {
-                    call_id,
-                    output,
-                    is_error,
-                } => {
-                    13u8.hash(&mut hasher);
-                    normalize_tool_call_stem(call_id).hash(&mut hasher);
-                    output.len().hash(&mut hasher);
-                    is_error.hash(&mut hasher);
-                }
-                CanonicalPart::Reasoning(_)
-                | CanonicalPart::SignedThinking { .. }
-                | CanonicalPart::RedactedThinking { .. } => {}
+        hashes
+    }
+
+    /// Adds the conversation's next message.
+    pub fn push(&mut self, message: &CanonicalMessage) {
+        hash_message(message, &mut self.hasher);
+        self.prefixes.push(self.hasher.finish());
+    }
+
+    /// How many messages are hashed.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.prefixes.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.prefixes.is_empty()
+    }
+
+    /// The hash of the first `len` messages, or `None` when `len` is zero or past the end.
+    #[must_use]
+    pub fn prefix(&self, len: usize) -> Option<u64> {
+        self.prefixes.get(len.checked_sub(1)?).copied()
+    }
+
+    /// The hash of all of them.
+    #[must_use]
+    pub fn whole(&self) -> u64 {
+        self.hasher.finish()
+    }
+}
+
+/// Tool results and images count in full: two branches can hold different ones of equal length.
+/// Only text loses the clocks and counters a harness stamps on it again with every request. In a
+/// tool result they are data.
+fn hash_message(message: &CanonicalMessage, hasher: &mut DefaultHasher) {
+    message.role.hash(hasher);
+    for part in &message.parts {
+        match part {
+            CanonicalPart::Text(t) => {
+                let stable = liftgate_types::session_key::strip_unstable_harness_noise(t);
+                10u8.hash(hasher);
+                stable.trim().hash(hasher);
             }
+            CanonicalPart::ImageBase64 {
+                media_type, data, ..
+            } => {
+                11u8.hash(hasher);
+                media_type.hash(hasher);
+                data.hash(hasher);
+            }
+            // The arguments stay out: the id already names one call, and harnesses edit the copy
+            // they keep. Claude Code 2.1.332 adds `replace_all: false` to an `Edit` and trims
+            // trailing whitespace from a `Write`, so comparing them would start a new session
+            // after every edit.
+            CanonicalPart::ToolCall {
+                call_id,
+                name,
+                arguments: _,
+                is_custom: _,
+            } => {
+                12u8.hash(hasher);
+                normalize_tool_call_stem(call_id).hash(hasher);
+                name.hash(hasher);
+            }
+            CanonicalPart::ToolResult {
+                call_id,
+                output,
+                is_error,
+            } => {
+                13u8.hash(hasher);
+                normalize_tool_call_stem(call_id).hash(hasher);
+                output.hash(hasher);
+                is_error.hash(hasher);
+            }
+            CanonicalPart::Reasoning(_)
+            | CanonicalPart::SignedThinking { .. }
+            | CanonicalPart::RedactedThinking { .. } => {}
         }
     }
-    hasher.finish()
 }
 
 /// Computes a stable 64-bit fingerprint for system instructions.
@@ -473,15 +539,11 @@ pub fn hash_system_instructions(sys: Option<&str>, hosted_web: bool) -> u64 {
     hasher.finish()
 }
 
-/// Computes a stable 64-bit fingerprint for declared client tool schemas.
+/// Computes a 64-bit fingerprint for the tools a CLI is given, natively or over loopback MCP, with
+/// their descriptions and schemas.
 #[must_use]
-pub fn hash_tool_specs(tools: &[StatefulClientToolSpec], mcp_count: usize) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    mcp_count.hash(&mut hasher);
-    tools.len().hash(&mut hasher);
-    for t in tools {
-        t.name.hash(&mut hasher);
-        t.is_custom_freeform.hash(&mut hasher);
-    }
+pub fn hash_tool_specs(tools: &[StatefulClientToolSpec], mcp_tools: &[McpWireTool]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (tools, mcp_tools).hash(&mut hasher);
     hasher.finish()
 }

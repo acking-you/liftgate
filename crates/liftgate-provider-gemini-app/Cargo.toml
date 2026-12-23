@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-provider-gemini-app"
-description = "Gemini App runtime: turns over the visible chat of gemini.google.com, one Google conversation per session, with client tools emulated through the conversation"
+description = "The Gemini App runtime: turns over the chat of gemini.google.com in the person's own browser"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,29 +8,24 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = []
-# The loopback fake peer (`testing`), for dependents' tests. It is also the only way to send
-# requests anywhere but gemini.google.com, so no release build may enable it.
-test-support = ["dep:percent-encoding", "tokio/net", "tokio/io-util"]
+# A browser that answers as a test says.
+test-support = []
 
 [dependencies]
-bytes.workspace = true
-liftgate-gemini-app-auth.workspace = true
-liftgate-gemini-app-proto.workspace = true
-liftgate-http-transport.workspace = true
+liftgate-browser-bridge.workspace = true
 liftgate-provider-chat.workspace = true
 liftgate-route-graph.workspace = true
 liftgate-spill.workspace = true
-liftgate-tool-virtualizer.workspace = true
 liftgate-types.workspace = true
 liftgate-xml-tools.workspace = true
-percent-encoding = { workspace = true, optional = true }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-percent-encoding.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

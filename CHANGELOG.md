@@ -6,12 +6,28 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Run any harness on the Gemini App web chat with `lg cc -P gemini-app`. Sign in by pasting a Google session cookie at `lg provider login gemini-app` or in the dashboard. The cookie is only sent to `https://gemini.google.com`. Read the [caveats](docs/providers.md#built-in-providers) first: Google's terms restrict automated access and the account is yours. ([#114](https://github.com/acking-you/liftgate/issues/114))
+- Run any harness on the Gemini App with `lg cx -P gemini-app`. It works on Google's own page in the browser you use, through a Liftgate extension the dashboard connects, so your sign-in stays there. Pick Carbon, Neon or Helium and a thinking level in the harness's model menu. All sessions share a modest pace, so that Google is less likely to ask for a human check or limit the account. **Plan quota** and `lg quota` show its 5-hour and weekly limits. Read the [caveats](docs/providers.md#built-in-providers) first: Google's terms restrict automated access and the account is yours. ([#114](https://github.com/acking-you/liftgate/issues/114))
 
 ### Fixed
 
 - When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.
 - Quota errors no longer name Antigravity when another provider refused the request.
+
+## [0.3.60] - 2026-12-23
+
+### Fixed
+
+- With Codex app-server, the model can use a tool that the client adds in the middle of a turn, as Claude Code does after a `ToolSearch`. Some of these tools, such as `NotebookEdit`, stayed out of reach for the rest of the session.
+- The result of a `ToolSearch` in Claude Code now names the tools it loaded. It used to reach every model empty.
+- When Liftgate has to send a long conversation again to Codex app-server, Grok, CodeBuddy, Pi, Oh My Pi or Grok Bot, the prompt keeps what you said earlier. Only the newest messages were left before, so in the middle of a long run of tool calls the model no longer saw what it was working on.
+- When the client changes a tool's description or parameters between two turns, these agents no longer go on with the old version.
+
+## [0.3.59] - 2026-12-23
+
+### Fixed
+
+- Follow-ups on Codex app-server, Grok, CodeBuddy, Pi, Oh My Pi and Grok Bot no longer continue in another conversation's session when the two differ only in a tool result or image of equal length. The model could answer from a result that belonged to the other conversation. Liftgate now compares results and images by content instead of length.
+- `lg omp` starts again. Since v0.3.56 every launch stopped at `Failed to load extension: "await" can only be used inside an "async" function` unless `LIFTGATE_IMAGES=0` turned the image tool off.
 
 ## [0.3.58] - 2026-12-23
 

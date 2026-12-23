@@ -1,18 +1,43 @@
-//! Reads one reply: what each piece adds for a person to see, and the tool calls it ends with.
-//! No I/O.
+//! Reads one answer: what each look at it adds for a person to see, and the tool calls it ends
+//! with. No I/O.
 
-use liftgate_gemini_app_proto::{Conversation, Reply, ReplyError};
 use liftgate_provider_chat::ToolBridge;
 use liftgate_xml_tools::{IncrementalToolParser, ParsedStreamItem, XmlBatch, XmlEvent};
+use serde::Deserialize;
 
-/// What a piece of the body adds.
-#[derive(Debug, Default)]
-pub(crate) struct Delta {
-    pub(crate) thought: String,
-    pub(crate) prose: String,
+/// An answer as the page shows it: Markdown blocks, the last of which may still change.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct Shown {
+    pub(crate) blocks: Vec<String>,
 }
 
-/// A complete reply.
+impl Shown {
+    /// The text of the blocks, without the last one while the answer is `growing`.
+    fn text(&self, growing: bool) -> String {
+        let blocks = match self.blocks.split_last() {
+            Some((_, settled)) if growing => settled,
+            _ => &self.blocks,
+        };
+        blocks
+            .iter()
+            .map(|block| unfenced(block))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+/// `block` without its code fence when that holds a tool call. The model puts calls in one, which
+/// keeps the page from reading them as Markdown.
+fn unfenced(block: &str) -> &str {
+    block
+        .strip_prefix("```")
+        .and_then(|rest| rest.trim_start_matches('`').split_once('\n'))
+        .map(|(_, code)| code.trim_end_matches('`').trim_end())
+        .filter(|code| code.trim_start().starts_with("<agy_tool_call_"))
+        .unwrap_or(block)
+}
+
+/// A complete answer.
 pub(crate) struct Answer {
     /// The prose not given out yet.
     pub(crate) prose: String,
@@ -20,97 +45,78 @@ pub(crate) struct Answer {
     pub(crate) calls: XmlBatch,
     /// Diagnostics of those calls, for a model that may make any.
     pub(crate) xml: Option<XmlEvent>,
-    /// A broken call was mended: the harness gets another reply than the conversation holds.
-    pub(crate) mended: bool,
     /// Whether there was no prose and no call at all.
     pub(crate) empty: bool,
-    /// The length of its text.
-    pub(crate) bytes: usize,
-    /// Where the conversation goes on from.
-    pub(crate) conversation: Conversation,
+    /// All of it.
+    pub(crate) text: String,
 }
 
-/// One reply on its way in. Every frame repeats the whole text so far, calls included: prose is
-/// given out as it settles, the calls wait for the end.
-pub(crate) struct ReplyReader<'a> {
-    reply: Reply,
+/// One answer on its way in. Every look shows all of it so far, calls included: prose is given out
+/// as it settles, the calls wait for the end.
+pub(crate) struct Reader<'a> {
     tools: &'a ToolBridge,
     /// For a model that may call tools.
     parser: Option<IncrementalToolParser>,
-    thoughts: Shown,
-    prose: Shown,
+    /// The prose given out.
+    given: String,
+    /// White space that is prose only if more follows: a call may.
+    held: String,
     calls: XmlBatch,
     spoke: bool,
 }
 
-impl<'a> ReplyReader<'a> {
-    /// Reads the reply to a message that continued `conversation`.
-    pub(crate) fn new(
-        conversation: Conversation,
-        tools: &'a ToolBridge,
-        parser: Option<IncrementalToolParser>,
-    ) -> Self {
+impl<'a> Reader<'a> {
+    pub(crate) fn new(tools: &'a ToolBridge, parser: Option<IncrementalToolParser>) -> Self {
         Self {
-            reply: Reply::to(conversation),
             tools,
             parser,
-            thoughts: Shown::default(),
-            prose: Shown::default(),
+            given: String::new(),
+            held: String::new(),
             calls: XmlBatch::default(),
             spoke: false,
         }
     }
 
-    pub(crate) const fn is_complete(&self) -> bool {
-        self.reply.is_complete()
+    /// The prose `shown` adds.
+    pub(crate) fn look(&mut self, shown: &Shown) -> String {
+        let text = shown.text(true);
+        let said = before_calls(self.parser.as_ref(), &text);
+        // A block that changed after another followed it is given out at the end.
+        let Some(new) = said.strip_prefix(self.given.as_str()).map(str::to_owned) else {
+            return String::new();
+        };
+        self.given.push_str(&new);
+        self.parse(&new)
     }
 
-    /// Reads the next bytes of the body. Nothing after a complete answer takes it back.
-    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Result<Delta, ReplyError> {
-        if let Err(err) = self.reply.feed(bytes)
-            && !self.reply.is_complete()
-        {
-            return Err(err);
-        }
-        let thought = self
-            .thoughts
-            .advance(self.reply.thoughts(), self.reply.is_answering())
-            .to_owned();
-        let said = before_calls(self.parser.as_ref(), self.reply.text());
-        let new = self.prose.advance(said, false).to_owned();
-        Ok(Delta {
-            thought,
-            prose: self.parse(&new),
-        })
-    }
-
-    /// Ends the reply with its body.
-    pub(crate) fn finish(mut self) -> Result<Answer, ReplyError> {
-        let text = self.reply.text();
-        let bytes = text.len();
-        let said = before_calls(self.parser.as_ref(), text);
-        let calls = text.get(said.len()..).unwrap_or_default();
-        // A rewritten answer may skip prose, but never any of the calls after it.
-        let rest = format!("{}{calls}", self.prose.advance(said, true));
-        let conversation = std::mem::take(&mut self.reply).finish()?;
+    /// Ends the answer.
+    pub(crate) fn finish(mut self, shown: &Shown) -> Answer {
+        let text = shown.text(false);
+        let rest = text.strip_prefix(self.given.as_str()).map_or_else(
+            || {
+                // What was given out cannot be taken back: go on after as many characters.
+                let from = text.char_indices().nth(self.given.chars().count());
+                let said = before_calls(self.parser.as_ref(), &text).len();
+                let from = from.map_or(text.len(), |(at, _)| at).min(said);
+                text.get(from..).unwrap_or_default().to_owned()
+            },
+            str::to_owned,
+        );
         let mut prose = self.parse(&rest);
-        let (mut xml, mut mended) = (None, false);
+        let mut xml = None;
         if let Some(mut parser) = self.parser.take() {
             let mut items = Vec::new();
             parser.finish_framed(&mut items);
             prose.push_str(&self.collect(items));
             xml = Some(self.calls.report(&parser));
-            mended = parser.recovered_envelopes() > 0;
         }
-        Ok(Answer {
+        Answer {
             prose,
             xml,
-            mended,
             empty: self.calls.is_empty() && !self.spoke,
             calls: self.calls,
-            bytes,
-            conversation,
-        })
+            text,
+        }
     }
 
     /// The prose in `new`. Its calls join the batch.
@@ -139,6 +145,8 @@ impl<'a> ReplyReader<'a> {
             }
         }
         self.spoke |= !prose.trim().is_empty();
+        prose.insert_str(0, &std::mem::take(&mut self.held));
+        self.held = prose.split_off(prose.trim_end().len());
         prose
     }
 }
@@ -146,43 +154,4 @@ impl<'a> ReplyReader<'a> {
 /// The part of `text` before anything that may be a call.
 fn before_calls<'t>(parser: Option<&IncrementalToolParser>, text: &'t str) -> &'t str {
     parser.map_or(text, |parser| parser.preview_prefix(text))
-}
-
-/// How much was given out of a text that arrives whole each time.
-#[derive(Debug, Default)]
-struct Shown(String);
-
-impl Shown {
-    /// What `text` adds. A frame may rewrite what an earlier one said, which cannot be taken
-    /// back: go on after the last words shown, and at the `last` frame after as many characters.
-    fn advance<'t>(&mut self, text: &'t str, last: bool) -> &'t str {
-        let shown = self.0.as_str();
-        if shown.starts_with(text) {
-            return "";
-        }
-        let from = if text.starts_with(shown) {
-            shown.len()
-        } else if let Some(end) = end_of_shown(shown, text) {
-            end
-        } else if last {
-            text.char_indices()
-                .nth(shown.chars().count())
-                .map_or(text.len(), |(at, _)| at)
-        } else {
-            return "";
-        };
-        text.clone_into(&mut self.0);
-        text.get(from..).unwrap_or_default()
-    }
-}
-
-/// Where the last words of `shown` end in the rewritten `text`: the longest of them it still has,
-/// at the place nearest to where they were.
-fn end_of_shown(shown: &str, text: &str) -> Option<usize> {
-    [48, 24, 12].into_iter().find_map(|bytes| {
-        let words = shown.get(shown.ceil_char_boundary(shown.len().saturating_sub(bytes))..)?;
-        text.match_indices(words)
-            .map(|(at, _)| at + words.len())
-            .min_by_key(|end| end.abs_diff(shown.len()))
-    })
 }

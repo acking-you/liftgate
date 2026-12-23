@@ -11,7 +11,7 @@ import { useResource } from "@/hooks/useResource";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, driverLabel, secretKind, signInCommand, usesVendorEndpoint } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint, worksInBrowser } from "@/lib/provider";
 import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
@@ -21,6 +21,7 @@ import type {
   ProviderTelemetrySummary,
   RemovedStateDir,
 } from "@/types/telemetry";
+import { BrowserConnect } from "./BrowserConnect";
 import { CLI_INSTALL_DRIVERS, CliSetupCard } from "./CliSetupCard";
 import { FALLBACK_PI_PROVIDERS, PiProviderPicker } from "./PiProviderPicker";
 import { removalPlan } from "./model";
@@ -86,9 +87,6 @@ function defaultEnvForDriver(driver: ProviderDriverKind): string {
 
 const isHttpDriver = (driver: ProviderDriverKind | null): boolean =>
   driver === "openai_responses" || driver === "anthropic_messages" || driver === "google_gemini";
-
-/** Drivers without a login of their own: every instance is given its secret. */
-const isGivenSecret = (driver: ProviderDriverKind | null): boolean => isHttpDriver(driver) || secretKind(driver) === "cookie";
 
 type Choice = { key: string; label: string; active: boolean; pick: () => void };
 
@@ -170,7 +168,7 @@ export function WebSignInDialog({
     : null;
   const isNew = target?.kind === "new";
   const local = isNew ? target.local : undefined;
-  const saved = useResource(isNew && !local && !isGivenSecret(driver) && driver !== "grok_bot"
+  const saved = useResource(isNew && !local && !isHttpDriver(driver) && driver !== "grok_bot"
     ? client.accounts?.list ?? null : null, client);
   const reusable = saved.data?.accounts.filter((a) => a.available && a.driver === driver) ?? [];
   const [shared, setShared] = useState("");
@@ -219,7 +217,7 @@ export function WebSignInDialog({
     const vendor = target.kind === "new" || !isHttpDriver(driver) || usesVendorEndpoint(target.provider);
     setEnvVar(vendor ? defaultEnvForDriver(driver) : "");
 
-    if (isGivenSecret(driver)) {
+    if (isHttpDriver(driver)) {
       setMethod("api_key");
       setUpstreamProvider("");
     } else if (driver === "pi_rpc" || driver === "omp_rpc") {
@@ -415,7 +413,7 @@ export function WebSignInDialog({
     );
   };
 
-  const secret = t.secret[secretKind(driver)];
+  const isHttp = isHttpDriver(driver);
   const plain = (key: LoginMethodKind, label: string): Choice => ({
     key,
     label,
@@ -432,10 +430,9 @@ export function WebSignInDialog({
     },
   });
   // A key or a variable replaces an existing instance's sign-in; a new CLI instance signs in.
-  const given = [plain("api_key", secret.method), plain("env_var", t.addInstance.methods.env_var)];
-  const keyed = isNew ? [] : given;
-  const methodChoices: readonly Choice[] = isGivenSecret(driver)
-    ? given
+  const keyed = isNew ? [] : [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)];
+  const methodChoices: readonly Choice[] = isHttp
+    ? [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)]
     : driver === "codex_app_server"
       ? [plain("cli_oauth", t.addInstance.methods.cli_oauth), plain("cli_device_code", t.addInstance.methods.cli_device_code), ...keyed]
       : driver === "grok_acp"
@@ -503,7 +500,11 @@ export function WebSignInDialog({
         </div>
       )}
 
-      {driver && step.kind === "form" && (
+      {driver && step.kind === "form" && worksInBrowser(driver) && (
+        <BrowserConnect busy={busy} error={error} onConnected={() => void submit()} onCancel={close} />
+      )}
+
+      {driver && step.kind === "form" && !worksInBrowser(driver) && (
         <form
           className="mt-4 flex flex-col gap-4"
           onSubmit={(ev) => {
@@ -513,7 +514,7 @@ export function WebSignInDialog({
         >
           <div className="flex items-start gap-3 rounded-lg bg-sunken p-3">
             <ProviderLogo provider={{ id: existingId ?? driver, driver }} size={24} />
-            <p className="m-0 text-[12.5px] text-fg-2">{local ? m.accounts.loginHint : linking ? m.accounts.linkHint : secret.intro}</p>
+            <p className="m-0 text-[12.5px] text-fg-2">{local ? m.accounts.loginHint : linking ? m.accounts.linkHint : t.addInstance.body}</p>
           </div>
 
           {isNew && !local && reusable.length > 0 && (
@@ -574,7 +575,7 @@ export function WebSignInDialog({
           {!linking && methodChoices.length > 0 && <MethodChoices label={t.addInstance.methodLabel} choices={methodChoices} />}
 
           {!linking && method === "api_key" && (
-            <Field label={secret.label} htmlFor="lg-signin-apikey" hint={secret.hint}>
+            <Field label={t.addInstance.apiKeyLabel} htmlFor="lg-signin-apikey">
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-4" />
                 <input
@@ -582,7 +583,7 @@ export function WebSignInDialog({
                   type="password"
                   value={apiKey}
                   autoComplete="off"
-                  placeholder={secret.placeholder}
+                  placeholder={t.addInstance.apiKeyPlaceholder}
                   onChange={(ev) => setApiKey(ev.target.value)}
                   className="lg-input lg-num w-full pl-8"
                 />
@@ -598,7 +599,7 @@ export function WebSignInDialog({
                 value={envVar}
                 autoComplete="off"
                 spellCheck={false}
-                placeholder={defaultEnvForDriver(driver) || secret.variable}
+                placeholder={defaultEnvForDriver(driver) || "API_KEY"}
                 onChange={(ev) => setEnvVar(ev.target.value)}
                 className="lg-input lg-num w-full"
               />
@@ -624,7 +625,7 @@ export function WebSignInDialog({
             </Button>
             <Button type="submit" variant="primary" disabled={busy || (Boolean(local || linking) && !id.trim())}>
               <LogIn />
-              {linking ? m.accounts.link : (secret.submit ?? (isNew && !local ? t.addInstance.create : t.addInstance.startSignIn))}
+              {linking ? m.accounts.link : isNew && !local ? t.addInstance.create : t.addInstance.startSignIn}
             </Button>
           </div>
         </form>

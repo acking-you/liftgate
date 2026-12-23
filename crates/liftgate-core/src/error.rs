@@ -394,6 +394,9 @@ pub enum CliError {
         source: liftgate_grok_bot_auth::GrokBotAuthError,
     },
 
+    #[error("`{id}` works in your browser, which the dashboard connects")]
+    ConnectsInDashboard { id: String },
+
     #[error("`{id}` signs in to Antigravity on its own, in its own home")]
     AgySignsInOnItsOwn { id: String },
 
@@ -886,12 +889,6 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             }
             ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
-            ProviderRegistryError::ForeignEndpoint { .. } => {
-                "Leave the endpoint out; only a proxy can be set for Gemini App.".to_owned()
-            }
-            ProviderRegistryError::UnusableSecret { .. } => {
-                "Copy the `Cookie` request header of a signed-in gemini.google.com page from the browser's developer tools.".to_owned()
-            }
             ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. } => {
                 "Fix the JSON by hand, or move the file away to start from defaults.".to_owned()
@@ -909,6 +906,9 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             ))
         }
         CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),
+        CliError::ConnectsInDashboard { .. } => Some(format!(
+            "Open the dashboard (`{bin} ui`) in that browser and choose Providers, Gemini App."
+        )),
         CliError::InvalidOptimizationMode { .. } => {
             Some("Use `optimized` (default) or `passthrough` (forward harness context verbatim).".to_owned())
         }

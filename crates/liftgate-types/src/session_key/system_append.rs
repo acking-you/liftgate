@@ -89,7 +89,7 @@ fn compact_caller_system<S: TruncationSpillSink>(raw_sys: &str, spill: &mut S) -
 }
 
 /// Wire tool descriptor serialized in MCP `tools/list` responses.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub struct McpWireTool {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]

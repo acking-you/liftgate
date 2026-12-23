@@ -23,6 +23,8 @@ pub struct ChatTurnRequest {
     pub tools: Arc<ToolBridge>,
     /// An auxiliary turn (a title): it neither continues nor keeps a session.
     pub ephemeral: bool,
+    /// Nothing is lost without its answer: a title, a recap or a suggestion.
+    pub dispensable: bool,
     pub timeout: Duration,
 }
 

@@ -248,14 +248,17 @@ fn takes_pasted_secret<'a>(
     match action {
         ProviderCommand::Login(args) if args.env.is_none() && !args.cli => {
             let (driver, pasted) = if let Some(raw) = args.driver.as_deref() {
-                // A new local-CLI or Grok Bot instance signs in on its own.
+                // A new local-CLI, Grok Bot or Gemini App instance signs in on its own.
                 let driver = D::from_slug(raw.trim())?;
-                let pasted = driver == D::GeminiApp
-                    || driver.family() == liftgate_types::provider::ProviderFamily::StatelessHttp;
+                let pasted =
+                    driver.family() == liftgate_types::provider::ProviderFamily::StatelessHttp;
                 (Some(driver), pasted)
             } else {
                 let driver = stored_driver(state_paths, &args.id);
-                let own = matches!(driver, Some(D::AgyAcp | D::GrokBot | D::PiRpc | D::OmpRpc));
+                let own = matches!(
+                    driver,
+                    Some(D::AgyAcp | D::GrokBot | D::GeminiApp | D::PiRpc | D::OmpRpc)
+                );
                 (driver, !own)
             };
             pasted.then_some((args.id.as_str(), driver))

@@ -1,0 +1,20 @@
+{
+  "description": {
+    "message": "经你同意，让本机的 Liftgate 网关使用这个浏览器里的 Gemini。"
+  },
+  "title": {
+    "message": "让 Liftgate 使用这个浏览器里的 Gemini？"
+  },
+  "body": {
+    "message": "这个地址的网关请求在这里打开 Gemini 页面，用你登录的账号发送消息并读取回答："
+  },
+  "note": {
+    "message": "请确认这是你的 Liftgate 控制台再允许。同一地址之后不再询问。"
+  },
+  "allow": {
+    "message": "允许"
+  },
+  "cancel": {
+    "message": "取消"
+  }
+}

@@ -111,6 +111,9 @@ pub enum CanonicalPart {
         /// Providers and persisted continuations use only the corrected type.
         #[serde(skip)]
         declared_media_type: Option<Box<str>>,
+        /// Part of the tool result before it, not something the user attached.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        in_tool_result: bool,
     },
     Reasoning(String),
     SignedThinking {
@@ -165,7 +168,16 @@ impl CanonicalPart {
             media_type,
             data,
             declared_media_type,
+            in_tool_result: false,
         }
+    }
+
+    /// Marks an image that a tool returned.
+    pub(crate) fn in_tool_result(mut self) -> Self {
+        if let Self::ImageBase64 { in_tool_result, .. } = &mut self {
+            *in_tool_result = true;
+        }
+        self
     }
 
     /// Estimates heap bytes retained by this content part.
@@ -182,6 +194,7 @@ impl CanonicalPart {
                 media_type,
                 data,
                 declared_media_type,
+                in_tool_result: _,
             } => media_type
                 .len()
                 .saturating_add(data.len())

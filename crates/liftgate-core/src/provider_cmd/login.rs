@@ -272,12 +272,9 @@ fn failure_of(err: &CliError) -> (LoginFailureStage, LoginFailureKind) {
         CliError::ProviderCliLoginFailed { .. } | CliError::HeadlessLogin { .. } => {
             (Stage::TokenExchange, Kind::CliExitedNonzero)
         }
-        CliError::GrokBotAuth { .. }
-        | CliError::EmptyApiKey
-        | CliError::ReadApiKey { .. }
-        | CliError::ProviderRegistry {
-            source: ProviderRegistryError::UnusableSecret { .. },
-        } => (Stage::UserAuth, Kind::InvalidCredentials),
+        CliError::GrokBotAuth { .. } | CliError::EmptyApiKey | CliError::ReadApiKey { .. } => {
+            (Stage::UserAuth, Kind::InvalidCredentials)
+        }
         _ => (Stage::Preflight, Kind::InternalError),
     }
 }
@@ -289,9 +286,14 @@ enum LoginMode {
     Cli,
     /// Cursor's browser sign-in (Grok Bot).
     Browser,
+    /// As the account of a browser the dashboard has paired (Gemini App).
+    Paired,
     /// An environment variable or a stored key.
     Credential,
 }
+
+/// How long a browser that was just paired has to call.
+const PAIRED: Duration = Duration::from_secs(10);
 
 /// How often a browser sign-in looks for a cancel.
 const CANCEL_POLL: Duration = Duration::from_millis(500);
@@ -688,6 +690,19 @@ impl<H: SignInHost> LoginRun<'_, H> {
                 profile.auth = ApiKeySource::Stored;
                 "Cursor browser sign-in".to_owned()
             }
+            LoginMode::Paired => {
+                let browser = self.host.registry();
+                let browser = browser.browser();
+                // The extension asks for its first job right after it was paired.
+                let paired = async {
+                    while browser.connected().is_none() {
+                        tokio::time::sleep(CANCEL_POLL).await;
+                    }
+                };
+                let _ = tokio::time::timeout(PAIRED, paired).await;
+                profile.auth = ApiKeySource::None;
+                "the browser".to_owned()
+            }
             LoginMode::Credential => {
                 if let Want::Env(var) = &self.request.want {
                     profile.auth = ApiKeySource::Env { var: var.clone() };
@@ -785,7 +800,8 @@ impl<H: SignInHost> LoginRun<'_, H> {
 
     /// agy and Pi always sign in through their CLI; Codex, Grok and CodeBuddy do when asked
     /// and, as new instances, unless given a key or a variable; Grok Bot in the browser, unless
-    /// given a key or a variable; API providers take a key, and Gemini App a session cookie.
+    /// given a key or a variable; API providers take a key. Gemini App works in a browser the
+    /// dashboard has paired.
     fn login_mode(
         &self,
         profile: &ProviderProfileConfig,
@@ -803,6 +819,12 @@ impl<H: SignInHost> LoginRun<'_, H> {
                 Want::Default if self.new_instance => LoginMode::Cli,
                 Want::Default | Want::Key | Want::Env(_) => LoginMode::Credential,
             }),
+            ProviderDriverKind::GeminiApp if surface.is_terminal() => {
+                Err(CliError::ConnectsInDashboard {
+                    id: profile.id.as_str().to_owned(),
+                })
+            }
+            ProviderDriverKind::GeminiApp => Ok(LoginMode::Paired),
             ProviderDriverKind::GrokBot => Ok(match want {
                 Want::Key | Want::Env(_) => LoginMode::Credential,
                 Want::Default if surface.key_given() => LoginMode::Credential,
@@ -810,8 +832,7 @@ impl<H: SignInHost> LoginRun<'_, H> {
             }),
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
-            | ProviderDriverKind::GoogleGemini
-            | ProviderDriverKind::GeminiApp => match want {
+            | ProviderDriverKind::GoogleGemini => match want {
                 Want::Cli => Err(CliError::ProviderCliLoginUnsupported {
                     id: profile.id.as_str().to_owned(),
                     driver: profile.driver.as_str(),

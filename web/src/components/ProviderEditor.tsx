@@ -14,7 +14,7 @@ import {
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, loginCommand, secretKind } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, loginCommand, worksInBrowser } from "@/lib/provider";
 import type {
   OptimizationPolicy,
   ProxyView,
@@ -62,8 +62,6 @@ interface Draft {
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
 /** Drivers that run a local CLI: an executable `command` and a `data_dir` instead of an endpoint. */
 const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp", "pi_rpc", "omp_rpc"]);
-/** Drivers with one place to connect to and nothing to set about what it can do. */
-const FIXED_SERVICE_DRIVERS: ReadonlySet<string> = new Set(["gemini_app"]);
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
@@ -386,9 +384,8 @@ export function ProviderEditor({
   };
 
   const isCli = draft ? LOCAL_CLI_DRIVERS.has(draft.driver) : false;
+  const isWebsite = worksInBrowser(draft?.driver ?? null);
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
-  const isFixed = draft ? FIXED_SERVICE_DRIVERS.has(draft.driver) : false;
-  const secret = m.providers.secret[secretKind(draft?.driver ?? null)];
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";
   const modalTitle = isNew ? (custom ? t.titleCustom : t.titleNew) : t.titleEdit(target?.kind === "edit" ? target.id : "");
@@ -474,7 +471,7 @@ export function ProviderEditor({
 
           {base?.local_account ? (
             <Note>{m.accounts.linked}</Note>
-          ) : isFixed ? null : !isCli ? (
+          ) : isWebsite ? null : !isCli ? (
             <Field label={t.endpoint} htmlFor="pe-endpoint" hint={t.endpointHint}>
               <input
                 id="pe-endpoint"
@@ -549,9 +546,9 @@ export function ProviderEditor({
               value={draft.authKind}
               onChange={(authKind) => patch({ authKind })}
               options={[
-                { value: "stored", label: secret.stored },
+                { value: "stored", label: t.authStored },
                 { value: "env", label: t.authEnv },
-                { value: "none", label: secret.none },
+                { value: "none", label: t.authNone },
               ]}
             />
             {draft.authKind === "stored" && (
@@ -561,8 +558,8 @@ export function ProviderEditor({
                   className="lg-input lg-num w-full"
                   value={draft.apiKey}
                   autoComplete="new-password"
-                  placeholder={hasStoredKey ? secret.keep : secret.paste}
-                  aria-label={secret.stored}
+                  placeholder={hasStoredKey ? t.apiKeyKeep : t.apiKeyNew}
+                  aria-label={t.authStored}
                   onChange={(ev) => patch({ apiKey: ev.target.value, clearKey: false })}
                 />
                 {hasStoredKey && (
@@ -572,7 +569,7 @@ export function ProviderEditor({
                       checked={draft.clearKey}
                       onChange={(ev) => patch({ clearKey: ev.target.checked, apiKey: "" })}
                     />
-                    {secret.clear}
+                    {t.clearKey}
                   </label>
                 )}
               </>
@@ -581,7 +578,7 @@ export function ProviderEditor({
               <input
                 className="lg-input lg-num w-full"
                 value={draft.envVar}
-                placeholder={secret.variable}
+                placeholder="OPENAI_API_KEY"
                 aria-label={t.envVar}
                 autoComplete="off"
                 onChange={(ev) => patch({ envVar: ev.target.value })}
@@ -696,7 +693,7 @@ export function ProviderEditor({
             </div>
           </div>
 
-          {!isCli && !isFixed && (
+          {!isCli && !isWebsite && (
             <div className="flex flex-col gap-2.5">
               <span className="lg-label">{t.capabilities}</span>
               <CapabilityOverride

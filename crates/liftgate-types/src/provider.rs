@@ -709,7 +709,7 @@ impl ProviderDriverKind {
     pub const fn credential_name(self) -> &'static str {
         match self {
             Self::GrokBot => "Cursor sign-in",
-            Self::GeminiApp => "Google session cookie",
+            Self::GeminiApp => "browser connection",
             Self::AgyAcp
             | Self::CodexAppServer
             | Self::GrokAcp
@@ -797,7 +797,7 @@ impl ProviderDriverKind {
             Self::GrokAcp => "grok-4.7",
             Self::CodeBuddyAcp => CODEBUDDY_DEFAULT_MODEL,
             Self::GrokBot => "grok-bot-auto",
-            Self::GeminiApp => "gemini-app-auto",
+            Self::GeminiApp => "gemini-app-carbon",
             Self::PiRpc => "gemini-4-carbon",
             Self::OmpRpc => "gemini-4-carbon",
             Self::OpenAiResponses => "gpt-6.2-astra",
@@ -814,7 +814,7 @@ impl ProviderDriverKind {
             Self::GrokAcp => "grok-4.7-build-fast",
             Self::CodeBuddyAcp => CODEBUDDY_DEFAULT_MODEL,
             Self::GrokBot => "grok-bot-auto",
-            Self::GeminiApp => "gemini-app-auto",
+            Self::GeminiApp => "gemini-app-helium",
             Self::PiRpc => "gemini-3.5-flash-lite",
             Self::OmpRpc => "gemini-3.5-flash-lite",
             Self::OpenAiResponses => "gpt-6-luna",

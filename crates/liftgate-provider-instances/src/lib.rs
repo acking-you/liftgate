@@ -170,8 +170,9 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc => p.auth == ApiKeySource::None,
         ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
-        ProviderDriverKind::GeminiApp
-        | ProviderDriverKind::OpenAiResponses
+        // It starts no command: it works in a browser.
+        ProviderDriverKind::GeminiApp => return true,
+        ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
     };
@@ -190,7 +191,6 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
 pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
     match p.driver.family() {
         ProviderFamily::StatelessHttp => true,
-        // It has no CLI and only ever takes a pasted cookie.
         ProviderFamily::StatefulSession if p.driver == ProviderDriverKind::GeminiApp => true,
         ProviderFamily::StatefulSession => {
             if matches!(

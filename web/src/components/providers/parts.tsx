@@ -2,7 +2,6 @@ import type * as React from "react";
 import { useMemo } from "react";
 import type { Tone } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { secretKind } from "@/lib/provider";
 import type { ProviderReadiness, ProviderTelemetrySummary } from "@/types/telemetry";
 import { credentialOf, instancesByGroup } from "./model";
 
@@ -17,18 +16,12 @@ export const READINESS_TONE: Record<ProviderReadiness, Tone> = {
 export const titleOf = (p: Pick<ProviderTelemetrySummary, "id" | "display_name">): string => p.display_name || p.id;
 
 /** How an instance signs in, in words. Environment variable names and unknown sources stay verbatim. */
-export function CredentialLabel({
-  p,
-}: {
-  p: Pick<ProviderTelemetrySummary, "auth_source" | "driver">;
-}): React.ReactNode {
+export function CredentialLabel({ source }: { source: string }): React.ReactNode {
   const { m } = useI18n();
-  const credential = credentialOf(p.auth_source);
+  const credential = credentialOf(source);
   if (credential.kind === "env") return <code className="lg-num">{credential.name}</code>;
   if (credential.kind === "other") return <code className="lg-num">{credential.raw}</code>;
-  const secret = m.providers.secret[secretKind(p.driver)];
-  if (credential.kind === "stored") return secret.saved;
-  return secret.unset ?? m.providers.page.credential[credential.kind];
+  return m.providers.page.credential[credential.kind];
 }
 
 /** A native picker of instances, grouped like the Providers tabs. */

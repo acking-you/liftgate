@@ -31,8 +31,8 @@ service. Liftgate does none of that:
   Liftgate speaks `aiserver.v1.GrokBotService` (Connect RPC on
   `api2.cursor.sh`) as the Grok Bot desktop app does, with the app's sign-in on
   the built-in instance or Cursor's browser login stored in `credentials.json`.
-  For `gemini-app` it sends chat messages to `gemini.google.com` with a session
-  cookie the person pastes, and uses nothing there but the chat itself.
+  For `gemini-app` it works on the chat's own page in the person's browser, through an
+  extension they allowed. The page makes every request and keeps the sign-in.
 
 ## The request path
 
@@ -75,13 +75,14 @@ dashboard's Routing view explains each decision instead of inferring it.
 Two provider families then diverge:
 
 - **Stateful sessions** (`agy acp`, `codex app-server`, `grok agent stdio`,
-  `codebuddy --acp`, `grok-bot` and `gemini-app`) keep warm upstream sessions and forward only the new turn
+  `codebuddy --acp` and `grok-bot`) keep warm upstream sessions and forward only the new turn
   (below). Local CLI providers run one supervised child per session; `grok-bot`
   runs each session on a hidden bot of its own over Connect RPC, with one
   transcript stream per instance, and serves the harness's tools to the bot as a
   reverse desktop MCP server (shell, files, messages and URL transfers off), or
   as XML tool calls in the bot's text where it cannot attach that server.
-  `gemini-app` keeps one Google conversation per session and always uses XML.
+  `gemini-app` shares their pipeline but gets the whole history in a new chat for each
+  request, and always uses XML.
 - **Stateless HTTP APIs** (`/v1/responses`, `/v1/messages`,
   `streamGenerateContent`) receive the full conversation each step. Liftgate
   restores `previous_response_id` history, replays Gemini thought signatures and
@@ -164,6 +165,20 @@ tools changed, or `session/set_model` if effort/model changed). Local `/compact`
 summarization turns match the warm coding session via a dialogue hash and retire
 it cleanly afterward.
 
+Grok Bot, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi find a session
+by a separate hash of the history, kept in memory only. It covers tool results
+and images in full and drops clocks and counters from message text. The
+arguments of earlier calls are left out, because a harness may edit its own
+copy: Claude Code fills in defaults and trims what it writes.
+
+A CLI session must also hold the client's current tools. When a definition
+changed between turns, the next turn starts a new session with the whole
+history. When tools change while a call is open, Pi and Oh My Pi take the new
+list. Grok and CodeBuddy keep theirs and reach an added tool through
+`call_client_tool`. Codex reads its tools only when a thread starts, so the
+conversation moves to a new thread, unless its tools are folded and it has
+that dispatcher too.
+
 Pi converts a hidden `custom` item into ordinary user text. The managed
 extension records how the saved conversation ends and looks for the same
 messages in the final Responses input. It marks up to four text items that
@@ -221,9 +236,10 @@ a warm one. With spill enabled and a local reader available, the gateway
 writes the rendered text of those messages to `spills/history/` when it
 exceeds 32 messages or 96 KiB. Grok Bot first reserves space for its system
 instructions, tool catalog and any pending replies. The prompt keeps up to
-16 recent messages or both ends of one oversized message. An outstanding
-native tool round keeps each reply in its original slot with its call id.
-Images travel separately under the existing media policy.
+16 recent messages or both ends of one oversized message. What the user said
+before those comes first, newest messages preferred, in up to a quarter of the
+space. An outstanding native tool round keeps each reply in its original slot
+with its call id. Images travel separately under the existing media policy.
 
 The gateway serves `read_context_spill` locally. It can search for a message
 number or keyword and page by line or byte offset. Each live session retains
@@ -314,19 +330,29 @@ The provider codecs report the start, progress and outcome of hosted tools throu
 
 Grok Bot tracks transcript creation order separately from the watch update cursor. An early settlement with missing text or an unresolved simulated call triggers bounded reads of the same bot's recent transcript. The driver reconciles message ids and preview text before passing the final tool suffix to the nonce-framed parser. It never replays a user prompt to recover missing output.
 
-A Gemini App reply arrives in frames that each repeat the whole answer so far.
-The end of an unfinished frame is provisional: an open code fence is closed and
-an unpaired Markdown marker is escaped there. The decoder holds that part back
-and the driver forwards only what later frames keep. A stream that ends before
-the answer is marked complete fails the turn. The server's ids for the
-conversation, the last reply and its draft name the exact place to continue
-from, so a turn that failed can be tried again from the same place.
+Gemini App is a page in the person's browser. `liftgate-browser-bridge` gives the
+gateway a way to it: an extension cannot be called, so it asks for jobs over
+`POST /api/browser/next`, held open for 20 seconds, and reports on them over
+`POST /api/browser/report`, both with the key the dashboard paired it with. A job names a
+site, a function of that site's script in `extension/sites` and its arguments. What it
+reports streams back to the caller, and a caller that goes away stops the script. The
+bridge knows no site, so another website needs a script and a provider, not another
+bridge. The gateway keeps the extension's files in its state directory. An extension that
+runs other ones loads these.
 
-A Gemini App session is recognized by the last exchange it finished. Everything
-the harness had sent up to then is compared by content, tool results included.
-The reply that follows must have the same words and the call ids that were given
-out here. The arguments of its calls are not compared, because a harness may edit
-its own copy: Claude Code fills in defaults and trims what it writes.
+The script writes the message, picks the model and shows the answer as Markdown blocks
+again and again, the last of which may still change. The provider gives out what is
+settled and keeps the calls for the end. Each request is a chat of its own with the whole
+history, so no session has to be recognized. The script sends a message once more when the
+page gives it back, and opens a chat again when nothing on it moves for a minute: the
+server may have the answer by then. When a page gets stuck before an answer began, the
+provider sends the message once more on a fresh one.
+
+A site has one page and one job at a time. How often the chat is used is up to the
+provider's `pace`, which all sessions share: a first-come line, a pause after each message
+that triples with every failure in a row, and an allowance that refills slowly. Messages a
+harness can do without are refused while little of it is left. Google's check for a person
+stops all of them until a test of the instance passes, and the allowance is then spent.
 
 Antigravity, Grok Bot and Gemini App share the XML fallback instructions, nonce-delimited
 parser, argument checks, duplicate detection and recovery policy. A reply
@@ -351,9 +377,9 @@ is omitted for `store: false` or when it exceeds the cache byte budget.
 Grok Bot and Gemini App wait for the closing tag and validate the entire batch before
 releasing client calls. Both run behind the turn contract of `liftgate-provider-chat`,
 which also lists the harness's tools, resolves calls and renders history as message
-text. A delivered envelope repair retires that bot. A Gemini App session goes on from
-the place before the repaired reply. The same bot can correct one rejected batch after
-the transcript settles, and so can a Gemini App conversation. If a settled Grok Bot
+text. A delivered envelope repair retires that bot. The same bot can correct one rejected
+batch after the transcript settles. Gemini App asks in another chat that carries the
+first one. If a settled Grok Bot
 reply still fails validation and has released no client call, a retry can match the
 original input or the input with the streamed assistant text appended. An interrupted
 run or a run with outstanding calls cannot use this shortcut.
@@ -426,11 +452,10 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-acp-banners` | streaming ACP banner classification for direct and suspended turns |
 | `crates/liftgate-process-group` | shared child-process supervision on Unix and Windows |
 | `crates/liftgate-spill` | bounded local spill files, session-scoped history references, search and paged reads |
-| `crates/liftgate-http-transport` | bounded HTTP, SSE and binary transport shared by the native HTTP, Grok Bot and Gemini App providers |
+| `crates/liftgate-http-transport` | bounded HTTP, SSE and binary transport shared by the native HTTP and Grok Bot providers |
 | `crates/liftgate-provider-chat` | what the providers reached through a chat share, Grok Bot and Gemini App: the turn they run (request, events, session and error traits), the harness's tools in a chat, and history rendered as message text |
-| `crates/liftgate-gemini-app-auth` | Gemini App sign-in: the validated session cookie and the one origin it may go to |
-| `crates/liftgate-gemini-app-proto` | the Gemini App web chat protocol: the page's tokens, `StreamGenerate` requests and the streamed reply decoder; no credentials, async runtime, HTTP client or I/O |
-| `crates/liftgate-provider-gemini-app` | the Gemini App runtime (`GeminiAppInstancePool`): one Google conversation per session, how a session is recognized, turns and the sign-in check |
+| `crates/liftgate-browser-bridge` | works with a web page in the person's browser through Liftgate's extension, whose files it holds: pairing, jobs and what they report. It knows no site; the scripts in `extension/sites` do |
+| `crates/liftgate-provider-gemini-app` | the Gemini App runtime (`GeminiAppRuntime`): turns on the chat's page, how its answers are read, the models it offers and the plan quota |
 | `crates/liftgate-grok-bot-proto` | Grok Bot wire formats: the `aiserver.v1` messages liftgate uses (`prost`), Connect framing and errors, the desktop app's request headers, transcript and desktop MCP JSON; no async runtime, HTTP or I/O |
 | `crates/liftgate-grok-bot-auth` | Grok Bot sign-in: the desktop app's `sand-secrets.json` (Chromium `safeStorage`; re-read, never refreshed), Cursor's browser PKCE login, the stored credential and the per-instance session cache that refreshes stored sessions |
 | `crates/liftgate-provider-grok-bot` | the Grok Bot runtime (`GrokBotInstancePool`): a hidden bot per session, the transcript stream, the reverse desktop MCP tool bridge with its XML fallback, warm reuse by history prefix, the connection test and plan quota |
@@ -556,9 +581,10 @@ liftgate-cli-install       -> liftgate-pi-setup, liftgate-executable-path, liftg
 liftgate-provider-grok-bot -> liftgate-grok-bot-auth, liftgate-grok-bot-proto,
                               liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph,
                               liftgate-xml-tools, liftgate-tool-virtualizer, liftgate-provider-chat
-liftgate-provider-gemini-app -> liftgate-gemini-app-auth, liftgate-gemini-app-proto,
-                              liftgate-provider-chat, liftgate-http-transport, liftgate-route-graph,
-                              liftgate-xml-tools, liftgate-tool-virtualizer
+liftgate-provider-gemini-app -> liftgate-browser-bridge, liftgate-provider-chat,
+                              liftgate-route-graph, liftgate-spill, liftgate-types,
+                              liftgate-xml-tools
+liftgate-browser-bridge    -> liftgate-state-file
 liftgate-provider-chat     -> liftgate-provider-activity, liftgate-route-graph,
                               liftgate-tool-virtualizer, liftgate-xml-tools, liftgate-spill,
                               liftgate-types
@@ -574,8 +600,7 @@ liftgate-prompt-compact -> liftgate-ts-sdk-compact
 liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, JSON-RPC),
                               liftgate-agy-home
 liftgate-provider-instances -> liftgate-agy-home
-liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry,
-                              liftgate-gemini-app-auth (cookie and endpoint check)
+liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
                               liftgate-prompt-compact, liftgate-codemode-js,

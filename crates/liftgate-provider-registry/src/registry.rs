@@ -28,7 +28,6 @@ use crate::conversation::{ConversationTracker, ConversationTurn};
 use crate::error::ProviderRegistryError;
 use crate::files;
 use crate::persist::{PersistError, read_json_strict, write_json_private};
-use crate::secret;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredCredentialsFile {
@@ -247,7 +246,7 @@ impl RegistryInner {
         Ok(ResolvedProvider {
             catalog_generation: self.catalog_generation(id),
             capabilities: profile.capabilities(),
-            api_key: resolve_api_key(&profile, &self.credentials.keys),
+            api_key: resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys),
             effective_proxy: self.effective_proxy(&profile),
             profile,
             route: source,
@@ -266,15 +265,13 @@ impl RegistryInner {
         }
         match &profile.auth {
             // A CLI or Grok Bot.app keeps its own sign-in, which is only asked when used. Any
-            // other Grok Bot instance, and every Gemini App one, needs a sign-in of its own.
+            // other Grok Bot instance needs a sign-in of its own.
             ApiKeySource::None => {
-                !matches!(
-                    profile.driver,
-                    ProviderDriverKind::GrokBot | ProviderDriverKind::GeminiApp
-                ) || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
+                profile.driver != ProviderDriverKind::GrokBot
+                    || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
             }
             ApiKeySource::Env { .. } | ApiKeySource::Stored => {
-                resolve_api_key(profile, &self.credentials.keys).is_some()
+                resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys).is_some()
             }
         }
     }
@@ -416,33 +413,6 @@ impl RegistryInner {
             return Err(ProviderRegistryError::LocalAccountUnavailable);
         }
         Ok(dir)
-    }
-
-    /// Stores `secret` for `profile`. An empty one removes what is stored; `None` keeps it, unless
-    /// the instance's driver may not use it.
-    fn store_secret(
-        &mut self,
-        profile: &ProviderProfileConfig,
-        secret: Option<&str>,
-    ) -> Result<(), ProviderRegistryError> {
-        let id = profile.id.as_str();
-        let keys = &mut self.credentials.keys;
-        match secret.map(str::trim) {
-            Some("") => {
-                keys.remove(id);
-            }
-            Some(secret) => {
-                keys.insert(id.to_owned(), secret::accept(profile, secret)?);
-            }
-            None if keys
-                .get(id)
-                .is_some_and(|kept| !secret::is_for(profile.driver, kept)) =>
-            {
-                keys.remove(id);
-            }
-            None => {}
-        }
-        Ok(())
     }
 
     fn resolved_data_dir(&self, profile: &ProviderProfileConfig) -> Option<PathBuf> {
@@ -1274,9 +1244,16 @@ impl ProviderRegistry {
                 return Err(ProviderRegistryError::LocalAccountBinding);
             }
             next.check_local_account(&profile)?;
-            secret::check_endpoint(&profile)?;
-            next.store_secret(&profile, secret.as_deref())?;
+            let id = profile.id.as_str().to_owned();
             next.config.upsert(profile);
+            if let Some(secret) = secret {
+                let trimmed = secret.trim();
+                if trimmed.is_empty() {
+                    next.credentials.keys.remove(&id);
+                } else {
+                    next.credentials.keys.insert(id, trimmed.to_owned());
+                }
+            }
             Ok(true)
         })
     }
@@ -1320,8 +1297,18 @@ impl ProviderRegistry {
                 return Err(ProviderRegistryError::LocalAccountBinding);
             }
             profile.auth = auth;
-            next.store_secret(&profile, secret.as_deref())?;
             next.config.upsert(profile);
+            match secret.as_deref().map(str::trim) {
+                Some("") => {
+                    next.credentials.keys.remove(id.as_str());
+                }
+                Some(trimmed) => {
+                    next.credentials
+                        .keys
+                        .insert(id.as_str().to_owned(), trimmed.to_owned());
+                }
+                None => {}
+            }
             Ok(())
         })
     }
@@ -1876,7 +1863,7 @@ impl ProviderRegistry {
             .cloned()
             .ok_or_else(|| unknown_provider(id))?;
         guard.check_local_account(&profile)?;
-        let api_key = resolve_api_key(&profile, &guard.credentials.keys);
+        let api_key = resolve_api_key(&profile.id, &profile.auth, &guard.credentials.keys);
         let proxy = guard.effective_proxy(&profile);
         Ok((profile, api_key, proxy))
     }
@@ -2066,11 +2053,11 @@ pub fn launch_revision(profile: &ProviderProfileConfig, proxy: Option<&ProxyUrl>
     format!("{revision:016x}")
 }
 
-/// Resolves the secret of `profile` at request time (`GEMINI_API_KEY` falls back to
-/// `GOOGLE_API_KEY`), if its driver may use it: `providers.json` can be edited by hand.
+/// Resolves the API key of `auth` at request time (`GEMINI_API_KEY` falls back to `GOOGLE_API_KEY`).
 #[must_use]
 pub fn resolve_api_key(
-    profile: &ProviderProfileConfig,
+    id: &ProviderId,
+    auth: &ApiKeySource,
     stored: &BTreeMap<String, String>,
 ) -> Option<String> {
     let env_value = |var: &str| {
@@ -2079,7 +2066,7 @@ pub fn resolve_api_key(
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     };
-    let key = match &profile.auth {
+    match auth {
         ApiKeySource::None => None,
         ApiKeySource::Env { var } => env_value(var).or_else(|| {
             (var == "GEMINI_API_KEY")
@@ -2087,11 +2074,10 @@ pub fn resolve_api_key(
                 .flatten()
         }),
         ApiKeySource::Stored => stored
-            .get(profile.id.as_str())
+            .get(id.as_str())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty()),
-    };
-    key.filter(|key| secret::is_for(profile.driver, key))
+    }
 }
 
 /// Finds `bin` (a bare name or a path) the way a shell would, including Windows `PATHEXT` shims.

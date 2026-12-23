@@ -20,6 +20,7 @@ use liftgate_provider_chat::{
     ChatEnd, ChatEvent, ChatEvents, ChatStop, ClientToolCall, LocalAnswer, ToolBridge, XmlFraming,
     message::{self, ChatMessage},
 };
+use liftgate_provider_stateful::pool::ConversationHashes;
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 use liftgate_xml_tools::{
     Delivery, IncrementalToolParser, ParsedStreamItem, Recovery, XmlBatch, XmlEvent,
@@ -64,6 +65,8 @@ pub(crate) struct Turn {
     pub(crate) previews: Previews,
     pub(crate) turns: u64,
     pub(crate) ephemeral: bool,
+    /// The request's messages, hashed. The next turn finds the session by them and the reply.
+    pub(crate) hashes: ConversationHashes,
     pub(crate) deadline: Instant,
 }
 
@@ -85,7 +88,7 @@ enum End {
 pub(crate) async fn drive(
     worker: Arc<Worker>,
     turn: Turn,
-    (history, anthropic_ids): (Vec<CanonicalMessage>, bool),
+    anthropic_ids: bool,
     registration: Registration,
     rx: mpsc::Receiver<RouteEvent>,
     lease: AgentLease,
@@ -102,7 +105,6 @@ pub(crate) async fn drive(
         highest_seq: turn.transcript.seq,
         worker,
         turn,
-        history,
         anthropic_ids,
         route: Arc::clone(&registration.route),
         _registration: registration,
@@ -181,7 +183,6 @@ pub(crate) async fn drive(
 struct Driver {
     worker: Arc<Worker>,
     turn: Turn,
-    history: Vec<CanonicalMessage>,
     anthropic_ids: bool,
     route: Arc<Route>,
     /// Takes the route out if the turn's task is dropped.
@@ -820,7 +821,7 @@ impl Driver {
         {
             return;
         }
-        let mut conversation = std::mem::take(&mut self.history);
+        let mut hashes = std::mem::take(&mut self.turn.hashes);
         let mut parts = Vec::new();
         if !self.text.trim().is_empty() {
             parts.push(CanonicalPart::Text(std::mem::take(&mut self.text)));
@@ -831,17 +832,12 @@ impl Driver {
             arguments: call.arguments.clone(),
             is_custom: call.is_custom,
         }));
-        if conversation.is_empty() {
+        if hashes.is_empty() {
             return;
         }
-        let retry_input = retry.then(|| {
-            (
-                conversation.len(),
-                liftgate_provider_stateful::pool::hash_conversation_prefix(&conversation),
-            )
-        });
+        let retry_input = retry.then(|| (hashes.len(), hashes.whole()));
         if !parts.is_empty() {
-            conversation.push(CanonicalMessage {
+            hashes.push(&CanonicalMessage {
                 role: CanonicalRole::Assistant,
                 parts,
             });
@@ -852,7 +848,7 @@ impl Driver {
             self.turn.bridge,
             self.turn.fingerprint,
             self.turn.tools.fingerprint(),
-            &conversation,
+            &hashes,
             self.turn.message_id.clone(),
             TranscriptPosition {
                 session_id: std::mem::take(&mut self.turn.transcript.session_id),

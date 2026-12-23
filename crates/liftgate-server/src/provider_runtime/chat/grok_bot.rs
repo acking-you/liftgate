@@ -24,6 +24,7 @@ impl ChatProvider for GrokBot {
         resolved: &ResolvedRequestProvider,
         protocol: TaskProtocol,
         model: &ModelId,
+        _: Option<ReasoningEffort>,
     ) -> Result<Self, GrokBotRuntimeError> {
         let model = model.as_str().to_owned();
         Ok(Self {
