@@ -9,7 +9,7 @@ use liftgate_types::{
     acp::AcpUsage,
     canonical::{CanonicalMessage, CanonicalPart, CanonicalRole, ReasoningEffort},
     config::ProxyUrl,
-    provider::{ProviderDriverKind, is_official_openai_endpoint},
+    provider::{ProviderDriverKind, is_official_openai_endpoint, openai_base_url},
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;

@@ -76,7 +76,8 @@ Two provider families then diverge:
 
 - **Stateful sessions** (`agy acp`, `codex app-server`, `grok agent stdio`,
   `codebuddy --acp` and `grok-bot`) keep warm upstream sessions and forward only the new turn
-  (below). Local CLI providers run one supervised child per session; `grok-bot`
+  (below). Codex app-server and Grok run the sessions of one sign-in in one supervised
+  child, the other local CLIs run one child per session; `grok-bot`
   runs each session on a hidden bot of its own over Connect RPC, with one
   transcript stream per instance, and serves the harness's tools to the bot as a
   reverse desktop MCP server (shell, files, messages and URL transfers off), or
@@ -139,6 +140,12 @@ If the empty catalog probe cannot connect, a new turn can fall back before
 sending a prompt. Both workers share the process budget. Checkout, eviction
 and restoration track the agent that owns each session.
 
+Grok sessions run in `grok-sessions/` under the state root. Grok reads
+permission rules from the folder a session runs in, and these deny its own
+shell, file and web tools and every MCP server but `lg`. The gateway writes them
+before each session, and refuses to open one if it cannot. What no rule covers
+is asked for, and only a tool of `lg` is allowed.
+
 With the client profile, the gateway can select `allow_once` only for
 an active prompt's registered MCP server and tool, or for a web operation
 enabled on that prompt. Other requests are cancelled. The client still
@@ -176,8 +183,24 @@ changed between turns, the next turn starts a new session with the whole
 history. When tools change while a call is open, Pi and Oh My Pi take the new
 list. Grok and CodeBuddy keep theirs and reach an added tool through
 `call_client_tool`. Codex reads its tools only when a thread starts, so the
-conversation moves to a new thread, unless its tools are folded and it has
-that dispatcher too.
+conversation moves to a new session, unless its tools are folded and it has
+that dispatcher too. An added MCP tool often changes the instructions as well,
+because they name each group of tools with its size. Then the conversation
+moves on any CLI. The session that waited for the call's result ends at once.
+The scheduler ends the others after 45 minutes without use.
+
+One Codex app-server or Grok process serves all conversations of a provider
+instance. Each runs in a thread or ACP session of its own, and its messages are
+sorted by that id. A running CLI keeps the account it started with, so a new
+sign-in gets a new process. A process takes new conversations for 30 minutes,
+or until its program file changes or the provider refuses its sign-in or quota.
+The conversations it has go on in it. If it dies, hangs or loses its sign-in, they
+move to a new one. When a client leaves in the middle of a turn, only its session
+ends. So does a session with more than 8 MiB of unread messages, because it would
+hold up the others. An ACP agent must advertise `sessionCapabilities.close` for
+this, so an older Grok still gets a process per conversation. CodeBuddy, Pi and
+Oh My Pi do too: CodeBuddy stops answering a session once another one opens, and
+the other two have one session at a time.
 
 Pi converts a hidden `custom` item into ordinary user text. The managed
 extension records how the saved conversation ends and looks for the same
@@ -241,6 +264,9 @@ instructions, tool catalog and any pending replies. The prompt keeps up to
 before those comes first, newest messages preferred, in up to a quarter of the
 space. An outstanding native tool round keeps each reply in its original slot
 with its call id. Images travel separately under the existing media policy.
+For Grok ACP a prompt over 96 KiB is shortened in passthrough mode and without
+client tools as well, and so is a tool result over 40,000 bytes. Grok would put
+anything longer into a file, and its session rules keep files from the model.
 
 The gateway serves `read_context_spill` locally. It can search for a message
 number or keyword and page by line or byte offset. Each live session retains
@@ -506,7 +532,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-assistant-sessions` | Persistent workspace and validated native session bindings, with owner-only storage |
 | `crates/liftgate-assistant-inspection` | Correlation of gateway incidents, image signature checks and JSON result pages |
 | `crates/liftgate-mcp-gateway` | MCP JSON-RPC for `POST /mcp` and `lg mcp`: tools are the operations of the catalog, run through the gateway's own router |
-| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer` (JSON-RPC 2.0 and Pi's and Oh My Pi's JSONL records), the stateful session pool, the `codex app-server` dialect, the `grok` / `codebuddy` ACP dialects (with CodeBuddy's quota refusals and credits) the `pi --mode rpc` dialect (its bridge sync, suspended tool calls and failures classed from Pi's wording) and the `omp --mode rpc` dialect, which streams as Pi does and takes the caller's tools as host tools |
+| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer` (JSON-RPC 2.0 and Pi's and Oh My Pi's JSONL records), the stateful session pool, the processes that the sessions of one sign-in share, the rules that keep Grok's own tools off the host, the `codex app-server` dialect, the `grok` / `codebuddy` ACP dialects (with CodeBuddy's quota refusals and credits) the `pi --mode rpc` dialect (its bridge sync, suspended tool calls and failures classed from Pi's wording) and the `omp --mode rpc` dialect, which streams as Pi does and takes the caller's tools as host tools |
 | `crates/liftgate-pi-catalog` | the providers `pi auth login` signs in to, which listed Pi model serves a requested id (never Liftgate's own `agy` provider in Pi), and the bridge extension a Pi session loads; no async runtime, HTTP or I/O |
 | `crates/liftgate-omp-catalog` | what Oh My Pi (`omp --mode rpc`) has beyond Pi, which it is a fork of: the providers `omp login` signs in to, how its models rank, and the bridge extension and settings overlay its sessions start with; no async runtime, HTTP or I/O |
 | `crates/liftgate-pi-setup` | whether the host can run `pi` (1.9 or later, on Node.js 22.19 or later) and `omp`, and the commands that install them, for sign-in errors and the dashboard |

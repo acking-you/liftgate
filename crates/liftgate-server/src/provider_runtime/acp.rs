@@ -163,6 +163,7 @@ impl ProviderRuntimeRegistry {
             cwd: spawn.cwd.clone(),
             mcp_servers: Vec::new(),
             dynamic_tools: Vec::new(),
+            base_url: None,
         };
         let opened =
             start_dialect_session(&peer, &input, false, grok && is_grok_cli_program(&program));

@@ -25,12 +25,13 @@ use liftgate_provider_stateful::{
         SessionCredentials, StatefulClientToolSpec, StatefulDialect, StatefulInputImage,
         StatefulStreamEvent, StatefulTurnInput, alias_reserved_codex_tool_names,
         codex_tool_alias_note, execute_session_turn_step, is_grok_cli_program,
-        resume_suspended_session_step, start_dialect_session_with_auth,
+        open_dialect_session, resume_suspended_session_step, start_dialect_session_with_auth,
     },
     pool::{
         ConversationHashes, PooledDialectSession, StatefulCheckout, StatefulLookup,
         StatefulSessionPool, hash_system_instructions, hash_tool_specs,
     },
+    shared::{ProcessKey, SharedPeer},
     stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, UpstreamFailure},
 };
 use liftgate_route_graph::ErrorClass;
@@ -723,6 +724,30 @@ impl ProviderRuntimeRegistry {
                         binary: binary.clone(),
                     })?;
                 report.binary = Some(found.display().to_string());
+                if let Some(base_url) = profile.codex_base_url() {
+                    let provider_id = profile.id.as_str().to_owned();
+                    if api_key.is_none() {
+                        return Err(ProviderProbeError::MissingCredentials {
+                            provider_id,
+                            source_label: profile.auth.summary_label(),
+                        });
+                    }
+                    let models = discover_http_models(
+                        &DefaultHttpTransport,
+                        ProviderDriverKind::OpenAiResponses,
+                        &base_url,
+                        api_key.as_deref(),
+                        proxy.clone(),
+                        profile.force_direct_proxy,
+                    )
+                    .await
+                    .map_err(|source| ProviderProbeError::Upstream {
+                        provider_id,
+                        source,
+                    })?;
+                    report.endpoint = Some(base_url.into_owned());
+                    report.models_discovered = Some(models.len());
+                }
                 // A key-backed instance must not borrow the desktop subscription's
                 // catalog. The normal turn signs it in with its own ephemeral key.
                 if profile.auth == ApiKeySource::None && api_key.is_none() {
@@ -865,8 +890,9 @@ impl ProviderRuntimeRegistry {
             && liftgate_resource_budget::available_mib().is_some_and(|mib| mib < threshold)
     }
 
-    pub(crate) async fn release_idle_cli(&self) {
-        if Self::single_cli() && self.stateful_pool.retire_idle() != 0 {
+    /// `keep` names the process that the next session runs in.
+    pub(crate) async fn release_idle_cli(&self, keep: Option<&ProcessKey>) {
+        if Self::single_cli() && self.stateful_pool.retire_idle(keep) != 0 {
             Self::wait_for_cli_exit().await;
         }
     }
@@ -1004,6 +1030,7 @@ use stateful_turn::*;
 mod stateful_steps;
 
 mod acp;
+mod grok;
 mod omp;
 mod pi;
 use stateful_steps::*;

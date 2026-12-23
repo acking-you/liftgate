@@ -1256,7 +1256,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Providers,
             Immediate,
             "Create or update an instance profile",
-            "`api_key` is write-only: absent keeps the stored key, empty removes it.",
+            "`api_key` is write-only: absent keeps the stored key, empty removes it. A key does not follow to another driver's vendor or another server of a Codex instance: give it again, or an empty `api_key` with its variable.",
         ),
         Body::Fields(schema::provider_upsert_body),
     ),

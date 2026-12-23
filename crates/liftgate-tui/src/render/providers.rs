@@ -528,9 +528,11 @@ fn render_provider_detail(report: &ProviderDetailReport) {
             }
             liftgate_types::provider::ProviderDriverKind::CodexAppServer
             | liftgate_types::provider::ProviderDriverKind::GrokAcp => {
+                // Codex takes a key for another server.
+                let how = p.endpoint.as_ref().map_or(" --cli", |_| "");
                 ui::cmd_hint(
                     "Sign in to this isolated instance",
-                    &format!("lg provider login {} --cli", p.id),
+                    &format!("lg provider login {}{how}", p.id),
                 );
             }
             liftgate_types::provider::ProviderDriverKind::PiRpc => {

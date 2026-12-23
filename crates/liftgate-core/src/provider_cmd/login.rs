@@ -813,6 +813,13 @@ impl<H: SignInHost> LoginRun<'_, H> {
                 Ok(LoginMode::Cli)
             }
             ProviderDriverKind::CodexAppServer
+                if *want == Want::Cli && profile.codex_base_url().is_some() =>
+            {
+                Err(CliError::AddressNeedsKey {
+                    id: profile.id.as_str().to_owned(),
+                })
+            }
+            ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => Ok(match want {
                 Want::Cli => LoginMode::Cli,

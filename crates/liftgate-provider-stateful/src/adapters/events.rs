@@ -17,7 +17,7 @@ where
     loop {
         let maybe_msg = if suspended_calls.is_empty() {
             peer.next_inbound().await
-        } else if let Some(immediate) = peer.try_next_inbound().await {
+        } else if let Some(immediate) = peer.try_next_inbound() {
             Some(immediate)
         } else {
             let settle = tokio::time::sleep(Duration::from_millis(PARALLEL_TOOL_CALL_SETTLE_MS));
@@ -30,6 +30,7 @@ where
         };
 
         let Some(msg) = maybe_msg else {
+            peer.ensure_nothing_lost()?;
             if !suspended_calls.is_empty() {
                 let _ = events_tx
                     .send(Ok(StatefulStreamEvent::Completed {
@@ -323,31 +324,11 @@ where
                             }
                         }
                     }
-                    let is_mcp_permission = msg
+                    let allowed = msg
                         .params
                         .get("toolCall")
-                        .is_some_and(|tc| {
-                            let by_meta = tc
-                                .get("_meta")
-                                .and_then(|m| m.get("x.ai/tool"))
-                                .and_then(|t| t.get("namespace"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|ns| ns.eq_ignore_ascii_case("mcp"));
-                            let by_name = tc
-                                .get("title")
-                                .or_else(|| tc.get("name"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|n| {
-                                    n.starts_with("mcp_")
-                                        || n.starts_with("lg__")
-                                        || n.starts_with("lg:")
-                                        || n.starts_with("lg/")
-                                        || n == "use_tool"
-                                        || n == "search_tool"
-                                });
-                            by_meta || by_name
-                        });
-                    let option_id = select_permission_option_id(&msg.params, is_mcp_permission);
+                        .is_some_and(crate::grok::asks_for_client_tool);
+                    let option_id = select_permission_option_id(&msg.params, allowed);
                     let _ = peer
                         .respond(
                             req_id,
@@ -362,9 +343,11 @@ where
                 let prompt_res = res
                     .map_err(|_| StatefulRpcError::ChannelClosed)?
                     .map_err(acp_prompt_error)?;
-                while let Some(msg) = peer.try_next_inbound().await {
+                while let Some(msg) = peer.try_next_inbound() {
                     forward_acp_notification(&msg.method, &msg.params, events_tx, codebuddy.as_deref_mut()).await;
                 }
+                // A session that was ended for its unread messages answers like a finished turn.
+                peer.ensure_nothing_lost()?;
                 let res_usage_val = prompt_res
                     .get("usage")
                     .or_else(|| prompt_res.get("_meta").and_then(|m| m.get("usage")))

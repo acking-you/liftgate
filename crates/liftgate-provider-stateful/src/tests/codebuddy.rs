@@ -220,6 +220,7 @@ fn codebuddy_input() -> StatefulTurnInput {
         cwd: PathBuf::from("."),
         mcp_servers: Vec::new(),
         dynamic_tools: Vec::new(),
+        base_url: None,
     }
 }
 

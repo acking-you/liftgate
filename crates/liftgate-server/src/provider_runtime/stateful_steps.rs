@@ -1,6 +1,7 @@
 use super::*;
 
 use liftgate_provider_activity::{Activity, Phase, bounded};
+use liftgate_provider_stateful::{adapters::CODEX_KEY_ENV, grok};
 use liftgate_types::canonical::{CodexListings, CodexOutputLayout};
 
 /// Mirror a provider operation once, even if it arrives first as a tool announcement,
@@ -240,13 +241,6 @@ pub(super) struct StatefulStepCompletion {
     pub(super) reused: bool,
     pub(super) delta_start: usize,
     pub(super) idle_ms: Option<u64>,
-}
-
-fn is_retryable_dead_peer_error(err: &StatefulRpcError) -> bool {
-    matches!(
-        err,
-        StatefulRpcError::ChannelClosed | StatefulRpcError::Spawn { .. }
-    )
 }
 
 fn apply_step_choice(
@@ -506,7 +500,11 @@ fn extract_resumed_tool_outputs(
 )]
 pub(super) async fn drive_stateful_session_step<F, Fut>(
     checkout: StatefulCheckout,
+    pool: &StatefulSessionPool,
+    shared_process: Option<&ProcessKey>,
     spawn_cfg: &StdioSpawnConfig,
+    session_cwd: &Path,
+    base_url: Option<&str>,
     dialect: StatefulDialect,
     provider_id: &str,
     account_generation: u64,
@@ -542,6 +540,25 @@ where
 {
     let active_client_tools = &req.client_tools;
     let tool_choice = req.tool_constraints.as_deref();
+    // The turn takes tool calls from the newest registration, and none that comes too late.
+    let take_calls_from = |handle: Option<Arc<McpSessionHandle>>| {
+        match shared_mcp_handle.lock() {
+            Ok(mut g) => *g = handle,
+            Err(p) => *p.into_inner() = handle,
+        }
+        mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+    };
+    // Whether another process may do what this one failed to: only as long as the client has seen
+    // nothing. What the turn has not taken yet counts as seen.
+    let may_start_over = |err: &StatefulRpcError| {
+        let died = matches!(
+            err,
+            StatefulRpcError::ChannelClosed | StatefulRpcError::Spawn { .. }
+        );
+        (died || (shared_process.is_some() && err.shows_stale_process()))
+            && !any_client_event_emitted.load(Ordering::Acquire)
+            && st_tx.capacity() == st_tx.max_capacity()
+    };
     if dialect == StatefulDialect::CodeBuddyAcp
         && !active_client_tools.is_empty()
         && mcp_server.is_none()
@@ -562,9 +579,14 @@ where
                 || conv_msgs.get(delta_start..).unwrap_or(&[]),
                 std::slice::from_ref,
             );
-            let replies = liftgate_spill::fit_replies(history, delta_slice, delta_start)
-                .await
-                .map_err(history_error)?;
+            // Grok gets each reply on its own, and each may have so many bytes.
+            let own_limit = (dialect == StatefulDialect::GrokAcp).then_some(grok::MAX_RESULT_BYTES);
+            let replies = match own_limit {
+                Some(_) => std::borrow::Cow::Borrowed(delta_slice),
+                None => liftgate_spill::fit_replies(history, delta_slice, delta_start)
+                    .await
+                    .map_err(history_error)?,
+            };
             // A batch can share one history file while only some results
             // lost text. Attribute only those slots, never the whole batch.
             if let std::borrow::Cow::Owned(shortened) = &replies {
@@ -593,11 +615,7 @@ where
                 .and_then(|b| b.downcast_mut::<AttachedGrokMcpState>())
             {
                 attached.handle.sync_client_tools(active_client_tools);
-                match shared_mcp_handle.lock() {
-                    Ok(mut g) => *g = Some(Arc::clone(&attached.handle)),
-                    Err(p) => *p.into_inner() = Some(Arc::clone(&attached.handle)),
-                }
-                mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+                take_calls_from(Some(Arc::clone(&attached.handle)));
 
                 let parked_len = attached.parked_calls.len();
                 for (idx, parked) in attached.parked_calls.drain(..).enumerate() {
@@ -646,15 +664,36 @@ where
                             &[][..],
                         ),
                     };
+                    let mut note = String::new();
                     if idx + 1 == parked_len
-                        && let Some(note) = trailing_note.take()
+                        && let Some(said) = trailing_note.take()
                     {
-                        if !text.is_empty() {
-                            text.push_str("\n\n");
-                        }
-                        text.push_str("[User follow-up]: ");
-                        text.push_str(&note);
+                        let gap = if text.is_empty() { "" } else { "\n\n" };
+                        note = format!("{gap}[User follow-up]: {said}");
                     }
+                    if let Some(limit) = own_limit {
+                        // A long result gives way to what the user wrote meanwhile.
+                        let room = limit.saturating_sub(note.len()).max(limit / 4);
+                        if text.len() > room {
+                            let whole = text.clone();
+                            let sent =
+                                liftgate_spill::fit_reply(history, whole, room, "tool output")
+                                    .await
+                                    .map_err(history_error)?;
+                            task.record_observed_tool_result_spill(
+                                &parked.call_id,
+                                &parked.tool_name,
+                                &text,
+                                &sent,
+                            );
+                            text = sent;
+                        }
+                        let room = limit.saturating_sub(text.len());
+                        note = liftgate_spill::fit_reply(history, note, room, "user message")
+                            .await
+                            .map_err(history_error)?;
+                    }
+                    text.push_str(&note);
                     let mut content = Vec::with_capacity(1 + imgs.len());
                     content.push(McpContentItem::Text { text });
                     for img in imgs {
@@ -692,16 +731,14 @@ where
                         idle_ms: Some(idle_ms),
                     });
                 }
-                Err(err)
-                    if !any_client_event_emitted.load(Ordering::Acquire)
-                        && is_retryable_dead_peer_error(&err) =>
-                {
-                    match shared_mcp_handle.lock() {
-                        Ok(mut g) => *g = None,
-                        Err(p) => *p.into_inner() = None,
-                    }
+                Err(err) if may_start_over(&err) => {
+                    session.peer.blame(&err);
+                    take_calls_from(None);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    session.peer.blame(&err);
+                    return Err(err);
+                }
             }
         }
         StatefulCheckout::WarmIdle {
@@ -717,11 +754,7 @@ where
                 .map(|s| &s.handle);
             if let Some(handle) = handle {
                 handle.sync_client_tools(active_client_tools);
-                match shared_mcp_handle.lock() {
-                    Ok(mut g) => *g = Some(Arc::clone(handle)),
-                    Err(p) => *p.into_inner() = Some(Arc::clone(handle)),
-                }
-                mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+                take_calls_from(Some(Arc::clone(handle)));
             }
 
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
@@ -758,22 +791,20 @@ where
                         idle_ms: Some(idle_ms),
                     });
                 }
-                Err(err)
-                    if !any_client_event_emitted.load(Ordering::Acquire)
-                        && is_retryable_dead_peer_error(&err) =>
-                {
-                    match shared_mcp_handle.lock() {
-                        Ok(mut g) => *g = None,
-                        Err(p) => *p.into_inner() = None,
-                    }
+                Err(err) if may_start_over(&err) => {
+                    session.peer.blame(&err);
+                    take_calls_from(None);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    session.peer.blame(&err);
+                    return Err(err);
+                }
             }
         }
         StatefulCheckout::ColdNew => {}
     }
 
-    // Render cold history only when a new process will actually receive it.
+    // Render cold history only when a new session will actually receive it.
     cold_attempt.store(true, Ordering::Relaxed);
     if let Some(history) = history {
         history.restore(&[]);
@@ -786,6 +817,7 @@ where
         format_stateful_prompt_slice(conv_msgs, 0, history, archive_cells).await?;
     let mut mcp_servers = Vec::new();
     let mut codebuddy_catalog = None;
+    let spare_catalog = shared_process.and_then(|_| fresh_mcp_catalog.clone());
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
         let handle = match dialect {
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
@@ -815,11 +847,7 @@ where
             Some(&handle),
             dynamic_name,
         );
-        match shared_mcp_handle.lock() {
-            Ok(mut g) => *g = Some(handle),
-            Err(p) => *p.into_inner() = Some(handle),
-        }
-        mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+        take_calls_from(Some(handle));
     } else {
         apply_step_choice(
             &mut full_prompt_text,
@@ -830,16 +858,17 @@ where
         );
     }
 
-    let turn_input = StatefulTurnInput {
+    let mut turn_input = StatefulTurnInput {
         dialect,
         model: model.to_owned(),
         effort,
         system_instructions: system_instructions.map(str::to_owned),
         prompt_text: full_prompt_text,
         images: full_turn_images,
-        cwd: spawn_cfg.cwd.clone(),
+        cwd: session_cwd.to_owned(),
         mcp_servers,
         dynamic_tools: dynamic_tools.to_vec(),
+        base_url: base_url.map(str::to_owned),
     };
 
     // A Pi or Oh My Pi process gets a token of its own: only this gateway can then `/lg_sync`
@@ -854,64 +883,121 @@ where
         ));
         token
     });
-    let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
     let credentials = match &pi_sync_token {
         Some(token) => SessionCredentials::PiSyncToken(token),
+        // A key for another server is no sign-in at OpenAI. Threads read it from the environment.
+        None if base_url.is_some() => SessionCredentials::None,
         None => spawn_cfg
             .env
             .iter()
-            .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()))
+            .find_map(|(k, v)| (k == CODEX_KEY_ENV).then_some(v.as_str()))
             .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey),
     };
-    let mut handle = start_dialect_session_with_auth(
-        &peer,
-        &turn_input,
-        enable_native_web_search,
-        is_grok_native,
-        credentials,
-    )
-    .await?;
-    if let Some(mut catalog) = codebuddy_catalog
-        && !matches!(
-            tokio::time::timeout(Duration::from_secs(5), catalog.wait_for(|ready| *ready)).await,
-            Ok(Ok(_))
-        )
-    {
-        return Err(StatefulRpcError::CodeBuddyMcp {
-            reason: "the CLI did not fetch the lg tool catalog before the first prompt",
-        });
+    // A process that ran before this request can have died, hang, or hold a sign-in that was
+    // replaced meanwhile. Then the conversation gets a second try in a new one.
+    let mut second_try = false;
+    loop {
+        let shared = match shared_process {
+            Some(key) => pool.share_process(key, dialect, credentials).await?,
+            None => None,
+        };
+        let may_be_stale = !second_try && shared.as_ref().is_some_and(|s| s.was_running);
+        let (peer, opened) = match shared {
+            Some(SharedPeer { peer, init, .. }) => {
+                let opened = open_dialect_session(
+                    &peer,
+                    &init,
+                    &turn_input,
+                    enable_native_web_search,
+                    is_grok_native,
+                )
+                .await;
+                (peer, opened)
+            }
+            None => {
+                let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
+                let opened = start_dialect_session_with_auth(
+                    &peer,
+                    &turn_input,
+                    enable_native_web_search,
+                    is_grok_native,
+                    credentials,
+                )
+                .await;
+                (peer, opened)
+            }
+        };
+        let finished = match opened {
+            Ok(mut handle) => {
+                if let Some(catalog) = &mut codebuddy_catalog
+                    && !matches!(
+                        tokio::time::timeout(
+                            Duration::from_secs(5),
+                            catalog.wait_for(|ready| *ready)
+                        )
+                        .await,
+                        Ok(Ok(_))
+                    )
+                {
+                    return Err(StatefulRpcError::CodeBuddyMcp {
+                        reason: "the CLI did not fetch the lg tool catalog before the first prompt",
+                    });
+                }
+                execute_session_turn_step(
+                    &peer,
+                    &mut handle,
+                    custom_tool_names,
+                    model,
+                    effort,
+                    system_instructions,
+                    &turn_input.prompt_text,
+                    &turn_input.images,
+                    st_tx,
+                    &mut external_mcp_suspend,
+                    on_tool_call,
+                )
+                .await
+                .map(|outcome| (handle, outcome))
+            }
+            Err(err) => Err(err),
+        };
+        match finished {
+            Ok((handle, outcome)) => {
+                let session = Box::new(PooledDialectSession::new(
+                    provider_id.to_owned(),
+                    account_generation,
+                    dialect,
+                    peer,
+                    handle,
+                    system_fp,
+                    tools_fp,
+                    custom_tool_names.clone(),
+                    None,
+                ));
+                return Ok(StatefulStepCompletion {
+                    session,
+                    outcome,
+                    reused: false,
+                    delta_start: 0,
+                    idle_ms: None,
+                });
+            }
+            Err(err) => {
+                peer.blame(&err);
+                if !(may_be_stale && may_start_over(&err)) {
+                    return Err(err);
+                }
+                second_try = true;
+                // A call that the first process still made must not reach the client as well.
+                if let (Some(mcp_srv), Some(cat)) = (mcp_server, &spare_catalog) {
+                    let handle = mcp_srv.register_session_single_underscore_safe(cat.clone());
+                    if let Some(rules) = bridge_rules_for_mcp {
+                        handle.record_bridge_rules(rules);
+                    }
+                    turn_input.mcp_servers = vec![handle.server_config().clone()];
+                    take_calls_from(Some(handle));
+                }
+            }
+        }
     }
-    let outcome = execute_session_turn_step(
-        &peer,
-        &mut handle,
-        custom_tool_names,
-        model,
-        effort,
-        system_instructions,
-        &turn_input.prompt_text,
-        &turn_input.images,
-        st_tx,
-        &mut external_mcp_suspend,
-        on_tool_call,
-    )
-    .await?;
-
-    let session = Box::new(PooledDialectSession::new(
-        provider_id.to_owned(),
-        account_generation,
-        dialect,
-        peer,
-        handle,
-        system_fp,
-        tools_fp,
-        custom_tool_names.clone(),
-        None,
-    ));
-    Ok(StatefulStepCompletion {
-        session,
-        outcome,
-        reused: false,
-        delta_start: 0,
-        idle_ms: None,
-    })
 }

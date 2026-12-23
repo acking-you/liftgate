@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_types::provider::extract_endpoint_host;
 
 fn driver_for(id: &ProviderId, explicit: Option<&str>) -> Result<ProviderDriverKind, CliError> {
     if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
@@ -79,6 +80,7 @@ fn readiness_hint(
         ProviderReadiness::MissingCredentials => {
             if let Some(p) = profile
                 && p.driver == ProviderDriverKind::CodexAppServer
+                && p.codex_base_url().is_none()
                 && (p.uses_default_isolated_dir() || p.explicit_data_dir().is_some())
             {
                 Some(format!(
@@ -181,19 +183,12 @@ pub(super) async fn add_provider(
     let existing = reg.config_snapshot().get(&id).cloned();
     let is_new = existing.is_none();
     let mut profile = match existing {
-        Some(mut profile) => {
-            if let Some(driver) = explicit_driver {
-                profile.driver = driver;
-            }
-            profile
-        }
+        Some(profile) => profile,
         None => match cloned_from {
             Some(mut src) => {
+                let driver = explicit_driver.unwrap_or(src.driver);
                 src.id = id.clone();
-                if let Some(driver) = explicit_driver {
-                    src.driver = driver;
-                }
-                src.display_name = src.driver.default_instance_display_name(&id);
+                src.display_name = driver.default_instance_display_name(&id);
                 src
             }
             None => {
@@ -203,6 +198,17 @@ pub(super) async fn add_provider(
         },
     };
 
+    let before = profile.clone();
+    profile.driver = explicit_driver.unwrap_or(before.driver);
+    let of_vendor = |ep: &str| {
+        let vendor = before.driver.default_endpoint();
+        extract_endpoint_host(ep) == vendor.and_then(extract_endpoint_host)
+    };
+    if profile.driver != before.driver && before.endpoint.as_deref().is_none_or(of_vendor) {
+        // The vendor of the old driver is no server for the new one.
+        profile.endpoint = profile.driver.default_endpoint().map(str::to_owned);
+    }
+    profile.drop_idle_endpoint();
     if let Some(name) = args
         .name
         .as_deref()
@@ -213,6 +219,16 @@ pub(super) async fn add_provider(
     }
     if let Some(ep) = args.endpoint.as_deref().map(str::trim) {
         profile.endpoint = (!ep.is_empty()).then(|| ep.to_owned());
+        if !profile.endpoint_fits() {
+            return Err(registry_error(ProviderRegistryError::EndpointUnsupported {
+                driver: profile.driver.display_name(),
+            }));
+        }
+    }
+    let keeps_key = profile.keeps_key_of(&before);
+    if !keeps_key {
+        // The registry forgets a stored one.
+        profile.auth = liftgate_provider_instances::own_sign_in(profile.driver);
     }
     if let Some(model) = args
         .default_model
@@ -266,7 +282,8 @@ pub(super) async fn add_provider(
         profile.auth = ApiKeySource::Env {
             var: var.to_owned(),
         };
-        None
+        // It is meant for this server, even if the old one had the same.
+        (!keeps_key).then(String::new)
     } else if args.clear_auth {
         profile.auth = ApiKeySource::None;
         Some(String::new())
@@ -628,6 +645,77 @@ mod tests {
         )
         .await
         .unwrap();
+
+        // A key stays with the server it is for. It follows an instance neither to the vendor of
+        // another driver, nor to an address that is new to a Codex instance. The same goes for the
+        // variable that holds it, unless it is named again. Without them it signs in like a new one.
+        const VAR: &str = "KEY_FOR_THE_OLD_VENDOR";
+        const CORP: &str = "https://llm.example.test/v1";
+        const OTHER: &str = "https://other.example.test/v1";
+        const CLAUDE: &str = "https://api.anthropic.com";
+        const OPENAI: &str = "https://api.openai.com/v1/";
+        let old_key = ApiKeySource::Env {
+            var: VAR.to_owned(),
+        };
+        let keyed = |id: &str, driver, endpoint: Option<&str>| {
+            let id = ProviderId::try_new(id).unwrap();
+            let mut keyed = liftgate_provider_instances::new_instance(id, driver);
+            keyed.auth = old_key.clone();
+            keyed.endpoint = endpoint.map(str::to_owned);
+            let reg = load_local_registry(&paths).unwrap();
+            reg.upsert_provider(keyed, Some("test-only".into()))
+                .unwrap();
+        };
+        let http = ProviderDriverKind::OpenAiResponses;
+        let codex = "codex-app-server";
+        keyed("moved", http, Some(OPENAI));
+        keyed("corp", http, Some(CORP));
+        keyed("corp-2", http, Some(CORP));
+        keyed("mine", ProviderDriverKind::CodexAppServer, None);
+        let at = |endpoint: &str, args| ProviderAddArgs {
+            endpoint: Some(endpoint.to_owned()),
+            ..args
+        };
+        let from_claude = ProviderAddArgs {
+            from: Some("anthropic".to_owned()),
+            ..add_args("codex-2", codex)
+        };
+        let named_again = ProviderAddArgs {
+            api_key_env: Some(VAR.to_owned()),
+            ..at(OTHER, add_args("corp", codex))
+        };
+        for (args, endpoint, [keeps_key, keeps_var]) in [
+            (from_claude, None, [false, false]),
+            (add_args("moved", "anthropic"), Some(CLAUDE), [false, false]),
+            (add_args("corp", codex), Some(CORP), [true, true]),
+            (named_again, Some(OTHER), [false, true]),
+            (add_args("corp", "grok-acp"), None, [false, false]),
+            (
+                at(CLAUDE, add_args("corp-2", "anthropic")),
+                Some(CLAUDE),
+                [false, false],
+            ),
+            (at(OPENAI, add_args("mine", codex)), None, [true, true]),
+            (
+                at(CORP, add_args("mine", codex)),
+                Some(CORP),
+                [false, false],
+            ),
+        ] {
+            let id = ProviderId::try_new(args.id.as_deref().unwrap()).unwrap();
+            add_provider(&paths, &GatewayLink::Offline, args, SecretInput::Stdin)
+                .await
+                .unwrap();
+            let after = load_local_registry(&paths).unwrap();
+            let made = after.profile(&id).unwrap();
+            assert_eq!(made.endpoint.as_deref(), endpoint);
+            assert_eq!(after.has_stored_key(&id), keeps_key, "{id:?} {endpoint:?}");
+            let auth = match keeps_var {
+                true => old_key.clone(),
+                false => liftgate_provider_instances::own_sign_in(made.driver),
+            };
+            assert_eq!(made.auth, auth, "{id:?} {endpoint:?}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

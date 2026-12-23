@@ -213,7 +213,11 @@ pub(super) async fn read_agy_catalog<B: AcpBackend>(
         }
         let permit = liftgate_resource_budget::Permit::try_turn()
             .ok_or(liftgate_route_graph::ErrorClass::UpstreamUnavailable)?;
-        state.telemetry.provider_registry().release_idle_cli().await;
+        state
+            .telemetry
+            .provider_registry()
+            .release_idle_cli(None)
+            .await;
         let turn = state
             .pool
             .prepare_worker(backend, Some(&state.agy_backends), permit)

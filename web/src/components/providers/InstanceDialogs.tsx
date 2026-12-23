@@ -11,7 +11,7 @@ import { useResource } from "@/hooks/useResource";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint, worksInBrowser } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, codexServer, driverLabel, signInCommand, usesVendorEndpoint, worksInBrowser } from "@/lib/provider";
 import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
@@ -174,6 +174,7 @@ export function WebSignInDialog({
   const [shared, setShared] = useState("");
   const linking = isNew && !local && Boolean(shared);
   const existingId = target?.kind === "existing" ? target.provider.id : null;
+  const keyOnly = target?.kind === "existing" && codexServer(target.provider) !== "";
   const openKey = target ? (target.kind === "new" ? `new:${local?.client ?? target.driver}` : `ex:${target.provider.id}`) : null;
 
   const [id, setId] = useState("");
@@ -214,7 +215,7 @@ export function WebSignInDialog({
     setApiKey("");
     // A vendor's variable is offered only where its key goes to that vendor: a CLI, or an API
     // instance on the vendor's own endpoint. Anywhere else the person names the variable.
-    const vendor = target.kind === "new" || !isHttpDriver(driver) || usesVendorEndpoint(target.provider);
+    const vendor = target.kind === "new" || (!isHttpDriver(driver) && !keyOnly) || usesVendorEndpoint(target.provider);
     setEnvVar(vendor ? defaultEnvForDriver(driver) : "");
 
     if (isHttpDriver(driver)) {
@@ -234,7 +235,7 @@ export function WebSignInDialog({
       setMethod(usesKey ? "api_key" : "cli_oauth");
       setUpstreamProvider("internal");
     } else if (driver === "codex_app_server") {
-      const usesKey = target.kind === "existing" && target.provider.auth_source !== "cli/none";
+      const usesKey = keyOnly || (target.kind === "existing" && target.provider.auth_source !== "cli/none");
       setMethod(usesKey ? "api_key" : "cli_oauth");
       setUpstreamProvider("");
     } else {
@@ -431,7 +432,7 @@ export function WebSignInDialog({
   });
   // A key or a variable replaces an existing instance's sign-in; a new CLI instance signs in.
   const keyed = isNew ? [] : [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)];
-  const methodChoices: readonly Choice[] = isHttp
+  const methodChoices: readonly Choice[] = isHttp || keyOnly
     ? [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)]
     : driver === "codex_app_server"
       ? [plain("cli_oauth", t.addInstance.methods.cli_oauth), plain("cli_device_code", t.addInstance.methods.cli_device_code), ...keyed]

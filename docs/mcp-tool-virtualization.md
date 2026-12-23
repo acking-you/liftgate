@@ -125,11 +125,12 @@ restored calls still show the previous one. The hint stays out of the
 reusable system instructions. Named tool choices, passthrough and
 compaction skip it.
 
-Grok ACP can expose a host file reader alongside the caller's workspace.
+Grok ACP shows the model its own shell and file tools beside the caller's.
 The bridge names the active MCP namespace and tool names in the first
 prompt. `CallDynamicTool` takes a bare `toolName` and `arguments` in namespace
-`lg`. Legacy `use_tool` takes `lg__<name>` and `tool_input`. The host profile
-requests a limited tool set. The gateway cannot enforce the host's tool list.
+`lg`. Legacy `use_tool` takes `lg__<name>` and `tool_input`. Grok 2 ignores
+the limited tool set that the host profile requests, so the rules in the
+[session's folder](providers.md#grok-grok-agent-stdio) deny those tools.
 
 For browser and desktop sessions the hint uses the caller's registered
 REPL name from `tools/list` (for example, Grok's `mcp_cua_repl_js`).

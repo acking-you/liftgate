@@ -102,7 +102,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     if ProviderRuntimeRegistry::single_cli()
         && (selected.needs_worker() || ProviderRuntimeRegistry::cli_under_pressure())
     {
-        telemetry.provider_registry().release_idle_cli().await;
+        telemetry.provider_registry().release_idle_cli(None).await;
     }
     task_guard.set_provider_and_optimization(&provider_id, route, optimization.mode());
 

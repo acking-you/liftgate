@@ -37,6 +37,7 @@ impl ToolPlan {
             resolved.profile.id.as_str(),
             policy,
             archives && req.auxiliary_task.is_none() && !client_tools.is_empty(),
+            false,
         );
         let catalog = (!client_tools.is_empty()
             && (policy.tool_virtualization || policy.code_mode_enhancements || history.is_some()))

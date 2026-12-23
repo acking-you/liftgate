@@ -381,7 +381,7 @@ pub(super) async fn next_run_record(
     if !collecting {
         return peer.next_inbound().await;
     }
-    if let Some(queued) = peer.try_next_inbound().await {
+    if let Some(queued) = peer.try_next_inbound() {
         return Some(queued);
     }
     let settle = tokio::time::sleep(Duration::from_millis(PARALLEL_TOOL_CALL_SETTLE_MS));
@@ -689,7 +689,7 @@ async fn lg_sync(
     }
     // The bridge acknowledges before Pi answers the command, so its notice is already queued.
     let mut others = Vec::new();
-    while let Some(msg) = peer.try_next_inbound().await {
+    while let Some(msg) = peer.try_next_inbound() {
         match sync_ack(&msg) {
             Some((acked, applied)) if acked == nonce => return applied.map(|()| others),
             // An earlier sync's acknowledgement is nothing a run takes.

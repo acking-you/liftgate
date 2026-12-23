@@ -71,7 +71,7 @@ to include the new Node and Pi executables and restart it when idle.
 1. Open **Providers**, pick the **Antigravity** tab and choose **Add instance** at the end of its list (or **Add provider**, then **Antigravity**). Keep the suggested ID, such as `agy-2`, or type one, and choose **Sign in and create**. The instance gets a login directory of its own, `~/.liftgate/providers/agy-2`, and never reuses another instance's account. The default provider stays unchanged.
 2. On the local dashboard or in a signed-in [HTTPS dashboard](remote.md), follow the link in the sign-in dialog. The gateway runs the official `agy acp --login` command. Complete Google's authorization and return any requested code to the same dialog. This also works on a server without a desktop. Liftgate checks the new account through the instance's ACP model catalog or `agy usage --json` before creating the instance. Choose **Cancel sign-in** to stop the flow.
    If the UI asks you to run a command on the gateway, use the command it shows. Custom launch commands, arguments, proxies, endpoints or state directories can require CLI sign-in. For a standard second instance you can also run `lg provider login agy-2 --driver agy_acp` on the gateway.
-3. Every sign-in, from the dashboard or `lg provider login`, ends with a test, and an instance that fails it is disabled at once (the default provider stays on and the failure is reported). **Test** runs the same check any time: an agy instance must start a session; Codex and Grok instances must be signed in according to `codex login status` and `grok whoami`; an API instance's endpoint must answer with its key. The CLI owns the login: the gateway never inspects tokens. An agy instance starts its session in its own home, so its test fails until it is signed in there.
+3. Every sign-in, from the dashboard or `lg provider login`, ends with a test, and an instance that fails it is disabled at once (the default provider stays on and the failure is reported). **Test** runs the same check any time: an agy instance must start a session; Codex and Grok instances must be signed in according to `codex login status` and `grok whoami`; an API instance's endpoint must answer with its key. The CLI owns the login: the gateway never inspects tokens. A sign-in through Liftgate applies to the next message. A running Codex or Grok CLI keeps the account it started with. So after `codex login` or `grok login` in a terminal of your own, open conversations stay on the previous account, and new ones can still get it for up to 30 minutes. An agy instance starts its session in its own home, so its test fails until it is signed in there.
 4. Route a client with `lg cx -P agy-2`, or select **Make default** for new unpinned requests. Open the instance directly at `#/providers/agy-2`. While it answers requests, dots move along its wire and its row shows **Answering** with a count.
 5. The instance's panel shows its plan quota and what it cost: the gateway reads the instance’s own sign-in through ACP `/usage` or `agy usage --json`.
 
@@ -217,6 +217,21 @@ homes managed by Liftgate. Profiles with extra ACP arguments or a custom
 `--gemini-dir` cannot share that sign-in reliably and are excluded from
 image discovery. Verify account access in agy and check image quota if an
 otherwise available route fails.
+
+### Grok (`grok agent stdio`)
+
+- **Tools.** Only the harness's tools run, through the gateway's MCP server `lg`. Grok 2 also
+  offers the model a shell, file tools and your own MCP servers. Liftgate runs Grok sessions in
+  `~/.liftgate/grok-sessions/`, where `.grok/config.toml` denies all of these. The model gets an
+  error for such a call and goes on. `WebSearch` and `WebFetch` run only when the request allows
+  hosted web access.
+- **Your own settings.** Grok also reads the instructions, rules, skills, hooks and MCP servers
+  that you set up for Claude Code and Cursor. Liftgate turns that off. What you set up for Grok
+  itself still applies: its instructions and skills are part of the prompt, its hooks run on the
+  gateway, and the model can list its MCP servers and read their resources.
+- **Long input.** Grok takes 40,000 bytes of a tool result and about 100,000 of a prompt. Liftgate
+  shortens anything longer, and the model reads the rest with `read_context_spill`. This also
+  applies in passthrough mode.
 
 ### CodeBuddy (WorkBuddy plans)
 
@@ -502,6 +517,18 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
   -m claude-sonnet-5-5 --api-key-env CORP_LLM_KEY --proxy http://127.0.0.1:7890
 ```
 
+A `codex-app-server` instance takes an endpoint as well. Codex then sends the
+instance's conversations to that OpenAI-compatible server, with the key you give
+for it. A ChatGPT sign-in is for OpenAI only and never goes there. If the server
+needs no key, give any text as one. When you change the address, give the key or
+its variable again. The other CLI providers use the address of their CLI and
+refuse one:
+
+```bash
+lg provider add corp-codex --driver codex-app-server \
+  --endpoint https://llm.corp.example/v1 --api-key-stdin
+```
+
 Models: HTTP providers list the models their endpoint actually serves (discovered
 at startup, after edits, and on `test`), so harness pickers stay accurate.
 
@@ -643,7 +670,7 @@ header). Changes never affect sessions already running.
 
 | | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`, `gemini-app`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
-| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session; `gemini-app`: a page in your browser, one chat per request | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
+| Process / transport | local CLIs: a supervised child in an isolated empty directory, one per sign-in for Codex and Grok and one per session for the others; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session; `gemini-app`: a page in your browser, one chat per request | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
 | Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`); `gemini-app`: XML blocks in the conversation | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |

@@ -200,7 +200,9 @@ pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) 
                 supports_native_login(p, state_root)
             } else {
                 // Headless CLI sign-in or vault API-key sign-in for installation-launched CLIs.
-                uses_installation_launch(p, state_root) && p.endpoint.is_none()
+                // Codex takes a key for another server.
+                uses_installation_launch(p, state_root)
+                    && (p.endpoint.is_none() || p.driver.takes_endpoint())
             }
         }
     }

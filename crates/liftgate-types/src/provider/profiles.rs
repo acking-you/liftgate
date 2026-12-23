@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 /// A fixed native login reference. Only the canonical ID can be a path component.
@@ -223,9 +225,13 @@ impl ProviderProfileConfig {
                         caps.supports_native_web_search = false;
                     }
                 }
+                ProviderDriverKind::CodexAppServer => {
+                    if self.codex_base_url().is_some() {
+                        caps.supports_native_web_search = false;
+                    }
+                }
                 ProviderDriverKind::GeminiApp
                 | ProviderDriverKind::AgyAcp
-                | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::PiRpc
@@ -399,6 +405,54 @@ impl ProviderProfileConfig {
             .filter(|s| !s.is_empty())
             .or_else(|| self.driver.default_endpoint())
     }
+
+    /// Whether the driver can use the address. Codex speaks OpenAI's protocol, which the other
+    /// vendors do not offer at theirs.
+    #[must_use]
+    pub fn endpoint_fits(&self) -> bool {
+        let endpoint = self.effective_endpoint();
+        if self.driver == ProviderDriverKind::CodexAppServer {
+            return !endpoint.is_some_and(|ep| {
+                is_official_anthropic_endpoint(ep)
+                    || is_official_google_gemini_endpoint(ep)
+                    || is_official_grok_bot_endpoint(ep)
+            });
+        }
+        self.driver.takes_endpoint() || endpoint == self.driver.default_endpoint()
+    }
+
+    /// Drops an address that has no effect: one that the driver cannot use, or OpenAI's own for
+    /// Codex.
+    pub fn drop_idle_endpoint(&mut self) {
+        let is_codex = self.driver == ProviderDriverKind::CodexAppServer;
+        if !self.endpoint_fits() || (is_codex && self.codex_base_url().is_none()) {
+            self.endpoint = self.driver.default_endpoint().map(str::to_owned);
+        }
+    }
+
+    /// Where a Codex instance finds its model, if not at OpenAI. OpenAI has one address for keys
+    /// and one for ChatGPT accounts, and Codex knows which to use. Any other server needs a key of
+    /// its own, because the sign-in of a ChatGPT account is for OpenAI alone.
+    #[must_use]
+    pub fn codex_base_url(&self) -> Option<Cow<'_, str>> {
+        let endpoint = self.effective_endpoint()?;
+        let custom = self.driver == ProviderDriverKind::CodexAppServer
+            && !is_official_openai_endpoint(endpoint);
+        custom.then(|| openai_base_url(endpoint))
+    }
+
+    /// Whether this instance keeps the key that it had as `old`, before an edit. A key is for one
+    /// server. It does not follow to another vendor, nor to or from the server of a Codex instance.
+    #[must_use]
+    pub fn keeps_key_of(&self, old: &Self) -> bool {
+        const CODEX: ProviderDriverKind = ProviderDriverKind::CodexAppServer;
+        fn server(p: &ProviderProfileConfig) -> &str {
+            p.effective_endpoint()
+                .filter(|_| p.driver != CODEX || p.codex_base_url().is_some())
+                .map_or(p.driver.as_str(), |ep| ep.trim_end_matches('/'))
+        }
+        (self.driver == old.driver && self.driver != CODEX) || server(self) == server(old)
+    }
 }
 
 /// `true` when a Grok Bot turn runs as native chat (no caller tools or bridge rules, Grok Bot's
@@ -479,6 +533,9 @@ impl ProviderRegistryConfig {
             {
                 profile.auth = ApiKeySource::None;
             }
+            // Before 0.3.61 an instance made from another kept the address of that one's vendor.
+            // Its own key must not go there now that addresses count.
+            profile.drop_idle_endpoint();
             if profile.driver == ProviderDriverKind::GrokAcp {
                 let replace_fast = profile.fast_model.as_ref().is_some_and(|m| {
                     m.as_str().starts_with("grok-4-1-fast") || m.as_str() == "grok-3-mini"

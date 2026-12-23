@@ -347,6 +347,9 @@ pub enum CliError {
     #[error("provider `{id}` (`{driver}`) does not support `--cli` sign-in")]
     ProviderCliLoginUnsupported { id: String, driver: &'static str },
 
+    #[error("`{id}` has an address of its own, and a ChatGPT sign-in is only for OpenAI")]
+    AddressNeedsKey { id: String },
+
     #[error("`{id}` is not signed in: its CLI reports no signed-in account after the sign-in")]
     ProviderNotSignedIn { id: String },
 
@@ -889,6 +892,9 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             }
             ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
+            ProviderRegistryError::EndpointUnsupported { .. } => format!(
+                "Leave out `--endpoint`, or add the server as an instance of its own: `{bin} provider add <id> --driver openai|anthropic|gemini --endpoint <url>`."
+            ),
             ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. } => {
                 "Fix the JSON by hand, or move the file away to start from defaults.".to_owned()
@@ -924,6 +930,9 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderUsesCliLogin { command, .. } => {
             Some(format!("Sign in with `{command}` instead."))
         }
+        CliError::AddressNeedsKey { id } => Some(format!(
+            "Give the key for that address with `{bin} provider login {id}`, or go back to OpenAI with `{bin} provider add {id} --endpoint \"\"`."
+        )),
         CliError::LoginNotVerified { id } => Some(format!("Test it with `{bin} provider test {id}`.")),
         CliError::ProviderNotSignedIn { id } => Some(format!(
             "Run `{bin} provider login {id}` again and finish the sign-in in the browser it opens."

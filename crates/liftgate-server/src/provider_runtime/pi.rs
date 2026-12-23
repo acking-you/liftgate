@@ -30,17 +30,27 @@ pub(super) fn session_file(
         tracing::warn!(dir, name, "no state directory to write the session file in");
         return None;
     };
-    let path = root.join(dir).join(name);
-    let current = std::fs::read(&path).is_ok_and(|on_disk| on_disk == content.as_bytes());
-    let written = || {
-        liftgate_state_file::create_private_dir_all(&root.join(dir))?;
-        liftgate_state_file::write_private(&path, content.as_bytes())
-    };
-    if !current && let Err(err) = written() {
-        tracing::warn!(path = %path.display(), error = ?err, "failed to write the session file");
-        return None;
+    match write_session_file(&root.join(dir), name, content) {
+        Ok(path) => Some(path.display().to_string()),
+        Err(err) => {
+            tracing::warn!(dir, name, error = ?err, "failed to write the session file");
+            None
+        }
     }
-    Some(path.display().to_string())
+}
+
+/// Writes `content` owner-only to `<dir>/<name>` when it is missing or out of date.
+pub(super) fn write_session_file(
+    dir: &Path,
+    name: &str,
+    content: &str,
+) -> Result<PathBuf, liftgate_state_file::StateFileError> {
+    let path = dir.join(name);
+    if !std::fs::read(&path).is_ok_and(|on_disk| on_disk == content.as_bytes()) {
+        liftgate_state_file::create_private_dir_all(dir)?;
+        liftgate_state_file::write_private(&path, content.as_bytes())?;
+    }
+    Ok(path)
 }
 
 /// `-e <bridge>`: the bridge extension (`<state root>/pi/liftgate-bridge.mjs`).

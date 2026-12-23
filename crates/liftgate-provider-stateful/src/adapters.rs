@@ -14,6 +14,7 @@ use liftgate_types::{
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::sessions::SessionKind;
 use crate::stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig};
 
 const PARALLEL_TOOL_CALL_SETTLE_MS: u64 = 15;
@@ -41,6 +42,17 @@ impl StatefulDialect {
         match self {
             Self::GrokAcp | Self::CodeBuddyAcp => true,
             Self::CodexAppServer | Self::PiRpc | Self::OmpRpc => false,
+        }
+    }
+
+    /// How the sessions of one process are told apart, for a CLI that runs several at once.
+    /// CodeBuddy 2.191 stops answering a session when another opens, and gives that session its
+    /// own tools back. Pi and Oh My Pi have one session at a time.
+    pub(crate) const fn session_kind(self) -> Option<SessionKind> {
+        match self {
+            Self::CodexAppServer => Some(SessionKind::CodexThread),
+            Self::GrokAcp => Some(SessionKind::Acp),
+            Self::CodeBuddyAcp | Self::PiRpc | Self::OmpRpc => None,
         }
     }
 
@@ -92,6 +104,8 @@ pub struct StatefulTurnInput {
     pub cwd: PathBuf,
     pub mcp_servers: Vec<McpServerConfig>,
     pub dynamic_tools: Vec<StatefulClientToolSpec>,
+    /// Where Codex finds its model, if not at OpenAI.
+    pub base_url: Option<String>,
 }
 
 /// Streaming event emitted by a stateful stdio session turn.
@@ -348,7 +362,6 @@ impl StatefulDialect {
             Self::GrokAcp => vec![
                 "agent".to_owned(),
                 "--no-leader".to_owned(),
-                "--always-approve".to_owned(),
                 "stdio".to_owned(),
             ],
             Self::CodeBuddyAcp => crate::codebuddy::codebuddy_default_args(),

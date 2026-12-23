@@ -4,14 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.61] - 2026-12-24
+
 ### Added
 
 - Run any harness on the Gemini App with `lg cx -P gemini-app`. It works on Google's own page in the browser you use, through a Liftgate extension the dashboard connects, so your sign-in stays there. Pick Carbon, Neon or Helium and a thinking level in the harness's model menu. All sessions share a modest pace, so that Google is less likely to ask for a human check or limit the account. **Plan quota** and `lg quota` show its 5-hour and weekly limits. Read the [caveats](docs/providers.md#built-in-providers) first: Google's terms restrict automated access and the account is yours. ([#114](https://github.com/acking-you/liftgate/issues/114))
 
+### Changed
+
+- All conversations on the same Codex app-server or Grok sign-in now share one CLI process. Each keeps a session of its own, so instructions, tools and results stay apart. Nine conversations take about 110 MB instead of 850 MB on Codex and about 130 MB instead of 650 MB on Grok, and a new Grok conversation starts in about 0.2 seconds instead of 2. Every sign-in still has its own process. If you sign in with `codex login` or `grok login` in your own terminal, new conversations can stay on the previous account for up to 30 minutes. CodeBuddy, Pi and Oh My Pi keep one process per conversation, because each of their processes serves only one at a time.
+- Liftgate itself now shortens a tool result over 40,000 bytes or a prompt over 96 KiB for Grok, also in passthrough mode and in requests without tools. Grok takes no more at once and used to put the rest into a file on the gateway host. The model reads the rest with `read_context_spill`.
+
+### Security
+
+- Grok's model can no longer run commands or read and change files on the gateway host. Grok 2 ignores the list of tools it may use, so with Liftgate 0.3.60 and earlier its own shell and file tools ran there without asking, and the client did not see it. The MCP servers in your own Grok, Claude Code and Cursor settings were open to it too. Rules in a folder of Liftgate's own now deny all of these. The model gets an error and goes on with the client's tools. Grok sessions also no longer run the hooks, or read the instructions and skills, that you set up for Claude Code and Cursor.
+
 ### Fixed
 
+- The `--endpoint` of a `codex-app-server` instance takes effect. Codex no longer reads the variable that Liftgate passed it in, so conversations and the key went to OpenAI instead of the server you chose. That server gets the key you give for it, never a ChatGPT sign-in. An address that you set before applies from now on. If its instance has no key, it asks for one; `--endpoint ""` brings it back to OpenAI. The dashboard has a field for the address and no longer clears it when you save the instance, and testing the instance asks that server. Grok, CodeBuddy, Pi, Oh My Pi and Antigravity cannot use another address, and now say so.
+- An instance that you give another `--driver`, or make from one with `--from`, no longer takes the old vendor's address or key along.
+- In passthrough mode, Grok and CodeBuddy get all of the client's tools. From the 41st on, they were left out without notice.
 - When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.
 - Quota errors no longer name Antigravity when another provider refused the request.
+- When Claude Code loads an MCP tool in the middle of a turn, the conversation leaves nothing running behind on Codex app-server, Grok or CodeBuddy. Until now each such tool left one more process.
+- Conversations on Codex app-server, Grok, CodeBuddy, Pi and Oh My Pi end after 45 minutes without use, and their processes with them. They used to stay until the next request to one of these agents.
 - On Windows, `lg cxa` opens the Codex App with Full Access again. The App asked to finish a Windows setup that could not succeed, and choosing Full Access went straight back to asking for approval. Run `lg cxa --restart-app` once if the window is already open.
 
 ## [0.3.60] - 2026-12-23

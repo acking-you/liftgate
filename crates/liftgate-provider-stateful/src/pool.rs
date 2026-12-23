@@ -19,9 +19,10 @@ use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
     normalize_tool_call_stem,
 };
+use crate::shared::{ProcessKey, Processes};
 use crate::stdio_rpc::StdioRpcPeer;
 
-/// Default cap on resident non-`agy` stateful child processes across providers.
+/// Default cap on resident non-`agy` stateful sessions across providers.
 pub const DEFAULT_MAX_POOLED_STATEFUL_SESSIONS: usize = 16;
 /// Default idle TTL (`45 minutes`) before an untouched stateful session is reaped.
 pub const DEFAULT_STATEFUL_IDLE_TTL: Duration = Duration::from_secs(45 * 60);
@@ -157,6 +158,33 @@ pub enum StatefulCheckout {
 #[derive(Default)]
 struct PoolInner {
     entries: VecDeque<Box<PooledDialectSession>>,
+    processes: Processes,
+}
+
+impl PoolInner {
+    /// Ends the sessions whose process is gone or that nobody used for `idle_ttl`.
+    fn evict_expired(&mut self, now: Instant, idle_ttl: Duration) {
+        self.entries.retain(|entry| {
+            !entry.peer.is_closed() && now.saturating_duration_since(entry.last_active) <= idle_ttl
+        });
+        self.processes.drop_stale();
+    }
+
+    /// Takes out the suspended session that waits for this request. Branches can wait for the same
+    /// calls: one that can go on comes first, then the newest.
+    fn take_waiting(
+        &mut self,
+        waits: impl Fn(&PooledDialectSession) -> bool,
+        fits: impl Fn(&PooledDialectSession) -> bool,
+    ) -> Option<Box<PooledDialectSession>> {
+        let (idx, _) = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.is_suspended() && waits(entry))
+            .max_by_key(|(idx, entry)| (fits(entry), *idx))?;
+        self.entries.remove(idx)
+    }
 }
 
 /// Bounded LRU session pool for `codex app-server` and `grok-acp` child processes.
@@ -199,6 +227,14 @@ impl StatefulSessionPool {
         }
     }
 
+    pub(crate) fn with_processes<T>(&self, act: impl FnOnce(&mut Processes) -> T) -> T {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        act(&mut guard.processes)
+    }
+
     /// Checks out either a suspended tool-continuation session or an idle prefix-matched warm session.
     /// The hashes of `conv_msgs` come back with it, for the turn to add its reply to.
     #[must_use]
@@ -226,37 +262,35 @@ impl StatefulSessionPool {
         } = lookup;
         let previous_response_id = request.previous_response_id.as_deref();
         let delivery = CodexWait::delivery(request, model);
-        let now = Instant::now();
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
 
-        guard.entries.retain(|entry| {
-            !entry.peer.is_closed()
-                && now.saturating_duration_since(entry.last_active) <= self.idle_ttl
-        });
+        guard.evict_expired(Instant::now(), self.idle_ttl);
 
-        let matches_launch = |entry: &PooledDialectSession| {
+        let same_provider = |entry: &PooledDialectSession| {
             entry.provider_id == provider_id
                 && entry.account_generation == account_generation
                 && entry.dialect == dialect
-                && entry.system_fingerprint == system_fingerprint
         };
-        // The request answers a suspended session's open calls, so nobody else will come for one
-        // that lacks the current tools: it is dropped, and a new session gets the whole history.
-        let has_tools = |session: &PooledDialectSession| {
-            !tools_fixed || session.tools_fingerprint == tools_fingerprint
+        // Whether a session can go on with the current instructions and tools.
+        let fits = |entry: &PooledDialectSession| {
+            entry.system_fingerprint == system_fingerprint
+                && (!tools_fixed || entry.tools_fingerprint == tools_fingerprint)
         };
 
         // 1. Priority match: suspended session awaiting tool results for its open turn.
-        if let Some(idx) = guard.entries.iter().rposition(|entry| {
-            matches_launch(entry)
-                && entry.codex_thread == request.codex_thread
-                && entry.is_suspended()
-                && matches_suspended_entry(entry, previous_response_id, conv_msgs, conv_hashes)
-        }) && let Some(session) = guard.entries.remove(idx)
-            && has_tools(&session)
+        // The request answers its calls, so nobody else will come for it. If it does not fit, it
+        // ends here, and a new session gets the whole history.
+        if let Some(session) = guard.take_waiting(
+            |entry| {
+                same_provider(entry)
+                    && entry.codex_thread == request.codex_thread
+                    && matches_suspended_entry(entry, previous_response_id, conv_msgs, conv_hashes)
+            },
+            fits,
+        ) && fits(&session)
         {
             let delta_start = session.conversation_len.min(conv_msgs.len());
             return StatefulCheckout::ResumedSuspended {
@@ -270,14 +304,15 @@ impl StatefulSessionPool {
         // round trip. Do not manufacture a tool call in the client's history.
         if let Some(mail) = delivery
             && let Some(delta_start) = conv_msgs.len().checked_sub(mail.message_count())
-            && let Some(idx) = guard.entries.iter().rposition(|entry| {
-                matches_launch(entry)
-                    && entry.is_suspended()
-                    && entry.codex_wait.as_ref() == Some(&mail.key)
-                    && entry.pending_tool_call_ids.len() == 1
-            })
-            && let Some(session) = guard.entries.remove(idx)
-            && has_tools(&session)
+            && let Some(session) = guard.take_waiting(
+                |entry| {
+                    same_provider(entry)
+                        && entry.codex_wait.as_ref() == Some(&mail.key)
+                        && entry.pending_tool_call_ids.len() == 1
+                },
+                fits,
+            )
+            && fits(&session)
             && let [id] = session.pending_tool_call_ids.as_slice()
         {
             drop(guard);
@@ -290,9 +325,10 @@ impl StatefulSessionPool {
 
         // 2. Prefix match: warm idle session at a completed turn boundary.
         if let Some(idx) = guard.entries.iter().rposition(|entry| {
-            matches_launch(entry)
+            same_provider(entry)
                 && entry.codex_thread == request.codex_thread
                 && !entry.is_suspended()
+                && entry.system_fingerprint == system_fingerprint
                 && entry.tools_fingerprint == tools_fingerprint
                 && matches_idle_prefix(entry, previous_response_id, conv_hashes)
         }) && let Some(session) = guard.entries.remove(idx)
@@ -317,13 +353,7 @@ impl StatefulSessionPool {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        guard.entries.retain(|entry| {
-            !entry.peer.is_closed()
-                && session
-                    .last_active
-                    .saturating_duration_since(entry.last_active)
-                    <= self.idle_ttl
-        });
+        guard.evict_expired(session.last_active, self.idle_ttl);
         while guard.entries.len() >= self.max_sessions {
             if let Some(idle_pos) = guard.entries.iter().position(|e| !e.is_suspended()) {
                 guard.entries.remove(idle_pos);
@@ -334,17 +364,41 @@ impl StatefulSessionPool {
         guard.entries.push_back(session);
     }
 
-    /// Hand a small machine's idle CLI capacity to the next provider.
+    /// Hand a small machine's idle CLI capacity to the next provider, and return how many
+    /// processes end. The one for `keep` stays with its sessions, which cost little beside it.
     /// Checked-out peers are outside the pool. Never drop a live tool call.
-    pub fn retire_idle(&self) -> usize {
+    pub fn retire_idle(&self, keep: Option<&ProcessKey>) -> usize {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let PoolInner { entries, processes } = &mut *guard;
+        let kept = keep.and_then(|key| processes.next(key));
+        let (stay, end): (VecDeque<_>, VecDeque<_>) = entries.drain(..).partition(|entry| {
+            entry.is_suspended()
+                || !entry.pending_tool_call_ids.is_empty()
+                || kept
+                    .as_ref()
+                    .is_some_and(|kept| entry.peer.is_with(&kept.peer))
+        });
+        *entries = stay;
+        let mut ended = 0;
+        for session in end {
+            // The last session of a process that takes no more takes the process with it.
+            ended += usize::from(session.peer.is_alone());
+        }
+        ended + processes.retire_unused(kept.as_ref())
+    }
+
+    /// Ends the sessions past their idle time, returning the number removed. Every lookup does this
+    /// too, but the last sessions of a day may not see another one.
+    pub fn evict_expired(&self) -> usize {
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = guard.entries.len();
-        guard
-            .entries
-            .retain(|entry| entry.is_suspended() || !entry.pending_tool_call_ids.is_empty());
+        guard.evict_expired(Instant::now(), self.idle_ttl);
         before - guard.entries.len()
     }
 
@@ -358,6 +412,7 @@ impl StatefulSessionPool {
         guard
             .entries
             .retain(|entry| entry.provider_id != provider_id);
+        guard.processes.evict_provider(provider_id);
         before.saturating_sub(guard.entries.len())
     }
 
@@ -369,6 +424,7 @@ impl StatefulSessionPool {
         };
         let count = guard.entries.len();
         guard.entries.clear();
+        guard.processes.clear();
         count
     }
 }

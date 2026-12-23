@@ -693,12 +693,14 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         .then(build_read_context_spill_wire_tool);
 
     if !should_virtualize {
-        let direct_cap = if config.disable_virtualization && target_mode.is_loopback() {
-            let aux_slots = usize::from(options.enable_context_spill_reader);
-            budget.max_eager_tools.saturating_sub(aux_slots)
-        } else {
-            usize::MAX
-        };
+        // Nothing else can reach a tool that is left out here. Only agy drops the ones beyond.
+        let direct_cap =
+            if config.disable_virtualization && target_mode == VirtualizationTargetMode::AgyAcp {
+                let aux_slots = usize::from(options.enable_context_spill_reader);
+                budget.max_eager_tools.saturating_sub(aux_slots)
+            } else {
+                usize::MAX
+            };
         for c in eligible {
             if wire_tools.len() >= direct_cap {
                 break;

@@ -19,6 +19,8 @@ pub enum ProviderRegistryError {
     LocalAccountUnavailable,
     #[error("provider instance ID limit reached")]
     InstanceLimit,
+    #[error("{driver} cannot use this address")]
+    EndpointUnsupported { driver: &'static str },
     #[error("unknown provider `{provider_id}`")]
     UnknownProvider { provider_id: String },
 

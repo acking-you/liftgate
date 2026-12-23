@@ -146,7 +146,7 @@ impl<B: AcpBackend> AppState<B> {
                                 .into(),
                         }
                     })?;
-                    registry.release_idle_cli().await;
+                    registry.release_idle_cli(None).await;
                     let _turn = self
                         .pool
                         .prepare_worker(&agy_backend, Some(&self.agy_backends), permit)

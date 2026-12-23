@@ -265,10 +265,12 @@ impl RegistryInner {
         }
         match &profile.auth {
             // A CLI or Grok Bot.app keeps its own sign-in, which is only asked when used. Any
-            // other Grok Bot instance needs a sign-in of its own.
+            // other Grok Bot instance needs a sign-in of its own, and a Codex instance a key for a
+            // server other than OpenAI's.
             ApiKeySource::None => {
-                profile.driver != ProviderDriverKind::GrokBot
-                    || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
+                profile.codex_base_url().is_none()
+                    && (profile.driver != ProviderDriverKind::GrokBot
+                        || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile))
             }
             ApiKeySource::Env { .. } | ApiKeySource::Stored => {
                 resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys).is_some()
@@ -1167,6 +1169,9 @@ impl ProviderRegistry {
 
     /// Inserts or replaces `profile`. `secret`: `None` keeps the vault, `Some("")` removes the
     /// stored key, anything else stores it (trimmed) in `credentials.json`.
+    ///
+    /// A key does not follow to another server ([`ProviderProfileConfig::keeps_key_of`]): with
+    /// `None` the stored one is removed, and a variable counts only if `profile` names a new one.
     pub fn upsert_provider(
         &self,
         profile: ProviderProfileConfig,
@@ -1223,7 +1228,21 @@ impl ProviderRegistry {
             if let Some(explicit) = profile.explicit_data_dir() {
                 profile.data_dir = Some(next.normalize_explicit_data_dir(explicit));
             }
+            if !profile.endpoint_fits() {
+                return Err(ProviderRegistryError::EndpointUnsupported {
+                    driver: profile.driver.display_name(),
+                });
+            }
+            profile.drop_idle_endpoint();
             let old = next.config.get(&profile.id);
+            let keeps_key = old.is_none_or(|old| profile.keeps_key_of(old));
+            if !keeps_key
+                && secret.is_none()
+                && matches!(profile.auth, ApiKeySource::Env { .. })
+                && old.is_some_and(|old| old.auth == profile.auth)
+            {
+                profile.auth = ApiKeySource::Stored;
+            }
             let prior_link = old.and_then(|p| p.local_account.as_ref());
             // General profile editors may change models and proxies, never
             // choose a native login, replace its command or overwrite its keys.
@@ -1253,6 +1272,8 @@ impl ProviderRegistry {
                 } else {
                     next.credentials.keys.insert(id, trimmed.to_owned());
                 }
+            } else if !keeps_key {
+                next.credentials.keys.remove(&id);
             }
             Ok(true)
         })
@@ -2155,6 +2176,30 @@ mod tests {
         reg.upsert_provider(corp, Some("test-only".into()))?;
         let corp_fork = reg.fork_provider(&id("corp")?, None, None)?.ok_or("corp")?;
         assert!(reg.has_stored_key(&corp_fork));
+        // A key goes to no server the user did not choose. An address that the driver cannot use is
+        // refused, and one that an older version left is dropped, as is OpenAI's own for Codex.
+        let codex = ProviderDriverKind::CodexAppServer;
+        for (driver, endpoint, is_refused) in [
+            (
+                ProviderDriverKind::GrokAcp,
+                "https://llm.example.test/v1",
+                true,
+            ),
+            (codex, "https://api.anthropic.com/v1", true),
+            (codex, "https://api.openai.com/v1", false),
+        ] {
+            let mut keyed = liftgate_provider_instances::new_instance(id("keyed")?, driver);
+            keyed.endpoint = Some(endpoint.into());
+            let mut saved = reg.config_snapshot();
+            saved.upsert(keyed.clone());
+            let loaded = saved.normalized();
+            assert_eq!(loaded.get(&keyed.id).ok_or("keyed")?.endpoint, None);
+            let refused = match reg.upsert_provider(keyed, Some("test-only".into())) {
+                Err(ProviderRegistryError::EndpointUnsupported { .. }) => true,
+                other => other.map(|()| false)?,
+            };
+            assert_eq!(refused, is_refused, "{endpoint}");
+        }
         let fresh = reg
             .add_driver_instance(ProviderDriverKind::AnthropicMessages, None)?
             .ok_or("fresh")?;

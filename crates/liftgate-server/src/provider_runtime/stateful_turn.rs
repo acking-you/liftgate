@@ -39,6 +39,31 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
     };
 
+    let base_url = resolved
+        .profile
+        .codex_base_url()
+        .map(std::borrow::Cow::into_owned);
+    let key = resolved.api_key.as_deref().map(str::trim);
+    if base_url.is_some() && key.is_none_or(str::is_empty) {
+        let id = resolved.profile.id.as_str();
+        let missing = PlatformApiError::MissingCredentials {
+            provider_id: id.to_owned(),
+            hint: format!(
+                "its address needs a key of its own, because a ChatGPT sign-in is only for OpenAI. Run `lg provider login {id}`, or remove the address"
+            ),
+        };
+        let model = req.requested_model.clone().unwrap_or_default();
+        let err = map_platform_error_to_gateway(missing, &model);
+        return Err(reject_before_task(
+            telemetry,
+            &resolved,
+            protocol,
+            &req,
+            &response_id,
+            err,
+        ));
+    }
+
     // Claude Code's WebSearch / WebFetch are deferred tools a running Codex thread cannot load;
     // give `codex app-server` its own live web search (which also opens pages) instead.
     let (caller_search, caller_fetch) =
@@ -50,12 +75,15 @@ pub(super) async fn execute_stateful_dialect_turn(
     let effective_native_web_search =
         (req.enable_native_web_search || req.enable_native_web_fetch || codex_hosted_web)
             && resolved.capabilities.supports_native_web_search;
-    // CodeBuddy needs the loopback catalog even when the optional agy
-    // bridge is disabled. Its own workspace tools stay off.
-    let mcp_enabled =
-        cfg.mcp_tool_bridge.load(Ordering::Relaxed) || dialect == StatefulDialect::CodeBuddyAcp;
-    let use_loopback_mcp =
-        dialect.is_acp() && !req.client_tools.is_empty() && mcp_enabled && cfg.mcp_server.is_some();
+    // Grok puts the middle of a long prompt into a file, and its rules keep files from the model.
+    // Liftgate shortens the prompt instead. The rest is read through `lg`, also without tools.
+    let is_grok = dialect == StatefulDialect::GrokAcp;
+    let needs_reader = is_grok && grok::is_long(&req);
+    // Grok and CodeBuddy have the client's tools from `lg` alone, also when the bridge that is
+    // optional for agy is off. Their own workspace tools stay off.
+    let use_loopback_mcp = dialect.is_acp()
+        && (!req.client_tools.is_empty() || needs_reader)
+        && cfg.mcp_server.is_some();
     let (program, args) = stateful_command(
         &resolved,
         dialect,
@@ -108,6 +136,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         req.auxiliary_task.is_none()
             && !req.client_tools.is_empty()
             && (!dialect.is_acp() || use_loopback_mcp),
+        is_grok && use_loopback_mcp,
     );
 
     let data_dir = telemetry
@@ -137,13 +166,25 @@ pub(super) async fn execute_stateful_dialect_turn(
         data_dir.as_deref(),
     );
 
+    let isolated_cwd = || {
+        let cwd = cfg.isolated_session_cwd.clone();
+        cwd.unwrap_or_else(std::env::temp_dir)
+    };
+    let (cwd, session_cwd) = if is_grok {
+        let root = telemetry.provider_registry().state_root();
+        let root = root.unwrap_or_else(isolated_cwd);
+        // Only the session's folder depends on the request, so that one process serves both kinds.
+        (
+            grok::session_folder(&root, false, true)?,
+            grok::session_folder(&root, effective_native_web_search, use_loopback_mcp)?,
+        )
+    } else {
+        (isolated_cwd(), isolated_cwd())
+    };
     let spawn_cfg = StdioSpawnConfig {
         program,
         args,
-        cwd: cfg
-            .isolated_session_cwd
-            .clone()
-            .unwrap_or_else(std::env::temp_dir),
+        cwd,
         env,
         env_remove,
         max_line_bytes: cfg.limits.max_line_bytes().get(),
@@ -180,7 +221,9 @@ pub(super) async fn execute_stateful_dialect_turn(
             },
             &mut noop_spill,
         );
-        if !matches!(resolved.optimization.mode(), OptimizationMode::Passthrough) {
+        if !req.client_tools.is_empty()
+            && !matches!(resolved.optimization.mode(), OptimizationMode::Passthrough)
+        {
             let rules = if dialect == StatefulDialect::CodeBuddyAcp {
                 build_codebuddy_acp_bridge_rules(
                     "lg",
@@ -454,6 +497,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                 tools_fixed,
             })
     };
+    let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
+    // A process belongs to one sign-in. Its sessions keep the conversations of that account apart.
+    let shared_process = (dialect == StatefulDialect::CodexAppServer
+        || (dialect == StatefulDialect::GrokAcp && is_grok_native))
+        .then(|| ProcessKey {
+            provider_id: provider_id_str.clone(),
+            account_generation: resolved.catalog_generation,
+            launch: spawn_cfg.clone(),
+        });
     // The parent and its child may alternate several times. Waking an
     // existing CLI needs no new worker. Keep its peer warm for the next
     // message unless we need the memory or a cold start is unavoidable.
@@ -462,7 +514,10 @@ pub(super) async fn execute_stateful_dialect_turn(
             || ProviderRuntimeRegistry::cli_under_pressure()
         {
             park.await;
-            telemetry.provider_registry().release_idle_cli().await;
+            telemetry
+                .provider_registry()
+                .release_idle_cli(shared_process.as_ref())
+                .await;
         }
         Some(permit)
     } else {
@@ -504,7 +559,6 @@ pub(super) async fn execute_stateful_dialect_turn(
     let enable_native_web_search = effective_native_web_search;
     let client_emits_web_search = req.caller_web_search();
     let client_emits_web_fetch = req.caller_web_fetch();
-    let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
     let upstream_wire = UpstreamWireSummary {
         provider_id: provider_id_str.clone(),
         driver: resolved.profile.driver,
@@ -582,6 +636,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         let shared_mcp_handle: Arc<Mutex<Option<Arc<McpSessionHandle>>>> =
             Arc::new(Mutex::new(None));
         let shared_mcp_for_run = Arc::clone(&shared_mcp_handle);
+        let stateful_pool = telemetry_for_worker.provider_registry();
         let any_client_event_emitted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let any_emitted_for_run = Arc::clone(&any_client_event_emitted);
 
@@ -691,7 +746,11 @@ pub(super) async fn execute_stateful_dialect_turn(
                 deadline,
                 drive_stateful_session_step(
                     checkout,
+                    stateful_pool.stateful_pool(),
+                    shared_process.as_ref(),
                     &spawn_cfg,
+                    &session_cwd,
+                    base_url.as_deref(),
                     dialect,
                     &provider_id_for_run,
                     resolved.catalog_generation,
@@ -819,7 +878,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                 Some(incoming) = mcp_recv_fut, if has_mcp => {
                     let Some(ref handle) = cur_mcp_handle else { continue };
                     match handle.resolve_incoming_call(incoming, &req.client_tools) {
-                        ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, reply, kind } => {
+                        ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, mut reply, kind } => {
                             zero_rtt_count = zero_rtt_count.saturating_add(1);
                             match kind {
                                 LocalReplyKind::Search => task_guard.record_zero_rtt_search(),
@@ -827,6 +886,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                                     task_guard.record_zero_rtt_preflight_heal();
                                 }
                                 LocalReplyKind::SpillRead => {}
+                            }
+                            if is_grok {
+                                reply.content = grok::fit_content(history_spill.as_ref(), reply.content).await;
                             }
                             let _ = reply_tx.send(reply);
                         }
@@ -1245,7 +1307,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     && !fin.session.is_suspended()
                     && fin.session.pending_tool_call_ids.is_empty()
                 {
-                    pool.retire_idle();
+                    pool.retire_idle(shared_process.as_ref());
                 }
                 pool.checkin(fin.session);
             }

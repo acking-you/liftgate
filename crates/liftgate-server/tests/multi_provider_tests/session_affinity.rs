@@ -4,6 +4,7 @@ use super::*;
 async fn warm_codex_grok_and_pi_stateful_pools_reuse_single_child_process_across_tool_and_followup_turns()
  {
     use liftgate_server::mcp_bridge::LoopbackMcpServer;
+    use liftgate_types::telemetry::ProviderReadiness;
     use std::os::unix::fs::PermissionsExt;
 
     let tmp_dir = std::env::temp_dir().join(format!("lg-warm-stateful-{}", uuid::Uuid::new_v4()));
@@ -12,49 +13,76 @@ async fn warm_codex_grok_and_pi_stateful_pools_reuse_single_child_process_across
     let codex_script = tmp_dir.join("warm_codex.py");
     let codex_spawns = tmp_dir.join("codex_spawns.txt");
     let codex_turns = tmp_dir.join("codex_turns.log");
+    // Names the process whose sign-in has expired.
+    let codex_expired = tmp_dir.join("codex_expired.txt");
     let codex_py = format!(
         r#"#!/usr/bin/env python3
-import json, sys
+import json, os, sys
+assert "secret" not in " ".join(sys.argv), "every user of the machine can read this"
 with open({spawns_lit}, "a") as sf:
-    sf.write("1\n")
-turn_idx = 0
+    sf.write(f"{{os.getpid()}}\n")
+turns = {{}}
+asked = {{}}
+def send(rec):
+    sys.stdout.write(json.dumps({{"jsonrpc":"2.0", **rec}}) + "\n")
+    sys.stdout.flush()
+def note(line):
+    with open({turns_lit}, "a") as tf:
+        tf.write(line + "\n")
+def say(thread, text):
+    send({{"method":"item/agentMessage/delta","params":{{"threadId":thread,"delta":text}}}})
+    send({{"method":"turn/completed","params":{{"threadId":thread,"turn":{{"status":"completed"}}}}}})
 for raw in sys.stdin:
     msg = json.loads(raw)
     method = msg.get("method", "")
     mid = msg.get("id")
+    params = msg.get("params") or {{}}
+    thread = params.get("threadId")
     if method == "initialize":
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"userAgent":"warm-codex"}}}}) + "\n")
-        sys.stdout.flush()
+        send({{"id":mid,"result":{{"userAgent":"warm-codex"}}}})
+    elif method == "account/login/start":
+        note("LOGIN:" + params["apiKey"])
+        send({{"id":mid,"result":{{}}}})
     elif method == "thread/start":
-        with open({turns_lit}, "a") as tf:
-            tf.write("TOOLS:" + json.dumps(msg["params"].get("dynamicTools")) + "\n")
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"thread":{{"id":"thr_live"}}}}}}) + "\n")
-        sys.stdout.flush()
+        thread = f"thr_{{len(turns) + 1}}"
+        turns[thread] = 0
+        note("TOOLS:" + json.dumps(params.get("dynamicTools")))
+        name = params["config"]["model_provider"]
+        entry = params["config"].get("model_providers", {{}}).get(name, {{}})
+        assert "requires_openai_auth" not in entry, "the account is for OpenAI alone"
+        note(f"MODEL:{{name}} {{entry.get('base_url')}} {{os.environ.get(entry.get('env_key', ''))}}")
+        send({{"id":mid,"result":{{"thread":{{"id":thread}}}}}})
     elif method == "turn/start":
-        turn_idx += 1
-        txt = msg["params"]["input"][0]["text"]
-        with open({turns_lit}, "a") as tf:
-            tf.write(f"TURN_{{turn_idx}}:" + json.dumps(txt) + "\n")
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"turn":{{"id":f"t_{{turn_idx}}"}}}}}}) + "\n")
-        sys.stdout.flush()
-        if turn_idx == 1:
-            call = {{"jsonrpc":"2.0","id":401,"method":"item/tool/call","params":{{"callId":"call_warm_1","threadId":"thr_live","turnId":"t_1","tool":"read_file","arguments":{{"path":"Cargo.toml"}}}}}}
-            sys.stdout.write(json.dumps(call) + "\n")
+        turns[thread] += 1
+        txt = params["input"][0]["text"]
+        note(f"TURN_{{turns[thread]}}:" + json.dumps(txt))
+        send({{"id":mid,"result":{{"turn":{{"id":f"t_{{turns[thread]}}"}}}}}})
+        expired = open({expired_lit}).read().split() if os.path.exists({expired_lit}) else []
+        if str(os.getpid()) in expired:
+            error = {{"message":"signed out","codexErrorInfo":"unauthorized"}}
+            records = [{{"method":"turn/completed","params":{{"threadId":thread,"turn":{{"status":"failed","error":error}}}}}}]
+            if "late" in expired:
+                records.insert(0, {{"method":"item/agentMessage/delta","params":{{"threadId":thread,"delta":"Half"}}}})
+            sys.stdout.write("".join(json.dumps(rec) + "\n" for rec in records))
             sys.stdout.flush()
+        elif turns[thread] == 1:
+            asked[400 + len(turns)] = thread
+            send({{"id":400 + len(turns),"method":"item/tool/call","params":{{"callId":"call_warm_1","threadId":thread,"turnId":"t_1","tool":"read_file","arguments":{{"path":"Cargo.toml"}}}}}})
         else:
-            delta = {{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"Codex Turn 3 delta OK: " + txt}}}}
-            done = {{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}
-            sys.stdout.write(json.dumps(delta) + "\n" + json.dumps(done) + "\n")
-            sys.stdout.flush()
-    elif mid == 401 and "result" in msg:
-        tool_text = msg["result"]["contentItems"][0]["text"]
-        delta = {{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"delta":"Codex resumed: " + tool_text}}}}
-        done = {{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}
-        sys.stdout.write(json.dumps(delta) + "\n" + json.dumps(done) + "\n")
-        sys.stdout.flush()
+            say(thread, "Codex Turn 3 delta OK: " + txt)
+    elif method == "thread/unsubscribe":
+        note("END:" + thread)
+        send({{"id":mid,"result":{{"status":"unsubscribed"}}}})
+    elif method:
+        if mid is not None:
+            send({{"id":mid,"result":{{}}}})
+    elif mid in asked and "result" in msg:
+        thread = asked.pop(mid)
+        say(thread, "Codex resumed: " + msg["result"]["contentItems"][0]["text"])
 "#,
         spawns_lit = serde_json::to_string(&codex_spawns.to_string_lossy().into_owned()).unwrap(),
         turns_lit = serde_json::to_string(&codex_turns.to_string_lossy().into_owned()).unwrap(),
+        expired_lit = serde_json::to_string(&codex_expired.to_string_lossy().into_owned()).unwrap(),
     );
     std::fs::write(&codex_script, codex_py).unwrap();
     std::fs::set_permissions(&codex_script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -64,75 +92,102 @@ for raw in sys.stdin:
     let grok_turns = tmp_dir.join("grok_turns.log");
     let grok_py = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, urllib.request
-mcp_url = None
-prompt_idx = 0
+import json, os, sys, threading, urllib.request
+sessions = {{}}
+writing = threading.Lock()
+def send(rec):
+    with writing:
+        sys.stdout.write(json.dumps({{"jsonrpc":"2.0", **rec}}) + "\n")
+        sys.stdout.flush()
+def note(path, line):
+    with open(path, "a") as log:
+        log.write(line + "\n")
+def say(session, kind, text):
+    update = {{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}
+    send({{"method":"session/update","params":{{"sessionId":session,"update":update}}}})
+def rpc(url, method, params):
+    call = {{"jsonrpc":"2.0","id":11,"method":method,"params":params}}
+    req = urllib.request.Request(url, data=json.dumps(call).encode(), headers={{"Content-Type":"application/json"}})
+    # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+    with direct.open(req, timeout=10) as resp:
+        return json.load(resp)["result"]
+def use(url, name, arguments):
+    return rpc(url, "tools/call", {{"name":name,"arguments":arguments}})["content"][0]["text"]
+def prompt(mid, session, url, txt):
+    sessions[session][1] += 1
+    note({turns_lit}, f"PROMPT_{{sessions[session][1]}}:" + json.dumps(txt))
+    if len(txt.encode()) > 100000:
+        txt = "Grok puts the middle of a longer prompt into a file"
+    if "stepped away" in txt and url:
+        assert "hidden row" not in txt
+        ref = txt.split('with path "')[1].split('"')[0]
+        say(session, "agent_message_chunk", use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}}))
+    elif sessions[session][1] == 1 and url and "Repeat all" not in txt:
+        if "Read Cargo.toml" in txt:
+            for kind, text in [("agent_message_chunk", "Looking"), ("agent_thought_chunk", "fixture"), ("agent_message_chunk", "Reading")]:
+                say(session, kind, text)
+        name, arguments = "exec", {{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}
+        if "wait for a peer" in txt:
+            name, arguments = "wait_agent", {{}}
+        if "Queued batch" in txt:
+            arguments["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
+        if "Wait for cell" in txt:
+            name, arguments = "wait", {{"cell_id":"1"}}
+        if "Long file" in txt:
+            name, arguments = "read_file", {{"path":"long.txt"}}
+        tool_out = use(url, name, arguments)
+        assert len(tool_out.encode()) <= 40000, "Grok puts a longer result into a file"
+        if "Queued batch" in txt:
+            assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
+            tool_out = "complete batch"
+        if "Large batch" in txt or "Wait for cell" in txt:
+            assert "hidden row" not in tool_out and "short reply" in tool_out
+            ref = tool_out.split("with path `")[1].split("`")[0]
+            tool_out = use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}})
+        if "Long file" in txt:
+            assert "hidden row" not in tool_out and "last row" in tool_out
+            assert "[User follow-up]: begin word" in tool_out and tool_out.endswith("word end"), "said meanwhile"
+            ref = tool_out.split("saved locally at `")[1].split("`")[0]
+            tool_out = use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}})
+        if name == "wait_agent":
+            tool_out = session + " " + tool_out
+        say(session, "agent_message_chunk", "Grok MCP resumed: " + tool_out)
+    else:
+        listed = [tool["name"] for tool in rpc(url, "tools/list", {{}})["tools"]] if "Repeat all" in txt else []
+        say(session, "agent_message_chunk", "Grok Turn 3 delta OK: " + txt + " " + " ".join(listed))
+    send({{"id":mid,"result":{{"stopReason":"end_turn"}}}})
 for raw in sys.stdin:
     msg = json.loads(raw)
     method = msg.get("method", "")
     mid = msg.get("id")
+    params = msg.get("params") or {{}}
     if method == "initialize":
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"protocolVersion":1}}}}) + "\n")
-        sys.stdout.flush()
+        assert "systemPromptOverride" not in params.get("_meta", {{}}), "instructions belong to a session"
+        send({{"id":mid,"result":{{"protocolVersion":1,"agentCapabilities":{{"sessionCapabilities":{{"close":{{}}}}}}}}}})
     elif method == "session/new":
+        session = f"grok_{{os.getpid()}}_{{len(sessions) + 1}}"
+        servers = params.get("mcpServers") or []
         # Sign-in refresh can also open a read-only catalog session. Count
         # every inference session, whether or not it registered client tools.
-        if msg["params"].get("_meta", {{}}).get("modelId"):
-            with open({spawns_lit}, "a") as sf:
-                sf.write(str(os.getpid()) + "\n")
-        servers = msg["params"].get("mcpServers") or []
-        if servers:
-            assert servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
-            mcp_url = servers[0].get("url")
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"sessionId":"grok_live"}}}}) + "\n")
-        sys.stdout.flush()
-    elif method == "session/set_model":
-        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{}}}}) + "\n")
-        sys.stdout.flush()
+        if params.get("_meta", {{}}).get("modelId"):
+            note({spawns_lit}, session)
+            rules = open(os.path.join(params["cwd"], ".grok", "config.toml")).read()
+            denied = rules.split("deny = ")[1]
+            assert all(f'"{{tool}}"' in denied for tool in ["Bash", "Read", "Edit", "Grep", "WebSearch"]), rules
+            assert ('"MCPTool(*)"' in denied) == (not servers), "a server named lg can be the user's own"
+            assert os.environ["GROK_FOLDER_TRUST"] == "0", "the rules count in any folder"
+            others = [f"GROK_{{who}}_{{what}}_ENABLED" for who in ["CLAUDE", "CURSOR"] for what in ["HOOKS", "MCPS", "RULES", "SKILLS"]]
+            assert all(os.environ[name] == "0" for name in others), "set up for other agents"
+        assert not servers or servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
+        sessions[session] = [servers[0].get("url") if servers else None, 0]
+        send({{"id":mid,"result":{{"sessionId":session}}}})
     elif method == "session/prompt":
-        prompt_idx += 1
-        txt = msg["params"]["prompt"][0]["text"]
-        with open({turns_lit}, "a") as tf:
-            tf.write(f"PROMPT_{{prompt_idx}}:" + json.dumps(txt) + "\n")
-        if prompt_idx == 1 and mcp_url:
-            if "Read Cargo.toml" in txt:
-                for kind, text in [("agent_message_chunk", "Looking"), ("agent_thought_chunk", "fixture"), ("agent_message_chunk", "Reading")]:
-                    update = {{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}
-                    print(json.dumps({{"jsonrpc":"2.0","method":"session/update","params":{{"update":update}}}}), flush=True)
-            params = ({{"name":"wait_agent","arguments":{{}}}} if "wait for a peer" in txt
-                      else {{"name":"exec","arguments":{{"commands":["cat fixture", "rg -n -C 3 'workspace|package' crates | head -80"]}}}})
-            if "Queued batch" in txt:
-                params["arguments"]["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
-            if "Wait for cell" in txt:
-                params = {{"name":"wait","arguments":{{"cell_id":"1"}}}}
-            payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":params}}).encode("utf-8")
-            req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
-            # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
-            direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
-            with direct.open(req, timeout=10) as resp:
-                mcp_res = json.loads(resp.read().decode("utf-8"))
-            tool_out = mcp_res["result"]["content"][0]["text"]
-            if "Queued batch" in txt:
-                assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
-                tool_out = "complete batch"
-            if "Large batch" in txt or "Wait for cell" in txt:
-                assert "hidden row" not in tool_out and "short reply" in tool_out
-                ref = tool_out.split("with path `")[1].split("`")[0]
-                lookup = {{"name":"read_context_spill","arguments":{{"path":ref,"query":"hidden row"}}}}
-                payload = json.dumps({{"jsonrpc":"2.0","id":12,"method":"tools/call","params":lookup}}).encode()
-                with direct.open(urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json"}}), timeout=10) as resp:
-                    tool_out = json.load(resp)["result"]["content"][0]["text"]
-            if params["name"] == "wait_agent":
-                tool_out = str(os.getpid()) + " " + tool_out
-            chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok MCP resumed: " + tool_out}}}}}}}}
-            done = {{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn"}}}}
-            sys.stdout.write(json.dumps(chunk) + "\n" + json.dumps(done) + "\n")
-            sys.stdout.flush()
-        else:
-            chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok Turn 3 delta OK: " + txt}}}}}}}}
-            done = {{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn"}}}}
-            sys.stdout.write(json.dumps(chunk) + "\n" + json.dumps(done) + "\n")
-            sys.stdout.flush()
+        session = params["sessionId"]
+        work = (mid, session, sessions[session][0], params["prompt"][0]["text"])
+        threading.Thread(target=prompt, args=work, daemon=True).start()
+    elif mid is not None:
+        send({{"id":mid,"result":{{}}}})
 "#,
         spawns_lit = serde_json::to_string(&grok_spawns.to_string_lossy().into_owned()).unwrap(),
         turns_lit = serde_json::to_string(&grok_turns.to_string_lossy().into_owned()).unwrap(),
@@ -353,7 +408,8 @@ for raw in sys.stdin:
             api_key: None,
             limits,
             vision_offload: Arc::new(AtomicBool::new(false)),
-            mcp_tool_bridge: Arc::new(AtomicBool::new(true)),
+            // This switch is for agy. Grok has the client's tools from the server alone.
+            mcp_tool_bridge: Arc::new(AtomicBool::new(false)),
             mcp_server: Some(mcp_server),
             isolated_session_cwd: None,
         },
@@ -526,7 +582,7 @@ for raw in sys.stdin:
         };
         // A small host can retire unrelated idle CLIs without losing the
         // outstanding tool RPC. The follow-up below must still be a delta.
-        registry.stateful_pool().retire_idle();
+        registry.stateful_pool().retire_idle(None);
         // Another instance signing in meanwhile leaves this suspended session where it is.
         state
             .refresh_signed_in(&ProviderId::try_new(other).unwrap())
@@ -736,11 +792,19 @@ for raw in sys.stdin:
             .contains("Still there?")
     );
 
-    // The same question about another picture of equal size is another conversation,
-    // even while the first one waits for the result of the same call.
+    // The same question about another picture of equal size is another conversation, even while
+    // the first one waits for the result of the same call. Both run in one process.
     let spawns = || {
         let log = std::fs::read_to_string(&codex_spawns).unwrap();
         log.lines().count()
+    };
+    let running = || {
+        let log = std::fs::read_to_string(&codex_spawns).unwrap();
+        log.lines().last().unwrap().to_owned()
+    };
+    let logged = |what: &str| {
+        let log = std::fs::read_to_string(&codex_turns).unwrap();
+        log.lines().filter(|line| line.starts_with(what)).count()
     };
     let show = |picture: &str| {
         json!({"role":"user","content":[
@@ -749,8 +813,10 @@ for raw in sys.stdin:
         ]})
     };
     // Returns the answer and what the client sends next: the call's result, or a new question.
-    let ask = async |input: &[Value], tools: &Value| {
-        let body = json!({"model":"gpt-5.4","stream":false,"input":input,"tools":tools});
+    let ask = async |instructions: &str, input: &[Value], tools: &Value| {
+        let body = json!({
+            "model":"gpt-5.4", "stream":false, "instructions":instructions, "input":input, "tools":tools
+        });
         let uri = "/p/codex-app-server/v1/responses";
         let (status, _, body) = api_with(&router, "POST", uri, &[], Some(body)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -761,23 +827,39 @@ for raw in sys.stdin:
         };
         [answer, next]
     };
-    let [call, result] = ask(&[show("AAAA")], &tool_decl).await;
-    let before = spawns();
-    ask(&[show("BBBB"), call, result], &tool_decl).await;
+    let [call, result] = ask("", &[show("AAAA")], &tool_decl).await;
+    let before = (logged("TOOLS:"), spawns());
+    ask(
+        "",
+        &[show("BBBB"), call.clone(), result.clone()],
+        &tool_decl,
+    )
+    .await;
     assert_eq!(
-        spawns(),
-        before + 1,
+        (logged("TOOLS:"), spawns()),
+        (before.0 + 1, before.1),
         "another picture may not resume this session"
     );
+    let [answer, _] = ask("", &[show("AAAA"), call, result], &tool_decl).await;
+    assert!(
+        answer.to_string().contains("Codex resumed: [workspace]"),
+        "{answer}"
+    );
+    assert_eq!(logged("TOOLS:"), before.0 + 1, "the first one goes on");
 
-    // Codex reads its tools once, so a conversation moves to a new process when they change,
-    // with a call open or between turns. The same tools again go on where they are.
+    // A thread reads its instructions and tools once, so a conversation moves to a new one when
+    // they change, with a call open or between turns. The same ones again go on where they are.
+    // A thread left with a call open ends. One left between turns stays for another branch. When
+    // the process dies, the conversation goes on in a new one.
+    let pool = registry.stateful_pool();
     let mut input = vec![json!({"role":"user","content":"Find the parser"})];
-    for (search_by, moves) in [
-        (None, 1),
-        (Some("pattern"), 1),
-        (Some("pattern"), 0),
-        (Some("regex"), 1),
+    for (instructions, search_by, dies, opens, ends) in [
+        ("Be brief.", None, false, 1, 0),
+        ("Be brief.", Some("pattern"), false, 1, 1),
+        ("Be brief.", Some("pattern"), false, 0, 0),
+        ("Be brief.", Some("regex"), false, 1, 0),
+        ("Be exact.", Some("regex"), false, 1, 1),
+        ("Be exact.", Some("regex"), true, 1, 0),
     ] {
         let mut tools = tool_decl.clone();
         tools
@@ -789,9 +871,21 @@ for raw in sys.stdin:
                     "parameters":{"type":"object","properties":{parameter:{"type":"string"}}}
                 })
             }));
-        let before = spawns();
-        input.extend(ask(&input, &tools).await);
-        assert_eq!(spawns(), before + moves, "{tools}");
+        let before = (logged("TOOLS:"), logged("END:"), spawns());
+        if dies {
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.args(["-9", &running()]).status().unwrap().success());
+        }
+        input.extend(ask(instructions, &input, &tools).await);
+        assert_eq!(
+            (logged("TOOLS:"), logged("END:"), spawns()),
+            (
+                before.0 + opens,
+                before.1 + ends,
+                before.2 + usize::from(dies)
+            ),
+            "{instructions} {tools}"
+        );
         let log = std::fs::read_to_string(&codex_turns).unwrap();
         let given = log
             .lines()
@@ -802,6 +896,104 @@ for raw in sys.stdin:
             "{given}"
         );
     }
+    // A running process can hold a sign-in that has expired. The client then gets its answer from
+    // a new one, in a new conversation and in one that the old process still has.
+    std::fs::write(&codex_expired, running()).unwrap();
+    let before = spawns();
+    let [call, result] = ask("", &[show("CCCC")], &tool_decl).await;
+    assert_eq!(spawns(), before + 1);
+    let plain = json!({"role":"user","content":"And the formatter?"});
+    let mut other = vec![plain];
+    for new_processes in [0, 0, 1] {
+        let before = spawns();
+        if new_processes > 0 {
+            std::fs::write(&codex_expired, running()).unwrap();
+        }
+        other.extend(ask("", &other, &tool_decl).await);
+        assert_eq!(spawns(), before + new_processes);
+    }
+    // Neither does one go on there that only waits for the result of a call.
+    let before = (logged("TOOLS:"), spawns());
+    ask("", &[show("CCCC"), call, result], &tool_decl).await;
+    assert_eq!((logged("TOOLS:"), spawns()), (before.0 + 1, before.1));
+    // Once there is output for the client, no other process starts over.
+    std::fs::write(&codex_expired, format!("late {}", running())).unwrap();
+    let body = json!({"model":"gpt-5.4", "stream":false, "input":[show("EEEE")]});
+    let codex_uri = "/p/codex-app-server/v1/responses";
+    let (status, _, body) = api_with(&router, "POST", codex_uri, &[], Some(body)).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert_eq!(spawns(), before.1);
+    // An instance that is signed in to a ChatGPT account gets the address of another server. That
+    // one gets nothing until it has a key of its own, and then only this key, from a new process.
+    // Back at OpenAI's address the account counts again, and nobody gets the key.
+    assert_eq!(logged("MODEL:"), logged("MODEL:openai None None"));
+    let codex_id = ProviderId::try_new("codex-app-server").unwrap();
+    let edit = |endpoint: &str, auth: ApiKeySource, secret: Option<&str>| {
+        let mut codex = registry.profile(&codex_id).unwrap();
+        (codex.endpoint, codex.auth) = (Some(endpoint.to_owned()), auth);
+        let secret = secret.map(str::to_owned);
+        registry.upsert_provider(codex, secret).unwrap();
+        registry.readiness(&codex_id).unwrap()
+    };
+    let corp = "http://me:secret@127.0.0.1:9/";
+    let readiness = edit(corp, ApiKeySource::None, None);
+    assert_eq!(readiness, ProviderReadiness::MissingCredentials);
+    let before = spawns();
+    let body = json!({"model":"gpt-5.4", "stream":false, "input":[show("DDDD")]});
+    let (status, _, refused) = api_with(&router, "POST", codex_uri, &[], Some(body)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+    assert_eq!(spawns(), before);
+    for (endpoint, auth, secret, sent) in [
+        (
+            corp,
+            ApiKeySource::Stored,
+            Some("corp-secret"),
+            "MODEL:liftgate-endpoint http://me:secret@127.0.0.1:9/v1 corp-secret",
+        ),
+        (
+            "http://127.0.0.1:9/v1/responses",
+            ApiKeySource::Stored,
+            Some("other-secret"),
+            "MODEL:liftgate-endpoint http://127.0.0.1:9/v1 other-secret",
+        ),
+        (
+            "https://api.openai.com/v1",
+            ApiKeySource::None,
+            None,
+            "MODEL:openai None None",
+        ),
+    ] {
+        assert_eq!(edit(endpoint, auth, secret), ProviderReadiness::Ready);
+        // Nobody answers at that address, so the instance fails its test.
+        let probe = registry.probe_provider(&codex_id, &DummyAcpBackend).await;
+        assert_eq!(probe.is_ok(), sent.starts_with("MODEL:openai"));
+        let before = (logged(sent), spawns());
+        ask("", &[show("DDDD")], &tool_decl).await;
+        assert_eq!((logged(sent), spawns()), (before.0 + 1, before.1 + 1));
+    }
+    assert_eq!(
+        logged("LOGIN:"),
+        0,
+        "no key for another server signs in at OpenAI"
+    );
+    assert!(!registry.has_stored_key(&codex_id));
+    // A variable that was named for one server is not for the next, unless the edit says so.
+    let named = || ApiKeySource::Env {
+        var: "PATH".to_owned(),
+    };
+    for (endpoint, secret, readiness) in [
+        (corp, None, ProviderReadiness::Ready),
+        (
+            "http://127.0.0.1:9/v1",
+            None,
+            ProviderReadiness::MissingCredentials,
+        ),
+        (corp, None, ProviderReadiness::Ready),
+        ("http://127.0.0.1:9/v1", Some(""), ProviderReadiness::Ready),
+    ] {
+        assert_eq!(edit(endpoint, named(), secret), readiness);
+    }
+    pool.evict_provider("codex-app-server");
 
     // The live ACP reader must reach the original batch via the reference
     // in the preview, without a second round trip to Codex.
@@ -832,10 +1024,16 @@ for raw in sys.stdin:
         })
         .collect();
     let oversized = [large, "short reply".to_owned()];
+    // An ordinary result has to fit as well: Grok's rules keep the model from any file.
+    let long = [format!(
+        "{0}hidden row\n{0}last row",
+        "line\n".repeat(6_000)
+    )];
     for (label, replies, expected, spilled) in [
         ("Large batch", oversized.as_slice(), "hidden row", true),
         ("Wait for cell", oversized.as_slice(), "hidden row", true),
         ("Queued batch", &queued, "complete batch", false),
+        ("Long file", &long, "hidden row", true),
     ] {
         let batch = |input: Value, previous: Option<&Value>| {
             json!({"model":"grok-4.20","stream":false,"tools":desktop_tools,
@@ -851,15 +1049,24 @@ for raw in sys.stdin:
                 .iter()
                 .map(|text| json!({"type":"input_text","text":text})),
         );
-        let kind = if label == "Wait for cell" {
-            assert_eq!(first["output"][0]["name"], "wait");
+        let kind = if let Some(name) = match label {
+            "Wait for cell" => Some("wait"),
+            "Long file" => Some("read_file"),
+            _ => None,
+        } {
+            assert_eq!(first["output"][0]["name"], name);
             assert_eq!(first["output"][0]["type"], "function_call");
             "function_call_output"
         } else {
             assert_eq!(first["output"][0]["type"], "custom_tool_call");
             "custom_tool_call_output"
         };
-        let reply = json!([{"type":kind,"call_id":id,"output":output}]);
+        let mut reply = json!([{"type":kind,"call_id":id,"output":output}]);
+        if label == "Long file" {
+            let said = format!("begin {}end", "word ".repeat(5_000));
+            let said = json!({"role":"user","content":said});
+            reply.as_array_mut().unwrap().push(said);
+        }
         let (_, _, second) = api_with(
             &router,
             "POST",
@@ -881,18 +1088,45 @@ for raw in sys.stdin:
     let desktop_log = std::fs::read_to_string(&grok_turns).unwrap();
     assert!(desktop_log.contains("toolName=mcp_cua_repl_js "));
     assert_eq!(desktop_log.matches("tools.mcp__cua_repl__js").count(), 1);
+    // Grok takes no longer prompt in passthrough either, nor for a background request, which has
+    // no tools. What it does not get stays readable.
+    let verbatim_uri = "/p/grok-acp@passthrough/v1/messages";
+    let thoughts = format!("{0}hidden row\n{0}", "line\n".repeat(12_000));
+    let recap = json!({"model":"grok-4.20","max_tokens":64,"messages":[
+        {"role":"user","content":"Begin."},
+        {"role":"assistant","content":[
+            {"type":"thinking","thinking":thoughts,"signature":"c2ln"}, {"type":"text","text":"Done."}]},
+        {"role":"user","content":"The user stepped away and is coming back. Recap in 40 words."}]});
+    let (_, _, recap) = api_with(&router, "POST", verbatim_uri, &[], Some(recap)).await;
+    assert!(recap.to_string().contains("hidden row"), "{recap}");
+    // One that fits stays whole there, however many messages it has.
+    let mut many: Vec<_> = (0..40)
+        .map(|i| json!({"role":(["user", "assistant"][i % 2]),"content":format!("message {i}.")}))
+        .collect();
+    many.push(json!({"role":"user","content":"Repeat all."}));
+    let tools: Vec<_> = (0..60)
+        .map(|i| json!({"name":format!("tool_{i}"),"input_schema":{"type":"object","properties":{}}}))
+        .collect();
+    let many = json!({"model":"grok-4.20","max_tokens":64,"tools":tools,"messages":many});
+    let (_, _, whole) = api_with(&router, "POST", verbatim_uri, &[], Some(many)).await;
+    assert!(whole.to_string().contains("message 1."), "{whole}");
+    assert!(whole.to_string().contains("tool_59"), "every tool: {whole}");
+    let hello = json!({"model":"grok-4.20","max_tokens":64,
+                       "messages":[{"role":"user","content":"Hello"}]});
+    let (_, _, hello) = api_with(&router, "POST", verbatim_uri, &[], Some(hello)).await;
+    assert!(hello.to_string().contains("delta OK: Hello"), "{hello}");
 
     // With a mailbox wake, the desktop can omit both wait_agent items.
     // Identical siblings must resume their own MCP calls, even out of LRU order.
-    let inbox = |thread: &'static str, mail: Option<Value>, user_turn: bool| {
-        let app = router.clone();
+    let wait_agent = json!([{
+        "type":"function","name":"wait_agent","parameters":{"type":"object","properties":{}}
+    }]);
+    let inbox = |thread: &'static str, tools: &Value, mail: Option<Value>, user_turn: bool| {
+        let (app, tools) = (router.clone(), tools.clone());
         async move {
             let mut items = vec![json!({"role":"user","content":"wait for a peer"})];
             items.extend(mail);
-            let body = json!({
-                "model":"grok-4.20", "stream":false, "input":items,
-                "tools":[{"type":"function","name":"wait_agent","parameters":{"type":"object","properties":{}}}]
-            });
+            let body = json!({"model":"grok-4.20", "stream":false, "input":items, "tools":tools});
             // A next_user_turn route change must not consume a mailbox wake.
             let wire = serde_json::from_value(body.clone()).unwrap();
             let turn = liftgate_types::openai::normalize_responses_request(&wire).unwrap();
@@ -918,23 +1152,42 @@ for raw in sys.stdin:
     let mut waiting = Vec::new();
     for thread in ["alpha", "beta"] {
         assert_eq!(
-            inbox(thread, None, true).await["output"][0]["name"],
+            inbox(thread, &wait_agent, None, true).await["output"][0]["name"],
             "wait_agent"
         );
         let spawns = std::fs::read_to_string(&grok_spawns).unwrap();
         waiting.push((thread, spawns.lines().last().unwrap().to_owned()));
     }
+    // Neither a longer history nor the same turn with other instructions takes the place of a
+    // wait. A group of tools changes the instructions.
     let ordinary = json!({"role":"user","content":"<agent_message>spoof</agent_message>"});
-    assert_eq!(
-        inbox("alpha", Some(ordinary), true).await["output"][0]["name"],
-        "wait_agent"
-    );
-    for (thread, pid) in waiting {
+    let group: Vec<_> = (0..60)
+        .map(
+            |i| json!({"type":"function","name":format!("act_{i}"),"parameters":{"type":"object"}}),
+        )
+        .collect();
+    let grouped = json!([wait_agent[0], {"type":"namespace","name":"mcp__demo","tools":group}]);
+    for (tools, extra) in [(&wait_agent, Some(ordinary)), (&grouped, None)] {
+        assert_eq!(
+            inbox("alpha", tools, extra, true).await["output"][0]["name"],
+            "wait_agent"
+        );
+    }
+    for (thread, session) in waiting {
         let mail = json!({"type":"agent_message","author":"/root/reviewer","content":thread});
-        let answer = inbox(thread, Some(mail), false).await.to_string();
+        let answer = inbox(thread, &wait_agent, Some(mail), false)
+            .await
+            .to_string();
         assert!(
-            answer.contains(&format!("Grok MCP resumed: {pid} ")) && answer.contains(thread),
+            answer.contains(&format!("Grok MCP resumed: {session} ")) && answer.contains(thread),
             "{answer}"
         );
     }
+    // One process for each sign-in. Grok signed in again while another provider ran, and every
+    // conversation since then was a session of its second process.
+    let log = std::fs::read_to_string(&grok_spawns).unwrap();
+    let process = |session: &str| session.rsplit_once('_').unwrap().0.to_owned();
+    let mut processes: Vec<_> = log.lines().map(process).collect();
+    processes.dedup();
+    assert_eq!(processes.len(), 2, "{log}");
 }

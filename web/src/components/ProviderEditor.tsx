@@ -14,7 +14,7 @@ import {
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, loginCommand, worksInBrowser } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, codexServer, loginCommand, worksInBrowser } from "@/lib/provider";
 import type {
   OptimizationPolicy,
   ProxyView,
@@ -60,7 +60,7 @@ interface Draft {
 }
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
-/** Drivers that run a local CLI: an executable `command` and a `data_dir` instead of an endpoint. */
+/** Drivers that run a local CLI: an executable `command` and a `data_dir`. Only Codex takes an endpoint too. */
 const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp", "pi_rpc", "omp_rpc"]);
 const DRIVER_ORDER = [
   "openai_responses",
@@ -92,6 +92,24 @@ const PASSTHROUGH: OptimizationPolicy = {
   spill_truncation: false,
   media_retention: false,
 };
+
+/** Whether the draft sends a saved Codex instance to another server. Its key does not follow: the gateway forgets a stored one. */
+function changesServer(base: ProviderProfile | null, isNew: boolean, d: Draft): boolean {
+  return base !== null && !isNew && codexServer(d) !== codexServer(base);
+}
+
+/** Another endpoint for the draft. The saved variable was named for the saved server, so it is filled in for that one only. */
+function withEndpoint(base: ProviderProfile | null, isNew: boolean, d: Draft, endpoint: string): Partial<Draft> {
+  const saved = !isNew && base?.auth.kind === "env" ? base.auth.var : "";
+  const typed = d.envVar === saved ? "" : d.envVar;
+  return { endpoint, envVar: changesServer(base, isNew, { ...d, endpoint }) ? typed : typed || saved };
+}
+
+/** Whether a Codex instance would be saved without a key for its server. */
+function lacksServerKey(base: ProviderProfile | null, isNew: boolean, d: Draft): boolean {
+  if (d.authKind === "none") return codexServer(d) !== "";
+  return changesServer(base, isNew, d) && !(d.authKind === "stored" ? d.apiKey : d.envVar).trim();
+}
 
 /** Built-in model limits keyed by lower-cased id (empty on gateways without `default_catalog`). */
 function defaultsOf(list: ProviderModelEntry[] | undefined): LimitDefaults {
@@ -146,7 +164,7 @@ function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
     driver: d.driver,
     display_name: d.displayName.trim(),
     enabled: d.enabled,
-    endpoint: !isCli ? d.endpoint.trim() || null : null,
+    endpoint: !isCli || d.driver === "codex_app_server" ? d.endpoint.trim() || null : null,
     command: isCli ? d.command.trim() || null : null,
     data_dir: isCli ? d.dataDir.trim() || null : null,
     auth:
@@ -310,11 +328,14 @@ export function ProviderEditor({
     if (!draft) return null;
     if (!PROVIDER_ID_PATTERN.test(draft.id.trim())) return { tab: "connection", text: t.invalidId };
     if (HTTP_DRIVERS.has(draft.driver) && !draft.endpoint.trim()) return { tab: "connection", text: t.needEndpoint };
+    if (lacksServerKey(base, isNew, draft)) {
+      return { tab: "connection", text: codexServer(draft) ? t.needEndpointKey : t.needOpenAiKey };
+    }
     if (!draft.defaultModel.trim()) return { tab: "models", text: t.needModel };
     const badLimit = invalidLimitModel(catalog, limitDefaults, limitDrafts);
     if (badLimit) return { tab: "models", text: t.limitsInvalid(badLimit) };
     return null;
-  }, [draft, t, catalog, limitDefaults, limitDrafts]);
+  }, [draft, base, isNew, t, catalog, limitDefaults, limitDrafts]);
   // A new instance signs in on its own (sharing an account is what Fork is for). Until its key is
   // entered, saving waits quietly: the field and its hint say why.
   const keyMissing = isNew && draft?.authKind === "stored" && !draft.apiKey.trim();
@@ -346,7 +367,8 @@ export function ProviderEditor({
         draft.authKind === "stored" && draft.apiKey.trim()
           ? draft.apiKey.trim()
           : draft.clearKey || draft.authKind !== "stored"
-            ? hasStoredKey
+            ? // Without a stored key to remove, it says that the variable is meant for the new server.
+              hasStoredKey || (draft.authKind === "env" && changesServer(base, isNew, draft))
               ? ""
               : undefined
             : undefined;
@@ -368,6 +390,7 @@ export function ProviderEditor({
         const detail = await client.providerDetail(profile.id).catch(() => null);
         if (detail) {
           const defaults = defaultsOf(detail.default_catalog);
+          setBase(detail.profile);
           setCatalog(detail.catalog);
           setLimitDefaults(defaults);
           setLimitDrafts(limitDraftsFrom(detail.catalog, defaults));
@@ -385,6 +408,9 @@ export function ProviderEditor({
 
   const isCli = draft ? LOCAL_CLI_DRIVERS.has(draft.driver) : false;
   const isWebsite = worksInBrowser(draft?.driver ?? null);
+  const isCodex = draft?.driver === "codex_app_server";
+  // A setting for the endpoint's web search stays in force without the endpoint, so it stays in view.
+  const hasEndpoint = isCodex ? draft.endpoint.trim() !== "" || draft.nativeSearch !== undefined : !isCli && !isWebsite;
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";
@@ -414,16 +440,19 @@ export function ProviderEditor({
             void save(false);
           }}
         >
-          <Tabs<EditorTab>
-            ariaLabel={t.tabsLabel}
-            value={tab}
-            onChange={setTab}
-            tabs={[
-              { value: "connection", label: t.tabConnection },
-              { value: "models", label: t.tabModels, count: catalog.length > 0 ? catalog.length : undefined },
-              { value: "advanced", label: t.tabAdvanced },
-            ]}
-          />
+          {/* The tabs scroll sideways, so they would give up their height to a long form. */}
+          <div className="shrink-0">
+            <Tabs<EditorTab>
+              ariaLabel={t.tabsLabel}
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { value: "connection", label: t.tabConnection },
+                { value: "models", label: t.tabModels, count: catalog.length > 0 ? catalog.length : undefined },
+                { value: "advanced", label: t.tabAdvanced },
+              ]}
+            />
+          </div>
           {tab === "connection" && (
           <>
           {target?.kind === "new" && (
@@ -523,6 +552,7 @@ export function ProviderEditor({
                 />
               </Field>
               {(draft.driver === "agy_acp" || draft.driver === "codex_app_server") &&
+                codexServer(draft) === "" &&
                 (draft.dataDir.trim() !== "" ||
                   resolvedDataDir !== null ||
                   (isNew && (activeTemplate?.uses_isolated_state_dir ?? false))) && (
@@ -536,6 +566,18 @@ export function ProviderEditor({
                     </span>
                   </Note>
                 )}
+              {isCodex && (
+                <Field label={t.endpoint} htmlFor="pe-endpoint" hint={t.codexEndpointHint}>
+                  <input
+                    id="pe-endpoint"
+                    className="lg-input lg-num w-full"
+                    value={draft.endpoint}
+                    placeholder="https://api.openai.com/v1"
+                    autoComplete="off"
+                    onChange={(ev) => patch(withEndpoint(base, isNew, draft, ev.target.value))}
+                  />
+                </Field>
+              )}
             </>
           )}
 
@@ -693,7 +735,7 @@ export function ProviderEditor({
             </div>
           </div>
 
-          {!isCli && !isWebsite && (
+          {hasEndpoint && (
             <div className="flex flex-col gap-2.5">
               <span className="lg-label">{t.capabilities}</span>
               <CapabilityOverride
@@ -712,7 +754,7 @@ export function ProviderEditor({
             </div>
           )}
 
-          {isCli && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
+          {isCli && !hasEndpoint && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
           </>
           )}
 

@@ -37,7 +37,7 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 1. 打开 **Provider**，切到 **Antigravity** 标签，点列表末尾的 **添加实例**（或点 **添加 Provider** 再选 **Antigravity**）。保留建议的 ID（例如 `agy-2`）或自己填写，点 **登录并创建**。新实例有自己的登录目录 `~/.liftgate/providers/agy-2`，不会沿用其他实例的账号；默认路由保持不变。
 2. 在本机面板或已登录的 [HTTPS 远程面板](remote.zh-CN.md) 中打开登录对话框给出的链接。网关会在后台运行官方的 `agy acp --login`。完成 Google 授权后，如需输入授权码，回到同一个对话框填写即可。服务器无需桌面环境。Liftgate 会通过该实例的 ACP 模型列表或 `agy usage --json` 确认登录成功，再创建实例。点 **取消登录** 可终止流程。
    如果面板提示在网关主机运行命令，请按提示操作。自定义启动命令、参数、代理、端点或状态目录的实例可能需要通过 CLI 登录。普通的第二个实例也可以在网关主机运行 `lg provider login agy-2 --driver agy_acp`。
-3. 每次登录（无论来自面板还是 `lg provider login`）结束后都会自动测试，测试不通过的实例会被立即禁用（默认 Provider 不会被禁用，只报告失败）。**测试** 按钮随时做同样的检查：agy 实例要能建立会话；Codex、Grok 实例要 `codex login status`、`grok whoami` 显示已登录；API 实例的端点要能用它的密钥访问。账号由 CLI 自己管理，网关从不读取令牌。agy 实例在自己的 HOME 里建立会话，所以它在那里登录之前，测试都会失败。
+3. 每次登录（无论来自面板还是 `lg provider login`）结束后都会自动测试，测试不通过的实例会被立即禁用（默认 Provider 不会被禁用，只报告失败）。**测试** 按钮随时做同样的检查：agy 实例要能建立会话；Codex、Grok 实例要 `codex login status`、`grok whoami` 显示已登录；API 实例的端点要能用它的密钥访问。账号由 CLI 自己管理，网关从不读取令牌。通过 Liftgate 登录后，下一条消息就使用新账号。运行中的 Codex 和 Grok 会一直沿用启动时的账号。所以自己在终端里运行 `codex login` 或 `grok login` 后，已有的对话仍用原来的账号，新对话在 30 分钟内也可能用到它。agy 实例在自己的 HOME 里建立会话，所以它在那里登录之前，测试都会失败。
 4. 用 `lg cx -P agy-2` 为新客户端指定实例，或点 **设为默认**。可通过 `#/providers/agy-2` 直接打开这个实例。它正在处理请求时，连线上会有流动的圆点，实例行显示「回答中」和请求数。
 5. 实例面板会显示它的套餐额度和费用：网关用实例自己的登录状态执行 ACP `/usage` 或 `agy usage --json`。
 
@@ -101,6 +101,12 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 ### Antigravity 生图
 
 [生图接口](api.md#images)通过[官方无界面 CLI](https://antigravity.google/docs/cli/headless/) 使用所选实例的登录状态及代理。支持 agy 默认目录和 Liftgate 管理的独立主目录。带有额外 ACP 启动参数或自定义 `--gemini-dir` 的实例无法保证使用同一账号，因此不会出现在生图目录里。已列出的路由如果调用失败，请检查 agy 账号的权限和图片额度。
+
+### Grok（`grok agent stdio`）
+
+- **工具。** 只有 Harness 自己的工具会运行，经由网关的 MCP 服务 `lg`。Grok 2 还会给模型提供 Shell、文件工具和你自己配置的 MCP 服务。Liftgate 让 Grok 会话运行在 `~/.liftgate/grok-sessions/` 里，那里的 `.grok/config.toml` 会拒绝上述工具。模型调用时会收到错误，然后继续。只有请求允许使用托管联网时，`WebSearch` 和 `WebFetch` 才会运行。
+- **你自己的设置。** Grok 还会读取你为 Claude Code 和 Cursor 准备的说明、规则、技能、钩子和 MCP 服务，Liftgate 会关掉这些。你为 Grok 自己设置的内容仍然有效：说明和技能会进入提示，钩子在网关上运行，模型能列出那里的 MCP 服务并读取其中的资源。
+- **长内容。** Grok 一次最多接收 40,000 字节的工具结果和约 100,000 字节的提示。更长的内容由 Liftgate 缩短，模型用 `read_context_spill` 读取其余部分。直通模式下同样如此。
 
 ### CodeBuddy（WorkBuddy 套餐）
 
@@ -287,6 +293,13 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
   -m claude-sonnet-5-5 --api-key-env CORP_LLM_KEY --proxy http://127.0.0.1:7890
 ```
 
+`codex-app-server` 实例也可以设置端点。Codex 会用你为它提供的 Key 把该实例的对话发到这个兼容 OpenAI 的服务。ChatGPT 登录只用于 OpenAI，不会发到那里。如果该服务不需要 Key，填写任意内容即可。更换端点后，需要重新提供 Key 或环境变量。其他 CLI Provider 使用 CLI 自己的地址，设置端点会报错：
+
+```bash
+lg provider add corp-codex --driver codex-app-server \
+  --endpoint https://llm.corp.example/v1 --api-key-stdin
+```
+
 模型：HTTP Provider 会列出端点实际提供的模型（启动时、修改后及每次 `test` 时自动发现），Harness 的模型选择器因此保持准确。
 
 托管网页搜索和抓取只由所选 Provider 执行；自定义端点需显式启用原生能力。Provider 无法表达的访问限制会报错，网关不会自行联网兜底。
@@ -365,7 +378,7 @@ Liftgate 会提供只读的 `search_client_tools`，例如用 `{"names":["edit"]
 
 | | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`codebuddy`、`pi`、`grok-bot`、`gemini-app`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
 | --- | --- | --- |
-| 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot；`gemini-app`：HTTPS 请求，每个会话一个 Google 对话 | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
+| 进程 / 传输 | 本地 CLI：受监管子进程（隔离空目录），Codex 和 Grok 每个登录一个，其他 CLI 每个会话一个；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot；`gemini-app`：HTTPS 请求，每个会话一个 Google 对话 | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
 | 复用 | 热会话池，只发送新一轮或工具结果 | 从 `~/.liftgate/continuations.json` 恢复 `previous_response_id` 历史 |
 | 工具 | `agy` 使用[按端点注册的 MCP 名称](harness-tools.zh-CN.md)，Grok 使用 `lg__*`，CodeBuddy 使用 `mcp__lg__*`；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`）；`gemini-app`：对话里的 XML 块 | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |

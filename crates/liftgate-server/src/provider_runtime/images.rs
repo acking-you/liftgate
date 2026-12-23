@@ -88,7 +88,7 @@ impl Driver {
                     agy_provider(state, profile, request, permit).await?;
                 let registry = state.telemetry.provider_registry();
                 if ProviderRuntimeRegistry::single_cli() {
-                    registry.release_idle_cli().await;
+                    registry.release_idle_cli(None).await;
                 }
                 let _worker = WorkerPermit::acquire_or_reclaim(
                     state.pool.park_one_idle_worker(&state.agy_backends),

@@ -2,9 +2,9 @@ use super::*;
 use liftgate_routing::Failure;
 
 /// The environment a stateful provider child (`codex app-server`, `grok`) gets on top of the
-/// gateway's: the profile's API key under the driver's variables (when it has one), Codex's
-/// upstream base URL, and the effective proxy. Quota probes use the same builder without a key,
-/// so they run the CLI exactly as a turn does.
+/// gateway's: the profile's API key under the driver's variables (when it has one) and the
+/// effective proxy. Quota probes use the same builder without a key, so they run the CLI exactly
+/// as a turn does.
 pub(crate) fn stateful_child_env(
     profile: &ProviderProfileConfig,
     api_key: Option<&str>,
@@ -17,18 +17,13 @@ pub(crate) fn stateful_child_env(
             env.push(((*env_name).to_owned(), key.to_owned()));
         }
     }
-    if matches!(profile.driver, ProviderDriverKind::CodexAppServer) {
-        let upstream_base = profile
-            .endpoint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("https://api.openai.com/v1");
-        env.push(("OPENAI_BASE_URL".to_owned(), upstream_base.to_owned()));
-    }
     if matches!(profile.driver, ProviderDriverKind::OmpRpc) {
         // No `report_issue` tool, which Oh My Pi's own QA adds beside the caller's tools.
         env.push(("PI_AUTO_QA".to_owned(), "0".to_owned()));
+    }
+    if matches!(profile.driver, ProviderDriverKind::GrokAcp) {
+        let fixed = liftgate_provider_stateful::grok::ENV.iter();
+        env.extend(fixed.map(|&(name, value)| (name.to_owned(), value.to_owned())));
     }
     if let Some(dir) = data_dir {
         for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
