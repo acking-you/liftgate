@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - Quota errors no longer name Antigravity when another provider refused the request.
 - When Claude Code loads an MCP tool in the middle of a turn, the conversation leaves nothing running behind on Codex app-server, Grok or CodeBuddy. Until now each such tool left one more process.
 - Conversations on Codex app-server, Grok, CodeBuddy, Pi and Oh My Pi end after 45 minutes without use, and their processes with them. They used to stay until the next request to one of these agents.
+- On Windows, `lg cxa` opens the Codex App with Full Access again. The App asked to finish a Windows setup that could not succeed, and choosing Full Access went straight back to asking for approval. Run `lg cxa --restart-app` once if the window is already open.
 
 ## [0.3.60] - 2026-12-23
 

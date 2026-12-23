@@ -375,6 +375,7 @@ SSH 连接使用非交互式认证并验证主机密钥。可以在私有文件 
 - `lg cxa --approve-for-me` 使用“帮我批准”，启用工作区可写沙箱、`approval_policy = "on-request"` 和 `approvals_reviewer = "auto_review"`。由 [Codex](https://learn.chatgpt.com/docs/config-file/config-reference) 判断哪些操作需要审核。Guardian 使用独立会话，保留选定的审核模型和推理强度，可以拒绝请求或交给用户判断。只对一次 CLI 会话启用可用 `lg cx --approve-for-me`。
 - `lg cxa --full-access --restart-app` 把 Liftgate 实例切回完全访问。`lg cxa --no-bypass --restart-app` 继承配置里的沙箱和审批策略。请先保存进行中的工作。复用现有窗口、切换网关时保留当前模式。彻底退出后，若要再次启用“帮我批准”，启动时加 `--approve-for-me`。
 - App 可以单独为线程选择权限。组织要求、浏览器、桌面应用和操作系统权限继续生效。会话工具使用 Codex 原生 MCP 审批规则。收到对侧消息后唤起已关闭的 Liftgate 窗口时，沿用配置中的权限策略。
+- 在 Windows 上，以完全访问启动时会在 Liftgate 配置里写入 `windows.sandbox = "unelevated"`。沙箱就绪之前 App 会关闭完全访问，而这个模式下又装不上 elevated 沙箱。在该窗口里切到沙箱模式的线程会使用 unelevated 沙箱。`--approve-for-me` 和 `--no-bypass` 保留你配置里的沙箱，App 可能会要求先完成 Windows 设置。你自己的 Codex 配置不会改动。
 
 ### 两个 Codex 窗口互通
 
