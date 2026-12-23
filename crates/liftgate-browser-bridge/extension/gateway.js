@@ -27,11 +27,23 @@ export async function serve(origin) {
 
 async function post(origin, path, body) {
   const { gateways = {} } = await chrome.storage.local.get("gateways");
-  return fetch(`${origin}/api/browser/${path}`, {
+  const key = gateways[origin] ?? "";
+  const answer = await fetch(`${origin}/api/browser/${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Liftgate-Browser": gateways[origin] ?? "" },
+    headers: { "Content-Type": "application/json", "X-Liftgate-Browser": key },
     body: JSON.stringify(body),
   });
+  // The gateway paired another extension or ended the pairing: this one stops asking.
+  if (answer.status === 401) await unpair(origin, key);
+  return answer;
+}
+
+/** Forgets `origin`, unless it has been paired anew with another key meanwhile. */
+async function unpair(origin, key) {
+  const { gateways = {} } = await chrome.storage.local.get("gateways");
+  if (gateways[origin] !== key) return;
+  delete gateways[origin];
+  await chrome.storage.local.set({ gateways });
 }
 
 /** One round. Whether to go on. */
@@ -45,7 +57,10 @@ async function ask(origin) {
 
 async function run(origin, job) {
   if (job.call === "reload") return chrome.runtime.reload();
-  const say = async (news) => (await (await post(origin, "report", { id: job.id, ...news })).json()).wanted;
+  const say = async (news) => {
+    const answer = await post(origin, "report", { id: job.id, ...news });
+    return answer.ok && (await answer.json()).wanted;
+  };
   const tell = async (event) => {
     if (!(await say({ event }))) throw UNWANTED;
   };

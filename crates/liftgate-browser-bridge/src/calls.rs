@@ -22,14 +22,14 @@ pub enum Answer {
 /// A call that runs in the browser until its result, or until this is dropped.
 pub struct Call<'a> {
     bridge: &'a BrowserBridge,
-    id: u64,
+    id: String,
     heard: mpsc::UnboundedReceiver<News>,
 }
 
 impl<'a> Call<'a> {
     pub(crate) const fn new(
         bridge: &'a BrowserBridge,
-        id: u64,
+        id: String,
         heard: mpsc::UnboundedReceiver<News>,
     ) -> Self {
         Self { bridge, id, heard }
@@ -60,6 +60,6 @@ impl<'a> Call<'a> {
 
 impl Drop for Call<'_> {
     fn drop(&mut self) {
-        self.bridge.forget(self.id);
+        self.bridge.forget(&self.id);
     }
 }

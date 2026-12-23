@@ -9,6 +9,10 @@
   "icons": {
     "128": "icon.png"
   },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "__MSG_popup_title__"
+  },
   "permissions": [
     "alarms",
     "debugger",

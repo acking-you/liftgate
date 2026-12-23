@@ -457,7 +457,9 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         )
         .route(
             "/api/telemetry/browser",
-            get(handle_get_browser::<B>).post(handle_pair_browser::<B>),
+            get(handle_get_browser::<B>)
+                .post(handle_pair_browser::<B>)
+                .delete(handle_revoke_browser::<B>),
         )
         .route("/api/browser/next", post(handle_browser_next::<B>))
         .route("/api/browser/report", post(handle_browser_report::<B>))

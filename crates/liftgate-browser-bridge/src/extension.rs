@@ -18,13 +18,15 @@ macro_rules! files {
     };
 }
 
-static FILES: [(&str, &[u8]); 11] = files![
+static FILES: [(&str, &[u8]); 13] = files![
     "manifest.json",
     "background.js",
     "gateway.js",
     "pages.js",
     "confirm.html",
     "confirm.js",
+    "popup.html",
+    "popup.js",
     "icon.png",
     "sites/gemini.js",
     "sites/gemini.page.js",

@@ -90,11 +90,23 @@ async fn work(bridge: Arc<BrowserBridge>, script: Arc<Mutex<Script>>) {
         build: String::new(),
         name: "Test".to_owned(),
     };
+    let key = bridge.issue_pairing();
     loop {
-        let Some(job) = bridge.next(browser.clone()).await else {
-            continue;
+        let job = match bridge.next(&key, browser.clone()).await {
+            Ok(Some(job)) => job,
+            Ok(None) => continue,
+            // Another browser took over, or the pairing was ended.
+            Err(_) => return,
         };
-        let say = |news| bridge.report(Report { id: job.id, news });
+        let say = |news| {
+            let _ = bridge.report(
+                &key,
+                Report {
+                    id: job.id.clone(),
+                    news,
+                },
+            );
+        };
         if job.call != "turn" {
             say(News::Result(json!({ "models": [{ "name": "Carbon" }] })));
             continue;

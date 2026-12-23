@@ -5,7 +5,7 @@
     reason = "the handlers' error is the finished HTTP response, returned unchanged"
 )]
 
-use liftgate_browser_bridge::{Browser, EXTENSION_ID, Report};
+use liftgate_browser_bridge::{Browser, EXTENSION_ID, Report, Unauthorized};
 
 use super::*;
 
@@ -23,7 +23,8 @@ pub(super) async fn handle_get_browser<B: AcpBackend>(
     Ok(Json(json!({ "connected": browser.map(|browser| browser.name) })).into_response())
 }
 
-/// Puts the extension's files in place and hands the dashboard what pairs it.
+/// Puts the extension's files in place and hands the dashboard a new key to pair it with. The
+/// extension that works now goes on until the new one takes over.
 pub(super) async fn handle_pair_browser<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
@@ -42,7 +43,7 @@ pub(super) async fn handle_pair_browser<B: AcpBackend>(
     match installed {
         Ok(Ok(folder)) => Ok(Json(json!({
             "extension": EXTENSION_ID,
-            "key": bridge.key(),
+            "key": bridge.issue_pairing(),
             "folder": folder,
         }))
         .into_response()),
@@ -64,13 +65,14 @@ pub(super) async fn handle_browser_next<B: AcpBackend>(
     http_req: Request,
 ) -> Response {
     let registry = state.telemetry.provider_registry();
-    let browser: Browser = match extension_body(&state, http_req).await {
-        Ok(browser) => browser,
+    let (key, browser): (String, Browser) = match extension_body(&state, http_req).await {
+        Ok(request) => request,
         Err(refused) => return refused.into_response(),
     };
-    match registry.browser().next(browser).await {
-        Some(job) => Json(job).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
+    match registry.browser().next(&key, browser).await {
+        Ok(Some(job)) => Json(job).into_response(),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Err(Unauthorized) => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
 
@@ -80,27 +82,52 @@ pub(super) async fn handle_browser_report<B: AcpBackend>(
 ) -> Response {
     let registry = state.telemetry.provider_registry();
     match extension_body::<_, Report>(&state, http_req).await {
-        Ok(report) => Json(json!({ "wanted": registry.browser().report(report) })).into_response(),
+        Ok((key, report)) => match registry.browser().report(&key, report) {
+            Ok(wanted) => Json(json!({ "wanted": wanted })).into_response(),
+            Err(Unauthorized) => StatusCode::UNAUTHORIZED.into_response(),
+        },
         Err(refused) => refused.into_response(),
     }
 }
 
-/// The body of a request of the paired extension. A gateway key does not stand in for the pairing.
+/// Ends the pairing: no extension works for the gateway until the dashboard pairs one.
+pub(super) async fn handle_revoke_browser<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    guard(&state, &headers, true)?;
+    match state.telemetry.provider_registry().browser().revoke() {
+        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(error) => {
+            tracing::warn!(?error, "the browser pairing could not be removed");
+            Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "pairing_not_removed",
+                "the browser pairing could not be removed from the state directory".to_owned(),
+                None,
+            ))
+        }
+    }
+}
+
+/// The key of the paired extension and the body of its request. A gateway key does not stand in
+/// for the pairing.
 async fn extension_body<B: AcpBackend, T: serde::de::DeserializeOwned>(
     state: &AppState<B>,
     http_req: Request,
-) -> Result<T, StatusCode> {
+) -> Result<(String, T), StatusCode> {
     let registry = state.telemetry.provider_registry();
-    let paired = http_req
+    let key = http_req
         .headers()
         .get(KEY)
         .and_then(|key| key.to_str().ok())
-        .is_some_and(|key| registry.browser().is_paired(key));
-    if !paired {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+        .filter(|key| registry.browser().is_paired(key))
+        .ok_or(StatusCode::UNAUTHORIZED)?
+        .to_owned();
     let body = axum::body::to_bytes(http_req.into_body(), MAX_REPORT)
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-    serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)
+    let body = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    Ok((key, body))
 }

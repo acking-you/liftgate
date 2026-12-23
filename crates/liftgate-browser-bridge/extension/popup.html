@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+  body { box-sizing: border-box; width: 340px; margin: 0; padding: 14px; font: 13px/1.5 system-ui, sans-serif; }
+  h1 { margin: 0 0 10px; font-size: 15px; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
+  .origin { overflow-wrap: anywhere; }
+  .empty { margin: 0; color: GrayText; }
+  button { padding: 4px 12px; border: 1px solid GrayText; border-radius: 6px; background: none; font: inherit; cursor: pointer; }
+</style>
+<h1 data-text="popup_title"></h1>
+<ul id="gateways"></ul>
+<p class="empty" id="empty" data-text="popup_empty" hidden></p>
+<script src="popup.js"></script>
