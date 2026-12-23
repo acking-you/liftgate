@@ -226,4 +226,50 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
     }));
 }
 
+/// Of two sessions in one process, one stops reading. It loses its session and what it had not
+/// read, and the other goes on.
+#[tokio::test]
+async fn a_session_that_stops_reading_does_not_hold_up_another() {
+    let (client_read, mut cli) = tokio::io::duplex(1024);
+    let (cli_input, client_write) = tokio::io::duplex(1024);
+    let process = StdioRpcPeer::from_io(client_read, client_write, 1024 * 1024, None)
+        .serve(crate::sessions::SessionKind::Acp, 2_000);
+    let cli = tokio::spawn(async move {
+        let mut lines = BufReader::new(cli_input).lines();
+        for session in ["slow", "healthy"] {
+            let line = lines.next_line().await.unwrap().expect("a request");
+            let open: Value = serde_json::from_str(&line).expect("valid rpc");
+            let answer =
+                json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": session}});
+            cli.write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        for (session, count) in [("slow", 100), ("healthy", 1)] {
+            let update = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session}});
+            for _ in 0..count {
+                cli.write_all(format!("{update}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+        let line = lines.next_line().await.unwrap().expect("the end of one");
+        let end: Value = serde_json::from_str(&line).expect("valid rpc");
+        (end, cli)
+    });
+    let (slow, healthy) = (process.share(), process.share());
+    for peer in [&slow, &healthy] {
+        peer.open_session("session/new", &json!({}))
+            .await
+            .expect("opened");
+    }
+    let message = healthy.next_inbound().await.expect("its own message");
+    assert_eq!(message.params["sessionId"], "healthy");
+    assert!(slow.next_inbound().await.is_none(), "nothing is kept");
+    assert!(slow.is_closed() && !healthy.is_closed());
+    let (end, _cli) = cli.await.unwrap();
+    assert_eq!(end["method"], "session/close");
+    assert_eq!(end["params"]["sessionId"], "slow");
+}
+
 mod codebuddy;

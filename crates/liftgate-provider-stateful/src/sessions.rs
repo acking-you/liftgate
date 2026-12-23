@@ -1,14 +1,17 @@
 //! Which session of a shared CLI process each message is for.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::stdio_rpc::{RpcInboundMessage, StatefulRpcError};
 
-/// Messages a session may leave unread. A long answer to a client that has stopped reading fits.
-pub(crate) const MAX_UNREAD_MESSAGES: usize = 64 * 1024;
+/// Bytes of messages a session may leave unread. A long answer to a client that has stopped
+/// reading fits.
+pub(crate) const MAX_UNREAD_BYTES: usize = 8 * 1024 * 1024;
 
 /// How a CLI names its sessions, and how one of them ends while the process goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,11 +73,72 @@ impl SessionKind {
 
 pub(crate) type Outcome = Result<Value, StatefulRpcError>;
 
+/// A message and its size on the wire.
+type Queued = (usize, RpcInboundMessage);
+
+/// What a peer has not read yet.
+pub(crate) struct Inbox {
+    messages: Mutex<mpsc::Receiver<Queued>>,
+    bytes: AtomicUsize,
+}
+
+impl Inbox {
+    pub(crate) fn new(capacity: usize) -> (mpsc::Sender<Queued>, Arc<Self>) {
+        let (sender, messages) = mpsc::channel(capacity);
+        let inbox = Self {
+            messages: Mutex::new(messages),
+            bytes: AtomicUsize::new(0),
+        };
+        (sender, Arc::new(inbox))
+    }
+
+    pub(crate) async fn next(&self) -> Option<RpcInboundMessage> {
+        let (bytes, message) = self.messages.lock().await.recv().await?;
+        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        Some(message)
+    }
+
+    pub(crate) async fn try_next(&self) -> Option<RpcInboundMessage> {
+        let (bytes, message) = self.messages.lock().await.try_recv().ok()?;
+        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        Some(message)
+    }
+
+    /// Whether nothing more will come.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.messages
+            .try_lock()
+            .is_ok_and(|messages| messages.is_closed())
+    }
+
+    /// Frees what was not read. The lock is taken only while the peer waits for a message, and
+    /// then there is nothing to free.
+    fn clear(&self) {
+        if let Ok(mut messages) = self.messages.try_lock() {
+            while messages.try_recv().is_ok() {}
+        }
+    }
+}
+
 /// Who gets the messages of a session.
 pub(crate) struct Listener {
     /// The id of its peer.
     pub(crate) peer: u64,
-    pub(crate) inbox: mpsc::Sender<RpcInboundMessage>,
+    pub(crate) sender: mpsc::Sender<Queued>,
+    pub(crate) inbox: Arc<Inbox>,
+}
+
+impl Listener {
+    /// Passes a message on, unless more than `max_unread` bytes would then be waiting. One
+    /// message alone is never too long.
+    fn send(&self, message: RpcInboundMessage, bytes: usize, max_unread: usize) -> bool {
+        let unread = self.inbox.bytes.load(Ordering::Relaxed);
+        if unread > 0 && unread.saturating_add(bytes) > max_unread {
+            return false;
+        }
+        self.inbox.bytes.fetch_add(bytes, Ordering::Relaxed);
+        self.sender.try_send((bytes, message)).is_ok()
+    }
 }
 
 /// Someone waiting for the answer to a request.
@@ -92,7 +156,7 @@ pub(crate) enum Delivery {
     Peer(RpcInboundMessage),
     /// The CLI asks something for a session that nobody has.
     Unanswered(Value),
-    /// The session has too many messages unread.
+    /// The session has too much unread and is over.
     Overrun(Requests),
 }
 
@@ -104,13 +168,15 @@ pub(crate) struct Routes {
     waiters: HashMap<u64, Waiter>,
     /// Set when sessions share the connection.
     kind: Option<SessionKind>,
+    max_unread: usize,
     sessions: HashMap<String, Listener>,
 }
 
 impl Routes {
-    /// Sorts the messages by session from now on.
-    pub(crate) fn share(&mut self, kind: SessionKind) {
+    /// Sorts the messages by session from now on. Each may leave `max_unread` bytes unread.
+    pub(crate) fn share(&mut self, kind: SessionKind, max_unread: usize) {
         self.kind = Some(kind);
+        self.max_unread = max_unread;
     }
 
     /// Registers request `id`, or returns `None` when no answer can come. The session it opens
@@ -136,7 +202,7 @@ impl Routes {
         };
         if let (Some(listener), Some(kind)) = (opens_for, self.kind) {
             match outcome.as_ref().map(|result| kind.opened(result)) {
-                Ok(Some(session)) if listener.inbox.is_closed() => unwanted = kind.end(session),
+                Ok(Some(session)) if listener.sender.is_closed() => unwanted = kind.end(session),
                 Ok(Some(session)) => {
                     self.sessions.insert(session.to_owned(), listener);
                 }
@@ -153,22 +219,23 @@ impl Routes {
         unwanted
     }
 
-    /// Passes a message on to the session it names.
-    pub(crate) fn deliver(&mut self, message: RpcInboundMessage) -> Delivery {
+    /// Passes a message of so many `bytes` on to the session it names.
+    pub(crate) fn deliver(&mut self, message: RpcInboundMessage, bytes: usize) -> Delivery {
         let Some(kind) = self.kind else {
             return Delivery::Peer(message);
         };
         let session = kind.of(&message.params);
-        let Some(Listener { peer, inbox }) = session.and_then(|name| self.sessions.get(name))
-        else {
+        let Some(listener) = session.and_then(|name| self.sessions.get(name)) else {
             return message.id.map_or(Delivery::Done, Delivery::Unanswered);
         };
-        let peer = *peer;
-        match inbox.try_send(message) {
-            Ok(()) => Delivery::Done,
-            // A peer that far behind loses its session, so that it does not hold up the others.
-            Err(_) => Delivery::Overrun(self.leave(peer)),
+        if listener.send(message, bytes, self.max_unread) {
+            return Delivery::Done;
         }
+        // A peer that far behind loses its session, so that it does not hold up the others.
+        let (peer, inbox) = (listener.peer, Arc::clone(&listener.inbox));
+        let end = self.leave(peer);
+        inbox.clear();
+        Delivery::Overrun(end)
     }
 
     /// Lets `peer` go. Returns what ends the session it had.
@@ -177,8 +244,8 @@ impl Routes {
             if let Some(listener) = &mut waiter.opens_for
                 && listener.peer == peer
             {
-                // A closed inbox: the session ends as soon as it is open.
-                (listener.inbox, _) = mpsc::channel(1);
+                // Nobody receives from this one: the session ends as soon as it is open.
+                (listener.sender, _) = mpsc::channel(1);
             }
         }
         let mut sessions = self.sessions.iter();

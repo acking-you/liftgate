@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
@@ -15,7 +15,7 @@ use thiserror::Error;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     process::Command,
-    sync::{mpsc, oneshot},
+    sync::{Semaphore, mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_stream::StreamExt;
@@ -26,7 +26,7 @@ use tokio_util::{
 
 use crate::job::{ProcessGroupError, ProcessGroupGuard, configure_command_group};
 use crate::sessions::{
-    Delivery, Listener, MAX_UNREAD_MESSAGES, Outcome, Requests, Routes, SessionKind,
+    Delivery, Inbox, Listener, MAX_UNREAD_BYTES, Outcome, Requests, Routes, SessionKind,
 };
 
 /// Typed errors produced by a stateful JSON-RPC stdio session.
@@ -348,7 +348,8 @@ struct Connection {
 /// own, or its share of one that serves several sessions.
 pub struct StdioRpcPeer {
     connection: Arc<Connection>,
-    inbound_rx: tokio::sync::Mutex<mpsc::Receiver<RpcInboundMessage>>,
+    /// Set once messages can come: for a shared process with the peer's session.
+    inbox: OnceLock<Arc<Inbox>>,
     /// What the connection knows this peer by, if it shares its process.
     shares_as: Option<u64>,
 }
@@ -408,19 +409,22 @@ impl StdioRpcPeer {
         cfg: &StdioSpawnConfig,
         kind: SessionKind,
     ) -> Result<Self, StatefulRpcError> {
-        let peer = Self::spawn(cfg)?;
-        lock(&peer.connection.routes).share(kind);
-        Ok(peer)
+        Ok(Self::spawn(cfg)?.serve(kind, MAX_UNREAD_BYTES))
+    }
+
+    /// Lets sessions share this connection. Each may leave `max_unread` bytes unread.
+    pub(crate) fn serve(self, kind: SessionKind, max_unread: usize) -> Self {
+        lock(&self.connection.routes).share(kind, max_unread);
+        self
     }
 
     /// A peer for another session of this process. It gets nothing until [`Self::open_session`]
     /// names the session, and ends that session when it is dropped.
     #[must_use]
     pub(crate) fn share(&self) -> Self {
-        let (_, inbound_rx) = mpsc::channel(1);
         Self {
             connection: Arc::clone(&self.connection),
-            inbound_rx: tokio::sync::Mutex::new(inbound_rx),
+            inbox: OnceLock::new(),
             shares_as: Some(self.connection.out.next_id()),
         }
     }
@@ -512,7 +516,7 @@ impl StdioRpcPeer {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (write_tx, mut write_rx) = mpsc::channel::<Bytes>(128);
-        let (inbound_tx, inbound_rx) = mpsc::channel::<RpcInboundMessage>(256);
+        let (inbound_tx, inbox) = Inbox::new(256);
         let routes = Arc::new(Mutex::new(Routes::default()));
         let out = Arc::new(Outbox {
             next_id: AtomicU64::new(1),
@@ -581,7 +585,7 @@ impl StdioRpcPeer {
                                     lock(&answers).answer(id, outcome);
                                 }
                                 PiRecord::Inbound(msg) => {
-                                    if inbound_tx.send(msg).await.is_err() {
+                                    if inbound_tx.send((0, msg)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -598,11 +602,11 @@ impl StdioRpcPeer {
                                 method,
                                 params: frame.params.unwrap_or(Value::Null),
                             };
-                            let delivery = lock(&answers).deliver(msg);
+                            let delivery = lock(&answers).deliver(msg, trimmed.len());
                             match delivery {
                                 Delivery::Done => {}
                                 Delivery::Peer(msg) => {
-                                    if inbound_tx.send(msg).await.is_err() {
+                                    if inbound_tx.send((0, msg)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -647,16 +651,18 @@ impl StdioRpcPeer {
                 _cancel_guard: cancel_guard,
                 _group_guard: group_guard,
             }),
-            inbound_rx: tokio::sync::Mutex::new(inbound_rx),
+            inbox: OnceLock::from(inbox),
             shares_as: None,
         }
     }
 
-    /// Returns `true` once the child can no longer answer: its stdin channel has closed, or its
-    /// output has ended (it exited, or its output broke).
+    /// Returns `true` once the child can no longer answer: its stdin channel has closed, its
+    /// output has ended (it exited, or its output broke), or this peer's session has.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.connection.out.tx.is_closed() || lock(&self.connection.routes).reader_gone
+        self.connection.out.tx.is_closed()
+            || lock(&self.connection.routes).reader_gone
+            || self.inbox.get().is_some_and(|inbox| inbox.has_ended())
     }
 
     /// Sends `message` as request `id`. The session it opens goes to `opens_for`.
@@ -698,11 +704,18 @@ impl StdioRpcPeer {
         let Some(peer) = self.shares_as else {
             return self.request(method, params).await;
         };
-        let (inbox, inbound_rx) = mpsc::channel(MAX_UNREAD_MESSAGES);
-        *self.inbound_rx.lock().await = inbound_rx;
+        // Only the bytes are limited.
+        let (sender, inbox) = Inbox::new(Semaphore::MAX_PERMITS);
+        self.inbox
+            .set(Arc::clone(&inbox))
+            .map_err(|_| StatefulRpcError::ChannelClosed)?;
+        let listener = Listener {
+            peer,
+            sender,
+            inbox,
+        };
         let opened = async {
-            let listener = Some(Listener { peer, inbox });
-            let answer = self.start_rpc(method, params, listener).await?;
+            let answer = self.start_rpc(method, params, Some(listener)).await?;
             answer.await.map_err(|_| StatefulRpcError::ChannelClosed)?
         };
         tokio::time::timeout(SESSION_OPEN_TIMEOUT, opened)
@@ -761,14 +774,12 @@ impl StdioRpcPeer {
 
     /// Receives the next inbound notification or server-initiated request.
     pub async fn next_inbound(&self) -> Option<RpcInboundMessage> {
-        let mut guard = self.inbound_rx.lock().await;
-        guard.recv().await
+        self.inbox.get()?.next().await
     }
 
     /// Non-blocking drain of any already-buffered inbound notifications before closing a turn.
     pub async fn try_next_inbound(&self) -> Option<RpcInboundMessage> {
-        let mut guard = self.inbound_rx.lock().await;
-        guard.try_recv().ok()
+        self.inbox.get()?.try_next().await
     }
 
     /// Sends a Pi RPC command (`{"id", "type": command, ...fields}`) and awaits its `response`:
