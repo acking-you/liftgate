@@ -749,8 +749,10 @@ for raw in sys.stdin:
         ]})
     };
     // Returns the answer and what the client sends next: the call's result, or a new question.
-    let ask = async |input: &[Value], tools: &Value| {
-        let body = json!({"model":"gpt-5.4","stream":false,"input":input,"tools":tools});
+    let ask = async |instructions: &str, input: &[Value], tools: &Value| {
+        let body = json!({
+            "model":"gpt-5.4", "stream":false, "instructions":instructions, "input":input, "tools":tools
+        });
         let uri = "/p/codex-app-server/v1/responses";
         let (status, _, body) = api_with(&router, "POST", uri, &[], Some(body)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -761,23 +763,26 @@ for raw in sys.stdin:
         };
         [answer, next]
     };
-    let [call, result] = ask(&[show("AAAA")], &tool_decl).await;
+    let [call, result] = ask("", &[show("AAAA")], &tool_decl).await;
     let before = spawns();
-    ask(&[show("BBBB"), call, result], &tool_decl).await;
+    ask("", &[show("BBBB"), call, result], &tool_decl).await;
     assert_eq!(
         spawns(),
         before + 1,
         "another picture may not resume this session"
     );
 
-    // Codex reads its tools once, so a conversation moves to a new process when they change,
-    // with a call open or between turns. The same tools again go on where they are.
+    // Codex reads its instructions and tools once, so a conversation moves to a new process when
+    // they change, with a call open or between turns. The same ones again go on where they are.
+    let pool = registry.stateful_pool();
+    pool.evict_provider("codex-app-server");
     let mut input = vec![json!({"role":"user","content":"Find the parser"})];
-    for (search_by, moves) in [
-        (None, 1),
-        (Some("pattern"), 1),
-        (Some("pattern"), 0),
-        (Some("regex"), 1),
+    for (instructions, search_by, moves) in [
+        ("Be brief.", None, 1),
+        ("Be brief.", Some("pattern"), 1),
+        ("Be brief.", Some("pattern"), 0),
+        ("Be brief.", Some("regex"), 1),
+        ("Be exact.", Some("regex"), 1),
     ] {
         let mut tools = tool_decl.clone();
         tools
@@ -790,8 +795,8 @@ for raw in sys.stdin:
                 })
             }));
         let before = spawns();
-        input.extend(ask(&input, &tools).await);
-        assert_eq!(spawns(), before + moves, "{tools}");
+        input.extend(ask(instructions, &input, &tools).await);
+        assert_eq!(spawns(), before + moves, "{instructions} {tools}");
         let log = std::fs::read_to_string(&codex_turns).unwrap();
         let given = log
             .lines()
@@ -802,6 +807,9 @@ for raw in sys.stdin:
             "{given}"
         );
     }
+    // A process that the conversation left with a call open ended at once. The one that had
+    // finished its turn stays for another branch, next to the newest.
+    assert_eq!(pool.evict_provider("codex-app-server"), 2);
 
     // The live ACP reader must reach the original batch via the reference
     // in the preview, without a second round trip to Codex.

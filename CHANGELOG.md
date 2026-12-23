@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- When Claude Code loads an MCP tool in the middle of a turn, the Codex app-server, Grok or CodeBuddy process that the conversation leaves behind ends at once. Until now each such tool left one more process running.
+- Idle Codex app-server, Grok, CodeBuddy, Pi and Oh My Pi processes end after 45 minutes. They used to run on until the next request to one of these agents.
+
 ## [0.3.60] - 2026-12-23
 
 ### Fixed

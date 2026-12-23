@@ -355,6 +355,14 @@ fn specs<B: AcpBackend>(
 }
 
 async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
+    let ended = state
+        .telemetry
+        .provider_registry()
+        .stateful_pool()
+        .evict_expired();
+    if ended > 0 {
+        tracing::info!(ended_sessions = ended, "ended expired idle CLI sessions");
+    }
     let limits = liftgate_resource_budget::limits();
     // Exclude the gap between a cold checkout and registering its first lease.
     let Some(_turn) = liftgate_resource_budget::Permit::maintenance() else {

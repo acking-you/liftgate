@@ -172,8 +172,11 @@ changed between turns, the next turn starts a new session with the whole
 history. When tools change while a call is open, Pi and Oh My Pi take the new
 list. Grok and CodeBuddy keep theirs and reach an added tool through
 `call_client_tool`. Codex reads its tools only when a thread starts, so the
-conversation moves to a new thread, unless its tools are folded and it has
-that dispatcher too.
+conversation moves to a new session, unless its tools are folded and it has
+that dispatcher too. An added MCP tool often changes the instructions as well,
+because they name each group of tools with its size. Then the conversation
+moves on any CLI. The session that waited for the call's result ends at once.
+The scheduler ends the others after 45 minutes without use.
 
 Pi converts a hidden `custom` item into ordinary user text. The managed
 extension records how the saved conversation ends and looks for the same
