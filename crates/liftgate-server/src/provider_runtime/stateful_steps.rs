@@ -243,13 +243,6 @@ pub(super) struct StatefulStepCompletion {
     pub(super) idle_ms: Option<u64>,
 }
 
-fn is_retryable_dead_peer_error(err: &StatefulRpcError) -> bool {
-    matches!(
-        err,
-        StatefulRpcError::ChannelClosed | StatefulRpcError::Spawn { .. }
-    )
-}
-
 fn apply_step_choice(
     prompt: &mut String,
     rules: Option<&liftgate_types::canonical::ToolCallConstraints>,
@@ -547,6 +540,19 @@ where
 {
     let active_client_tools = &req.client_tools;
     let tool_choice = req.tool_constraints.as_deref();
+    // The turn takes tool calls from the newest registration.
+    let take_calls_from = |handle: Arc<McpSessionHandle>| {
+        match shared_mcp_handle.lock() {
+            Ok(mut g) => *g = Some(handle),
+            Err(p) => *p.into_inner() = Some(handle),
+        }
+        mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+    };
+    // Only then may another process start over. What the turn has not taken yet counts as seen.
+    let client_saw_nothing = || {
+        !any_client_event_emitted.load(Ordering::Acquire)
+            && st_tx.capacity() == st_tx.max_capacity()
+    };
     if dialect == StatefulDialect::CodeBuddyAcp
         && !active_client_tools.is_empty()
         && mcp_server.is_none()
@@ -603,11 +609,7 @@ where
                 .and_then(|b| b.downcast_mut::<AttachedGrokMcpState>())
             {
                 attached.handle.sync_client_tools(active_client_tools);
-                match shared_mcp_handle.lock() {
-                    Ok(mut g) => *g = Some(Arc::clone(&attached.handle)),
-                    Err(p) => *p.into_inner() = Some(Arc::clone(&attached.handle)),
-                }
-                mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+                take_calls_from(Arc::clone(&attached.handle));
 
                 let parked_len = attached.parked_calls.len();
                 for (idx, parked) in attached.parked_calls.drain(..).enumerate() {
@@ -656,29 +658,36 @@ where
                             &[][..],
                         ),
                     };
+                    let mut note = String::new();
                     if idx + 1 == parked_len
-                        && let Some(note) = trailing_note.take()
+                        && let Some(said) = trailing_note.take()
                     {
-                        if !text.is_empty() {
-                            text.push_str("\n\n");
-                        }
-                        text.push_str("[User follow-up]: ");
-                        text.push_str(&note);
+                        let gap = if text.is_empty() { "" } else { "\n\n" };
+                        note = format!("{gap}[User follow-up]: {said}");
                     }
-                    if let Some(limit) = own_limit
-                        && text.len() > limit
-                    {
-                        let sent = liftgate_spill::fit_reply(history, text.clone(), limit)
+                    if let Some(limit) = own_limit {
+                        // A long result gives way to what the user wrote meanwhile.
+                        let room = limit.saturating_sub(note.len()).max(limit / 4);
+                        if text.len() > room {
+                            let whole = text.clone();
+                            let sent =
+                                liftgate_spill::fit_reply(history, whole, room, "tool output")
+                                    .await
+                                    .map_err(history_error)?;
+                            task.record_observed_tool_result_spill(
+                                &parked.call_id,
+                                &parked.tool_name,
+                                &text,
+                                &sent,
+                            );
+                            text = sent;
+                        }
+                        let room = limit.saturating_sub(text.len());
+                        note = liftgate_spill::fit_reply(history, note, room, "user message")
                             .await
                             .map_err(history_error)?;
-                        task.record_observed_tool_result_spill(
-                            &parked.call_id,
-                            &parked.tool_name,
-                            &text,
-                            &sent,
-                        );
-                        text = sent;
                     }
+                    text.push_str(&note);
                     let mut content = Vec::with_capacity(1 + imgs.len());
                     content.push(McpContentItem::Text { text });
                     for img in imgs {
@@ -716,10 +725,8 @@ where
                         idle_ms: Some(idle_ms),
                     });
                 }
-                Err(err)
-                    if !any_client_event_emitted.load(Ordering::Acquire)
-                        && is_retryable_dead_peer_error(&err) =>
-                {
+                Err(err) if client_saw_nothing() && err.is_cured_by_restart() => {
+                    session.peer.blame(&err);
                     match shared_mcp_handle.lock() {
                         Ok(mut g) => *g = None,
                         Err(p) => *p.into_inner() = None,
@@ -744,11 +751,7 @@ where
                 .map(|s| &s.handle);
             if let Some(handle) = handle {
                 handle.sync_client_tools(active_client_tools);
-                match shared_mcp_handle.lock() {
-                    Ok(mut g) => *g = Some(Arc::clone(handle)),
-                    Err(p) => *p.into_inner() = Some(Arc::clone(handle)),
-                }
-                mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+                take_calls_from(Arc::clone(handle));
             }
 
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
@@ -785,10 +788,8 @@ where
                         idle_ms: Some(idle_ms),
                     });
                 }
-                Err(err)
-                    if !any_client_event_emitted.load(Ordering::Acquire)
-                        && is_retryable_dead_peer_error(&err) =>
-                {
+                Err(err) if client_saw_nothing() && err.is_cured_by_restart() => {
+                    session.peer.blame(&err);
                     match shared_mcp_handle.lock() {
                         Ok(mut g) => *g = None,
                         Err(p) => *p.into_inner() = None,
@@ -816,6 +817,7 @@ where
         format_stateful_prompt_slice(conv_msgs, 0, history, archive_cells).await?;
     let mut mcp_servers = Vec::new();
     let mut codebuddy_catalog = None;
+    let spare_catalog = shared_process.and_then(|_| fresh_mcp_catalog.clone());
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
         let handle = match dialect {
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
@@ -845,11 +847,7 @@ where
             Some(&handle),
             dynamic_name,
         );
-        match shared_mcp_handle.lock() {
-            Ok(mut g) => *g = Some(handle),
-            Err(p) => *p.into_inner() = Some(handle),
-        }
-        mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+        take_calls_from(handle);
     } else {
         apply_step_choice(
             &mut full_prompt_text,
@@ -860,7 +858,7 @@ where
         );
     }
 
-    let turn_input = StatefulTurnInput {
+    let mut turn_input = StatefulTurnInput {
         dialect,
         model: model.to_owned(),
         effort,
@@ -984,21 +982,19 @@ where
             }
             Err(err) => {
                 peer.blame(&err);
-                let new_one_may_do = is_retryable_dead_peer_error(&err)
-                    || matches!(
-                        err,
-                        StatefulRpcError::Timeout { .. }
-                            | StatefulRpcError::Upstream {
-                                kind: UpstreamFailure::AuthRequired,
-                                ..
-                            }
-                    );
-                if !(may_be_stale && new_one_may_do)
-                    || any_client_event_emitted.load(Ordering::Acquire)
-                {
+                if !(may_be_stale && err.is_cured_by_restart() && client_saw_nothing()) {
                     return Err(err);
                 }
                 second_try = true;
+                // A call that the first process still made must not reach the client as well.
+                if let (Some(mcp_srv), Some(cat)) = (mcp_server, &spare_catalog) {
+                    let handle = mcp_srv.register_session_single_underscore_safe(cat.clone());
+                    if let Some(rules) = bridge_rules_for_mcp {
+                        handle.record_bridge_rules(rules);
+                    }
+                    turn_input.mcp_servers = vec![handle.server_config().clone()];
+                    take_calls_from(handle);
+                }
             }
         }
     }

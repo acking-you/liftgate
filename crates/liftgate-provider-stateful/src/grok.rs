@@ -12,7 +12,7 @@ use serde_json::Value;
 pub const MAX_RESULT_BYTES: usize = 40_000;
 
 /// What every Grok process is started with.
-pub const ENV: [(&str, &str); 11] = [
+pub const ENV: [(&str, &str); 17] = [
     // The rules count, whatever folders the user trusts.
     ("GROK_FOLDER_TRUST", "0"),
     // Tools that only Grok itself would use.
@@ -23,28 +23,38 @@ pub const ENV: [(&str, &str); 11] = [
     ("GROK_MEMORY", "0"),
     ("GROK_DAEMON_FEEDBACK_DRAFTS", "0"),
     // What the user set up for other agents.
+    ("GROK_CLAUDE_AGENTS_ENABLED", "0"),
     ("GROK_CLAUDE_HOOKS_ENABLED", "0"),
     ("GROK_CLAUDE_MCPS_ENABLED", "0"),
+    ("GROK_CLAUDE_RULES_ENABLED", "0"),
+    ("GROK_CLAUDE_SKILLS_ENABLED", "0"),
+    ("GROK_CURSOR_AGENTS_ENABLED", "0"),
     ("GROK_CURSOR_HOOKS_ENABLED", "0"),
     ("GROK_CURSOR_MCPS_ENABLED", "0"),
+    ("GROK_CURSOR_RULES_ENABLED", "0"),
+    ("GROK_CURSOR_SKILLS_ENABLED", "0"),
 ];
 
 /// The `.grok/config.toml` of a session's folder. A tool that it denies returns an error, and the
-/// model goes on.
+/// model goes on. Without `lg` the gateway's server is not in the session, and a server of that
+/// name is one of the user's own.
 #[must_use]
-pub fn session_rules(web_search: bool) -> String {
-    let web = if web_search {
-        ""
+pub fn session_rules(web: bool, lg: bool) -> String {
+    const WEB: [&str; 2] = ["WebSearch", "WebFetch"];
+    let mut allow = Vec::new();
+    let mut deny = vec!["Bash", "Read", "Edit", "Grep"];
+    if lg {
+        allow.push("MCPTool(lg__*)");
+        // A deny rule has no exceptions. Together these match every server but `lg`.
+        deny.extend(["MCPTool([!l]*)", "MCPTool(l[!g]*)"]);
+        deny.extend(["MCPTool(lg[!_]*)", "MCPTool(lg_[!_]*)"]);
     } else {
-        ", \"WebSearch\", \"WebFetch\""
-    };
-    // A deny rule has no exceptions. The four patterns together match every server but `lg`.
+        deny.push("MCPTool(*)");
+    }
+    if web { &mut allow } else { &mut deny }.extend(WEB);
     format!(
         "# Written by Liftgate for its Grok sessions. Only the client's tools may run.\n\
-         [permission]\n\
-         allow = [\"MCPTool(lg__*)\"]\n\
-         deny = [\"Bash\", \"Read\", \"Edit\", \"Grep\", \"MCPTool([!l]*)\", \"MCPTool(l[!g]*)\", \
-         \"MCPTool(lg[!_]*)\", \"MCPTool(lg_[!_]*)\"{web}]\n"
+         [permission]\nallow = {allow:?}\ndeny = {deny:?}\n"
     )
 }
 

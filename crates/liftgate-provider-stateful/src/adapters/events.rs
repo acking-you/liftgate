@@ -17,7 +17,7 @@ where
     loop {
         let maybe_msg = if suspended_calls.is_empty() {
             peer.next_inbound().await
-        } else if let Some(immediate) = peer.try_next_inbound().await {
+        } else if let Some(immediate) = peer.try_next_inbound() {
             Some(immediate)
         } else {
             let settle = tokio::time::sleep(Duration::from_millis(PARALLEL_TOOL_CALL_SETTLE_MS));
@@ -342,7 +342,7 @@ where
                 let prompt_res = res
                     .map_err(|_| StatefulRpcError::ChannelClosed)?
                     .map_err(acp_prompt_error)?;
-                while let Some(msg) = peer.try_next_inbound().await {
+                while let Some(msg) = peer.try_next_inbound() {
                     forward_acp_notification(&msg.method, &msg.params, events_tx, codebuddy.as_deref_mut()).await;
                 }
                 let res_usage_val = prompt_res

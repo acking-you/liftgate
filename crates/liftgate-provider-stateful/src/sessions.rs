@@ -1,13 +1,13 @@
 //! Which session of a shared CLI process each message is for.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
-use crate::stdio_rpc::{RpcInboundMessage, StatefulRpcError};
+use crate::stdio_rpc::{RpcInboundMessage, StatefulRpcError, lock};
 
 /// Bytes of messages a session may leave unread. A long answer to a client that has stopped
 /// reading fits.
@@ -93,30 +93,28 @@ impl Inbox {
     }
 
     pub(crate) async fn next(&self) -> Option<RpcInboundMessage> {
-        let (bytes, message) = self.messages.lock().await.recv().await?;
+        // A peer that waits here does not keep the lock, so that its messages can be freed.
+        let next = std::future::poll_fn(|cx| lock(&self.messages).poll_recv(cx));
+        let (bytes, message) = next.await?;
         self.bytes.fetch_sub(bytes, Ordering::Relaxed);
         Some(message)
     }
 
-    pub(crate) async fn try_next(&self) -> Option<RpcInboundMessage> {
-        let (bytes, message) = self.messages.lock().await.try_recv().ok()?;
+    pub(crate) fn try_next(&self) -> Option<RpcInboundMessage> {
+        let (bytes, message) = lock(&self.messages).try_recv().ok()?;
         self.bytes.fetch_sub(bytes, Ordering::Relaxed);
         Some(message)
     }
 
     /// Whether nothing more will come.
     pub(crate) fn has_ended(&self) -> bool {
-        self.messages
-            .try_lock()
-            .is_ok_and(|messages| messages.is_closed())
+        lock(&self.messages).is_closed()
     }
 
-    /// Frees what was not read. The lock is taken only while the peer waits for a message, and
-    /// then there is nothing to free.
+    /// Frees what was not read.
     fn clear(&self) {
-        if let Ok(mut messages) = self.messages.try_lock() {
-            while messages.try_recv().is_ok() {}
-        }
+        let mut messages = lock(&self.messages);
+        while messages.try_recv().is_ok() {}
     }
 }
 
@@ -143,6 +141,8 @@ impl Listener {
 
 /// Someone waiting for the answer to a request.
 struct Waiter {
+    /// The peer that asked, where several share the connection.
+    peer: Option<u64>,
     reply: oneshot::Sender<Outcome>,
     /// Set for a request that opens a session.
     opens_for: Option<Listener>,
@@ -179,27 +179,36 @@ impl Routes {
         self.max_unread = max_unread;
     }
 
-    /// Registers request `id`, or returns `None` when no answer can come. The session it opens
-    /// goes to `opens_for`.
+    /// Registers request `id` of `peer`, or returns `None` when no answer can come. The session it
+    /// opens goes to `opens_for`.
     pub(crate) fn wait(
         &mut self,
         id: u64,
+        peer: Option<u64>,
         opens_for: Option<Listener>,
     ) -> Option<oneshot::Receiver<Outcome>> {
         if self.reader_gone {
             return None;
         }
         let (reply, answer) = oneshot::channel();
-        self.waiters.insert(id, Waiter { reply, opens_for });
+        let waiter = Waiter {
+            peer,
+            reply,
+            opens_for,
+        };
+        self.waiters.insert(id, waiter);
         Some(answer)
     }
 
     /// Hands out the answer to request `id`. Returns what ends a session nobody waits for anymore.
     pub(crate) fn answer(&mut self, id: u64, mut outcome: Outcome) -> Requests {
         let mut unwanted = Requests::new();
-        let Some(Waiter { reply, opens_for }) = self.waiters.remove(&id) else {
+        let Some(waiter) = self.waiters.remove(&id) else {
             return unwanted;
         };
+        let Waiter {
+            reply, opens_for, ..
+        } = waiter;
         if let (Some(listener), Some(kind)) = (opens_for, self.kind) {
             match outcome.as_ref().map(|result| kind.opened(result)) {
                 Ok(Some(session)) if listener.sender.is_closed() => unwanted = kind.end(session),
@@ -235,6 +244,14 @@ impl Routes {
         let (peer, inbox) = (listener.peer, Arc::clone(&listener.inbox));
         let end = self.leave(peer);
         inbox.clear();
+        // Its turn fails here. A CLI answers for a session that was ended as for a finished turn.
+        let asked = |_: &u64, waiter: &mut Waiter| waiter.peer == Some(peer);
+        for (_, waiter) in self.waiters.extract_if(asked) {
+            let _ = waiter.reply.send(Err(StatefulRpcError::Rpc {
+                code: -32603,
+                message: "the client fell too far behind the provider's output".to_owned(),
+            }));
+        }
         Delivery::Overrun(end)
     }
 

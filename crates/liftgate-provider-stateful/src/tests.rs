@@ -254,7 +254,7 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
 
 /// Of two sessions in one process, one stops reading. It loses its session and what it had not
 /// read, and the other goes on.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_session_that_stops_reading_does_not_hold_up_another() {
     let (client_read, mut cli) = tokio::io::duplex(1024);
     let (cli_input, client_write) = tokio::io::duplex(1024);
@@ -271,6 +271,7 @@ async fn a_session_that_stops_reading_does_not_hold_up_another() {
                 .await
                 .unwrap();
         }
+        lines.next_line().await.unwrap().expect("a prompt");
         for (session, count) in [("slow", 100), ("healthy", 1)] {
             let update = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session}});
             for _ in 0..count {
@@ -281,7 +282,7 @@ async fn a_session_that_stops_reading_does_not_hold_up_another() {
         }
         let line = lines.next_line().await.unwrap().expect("the end of one");
         let end: Value = serde_json::from_str(&line).expect("valid rpc");
-        (end, cli)
+        (end, cli, lines)
     });
     let (slow, healthy) = (process.share(), process.share());
     for peer in [&slow, &healthy] {
@@ -289,13 +290,36 @@ async fn a_session_that_stops_reading_does_not_hold_up_another() {
             .await
             .expect("opened");
     }
+    // Its turn waits for a message when the client stops reading, and is not polled from then on.
+    let mut waiting = Box::pin(slow.next_inbound());
+    tokio::select! {
+        biased;
+        message = &mut waiting => panic!("nothing was sent yet: {message:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let prompt = json!({"sessionId": "slow"});
+    let prompt = slow.start_request("session/prompt", &prompt).await.unwrap();
     let message = healthy.next_inbound().await.expect("its own message");
     assert_eq!(message.params["sessionId"], "healthy");
-    assert!(slow.next_inbound().await.is_none(), "nothing is kept");
+    assert!(waiting.await.is_none(), "nothing is kept");
+    assert!(
+        prompt.await.unwrap().is_err(),
+        "a cut answer is no complete one"
+    );
     assert!(slow.is_closed() && !healthy.is_closed());
-    let (end, _cli) = cli.await.unwrap();
+    let (end, _cli, _lines) = cli.await.unwrap();
     assert_eq!(end["method"], "session/close");
     assert_eq!(end["params"]["sessionId"], "slow");
+
+    // The CLI answers no more. A client that gives up soon proves nothing, a patient one does.
+    let params = json!({});
+    for (patience, takes_sessions) in [(9, true), (11, false)] {
+        let late = process.share();
+        let patience = std::time::Duration::from_secs(patience);
+        let open = late.open_session("session/new", &params);
+        assert!(tokio::time::timeout(patience, open).await.is_err());
+        assert_eq!(process.takes_sessions(), takes_sessions);
+    }
 }
 
 mod codebuddy;

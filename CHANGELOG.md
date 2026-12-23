@@ -15,7 +15,7 @@ All notable changes to this project will be documented in this file.
 
 ### Security
 
-- Grok's model can no longer run commands or read and change files on the gateway host. Grok 2 ignores the list of tools it may use, so with Liftgate 0.3.60 and earlier its own shell and file tools ran there without asking, and the client did not see it. The MCP servers in your own Grok, Claude Code and Cursor settings were open to it too. Rules in a folder of Liftgate's own now deny all of these. The model gets an error and goes on with the client's tools. Grok sessions also no longer run the hooks from your Claude Code and Cursor settings.
+- Grok's model can no longer run commands or read and change files on the gateway host. Grok 2 ignores the list of tools it may use, so with Liftgate 0.3.60 and earlier its own shell and file tools ran there without asking, and the client did not see it. The MCP servers in your own Grok, Claude Code and Cursor settings were open to it too. Rules in a folder of Liftgate's own now deny all of these. The model gets an error and goes on with the client's tools. Grok sessions also no longer run the hooks, or read the instructions and skills, that you set up for Claude Code and Cursor.
 
 ### Fixed
 

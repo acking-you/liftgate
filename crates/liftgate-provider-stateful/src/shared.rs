@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::adapters::{SessionCredentials, StatefulDialect, initialize_process};
 use crate::sessions::SessionKind;
-use crate::stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig};
+use crate::stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, Unanswered};
 
 /// How long a process takes new sessions. A sign-in or setting that changed outside Liftgate
 /// reaches the conversations that start after that.
@@ -111,7 +111,9 @@ impl Processes {
 
     /// The process that the next session for `key` opens in.
     pub(crate) fn next(&self, key: &ProcessKey) -> Option<Arc<Process>> {
-        let entry = self.entries.iter().find(|entry| entry.key == *key)?;
+        let program = program(&key.launch);
+        let mut entries = self.entries.iter();
+        let entry = entries.find(|entry| entry.key == *key && entry.program == program)?;
         entry
             .process
             .clone()
@@ -148,18 +150,6 @@ impl Processes {
     }
 }
 
-/// Retires a process whose start did not finish, so that a request given up halfway leaves the
-/// others a process that works.
-struct Starting<'a>(Option<&'a StdioRpcPeer>);
-
-impl Drop for Starting<'_> {
-    fn drop(&mut self) {
-        if let Some(peer) = self.0 {
-            peer.retire();
-        }
-    }
-}
-
 impl crate::pool::StatefulSessionPool {
     /// Adds a session to the process for `key`, starting it when there is none. `None` when this
     /// CLI gives each session a process of its own.
@@ -172,6 +162,8 @@ impl crate::pool::StatefulSessionPool {
         let Some(kind) = dialect.session_kind() else {
             return Ok(None);
         };
+        // Those of a process that turned out to be broken would keep it.
+        self.evict_expired();
         let program = program(&key.launch);
         loop {
             let Some(process) = self.with_processes(|all| all.get(key, program, kind))? else {
@@ -189,7 +181,8 @@ impl crate::pool::StatefulSessionPool {
                 // Whoever started it gave up.
                 continue;
             }
-            let mut starting = Starting(Some(&process.peer));
+            // A start given up halfway leaves the others a process that works.
+            let starting = Unanswered::new(&process.peer, Duration::ZERO);
             let start = initialize_process(&process.peer, dialect, true, None, credentials);
             let init = tokio::time::timeout(START_TIMEOUT, start)
                 .await
@@ -198,7 +191,7 @@ impl crate::pool::StatefulSessionPool {
                 self.with_processes(|all| all.do_not_share(&process));
                 return Ok(None);
             }
-            starting.0 = None;
+            starting.answered();
             *ready = Some(init.clone());
             return Ok(Some(SharedPeer {
                 peer: process.peer.share(),

@@ -50,17 +50,14 @@ pub(super) async fn execute_stateful_dialect_turn(
     let effective_native_web_search =
         (req.enable_native_web_search || req.enable_native_web_fetch || codex_hosted_web)
             && resolved.capabilities.supports_native_web_search;
-    // CodeBuddy needs the loopback catalog even when the optional agy
-    // bridge is disabled. Its own workspace tools stay off.
-    let mcp_enabled =
-        cfg.mcp_tool_bridge.load(Ordering::Relaxed) || dialect == StatefulDialect::CodeBuddyAcp;
     // Grok puts the middle of a long prompt into a file, and its rules keep files from the model.
     // Liftgate shortens the prompt instead. The rest is read through `lg`, also without tools.
     let is_grok = dialect == StatefulDialect::GrokAcp;
     let needs_reader = is_grok && grok::is_long(&req);
+    // Grok and CodeBuddy have the client's tools from `lg` alone, also when the bridge that is
+    // optional for agy is off. Their own workspace tools stay off.
     let use_loopback_mcp = dialect.is_acp()
         && (!req.client_tools.is_empty() || needs_reader)
-        && mcp_enabled
         && cfg.mcp_server.is_some();
     let (program, args) = stateful_command(
         &resolved,
@@ -153,8 +150,8 @@ pub(super) async fn execute_stateful_dialect_turn(
         let root = root.unwrap_or_else(isolated_cwd);
         // Only the session's folder depends on the request, so that one process serves both kinds.
         (
-            grok::session_folder(&root, false)?,
-            grok::session_folder(&root, effective_native_web_search)?,
+            grok::session_folder(&root, false, true)?,
+            grok::session_folder(&root, effective_native_web_search, use_loopback_mcp)?,
         )
     } else {
         (isolated_cwd(), isolated_cwd())
@@ -196,7 +193,19 @@ pub(super) async fn execute_stateful_dialect_turn(
                     enable_context_spill_reader: history_spill.is_some(),
                 },
                 target_mode: VirtualizationTargetMode::AcpLoopbackMcp,
-                budget_override: None,
+                // Unless tools are folded, nothing reaches one that is left out. Grok takes all.
+                budget_override: (is_grok && !resolved.optimization.tool_virtualization).then(
+                    || {
+                        let budget = VirtualizerBudget::DEFAULT_AGY_ACP;
+                        let reader = 1;
+                        VirtualizerBudget {
+                            max_eager_tools: budget
+                                .max_eager_tools
+                                .max(req.client_tools.len().saturating_add(reader)),
+                            ..budget
+                        }
+                    },
+                ),
                 enable_lazy_schemas: false,
                 disable_virtualization: !resolved.optimization.tool_virtualization,
                 disable_code_mode_enhancements: !resolved.optimization.code_mode_enhancements,
@@ -860,7 +869,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                 Some(incoming) = mcp_recv_fut, if has_mcp => {
                     let Some(ref handle) = cur_mcp_handle else { continue };
                     match handle.resolve_incoming_call(incoming, &req.client_tools) {
-                        ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, reply, kind } => {
+                        ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, mut reply, kind } => {
                             zero_rtt_count = zero_rtt_count.saturating_add(1);
                             match kind {
                                 LocalReplyKind::Search => task_guard.record_zero_rtt_search(),
@@ -868,6 +877,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                                     task_guard.record_zero_rtt_preflight_heal();
                                 }
                                 LocalReplyKind::SpillRead => {}
+                            }
+                            if is_grok {
+                                reply.content = grok::fit_content(history_spill.as_ref(), reply.content).await;
                             }
                             let _ = reply_tx.send(reply);
                         }

@@ -1223,6 +1223,12 @@ impl ProviderRegistry {
             if let Some(explicit) = profile.explicit_data_dir() {
                 profile.data_dir = Some(next.normalize_explicit_data_dir(explicit));
             }
+            if profile.driver == ProviderDriverKind::CodexAppServer
+                && profile.codex_base_url().is_none()
+            {
+                // The instance then uses OpenAI's, and can sign in like any other.
+                profile.endpoint = None;
+            }
             let old = next.config.get(&profile.id);
             // One stored before this check has no effect and does not get in the way of an edit.
             if !profile.driver.takes_endpoint()

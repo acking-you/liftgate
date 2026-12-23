@@ -53,9 +53,14 @@ for raw in sys.stdin:
         txt = params["input"][0]["text"]
         note(f"TURN_{{turns[thread]}}:" + json.dumps(txt))
         send({{"id":mid,"result":{{"turn":{{"id":f"t_{{turns[thread]}}"}}}}}})
-        if os.path.exists({expired_lit}) and open({expired_lit}).read() == str(os.getpid()):
+        expired = open({expired_lit}).read().split() if os.path.exists({expired_lit}) else []
+        if str(os.getpid()) in expired:
             error = {{"message":"signed out","codexErrorInfo":"unauthorized"}}
-            send({{"method":"turn/completed","params":{{"threadId":thread,"turn":{{"status":"failed","error":error}}}}}})
+            records = [{{"method":"turn/completed","params":{{"threadId":thread,"turn":{{"status":"failed","error":error}}}}}}]
+            if "late" in expired:
+                records.insert(0, {{"method":"item/agentMessage/delta","params":{{"threadId":thread,"delta":"Half"}}}})
+            sys.stdout.write("".join(json.dumps(rec) + "\n" for rec in records))
+            sys.stdout.flush()
         elif turns[thread] == 1:
             asked[400 + len(turns)] = thread
             send({{"id":400 + len(turns),"method":"item/tool/call","params":{{"callId":"call_warm_1","threadId":thread,"turnId":"t_1","tool":"read_file","arguments":{{"path":"Cargo.toml"}}}}}})
@@ -96,13 +101,15 @@ def note(path, line):
 def say(session, kind, text):
     update = {{"sessionUpdate":kind,"content":{{"type":"text","text":text}}}}
     send({{"method":"session/update","params":{{"sessionId":session,"update":update}}}})
-def use(url, name, arguments):
-    call = {{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":name,"arguments":arguments}}}}
+def rpc(url, method, params):
+    call = {{"jsonrpc":"2.0","id":11,"method":method,"params":params}}
     req = urllib.request.Request(url, data=json.dumps(call).encode(), headers={{"Content-Type":"application/json"}})
     # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
     direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
     with direct.open(req, timeout=10) as resp:
-        return json.load(resp)["result"]["content"][0]["text"]
+        return json.load(resp)["result"]
+def use(url, name, arguments):
+    return rpc(url, "tools/call", {{"name":name,"arguments":arguments}})["content"][0]["text"]
 def prompt(mid, session, url, txt):
     sessions[session][1] += 1
     note({turns_lit}, f"PROMPT_{{sessions[session][1]}}:" + json.dumps(txt))
@@ -135,14 +142,16 @@ def prompt(mid, session, url, txt):
             ref = tool_out.split("with path `")[1].split("`")[0]
             tool_out = use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}})
         if "Long file" in txt:
-            assert "hidden row" not in tool_out and tool_out.endswith("last row")
+            assert "hidden row" not in tool_out and "last row" in tool_out
+            assert "[User follow-up]: begin word" in tool_out and tool_out.endswith("word end"), "said meanwhile"
             ref = tool_out.split("saved locally at `")[1].split("`")[0]
             tool_out = use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}})
         if name == "wait_agent":
             tool_out = session + " " + tool_out
         say(session, "agent_message_chunk", "Grok MCP resumed: " + tool_out)
     else:
-        say(session, "agent_message_chunk", "Grok Turn 3 delta OK: " + txt)
+        listed = [tool["name"] for tool in rpc(url, "tools/list", {{}})["tools"]] if "Repeat all" in txt else []
+        say(session, "agent_message_chunk", "Grok Turn 3 delta OK: " + txt + " " + " ".join(listed))
     send({{"id":mid,"result":{{"stopReason":"end_turn"}}}})
 for raw in sys.stdin:
     msg = json.loads(raw)
@@ -154,15 +163,18 @@ for raw in sys.stdin:
         send({{"id":mid,"result":{{"protocolVersion":1,"agentCapabilities":{{"sessionCapabilities":{{"close":{{}}}}}}}}}})
     elif method == "session/new":
         session = f"grok_{{os.getpid()}}_{{len(sessions) + 1}}"
-        if params.get("mcpServers"):
-            rules = open(os.path.join(params["cwd"], ".grok", "config.toml")).read()
-            assert all(f'"{{tool}}"' in rules for tool in ["Bash", "Read", "Edit", "Grep", "WebSearch"]), rules
-            assert os.environ["GROK_FOLDER_TRUST"] == "0", "the rules count in any folder"
+        servers = params.get("mcpServers") or []
         # Sign-in refresh can also open a read-only catalog session. Count
         # every inference session, whether or not it registered client tools.
         if params.get("_meta", {{}}).get("modelId"):
             note({spawns_lit}, session)
-        servers = params.get("mcpServers") or []
+            rules = open(os.path.join(params["cwd"], ".grok", "config.toml")).read()
+            denied = rules.split("deny = ")[1]
+            assert all(f'"{{tool}}"' in denied for tool in ["Bash", "Read", "Edit", "Grep", "WebSearch"]), rules
+            assert ('"MCPTool(*)"' in denied) == (not servers), "a server named lg can be the user's own"
+            assert os.environ["GROK_FOLDER_TRUST"] == "0", "the rules count in any folder"
+            others = [f"GROK_{{who}}_{{what}}_ENABLED" for who in ["CLAUDE", "CURSOR"] for what in ["HOOKS", "MCPS", "RULES", "SKILLS"]]
+            assert all(os.environ[name] == "0" for name in others), "set up for other agents"
         assert not servers or servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
         sessions[session] = [servers[0].get("url") if servers else None, 0]
         send({{"id":mid,"result":{{"sessionId":session}}}})
@@ -392,7 +404,8 @@ for raw in sys.stdin:
             api_key: None,
             limits,
             vision_offload: Arc::new(AtomicBool::new(false)),
-            mcp_tool_bridge: Arc::new(AtomicBool::new(true)),
+            // This switch is for agy. Grok has the client's tools from the server alone.
+            mcp_tool_bridge: Arc::new(AtomicBool::new(false)),
             mcp_server: Some(mcp_server),
             isolated_session_cwd: None,
         },
@@ -880,13 +893,35 @@ for raw in sys.stdin:
         );
     }
     // A running process can hold a sign-in that has expired. The client then gets its answer from
-    // a new one.
+    // a new one, in a new conversation and in one that the old process still has.
     std::fs::write(&codex_expired, running()).unwrap();
     let before = spawns();
-    ask("", &[show("CCCC")], &tool_decl).await;
+    let [call, result] = ask("", &[show("CCCC")], &tool_decl).await;
     assert_eq!(spawns(), before + 1);
+    let plain = json!({"role":"user","content":"And the formatter?"});
+    let mut other = vec![plain];
+    for new_processes in [0, 0, 1] {
+        let before = spawns();
+        if new_processes > 0 {
+            std::fs::write(&codex_expired, running()).unwrap();
+        }
+        other.extend(ask("", &other, &tool_decl).await);
+        assert_eq!(spawns(), before + new_processes);
+    }
+    // Neither does one go on there that only waits for the result of a call.
+    let before = (logged("TOOLS:"), spawns());
+    ask("", &[show("CCCC"), call, result], &tool_decl).await;
+    assert_eq!((logged("TOOLS:"), spawns()), (before.0 + 1, before.1));
+    // Once there is output for the client, no other process starts over.
+    std::fs::write(&codex_expired, format!("late {}", running())).unwrap();
+    let body = json!({"model":"gpt-5.4", "stream":false, "input":[show("EEEE")]});
+    let codex_uri = "/p/codex-app-server/v1/responses";
+    let (status, _, body) = api_with(&router, "POST", codex_uri, &[], Some(body)).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert_eq!(spawns(), before.1);
     // An instance with an address of its own sends conversations and key there only, and starts a
-    // process that knows no other. OpenAI's address leaves the choice to Codex.
+    // process that knows no other. OpenAI's address leaves the choice to Codex, and another
+    // vendor's does not get a sign-in for OpenAI.
     assert_eq!(logged("MODEL:"), logged("MODEL:openai None"));
     let mut codex = registry
         .profile(&ProviderId::try_new("codex-app-server").unwrap())
@@ -897,6 +932,11 @@ for raw in sys.stdin:
             "MODEL:liftgate-endpoint http://me:secret@127.0.0.1:9/v1",
         ),
         ("https://api.openai.com/v1", "MODEL:openai None"),
+        (
+            "http://127.0.0.1:9/v1/responses",
+            "MODEL:liftgate-endpoint http://127.0.0.1:9/v1",
+        ),
+        ("https://api.anthropic.com", "MODEL:openai None"),
     ] {
         codex.endpoint = Some(endpoint.to_owned());
         registry.upsert_provider(codex.clone(), None).unwrap();
@@ -972,7 +1012,12 @@ for raw in sys.stdin:
             assert_eq!(first["output"][0]["type"], "custom_tool_call");
             "custom_tool_call_output"
         };
-        let reply = json!([{"type":kind,"call_id":id,"output":output}]);
+        let mut reply = json!([{"type":kind,"call_id":id,"output":output}]);
+        if label == "Long file" {
+            let said = format!("begin {}end", "word ".repeat(5_000));
+            let said = json!({"role":"user","content":said});
+            reply.as_array_mut().unwrap().push(said);
+        }
         let (_, _, second) = api_with(
             &router,
             "POST",
@@ -1010,10 +1055,17 @@ for raw in sys.stdin:
         .map(|i| json!({"role":(["user", "assistant"][i % 2]),"content":format!("message {i}.")}))
         .collect();
     many.push(json!({"role":"user","content":"Repeat all."}));
-    let tool = json!([{"name":"exec","input_schema":{"type":"object","properties":{}}}]);
-    let many = json!({"model":"grok-4.20","max_tokens":64,"tools":tool,"messages":many});
+    let tools: Vec<_> = (0..45)
+        .map(|i| json!({"name":format!("tool_{i}"),"input_schema":{"type":"object","properties":{}}}))
+        .collect();
+    let many = json!({"model":"grok-4.20","max_tokens":64,"tools":tools,"messages":many});
     let (_, _, whole) = api_with(&router, "POST", verbatim_uri, &[], Some(many)).await;
     assert!(whole.to_string().contains("message 1."), "{whole}");
+    assert!(whole.to_string().contains("tool_44"), "every tool: {whole}");
+    let hello = json!({"model":"grok-4.20","max_tokens":64,
+                       "messages":[{"role":"user","content":"Hello"}]});
+    let (_, _, hello) = api_with(&router, "POST", verbatim_uri, &[], Some(hello)).await;
+    assert!(hello.to_string().contains("delta OK: Hello"), "{hello}");
 
     // With a mailbox wake, the desktop can omit both wait_agent items.
     // Identical siblings must resume their own MCP calls, even out of LRU order.

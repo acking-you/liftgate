@@ -386,7 +386,8 @@ export function ProviderEditor({
   const isCli = draft ? LOCAL_CLI_DRIVERS.has(draft.driver) : false;
   const isWebsite = worksInBrowser(draft?.driver ?? null);
   const isCodex = draft?.driver === "codex_app_server";
-  const hasEndpoint = isCodex ? draft.endpoint.trim() !== "" : !isCli && !isWebsite;
+  // A setting for the endpoint's web search stays in force without the endpoint, so it stays in view.
+  const hasEndpoint = isCodex ? draft.endpoint.trim() !== "" || draft.nativeSearch !== undefined : !isCli && !isWebsite;
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";

@@ -5,13 +5,19 @@ use liftgate_provider_stateful::grok;
 use super::pi::write_session_file;
 use super::*;
 
-/// The folder a session opens in, with the rules that keep Grok's own tools off this machine.
-/// Grok reads them as a session opens, so none may open without them.
-pub(super) fn session_folder(root: &Path, web_search: bool) -> Result<PathBuf, AcpError> {
-    let kind = if web_search { "web" } else { "offline" };
+/// The folder a session opens in, with the rules that keep Grok's own tools off this machine. They
+/// depend on whether it may use the `web` and has the gateway's server `lg`. Grok reads them as a
+/// session opens, so none may open without them.
+pub(super) fn session_folder(root: &Path, web: bool, lg: bool) -> Result<PathBuf, AcpError> {
+    let kind = match (lg, web) {
+        (true, false) => "tools",
+        (true, true) => "tools-web",
+        (false, false) => "chat",
+        (false, true) => "chat-web",
+    };
     let folder = root.join("grok-sessions").join(kind);
     let folder = std::path::absolute(&folder).unwrap_or(folder);
-    let rules = grok::session_rules(web_search);
+    let rules = grok::session_rules(web, lg);
     write_session_file(&folder.join(".grok"), "config.toml", &rules).map_err(|err| {
         AcpError::UpstreamFailed {
             class: ErrorClass::UpstreamUnavailable,
@@ -46,4 +52,25 @@ pub(super) fn is_long(req: &NormalizedTurnRequest) -> bool {
             CanonicalPart::RedactedThinking { .. } | CanonicalPart::ImageBase64 { .. } => TAGS,
         });
     bytes.sum::<usize>() > LIMIT
+}
+
+/// Shortens the texts of an answer that the gateway gives itself to what Grok takes.
+pub(super) async fn fit_content(
+    history: Option<&liftgate_spill::HistorySpill>,
+    content: Vec<McpContentItem>,
+) -> Vec<McpContentItem> {
+    let mut fitted = Vec::with_capacity(content.len());
+    for item in content {
+        fitted.push(match item {
+            McpContentItem::Text { text } => {
+                let sent =
+                    liftgate_spill::fit_reply(history, text, grok::MAX_RESULT_BYTES, "tool output");
+                McpContentItem::Text {
+                    text: sent.await.unwrap_or_else(|err| err.to_string()),
+                }
+            }
+            image @ McpContentItem::Image { .. } => image,
+        });
+    }
+    fitted
 }

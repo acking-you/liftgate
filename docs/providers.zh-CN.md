@@ -105,7 +105,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 ### Grok（`grok agent stdio`）
 
 - **工具。** 只有 Harness 自己的工具会运行，经由网关的 MCP 服务 `lg`。Grok 2 还会给模型提供 Shell、文件工具和你自己配置的 MCP 服务。Liftgate 让 Grok 会话运行在 `~/.liftgate/grok-sessions/` 里，那里的 `.grok/config.toml` 会拒绝上述工具。模型调用时会收到错误，然后继续。只有请求允许使用托管联网时，`WebSearch` 和 `WebFetch` 才会运行。
-- **你自己的设置。** Grok 还会读取 Claude Code 和 Cursor 的钩子与 MCP 服务，Liftgate 会关掉这些。Grok 自己设置里的钩子仍会在网关上运行，模型也能列出那里的 MCP 服务并读取其中的资源。
+- **你自己的设置。** Grok 还会读取你为 Claude Code 和 Cursor 准备的说明、规则、技能、钩子和 MCP 服务，Liftgate 会关掉这些。你为 Grok 自己设置的内容仍然有效：说明和技能会进入提示，钩子在网关上运行，模型能列出那里的 MCP 服务并读取其中的资源。
 - **长内容。** Grok 一次最多接收 40,000 字节的工具结果和约 100,000 字节的提示。更长的内容由 Liftgate 保留开头和结尾，模型用 `read_context_spill` 读取其余部分。直通模式下同样如此。
 
 ### CodeBuddy（WorkBuddy 套餐）

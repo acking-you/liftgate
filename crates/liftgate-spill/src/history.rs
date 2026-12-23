@@ -447,12 +447,14 @@ impl TruncationSpillSink for LocalReader {
     }
 }
 
-/// One reply for a CLI that takes no more than `limit` bytes: its beginning, its end and errors
-/// from between. Without a history nothing can read the rest, and the notice says so.
+/// One text for a CLI that takes no more than `limit` bytes: its beginning, its end and errors
+/// from between. Without a history nothing can read the rest, and the notice says so. It calls the
+/// text by its `label`.
 pub async fn fit_reply(
     history: Option<&HistorySpill>,
     reply: String,
     limit: usize,
+    label: &'static str,
 ) -> Result<String, HistoryError> {
     if reply.len() <= limit {
         return Ok(reply);
@@ -466,7 +468,7 @@ pub async fn fit_reply(
             &reply,
             path.map(|(path, _)| path.as_str()),
             limit,
-            "tool output",
+            label,
             &mut LocalReader,
         );
         if let (Some(history), Some(saved)) = (&history, &saved) {
@@ -478,7 +480,7 @@ pub async fn fit_reply(
                 },
                 budget_bytes: Some(limit),
                 inline_bytes: Some(text.len()),
-                ..SpillEvent::context("tool output", reply.len())
+                ..SpillEvent::context(label, reply.len())
             });
         }
         text

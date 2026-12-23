@@ -17,6 +17,7 @@ use tokio::{
     process::Command,
     sync::{Semaphore, mpsc, oneshot},
     task::JoinSet,
+    time::Instant,
 };
 use tokio_stream::StreamExt;
 use tokio_util::{
@@ -106,6 +107,22 @@ impl StatefulRpcError {
             | Self::CodeBuddyMcp { .. }
             | Self::Upstream { .. } => false,
         }
+    }
+
+    /// Whether the same request may do in a new process, because this one died, hangs or holds a
+    /// sign-in that was replaced.
+    #[must_use]
+    pub const fn is_cured_by_restart(&self) -> bool {
+        matches!(
+            self,
+            Self::ChannelClosed
+                | Self::Spawn { .. }
+                | Self::Timeout { .. }
+                | Self::Upstream {
+                    kind: UpstreamFailure::AuthRequired,
+                    ..
+                }
+        )
     }
 
     /// Classifies whether an error can be retried idempotently (never retries 429 / capacity).
@@ -274,6 +291,39 @@ pub struct RpcInboundMessage {
 
 /// How long a CLI may take to open a session in a process that others use too.
 const SESSION_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
+/// A process that has not opened a session by then gets no others once its client gives up.
+const SLOW_SESSION_OPEN: Duration = Duration::from_secs(10);
+
+/// Retires a process when a request to it is given up after `patience` without an answer.
+pub(crate) struct Unanswered<'a> {
+    peer: Option<&'a StdioRpcPeer>,
+    since: Instant,
+    patience: Duration,
+}
+
+impl<'a> Unanswered<'a> {
+    pub(crate) fn new(peer: &'a StdioRpcPeer, patience: Duration) -> Self {
+        Self {
+            peer: Some(peer),
+            since: Instant::now(),
+            patience,
+        }
+    }
+
+    pub(crate) fn answered(mut self) {
+        self.peer = None;
+    }
+}
+
+impl Drop for Unanswered<'_> {
+    fn drop(&mut self) {
+        if let Some(peer) = self.peer
+            && self.since.elapsed() >= self.patience
+        {
+            peer.retire();
+        }
+    }
+}
 
 /// What goes to the child, one JSON object per line.
 struct Outbox {
@@ -329,8 +379,8 @@ fn request<P: Serialize>(id: u64, method: &str, params: &P) -> Value {
     })
 }
 
-fn lock(routes: &Mutex<Routes>) -> MutexGuard<'_, Routes> {
-    routes.lock().unwrap_or_else(PoisonError::into_inner)
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A connection with a child process or an async test stream. It ends with its last peer.
@@ -339,6 +389,8 @@ struct Connection {
     routes: Arc<Mutex<Routes>>,
     /// Set when no further session should open here.
     retired: AtomicBool,
+    /// Set when the sessions it has should not go on here either.
+    broken: AtomicBool,
     _tasks: JoinSet<()>,
     _cancel_guard: DropGuard,
     _group_guard: Option<ProcessGroupGuard>,
@@ -446,10 +498,14 @@ impl StdioRpcPeer {
         self.connection.retired.store(true, Ordering::Relaxed);
     }
 
-    /// Takes note of a failure: no other session opens in a process that may be its cause.
+    /// Takes note of a failure: no other session opens in a process that may be its cause, and one
+    /// that hangs or is signed out counts as closed.
     pub fn blame(&self, err: &StatefulRpcError) {
         if err.discredits_process() {
             self.retire();
+        }
+        if err.is_cured_by_restart() {
+            self.connection.broken.store(true, Ordering::Relaxed);
         }
     }
 
@@ -647,6 +703,7 @@ impl StdioRpcPeer {
                 out,
                 routes,
                 retired: AtomicBool::new(false),
+                broken: AtomicBool::new(false),
                 _tasks: tasks,
                 _cancel_guard: cancel_guard,
                 _group_guard: group_guard,
@@ -657,10 +714,12 @@ impl StdioRpcPeer {
     }
 
     /// Returns `true` once the child can no longer answer: its stdin channel has closed, its
-    /// output has ended (it exited, or its output broke), or this peer's session has.
+    /// output has ended (it exited, or its output broke), this peer's session has, or it was
+    /// [blamed](Self::blame) for a hang or a lost sign-in.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.connection.out.tx.is_closed()
+        self.connection.broken.load(Ordering::Relaxed)
+            || self.connection.out.tx.is_closed()
             || lock(&self.connection.routes).reader_gone
             || self.inbox.get().is_some_and(|inbox| inbox.has_ended())
     }
@@ -677,7 +736,7 @@ impl StdioRpcPeer {
         // Nothing waits for an answer before its request is certain to go out.
         let room = out.tx.reserve().await;
         let room = room.map_err(|_| StatefulRpcError::ChannelClosed)?;
-        let answer = lock(routes).wait(id, opens_for);
+        let answer = lock(routes).wait(id, self.shares_as, opens_for);
         let answer = answer.ok_or(StatefulRpcError::ChannelClosed)?;
         room.send(line);
         Ok(answer)
@@ -718,9 +777,12 @@ impl StdioRpcPeer {
             let answer = self.start_rpc(method, params, Some(listener)).await?;
             answer.await.map_err(|_| StatefulRpcError::ChannelClosed)?
         };
-        tokio::time::timeout(SESSION_OPEN_TIMEOUT, opened)
+        let waiting = Unanswered::new(self, SLOW_SESSION_OPEN);
+        let opened = tokio::time::timeout(SESSION_OPEN_TIMEOUT, opened)
             .await
-            .map_err(|_| StatefulRpcError::timeout(SESSION_OPEN_TIMEOUT))?
+            .map_err(|_| StatefulRpcError::timeout(SESSION_OPEN_TIMEOUT))?;
+        waiting.answered();
+        opened
     }
 
     /// Dispatches a JSON-RPC 2.0 request and returns a `'static` response receiver so callers
@@ -778,8 +840,8 @@ impl StdioRpcPeer {
     }
 
     /// Non-blocking drain of any already-buffered inbound notifications before closing a turn.
-    pub async fn try_next_inbound(&self) -> Option<RpcInboundMessage> {
-        self.inbox.get()?.try_next().await
+    pub fn try_next_inbound(&self) -> Option<RpcInboundMessage> {
+        self.inbox.get()?.try_next()
     }
 
     /// Sends a Pi RPC command (`{"id", "type": command, ...fields}`) and awaits its `response`:

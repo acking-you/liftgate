@@ -83,7 +83,7 @@ async fn acp_config_updates(
     catalog: &mut AcpModels,
     target: Option<&str>,
 ) {
-    while let Some(msg) = peer.try_next_inbound().await {
+    while let Some(msg) = peer.try_next_inbound() {
         if let Some(request) = msg.id {
             let declined = json!({ "outcome": { "outcome": "cancelled" } });
             let _ = peer.respond(request, &declined).await;

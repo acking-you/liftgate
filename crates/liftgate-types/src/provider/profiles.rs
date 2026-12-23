@@ -407,13 +407,17 @@ impl ProviderProfileConfig {
     }
 
     /// Where a Codex instance finds its model, if not at OpenAI. OpenAI has one address for keys
-    /// and one for ChatGPT accounts, and Codex knows which to use.
+    /// and one for ChatGPT accounts, and Codex knows which to use. The address of another vendor
+    /// comes from an instance that this one was made from, and must not get its sign-in.
     #[must_use]
     pub fn codex_base_url(&self) -> Option<Cow<'_, str>> {
         let endpoint = self.effective_endpoint()?;
-        let custom = self.driver == ProviderDriverKind::CodexAppServer
-            && !is_official_openai_endpoint(endpoint);
-        custom.then(|| openai_base_url(endpoint))
+        let of_a_vendor = is_official_openai_endpoint(endpoint)
+            || is_official_anthropic_endpoint(endpoint)
+            || is_official_google_gemini_endpoint(endpoint)
+            || is_official_grok_bot_endpoint(endpoint);
+        (self.driver == ProviderDriverKind::CodexAppServer && !of_a_vendor)
+            .then(|| openai_base_url(endpoint))
     }
 }
 

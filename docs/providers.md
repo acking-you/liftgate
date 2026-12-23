@@ -225,9 +225,10 @@ otherwise available route fails.
   `~/.liftgate/grok-sessions/`, where `.grok/config.toml` denies all of these. The model gets an
   error for such a call and goes on. `WebSearch` and `WebFetch` run only when the request allows
   hosted web access.
-- **Your own settings.** Grok also reads the hooks and MCP servers of Claude Code and Cursor.
-  Liftgate turns that off. Hooks from your Grok settings still run on the gateway, and the model
-  can list the MCP servers from those settings and read their resources.
+- **Your own settings.** Grok also reads the instructions, rules, skills, hooks and MCP servers
+  that you set up for Claude Code and Cursor. Liftgate turns that off. What you set up for Grok
+  itself still applies: its instructions and skills are part of the prompt, its hooks run on the
+  gateway, and the model can list its MCP servers and read their resources.
 - **Long input.** Grok takes 40,000 bytes of a tool result and about 100,000 of a prompt. Liftgate
   keeps the beginning and the end of anything longer, and the model reads the rest with
   `read_context_spill`. This also applies in passthrough mode.

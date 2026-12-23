@@ -181,19 +181,12 @@ pub(super) async fn add_provider(
     let existing = reg.config_snapshot().get(&id).cloned();
     let is_new = existing.is_none();
     let mut profile = match existing {
-        Some(mut profile) => {
-            if let Some(driver) = explicit_driver {
-                profile.driver = driver;
-            }
-            profile
-        }
+        Some(profile) => profile,
         None => match cloned_from {
             Some(mut src) => {
+                let driver = explicit_driver.unwrap_or(src.driver);
                 src.id = id.clone();
-                if let Some(driver) = explicit_driver {
-                    src.driver = driver;
-                }
-                src.display_name = src.driver.default_instance_display_name(&id);
+                src.display_name = driver.default_instance_display_name(&id);
                 src
             }
             None => {
@@ -203,6 +196,13 @@ pub(super) async fn add_provider(
         },
     };
 
+    let driver = explicit_driver.unwrap_or(profile.driver);
+    let default_endpoint = profile.driver.default_endpoint();
+    if !driver.takes_endpoint() || profile.endpoint.as_deref() == default_endpoint {
+        // The vendor of the driver these settings had is no server for the new one.
+        profile.endpoint = driver.default_endpoint().map(str::to_owned);
+    }
+    profile.driver = driver;
     if let Some(name) = args
         .name
         .as_deref()
@@ -211,11 +211,12 @@ pub(super) async fn add_provider(
     {
         name.clone_into(&mut profile.display_name);
     }
-    if !profile.driver.takes_endpoint() {
-        // The settings this one starts from can hold the address of another driver.
-        profile.endpoint = profile.driver.default_endpoint().map(str::to_owned);
-    }
     if let Some(ep) = args.endpoint.as_deref().map(str::trim) {
+        if !ep.is_empty() && !profile.driver.takes_endpoint() {
+            return Err(registry_error(ProviderRegistryError::EndpointUnsupported {
+                driver: profile.driver.display_name(),
+            }));
+        }
         profile.endpoint = (!ep.is_empty()).then(|| ep.to_owned());
     }
     if let Some(model) = args
@@ -632,6 +633,26 @@ mod tests {
         )
         .await
         .unwrap();
+
+        // A key or sign-in never goes to the vendor of the instance that the settings came from.
+        for (id, driver, from, endpoint) in [
+            ("codex-2", "codex-app-server", "anthropic", None),
+            (
+                "anthropic-2",
+                "anthropic",
+                "openai",
+                Some("https://api.anthropic.com"),
+            ),
+        ] {
+            let mut args = add_args(id, driver);
+            args.from = Some(from.to_owned());
+            add_provider(&paths, &GatewayLink::Offline, args, SecretInput::Stdin)
+                .await
+                .unwrap();
+            let after = load_local_registry(&paths).unwrap();
+            let made = after.profile(&ProviderId::try_new(id).unwrap()).unwrap();
+            assert_eq!(made.endpoint.as_deref(), endpoint);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
