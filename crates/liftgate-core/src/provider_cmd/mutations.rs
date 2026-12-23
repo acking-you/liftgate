@@ -199,18 +199,16 @@ pub(super) async fn add_provider(
     };
 
     let before = profile.clone();
-    let driver = explicit_driver.unwrap_or(profile.driver);
+    profile.driver = explicit_driver.unwrap_or(before.driver);
     let of_vendor = |ep: &str| {
         let vendor = before.driver.default_endpoint();
         extract_endpoint_host(ep) == vendor.and_then(extract_endpoint_host)
     };
-    if !driver.takes_endpoint()
-        || (driver != before.driver && before.endpoint.as_deref().is_none_or(of_vendor))
-    {
+    if profile.driver != before.driver && before.endpoint.as_deref().is_none_or(of_vendor) {
         // The vendor of the old driver is no server for the new one.
-        profile.endpoint = driver.default_endpoint().map(str::to_owned);
+        profile.endpoint = profile.driver.default_endpoint().map(str::to_owned);
     }
-    profile.driver = driver;
+    profile.drop_idle_endpoint();
     if let Some(name) = args
         .name
         .as_deref()
@@ -220,12 +218,12 @@ pub(super) async fn add_provider(
         name.clone_into(&mut profile.display_name);
     }
     if let Some(ep) = args.endpoint.as_deref().map(str::trim) {
-        if !ep.is_empty() && !profile.driver.takes_endpoint() {
+        profile.endpoint = (!ep.is_empty()).then(|| ep.to_owned());
+        if !profile.endpoint_fits() {
             return Err(registry_error(ProviderRegistryError::EndpointUnsupported {
                 driver: profile.driver.display_name(),
             }));
         }
-        profile.endpoint = (!ep.is_empty()).then(|| ep.to_owned());
     }
     let keeps_key = profile.keeps_key_of(&before);
     if !keeps_key {

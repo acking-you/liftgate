@@ -21,7 +21,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- The `--endpoint` of a `codex-app-server` instance takes effect. Codex no longer reads the variable that Liftgate passed it in, so conversations and the key went to OpenAI instead of the server you chose. That server gets the key you give for it, never a ChatGPT sign-in. An address that you set before applies from now on. If its instance has no key, it asks for one; `--endpoint ""` brings it back to OpenAI. The dashboard has a field for the address and no longer clears it when you save the instance. Grok, CodeBuddy, Pi, Oh My Pi and Antigravity cannot use another address, and now say so.
+- The `--endpoint` of a `codex-app-server` instance takes effect. Codex no longer reads the variable that Liftgate passed it in, so conversations and the key went to OpenAI instead of the server you chose. That server gets the key you give for it, never a ChatGPT sign-in. An address that you set before applies from now on. If its instance has no key, it asks for one; `--endpoint ""` brings it back to OpenAI. The dashboard has a field for the address and no longer clears it when you save the instance, and testing the instance asks that server. Grok, CodeBuddy, Pi, Oh My Pi and Antigravity cannot use another address, and now say so.
 - An instance that you give another `--driver`, or make from one with `--from`, no longer takes the old vendor's address or key along.
 - In passthrough mode, Grok and CodeBuddy get all of the client's tools. From the 41st on, they were left out without notice.
 - When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.

@@ -812,13 +812,11 @@ impl<H: SignInHost> LoginRun<'_, H> {
             ProviderDriverKind::AgyAcp | ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => {
                 Ok(LoginMode::Cli)
             }
-            // Its own server needs a key. A ChatGPT account is for OpenAI alone.
             ProviderDriverKind::CodexAppServer
                 if *want == Want::Cli && profile.codex_base_url().is_some() =>
             {
-                Err(CliError::ProviderCliLoginUnsupported {
+                Err(CliError::AddressNeedsKey {
                     id: profile.id.as_str().to_owned(),
-                    driver: profile.driver.as_str(),
                 })
             }
             ProviderDriverKind::CodexAppServer

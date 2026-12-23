@@ -724,11 +724,29 @@ impl ProviderRuntimeRegistry {
                         binary: binary.clone(),
                     })?;
                 report.binary = Some(found.display().to_string());
-                if profile.codex_base_url().is_some() && api_key.is_none() {
-                    return Err(ProviderProbeError::MissingCredentials {
-                        provider_id: profile.id.as_str().to_owned(),
-                        source_label: profile.auth.summary_label(),
-                    });
+                if let Some(base_url) = profile.codex_base_url() {
+                    let provider_id = profile.id.as_str().to_owned();
+                    if api_key.is_none() {
+                        return Err(ProviderProbeError::MissingCredentials {
+                            provider_id,
+                            source_label: profile.auth.summary_label(),
+                        });
+                    }
+                    let models = discover_http_models(
+                        &DefaultHttpTransport,
+                        ProviderDriverKind::OpenAiResponses,
+                        &base_url,
+                        api_key.as_deref(),
+                        proxy.clone(),
+                        profile.force_direct_proxy,
+                    )
+                    .await
+                    .map_err(|source| ProviderProbeError::Upstream {
+                        provider_id,
+                        source,
+                    })?;
+                    report.endpoint = Some(base_url.into_owned());
+                    report.models_discovered = Some(models.len());
                 }
                 // A key-backed instance must not borrow the desktop subscription's
                 // catalog. The normal turn signs it in with its own ephemeral key.

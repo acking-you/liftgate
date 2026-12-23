@@ -964,6 +964,9 @@ for raw in sys.stdin:
         ),
     ] {
         assert_eq!(edit(endpoint, auth, secret), ProviderReadiness::Ready);
+        // Nobody answers at that address, so the instance fails its test.
+        let probe = registry.probe_provider(&codex_id, &DummyAcpBackend).await;
+        assert_eq!(probe.is_ok(), sent.starts_with("MODEL:openai"));
         let before = (logged(sent), spawns());
         ask("", &[show("DDDD")], &tool_decl).await;
         assert_eq!((logged(sent), spawns()), (before.0 + 1, before.1 + 1));

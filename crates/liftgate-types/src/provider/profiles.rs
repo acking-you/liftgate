@@ -406,6 +406,30 @@ impl ProviderProfileConfig {
             .or_else(|| self.driver.default_endpoint())
     }
 
+    /// Whether the driver can use the address. Codex speaks OpenAI's protocol, which the other
+    /// vendors do not offer at theirs.
+    #[must_use]
+    pub fn endpoint_fits(&self) -> bool {
+        let endpoint = self.effective_endpoint();
+        if self.driver == ProviderDriverKind::CodexAppServer {
+            return !endpoint.is_some_and(|ep| {
+                is_official_anthropic_endpoint(ep)
+                    || is_official_google_gemini_endpoint(ep)
+                    || is_official_grok_bot_endpoint(ep)
+            });
+        }
+        self.driver.takes_endpoint() || endpoint == self.driver.default_endpoint()
+    }
+
+    /// Drops an address that has no effect: one that the driver cannot use, or OpenAI's own for
+    /// Codex.
+    pub fn drop_idle_endpoint(&mut self) {
+        let is_codex = self.driver == ProviderDriverKind::CodexAppServer;
+        if !self.endpoint_fits() || (is_codex && self.codex_base_url().is_none()) {
+            self.endpoint = self.driver.default_endpoint().map(str::to_owned);
+        }
+    }
+
     /// Where a Codex instance finds its model, if not at OpenAI. OpenAI has one address for keys
     /// and one for ChatGPT accounts, and Codex knows which to use. Any other server needs a key of
     /// its own, because the sign-in of a ChatGPT account is for OpenAI alone.
@@ -509,6 +533,9 @@ impl ProviderRegistryConfig {
             {
                 profile.auth = ApiKeySource::None;
             }
+            // Before 0.3.61 an instance made from another kept the address of that one's vendor.
+            // Its own key must not go there now that addresses count.
+            profile.drop_idle_endpoint();
             if profile.driver == ProviderDriverKind::GrokAcp {
                 let replace_fast = profile.fast_model.as_ref().is_some_and(|m| {
                     m.as_str().starts_with("grok-4-1-fast") || m.as_str() == "grok-3-mini"

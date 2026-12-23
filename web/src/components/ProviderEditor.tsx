@@ -328,7 +328,9 @@ export function ProviderEditor({
     if (!draft) return null;
     if (!PROVIDER_ID_PATTERN.test(draft.id.trim())) return { tab: "connection", text: t.invalidId };
     if (HTTP_DRIVERS.has(draft.driver) && !draft.endpoint.trim()) return { tab: "connection", text: t.needEndpoint };
-    if (lacksServerKey(base, isNew, draft)) return { tab: "connection", text: t.needEndpointKey };
+    if (lacksServerKey(base, isNew, draft)) {
+      return { tab: "connection", text: codexServer(draft) ? t.needEndpointKey : t.needOpenAiKey };
+    }
     if (!draft.defaultModel.trim()) return { tab: "models", text: t.needModel };
     const badLimit = invalidLimitModel(catalog, limitDefaults, limitDrafts);
     if (badLimit) return { tab: "models", text: t.limitsInvalid(badLimit) };
