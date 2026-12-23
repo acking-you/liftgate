@@ -431,6 +431,7 @@ impl QuotaDriver {
             ProviderDriverKind::GrokAcp => Some(Self::Grok(GrokUsage)),
             ProviderDriverKind::OmpRpc => Some(Self::Omp(OmpUsage)),
             ProviderDriverKind::GrokBot
+            | ProviderDriverKind::GeminiApp
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages

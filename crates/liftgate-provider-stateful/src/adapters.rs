@@ -5,6 +5,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use liftgate_provider_activity::HostedWebActivity;
 use liftgate_provider_activity::{Activity, Report};
 use liftgate_types::{
     acp::{ACP_PROTOCOL_VERSION, AcpUsage, McpServerConfig},
@@ -171,41 +172,6 @@ impl TurnUsage {
         self.by_call
             .values()
             .fold(self.summed, |sum, usage| sum.saturating_add(*usage))
-    }
-}
-
-/// One provider-hosted web action.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostedWebActivity {
-    Search {
-        id: String,
-        query: Option<String>,
-    },
-    Fetch {
-        id: String,
-        url: String,
-        pattern: Option<String>,
-    },
-}
-
-impl HostedWebActivity {
-    /// The same search or page read, for the dashboard only.
-    #[must_use]
-    pub fn telemetry(&self, report: Report) -> Activity {
-        match self {
-            Self::Search { id, query } => Activity::search(id, query.as_deref(), report),
-            Self::Fetch { id, url, pattern } => {
-                Activity::fetch(id, url, pattern.as_deref(), report)
-            }
-        }
-    }
-
-    /// Provider call id (a call may be reported more than once; consumers de-duplicate on it).
-    #[must_use]
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Search { id, .. } | Self::Fetch { id, .. } => id,
-        }
     }
 }
 

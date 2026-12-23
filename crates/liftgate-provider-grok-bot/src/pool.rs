@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use liftgate_grok_bot_auth::GrokBotAuthCache;
+use liftgate_provider_chat::{ChatStartError, ChatTurnStream};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::{
-    GrokBotTurnRequest, GrokBotTurnStream,
+    GrokBotTurnRequest,
     client::RpcClient,
     config::GrokBotInstanceConfig,
     error::GrokBotRuntimeError,
@@ -60,7 +61,7 @@ impl GrokBotInstancePool {
         &self,
         cfg: &GrokBotInstanceConfig,
         turn: GrokBotTurnRequest,
-    ) -> Result<GrokBotTurnStream, crate::GrokBotStartError> {
+    ) -> Result<ChatTurnStream<GrokBotRuntimeError>, ChatStartError<GrokBotRuntimeError>> {
         self.worker(cfg).execute_turn(turn).await
     }
 

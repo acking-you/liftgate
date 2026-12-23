@@ -11,7 +11,7 @@ import { useResource } from "@/hooks/useResource";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint, worksInBrowser } from "@/lib/provider";
 import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
@@ -21,6 +21,7 @@ import type {
   ProviderTelemetrySummary,
   RemovedStateDir,
 } from "@/types/telemetry";
+import { BrowserConnect } from "./BrowserConnect";
 import { CLI_INSTALL_DRIVERS, CliSetupCard } from "./CliSetupCard";
 import { FALLBACK_PI_PROVIDERS, PiProviderPicker } from "./PiProviderPicker";
 import { removalPlan } from "./model";
@@ -499,7 +500,11 @@ export function WebSignInDialog({
         </div>
       )}
 
-      {driver && step.kind === "form" && (
+      {driver && step.kind === "form" && worksInBrowser(driver) && (
+        <BrowserConnect busy={busy} error={error} onConnected={() => void submit()} onCancel={close} />
+      )}
+
+      {driver && step.kind === "form" && !worksInBrowser(driver) && (
         <form
           className="mt-4 flex flex-col gap-4"
           onSubmit={(ev) => {

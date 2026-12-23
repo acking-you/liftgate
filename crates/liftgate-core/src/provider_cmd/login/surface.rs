@@ -145,7 +145,7 @@ impl Surface<'_> {
                     &session.root,
                     &session_id,
                     &mut status,
-                    format!("API key for `{id}`"),
+                    format!("{} for `{id}`", profile.driver.credential_name()),
                     None,
                     guard,
                     DEFAULT_LOGIN_SESSION_TIMEOUT,

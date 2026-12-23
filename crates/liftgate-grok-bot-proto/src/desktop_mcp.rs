@@ -84,28 +84,6 @@ impl DesktopMcpResult {
             is_error: is_error.then_some(true),
         }
     }
-
-    /// The answer's text and whether it is an error.
-    #[must_use]
-    pub fn into_text(self) -> (String, bool) {
-        match self {
-            Self::ToolSuccess { content, is_error } => {
-                let text = content
-                    .into_iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text } => Some(text),
-                        ContentBlock::Image { .. } => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (text, is_error.unwrap_or(false))
-            }
-            Self::Listed { .. } => (String::new(), false),
-            Self::ToolError { error } | Self::ResourceError { error } | Self::Error { error } => {
-                (error, true)
-            }
-        }
-    }
 }
 
 /// One server in a [`DesktopMcpResult::Listed`] answer.

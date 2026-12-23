@@ -223,7 +223,8 @@ impl ProviderProfileConfig {
                         caps.supports_native_web_search = false;
                     }
                 }
-                ProviderDriverKind::AgyAcp
+                ProviderDriverKind::GeminiApp
+                | ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp
@@ -431,6 +432,7 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
         ProviderProfileConfig::builtin(ProviderId::grok_acp(), ProviderDriverKind::GrokAcp),
         ProviderProfileConfig::builtin(ProviderId::codebuddy(), ProviderDriverKind::CodeBuddyAcp),
         ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot),
+        ProviderProfileConfig::builtin(ProviderId::gemini_app(), ProviderDriverKind::GeminiApp),
         ProviderProfileConfig::builtin(ProviderId::pi(), ProviderDriverKind::PiRpc),
         ProviderProfileConfig::builtin(ProviderId::omp(), ProviderDriverKind::OmpRpc),
     ]

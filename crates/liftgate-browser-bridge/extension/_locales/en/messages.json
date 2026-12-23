@@ -1,0 +1,29 @@
+{
+  "description": {
+    "message": "Lets the Liftgate gateway on this computer work with Gemini in this browser, once you allow it."
+  },
+  "title": {
+    "message": "Let Liftgate use Gemini in this browser?"
+  },
+  "body": {
+    "message": "The gateway at this address asks to open Gemini pages here, send messages and read the answers, as the account you are signed in to:"
+  },
+  "note": {
+    "message": "Allow it only if this is your Liftgate dashboard. You are asked again if this address pairs with a new key."
+  },
+  "allow": {
+    "message": "Allow"
+  },
+  "cancel": {
+    "message": "Cancel"
+  },
+  "popup_title": {
+    "message": "Liftgate pairings"
+  },
+  "popup_empty": {
+    "message": "No gateway is paired with this browser."
+  },
+  "revoke": {
+    "message": "Revoke"
+  }
+}

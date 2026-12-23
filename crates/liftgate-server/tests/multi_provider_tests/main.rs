@@ -315,4 +315,5 @@ mod provider_admin;
 #[cfg(unix)]
 mod route_orchestration;
 
+mod gemini_app;
 mod grok_bot;

@@ -70,6 +70,7 @@ export type ProviderDriverKind =
   | "grok_acp"
   | "codebuddy_acp"
   | "grok_bot"
+  | "gemini_app"
   | "pi_rpc"
   | "omp_rpc"
   | (string & {});
@@ -80,6 +81,7 @@ export type UpstreamWireProtocol =
   | "acp_session"
   | "app_server_session"
   | "grok_bot_rpc"
+  | "gemini_app_web"
   | "pi_rpc_session"
   | "omp_rpc_session"
   | "openai_responses"
@@ -608,7 +610,7 @@ export type ClientToolTransport =
   | {
       kind: "xml_fallback";
       reason: "mcp_disabled" | "listener_unavailable" | "desktop_plugin_unsupported"
-        | "desktop_plugin_failed" | "session_without_plugin" | "unknown";
+        | "desktop_plugin_failed" | "session_without_plugin" | "chat_only" | "unknown";
     };
 
 export interface XmlCounters {

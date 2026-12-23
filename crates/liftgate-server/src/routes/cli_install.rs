@@ -34,7 +34,8 @@ const fn cli_tool(driver: ProviderDriverKind) -> Option<CliTool> {
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini
-        | ProviderDriverKind::GrokBot => None,
+        | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp => None,
     }
 }
 

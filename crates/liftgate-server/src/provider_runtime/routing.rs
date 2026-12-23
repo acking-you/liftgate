@@ -325,6 +325,8 @@ pub struct GatewayDirectory<'a> {
     quota: Option<&'a liftgate_provider_quota::QuotaCache>,
     catalogs: RefCell<HashMap<ProviderId, Arc<[String]>>>,
     image_catalog: bool,
+    /// Whether no browser is there for the instances that work in one.
+    browser_away: bool,
 }
 
 impl<'a> GatewayDirectory<'a> {
@@ -343,6 +345,7 @@ impl<'a> GatewayDirectory<'a> {
             quota: None,
             catalogs: RefCell::new(HashMap::new()),
             image_catalog: false,
+            browser_away: false,
         }
     }
 
@@ -350,6 +353,7 @@ impl<'a> GatewayDirectory<'a> {
     pub(crate) fn for_images(&self) -> Self {
         Self {
             image_catalog: true,
+            browser_away: self.browser_away,
             quota: self.quota,
             ..Self::new(self.registry, self.live, self.telemetry)
         }
@@ -409,6 +413,7 @@ impl<'a> GatewayDirectory<'a> {
     ) -> Self {
         Self {
             quota: Some(registry.quota_cache()),
+            browser_away: registry.browser().connected().is_none(),
             ..Self::new(registry, live, Some(telemetry))
         }
     }
@@ -430,6 +435,8 @@ impl InstanceDirectory for GatewayDirectory<'_> {
     fn ready(&self, id: &ProviderId) -> bool {
         self.registry.readiness(id) == Some(ProviderReadiness::Ready)
             && (!self.image_catalog || self.image_driver(id).is_some())
+            && !(self.browser_away
+                && self.registry.driver(id) == Some(ProviderDriverKind::GeminiApp))
     }
 
     fn stateful(&self, id: &ProviderId) -> bool {

@@ -11,6 +11,8 @@ pub enum FallbackReason {
     DesktopPluginUnsupported,
     DesktopPluginFailed,
     SessionWithoutPlugin,
+    /// The provider is a chat, which takes tools no other way.
+    ChatOnly,
     #[serde(other)]
     Unknown,
 }

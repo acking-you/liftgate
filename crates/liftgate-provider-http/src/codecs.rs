@@ -142,7 +142,8 @@ pub fn build_driver_http_request(
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc
-        | ProviderDriverKind::GrokBot => Err(PlatformApiError::Protocol {
+        | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp => Err(PlatformApiError::Protocol {
             message: format!(
                 "stateful driver `{}` cannot be executed via HTTP transport",
                 input.driver.as_str()
@@ -241,7 +242,8 @@ pub async fn pump_opened_driver_sse_step(
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc
-        | ProviderDriverKind::GrokBot => {}
+        | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp => {}
     }
 
     Ok(opened.metrics)
@@ -311,7 +313,8 @@ pub async fn discover_http_models<T: HttpSseTransport>(
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc
-        | ProviderDriverKind::GrokBot => {
+        | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp => {
             return Err(PlatformApiError::Protocol {
                 message: "stateful driver does not support HTTP probe".to_owned(),
             });
@@ -472,7 +475,8 @@ fn parse_model_list(driver: ProviderDriverKind, body: &Value) -> Vec<DiscoveredH
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc
-        | ProviderDriverKind::GrokBot => Vec::new(),
+        | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp => Vec::new(),
     }
 }
 

@@ -67,6 +67,41 @@ impl Report {
     }
 }
 
+/// One provider-hosted web action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostedWebActivity {
+    Search {
+        id: String,
+        query: Option<String>,
+    },
+    Fetch {
+        id: String,
+        url: String,
+        pattern: Option<String>,
+    },
+}
+
+impl HostedWebActivity {
+    /// The same search or page read, for the dashboard only.
+    #[must_use]
+    pub fn telemetry(&self, report: Report) -> Activity {
+        match self {
+            Self::Search { id, query } => Activity::search(id, query.as_deref(), report),
+            Self::Fetch { id, url, pattern } => {
+                Activity::fetch(id, url, pattern.as_deref(), report)
+            }
+        }
+    }
+
+    /// Provider call id (a call may be reported more than once; consumers de-duplicate on it).
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Search { id, .. } | Self::Fetch { id, .. } => id,
+        }
+    }
+}
+
 impl Activity {
     #[must_use]
     pub fn new(id: &str, name: &str, arguments: Option<String>, report: Report) -> Self {

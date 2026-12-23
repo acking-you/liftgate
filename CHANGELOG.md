@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Run any harness on the Gemini App with `lg cx -P gemini-app`. It works on Google's own page in the browser you use, through a Liftgate extension the dashboard connects, so your sign-in stays there. Pick Carbon, Neon or Helium and a thinking level in the harness's model menu. All sessions share a modest pace, so that Google is less likely to ask for a human check or limit the account. **Plan quota** and `lg quota` show its 5-hour and weekly limits. Read the [caveats](docs/providers.md#built-in-providers) first: Google's terms restrict automated access and the account is yours. ([#114](https://github.com/acking-you/liftgate/issues/114))
+
+### Fixed
+
+- When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.
+- Quota errors no longer name Antigravity when another provider refused the request.
+
 ## [0.3.60] - 2026-12-23
 
 ### Fixed

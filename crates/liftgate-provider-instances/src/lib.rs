@@ -27,6 +27,7 @@ pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc => ApiKeySource::None,
         ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => ApiKeySource::Stored,
@@ -169,6 +170,8 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc => p.auth == ApiKeySource::None,
         ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
+        // It starts no command: it works in a browser.
+        ProviderDriverKind::GeminiApp => return true,
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
@@ -188,6 +191,7 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
 pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
     match p.driver.family() {
         ProviderFamily::StatelessHttp => true,
+        ProviderFamily::StatefulSession if p.driver == ProviderDriverKind::GeminiApp => true,
         ProviderFamily::StatefulSession => {
             if matches!(
                 p.driver,
@@ -309,6 +313,7 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
         ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => &["PI_CODING_AGENT_DIR"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],
@@ -405,6 +410,7 @@ pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'st
         ProviderDriverKind::GrokAcp => &["XAI_BASE_URL"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],

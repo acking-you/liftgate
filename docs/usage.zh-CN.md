@@ -466,7 +466,7 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 - **单次 `session/prompt` 挂起原生续接**：模型调用桥接工具时，网关挂起当前 `session/prompt` 回环调用并立即向客户端流式返回标准 OpenAI `function_call` / `custom_tool_call` 或 Anthropic `tool_use`；下一轮客户端携带工具结果返回时（无论使用有状态 `previous_response_id` 还是无状态全量 `input` / `messages` 数组），直接唤醒挂起通道继续推理，使多步工具链始终驻留在同一 `session/prompt` 内，稳定保持 ~93%+ 的上游 Prompt KV 缓存命中率并彻底消除跨轮副本分片掉缓存与 XML 幻觉。
 - **自适应命名空间聚合 Hub 与 0-RTT 内存检索（`search_client_tools`）**：轻量会话（`<= 20` 个工具且总定义体积 `<= 22 KiB`）保持 1:1 全量直通；当挂载大规模连接器（如 128+ 个 GitHub / TUI / 多智能体工具）时，核心编程工具（`exec`、`wait`、`REPL`、`exec_command`、`write_stdin`、`Bash`、`Read`、`Edit` 等）保持 1:1 原生直通，其余同源工具族自动折叠为 `ns__<namespace>` 聚合入口 + `call_client_tool` 通用分发器，并配合网关内存级 `< 0.1ms` 零客户端往返检索 `search_client_tools` 与必填参数预检自愈（详见 [MCP 工具虚拟化设计](mcp-tool-virtualization.md)）。
 - **客户端工具通道**。`agy` 默认通过 MCP 挂载函数工具和 `apply_patch` 等自定义工具。中途新增的连接器会更新到当前会话的路由表。关闭 MCP 桥接或本地监听不可用时，带客户端工具的请求才会回退到 XML。在等待工具结果时按 `Esc`、发送新消息、切换模型或触发 `/compact`，网关会通过 `session/cancel` 退出挂起状态。
-- **切换桥接方式**。启动时可通过 `--no-mcp-tool-bridge` 或 `AGY_MCP_TOOL_BRIDGE=false` 关闭 `agy` 的 MCP 桥接。运行中可在 `lg top` 按 `b`、在 Web 监控面板的「会话池设置」中切换，或调用 `POST /api/telemetry/mcp-tool-bridge`。CodeBuddy 始终使用 MCP。Grok Bot 使用独立的桌面 MCP 插件，当前会话未挂载插件时会回退到 XML。
+- **切换桥接方式**。启动时可通过 `--no-mcp-tool-bridge` 或 `AGY_MCP_TOOL_BRIDGE=false` 关闭 `agy` 的 MCP 桥接。运行中可在 `lg top` 按 `b`、在 Web 监控面板的「会话池设置」中切换，或调用 `POST /api/telemetry/mcp-tool-bridge`。CodeBuddy 始终使用 MCP。Grok Bot 使用独立的桌面 MCP 插件，当前会话未挂载插件时会回退到 XML。Gemini App 始终使用 XML。
 
 ### 由客户端处理工作区操作
 

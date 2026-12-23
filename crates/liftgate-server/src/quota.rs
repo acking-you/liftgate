@@ -151,6 +151,8 @@ pub(crate) enum PlannedQuotaProbe<'a, B: AcpBackend> {
         key: String,
         automatic: bool,
     },
+    /// The usage page of the Gemini App.
+    GeminiApp,
 }
 
 impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
@@ -158,6 +160,8 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
         match self {
             Self::Cli { probe, .. } => automatic(profile, probe, ctx),
             Self::Acp { automatic, .. } | Self::GrokBot { automatic, .. } => *automatic,
+            // Reading it may open a page in the person's browser, so somebody has to want it.
+            Self::GeminiApp => false,
         }
     }
 
@@ -170,6 +174,7 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
         match self {
             Self::Cli { driver, probe, .. } => cache.cached(provider_id, driver, probe),
             Self::Acp { key, .. } | Self::GrokBot { key, .. } => cache.cached_for(provider_id, key),
+            Self::GeminiApp => cache.cached_for(provider_id, &()),
         }
     }
 
@@ -232,6 +237,19 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
                     backend.read_plan_quota(turn.permit()).await
                 }
             }),
+            Self::GeminiApp => {
+                let registry = Arc::clone(registry);
+                cache.begin_external(provider_id, &(), force, deadline, move || async move {
+                    registry
+                        .gemini_app()
+                        .read_plan_quota()
+                        .await
+                        .map_err(|err| {
+                            tracing::warn!(error = ?err, "Gemini App quota read failed");
+                            err.quota_failure()
+                        })
+                })
+            }
             Self::GrokBot { config, key, .. } => {
                 let registry = Arc::clone(registry);
                 cache.begin_external(provider_id, &key, force, deadline, move || async move {
@@ -255,7 +273,7 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
     }
 }
 
-/// Plans the quota read of an enabled instance: its CLI, or Grok Bot's RPC. Grok Bot.app's
+/// Plans the quota read of an enabled instance: its CLI, Grok Bot's RPC or Gemini App's page. Grok Bot.app's
 /// sign-in is read (which may show a keychain prompt) only for the active instance or one that
 /// passed a test.
 pub(crate) fn plan_quota_probe<'a, B: AcpBackend>(
@@ -267,6 +285,13 @@ pub(crate) fn plan_quota_probe<'a, B: AcpBackend>(
 ) -> Option<PlannedQuotaProbe<'a, B>> {
     if !profile.enabled {
         return None;
+    }
+    if profile.driver == ProviderDriverKind::GeminiApp {
+        // Reading it opens a page in the person's browser.
+        return registry
+            .browser()
+            .connected()
+            .map(|_| PlannedQuotaProbe::GeminiApp);
     }
     if profile.driver != ProviderDriverKind::GrokBot {
         let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;

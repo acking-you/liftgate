@@ -33,6 +33,10 @@ pub(crate) fn codex_effort(
     match profile.driver {
         ProviderDriverKind::AgyAcp => Effort::Variants,
         ProviderDriverKind::GrokBot => Effort::Fixed,
+        // The thinking levels of the chat's menu.
+        ProviderDriverKind::GeminiApp => {
+            configured(None).unwrap_or_else(|| Effort::field(&["low", "medium", "high"]))
+        }
         ProviderDriverKind::AnthropicMessages => codec(
             liftgate_provider_http::codecs::anthropic_reasoning_levels(model),
         ),
@@ -159,6 +163,10 @@ fn select_driver_model(
             ProviderDriverKind::GoogleGemini => is_claude || is_openai || is_grok,
             ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => {
                 is_claude || is_gemini || is_openai
+            }
+            // Any name in the chat's menu, listed here or not. The page says when it has none.
+            ProviderDriverKind::GeminiApp => {
+                !lower.starts_with(liftgate_types::model::GEMINI_APP_MODEL_PREFIX)
             }
             // CodeBuddy and Pi serve several vendors' models; an id their CLI does not list
             // falls back to the session's own model in the dialect.

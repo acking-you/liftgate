@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
+use liftgate_browser_bridge::BrowserBridge;
 use liftgate_grok_bot_auth::GrokBotAuthCache;
 use liftgate_provider_activity::Report as ToolReport;
-use liftgate_provider_grok_bot::{
-    GrokBotInstanceConfig, GrokBotInstancePool, GrokBotRuntimeError, GrokBotStreamEvent,
-    GrokBotTurnRequest,
-};
+use liftgate_provider_chat::ChatError as _;
+use liftgate_provider_gemini_app::{GeminiAppError, GeminiAppRuntime};
+use liftgate_provider_grok_bot::{GrokBotInstanceConfig, GrokBotInstancePool, GrokBotRuntimeError};
 use liftgate_provider_http::{
     DefaultHttpTransport, DiscoveredHttpModel, NativeDriverInput, NativeStreamEvent,
     NativeWireTool, PlatformApiError, discover_http_models, open_driver_sse_step,
@@ -55,8 +55,9 @@ use liftgate_types::{
         ApiKeySource, OptimizationMode, OptimizationPolicy, PromptCacheSemantics,
         ProviderDriverKind, ProviderFamily, ProviderId, ProviderModelEntry, ProviderProfileConfig,
         ProviderRegistryConfig, build_codebuddy_acp_bridge_rules,
-        build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
-        build_grok_bot_bridge_rules, build_native_api_bridge_rules, context_limits_for_driver,
+        build_codex_app_server_bridge_rules, build_gemini_app_bridge_rules,
+        build_grok_acp_bridge_rules, build_grok_bot_bridge_rules, build_native_api_bridge_rules,
+        context_limits_for_driver,
     },
     session_key::{
         NoopSpillSink, WebToolBridgeConfig, format_conversation_hash_hex, hash_conversation_state,
@@ -117,6 +118,8 @@ pub struct ProviderRuntimeRegistry {
     cold_catalogs: std::sync::OnceLock<HashMap<ProviderId, tokio::sync::watch::Receiver<()>>>,
     stateful_pool: StatefulSessionPool,
     grok_bot_pool: GrokBotInstancePool,
+    browser: Arc<BrowserBridge>,
+    gemini_app: GeminiAppRuntime,
     quota_cache: liftgate_provider_quota::QuotaCache,
     grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
     /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
@@ -210,6 +213,13 @@ pub enum ProviderProbeError {
         source: GrokBotRuntimeError,
     },
 
+    #[error("provider `{provider_id}` failed the Gemini App connectivity probe")]
+    GeminiApp {
+        provider_id: String,
+        #[source]
+        source: GeminiAppError,
+    },
+
     #[error("`pi` of provider `{provider_id}` failed")]
     Pi {
         provider_id: String,
@@ -282,26 +292,19 @@ pub enum ProviderProbeError {
     CodeBuddySignedOut { provider_id: String },
 }
 
-fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
-    match source {
-        GrokBotRuntimeError::Auth { source } if source.is_missing_credentials() => {
-            "missing_credentials"
-        }
-        GrokBotRuntimeError::InvalidEndpoint { .. } => "invalid_endpoint",
-        _ => match source.error_class() {
-            ErrorClass::AuthFailed => "authentication_failed",
-            ErrorClass::RateLimited => "rate_limited",
-            ErrorClass::QuotaExhausted => "quota_exhausted",
-            ErrorClass::Timeout | ErrorClass::SlowStart => "timeout",
-            ErrorClass::ModelUnavailable => "not_found",
-            ErrorClass::InvalidRequest => "invalid_request",
-            ErrorClass::ContextOverflow => "context_length_exceeded",
-            ErrorClass::UpstreamUnavailable | ErrorClass::Any | ErrorClass::Unknown => {
-                "upstream_error"
-            }
-            ErrorClass::Connection => "unreachable",
-            ErrorClass::Protocol => "protocol_error",
-        },
+/// The tag of a chat provider's failure of `class`.
+const fn class_kind(class: ErrorClass) -> &'static str {
+    match class {
+        ErrorClass::AuthFailed => "authentication_failed",
+        ErrorClass::RateLimited => "rate_limited",
+        ErrorClass::QuotaExhausted => "quota_exhausted",
+        ErrorClass::Timeout | ErrorClass::SlowStart => "timeout",
+        ErrorClass::ModelUnavailable => "not_found",
+        ErrorClass::InvalidRequest => "invalid_request",
+        ErrorClass::ContextOverflow => "context_length_exceeded",
+        ErrorClass::UpstreamUnavailable | ErrorClass::Any | ErrorClass::Unknown => "upstream_error",
+        ErrorClass::Connection => "unreachable",
+        ErrorClass::Protocol => "protocol_error",
     }
 }
 
@@ -349,7 +352,14 @@ impl ProviderProbeError {
                 PlatformApiError::Transport { .. } => "unreachable",
                 PlatformApiError::Protocol { .. } => "protocol_error",
             },
-            Self::GrokBot { source, .. } => grok_bot_probe_error_kind(source),
+            Self::GrokBot { source, .. } => match source {
+                GrokBotRuntimeError::Auth { source } if source.is_missing_credentials() => {
+                    "missing_credentials"
+                }
+                GrokBotRuntimeError::InvalidEndpoint { .. } => "invalid_endpoint",
+                source => class_kind(source.error_class()),
+            },
+            Self::GeminiApp { source, .. } => class_kind(source.error_class()),
             Self::Pi { source, .. }
             | Self::Omp { source, .. }
             | Self::Acp { source, .. }
@@ -439,6 +449,11 @@ impl ProviderRuntimeRegistry {
         );
         let grok_bot_pool =
             GrokBotInstancePool::new(Arc::new(GrokBotAuthCache::new(Some(on_refresh))));
+        let browser = BrowserBridge::open(core.state_root().as_deref()).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "the browser pairing could not be saved; browsers pair again after a restart");
+            BrowserBridge::unsaved()
+        });
+        let browser = Arc::new(browser);
         Self {
             routing,
             traces,
@@ -448,6 +463,8 @@ impl ProviderRuntimeRegistry {
             cold_catalogs: Default::default(),
             stateful_pool: StatefulSessionPool::default(),
             grok_bot_pool,
+            gemini_app: GeminiAppRuntime::new(Arc::clone(&browser)),
+            browser,
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
             grounding_redirects: Arc::new(
                 liftgate_grounding_redirect::GroundingRedirectResolver::new(),
@@ -514,7 +531,16 @@ impl ProviderRuntimeRegistry {
     #[must_use]
     pub fn snapshot(&self) -> ProviderSnapshot {
         let mut snapshot = self.core.snapshot();
+        let browser = self.browser.connected().is_some();
         for provider in &mut snapshot.providers {
+            // It works in a browser, which comes and goes.
+            if provider.driver == ProviderDriverKind::GeminiApp {
+                provider.auth_configured = browser;
+                provider.status = ProviderReadiness::derive(provider.enabled, browser);
+                if self.browser.has_pairing() {
+                    "browser".clone_into(&mut provider.auth_source);
+                }
+            }
             if let Some(revision) = &mut provider.launch_revision {
                 self.stamp_account(&provider.id, revision);
             }
@@ -560,6 +586,18 @@ impl ProviderRuntimeRegistry {
         &self.stateful_pool
     }
 
+    /// The runtime of every Gemini App instance.
+    #[must_use]
+    pub const fn gemini_app(&self) -> &GeminiAppRuntime {
+        &self.gemini_app
+    }
+
+    /// The browser that works for this gateway.
+    #[must_use]
+    pub const fn browser(&self) -> &Arc<BrowserBridge> {
+        &self.browser
+    }
+
     /// The runtime of every Grok Bot instance.
     #[must_use]
     pub const fn grok_bot_pool(&self) -> &GrokBotInstancePool {
@@ -592,26 +630,42 @@ impl ProviderRuntimeRegistry {
         )
     }
 
-    /// Keeps the Grok Bot runtimes of enabled instances whose configuration is unchanged; the
-    /// rest finish their running turns and stop.
-    pub fn retain_live_grok_bot_runtimes(
+    /// Keeps the chat runtimes of enabled instances whose configuration is unchanged; the rest
+    /// finish their running turns and stop.
+    pub fn retain_live_chat_runtimes(
         &self,
         profiles: &[(ProviderProfileConfig, Option<ProxyUrl>)],
     ) {
-        let live = profiles
-            .iter()
-            .filter(|(profile, _)| profile.enabled && profile.driver == ProviderDriverKind::GrokBot)
-            .filter_map(|(profile, proxy)| {
-                let credential = self
-                    .core
-                    .probe_target(&profile.id)
-                    .ok()
-                    .and_then(|(_, key, _)| key);
-                self.grok_bot_instance_config(profile, credential.as_deref(), proxy.clone())
-                    .ok()
-            })
-            .collect::<Vec<_>>();
-        self.grok_bot_pool.retain(&live);
+        let mut grok_bot = Vec::new();
+        for (profile, proxy) in profiles.iter().filter(|(profile, _)| profile.enabled) {
+            let credential = || {
+                let (_, key, _) = self.core.probe_target(&profile.id).ok()?;
+                key
+            };
+            match profile.driver {
+                ProviderDriverKind::GrokBot => grok_bot.extend(self.grok_bot_instance_config(
+                    profile,
+                    credential().as_deref(),
+                    proxy.clone(),
+                )),
+                ProviderDriverKind::GeminiApp
+                | ProviderDriverKind::AgyAcp
+                | ProviderDriverKind::CodexAppServer
+                | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::CodeBuddyAcp
+                | ProviderDriverKind::PiRpc
+                | ProviderDriverKind::OmpRpc
+                | ProviderDriverKind::OpenAiResponses
+                | ProviderDriverKind::AnthropicMessages
+                | ProviderDriverKind::GoogleGemini => {}
+            }
+        }
+        self.grok_bot_pool.retain(&grok_bot);
+    }
+
+    /// Ends the turns of every chat runtime, waiting for their cleanup.
+    pub async fn shutdown_chat_runtimes(&self) {
+        tokio::join!(self.grok_bot_pool.shutdown(), self.gemini_app.shutdown());
     }
 
     /// Evicts all pooled stateful sessions for `provider_id`.
@@ -693,6 +747,15 @@ impl ProviderRuntimeRegistry {
                     &mut report,
                 )
                 .await?;
+            }
+            ProviderDriverKind::GeminiApp => {
+                let models = self.gemini_app.models().await.map_err(|source| {
+                    ProviderProbeError::GeminiApp {
+                        provider_id: profile.id.as_str().to_owned(),
+                        source,
+                    }
+                })?;
+                report.models_discovered = Some(models.len());
             }
             ProviderDriverKind::GrokBot => {
                 let probed =
@@ -945,5 +1008,5 @@ mod omp;
 mod pi;
 use stateful_steps::*;
 
-mod grok_bot_turn;
-use grok_bot_turn::*;
+mod chat;
+use chat::{GeminiApp, GrokBot, execute_chat_turn};

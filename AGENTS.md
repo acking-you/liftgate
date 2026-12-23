@@ -20,10 +20,20 @@ the agent keeps its familiar workflow, tools and workspace.
 ## Provider access and privacy
 
 Use official CLI integrations or public APIs with user-supplied keys.
-Antigravity is official-CLI-only. The existing Grok Bot integration is the sole
-exception; do not extend it to other providers or expand its scope.
+Antigravity is official-CLI-only. There are two narrow exceptions. Do not extend
+them to other providers or expand their scope:
+
+- **Grok Bot:** the existing integration.
+- **Gemini App:** the visible chat of `gemini.google.com`, on Google's own page in the
+  browser the user already uses and is signed in to. Liftgate's browser extension opens
+  the page, writes the message, reads the answer and deletes the chat it made, once the
+  user has allowed that. The page makes every request. Never take the session out of the
+  browser, call Google's services beside the page, hide the automation or answer a
+  check that a person should. All messages share one modest pace. Report sign-in and
+  usage refusals instead of working around them or switching to the Gemini API.
+
 Never bypass authentication, inspect private credential stores or reverse-engineer
-closed binaries outside that exception. Never expose secrets in arguments, logs,
+closed binaries outside those exceptions. Never expose secrets in arguments, logs,
 responses or commits.
 
 ## References
