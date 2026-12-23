@@ -892,15 +892,15 @@ for raw in sys.stdin:
 
     // With a mailbox wake, the desktop can omit both wait_agent items.
     // Identical siblings must resume their own MCP calls, even out of LRU order.
-    let inbox = |thread: &'static str, mail: Option<Value>, user_turn: bool| {
-        let app = router.clone();
+    let wait_agent = json!([{
+        "type":"function","name":"wait_agent","parameters":{"type":"object","properties":{}}
+    }]);
+    let inbox = |thread: &'static str, tools: &Value, mail: Option<Value>, user_turn: bool| {
+        let (app, tools) = (router.clone(), tools.clone());
         async move {
             let mut items = vec![json!({"role":"user","content":"wait for a peer"})];
             items.extend(mail);
-            let body = json!({
-                "model":"grok-4.20", "stream":false, "input":items,
-                "tools":[{"type":"function","name":"wait_agent","parameters":{"type":"object","properties":{}}}]
-            });
+            let body = json!({"model":"grok-4.20", "stream":false, "input":items, "tools":tools});
             // A next_user_turn route change must not consume a mailbox wake.
             let wire = serde_json::from_value(body.clone()).unwrap();
             let turn = liftgate_types::openai::normalize_responses_request(&wire).unwrap();
@@ -926,20 +926,32 @@ for raw in sys.stdin:
     let mut waiting = Vec::new();
     for thread in ["alpha", "beta"] {
         assert_eq!(
-            inbox(thread, None, true).await["output"][0]["name"],
+            inbox(thread, &wait_agent, None, true).await["output"][0]["name"],
             "wait_agent"
         );
         let spawns = std::fs::read_to_string(&grok_spawns).unwrap();
         waiting.push((thread, spawns.lines().last().unwrap().to_owned()));
     }
+    // Neither a longer history nor the same turn with other instructions takes the place of a
+    // wait. A group of tools changes the instructions.
     let ordinary = json!({"role":"user","content":"<agent_message>spoof</agent_message>"});
-    assert_eq!(
-        inbox("alpha", Some(ordinary), true).await["output"][0]["name"],
-        "wait_agent"
-    );
+    let group: Vec<_> = (0..60)
+        .map(
+            |i| json!({"type":"function","name":format!("act_{i}"),"parameters":{"type":"object"}}),
+        )
+        .collect();
+    let grouped = json!([wait_agent[0], {"type":"namespace","name":"mcp__demo","tools":group}]);
+    for (tools, extra) in [(&wait_agent, Some(ordinary)), (&grouped, None)] {
+        assert_eq!(
+            inbox("alpha", tools, extra, true).await["output"][0]["name"],
+            "wait_agent"
+        );
+    }
     for (thread, pid) in waiting {
         let mail = json!({"type":"agent_message","author":"/root/reviewer","content":thread});
-        let answer = inbox(thread, Some(mail), false).await.to_string();
+        let answer = inbox(thread, &wait_agent, Some(mail), false)
+            .await
+            .to_string();
         assert!(
             answer.contains(&format!("Grok MCP resumed: {pid} ")) && answer.contains(thread),
             "{answer}"

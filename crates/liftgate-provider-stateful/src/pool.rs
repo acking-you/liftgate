@@ -166,6 +166,22 @@ impl PoolInner {
             !entry.peer.is_closed() && now.saturating_duration_since(entry.last_active) <= idle_ttl
         });
     }
+
+    /// Takes out the suspended session that waits for this request. Branches can wait for the same
+    /// calls: one that can go on comes first, then the newest.
+    fn take_waiting(
+        &mut self,
+        waits: impl Fn(&PooledDialectSession) -> bool,
+        fits: impl Fn(&PooledDialectSession) -> bool,
+    ) -> Option<Box<PooledDialectSession>> {
+        let (idx, _) = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.is_suspended() && waits(entry))
+            .max_by_key(|(idx, entry)| (fits(entry), *idx))?;
+        self.entries.remove(idx)
+    }
 }
 
 /// Bounded LRU session pool for `codex app-server` and `grok-acp` child processes.
@@ -256,19 +272,14 @@ impl StatefulSessionPool {
         // 1. Priority match: suspended session awaiting tool results for its open turn.
         // The request answers its calls, so nobody else will come for it. If it does not fit, it
         // ends here, and a new session gets the whole history.
-        if let Some((idx, _)) = guard
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
+        if let Some(session) = guard.take_waiting(
+            |entry| {
                 same_provider(entry)
                     && entry.codex_thread == request.codex_thread
-                    && entry.is_suspended()
                     && matches_suspended_entry(entry, previous_response_id, conv_msgs, conv_hashes)
-            })
-            .max_by_key(|(idx, entry)| (fits(entry), *idx))
-            && let Some(session) = guard.entries.remove(idx)
-            && fits(&session)
+            },
+            fits,
+        ) && fits(&session)
         {
             let delta_start = session.conversation_len.min(conv_msgs.len());
             return StatefulCheckout::ResumedSuspended {
@@ -282,13 +293,14 @@ impl StatefulSessionPool {
         // round trip. Do not manufacture a tool call in the client's history.
         if let Some(mail) = delivery
             && let Some(delta_start) = conv_msgs.len().checked_sub(mail.message_count())
-            && let Some(idx) = guard.entries.iter().rposition(|entry| {
-                same_provider(entry)
-                    && entry.is_suspended()
-                    && entry.codex_wait.as_ref() == Some(&mail.key)
-                    && entry.pending_tool_call_ids.len() == 1
-            })
-            && let Some(session) = guard.entries.remove(idx)
+            && let Some(session) = guard.take_waiting(
+                |entry| {
+                    same_provider(entry)
+                        && entry.codex_wait.as_ref() == Some(&mail.key)
+                        && entry.pending_tool_call_ids.len() == 1
+                },
+                fits,
+            )
             && fits(&session)
             && let [id] = session.pending_tool_call_ids.as_slice()
         {
