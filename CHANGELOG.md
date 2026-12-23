@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.
 - Quota errors no longer name Antigravity when another provider refused the request.
+- On Windows, `lg cxa` opens the Codex App with Full Access again. The App asked to finish a Windows setup that could not succeed, and choosing Full Access went straight back to asking for approval. Run `lg cxa --restart-app` once if the window is already open.
 
 ## [0.3.60] - 2026-12-23
 
