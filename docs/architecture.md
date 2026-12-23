@@ -189,11 +189,12 @@ sorted by that id. A running CLI keeps the account it started with, so a new
 sign-in gets a new process. A process takes new conversations for 30 minutes,
 or until its program file changes or the provider refuses its sign-in or quota.
 The conversations it has go on in it. If it dies, they move to a new one. When a
-client leaves in the middle of a turn, only its session ends. An ACP agent must
-advertise `sessionCapabilities.close` for this, so an older Grok still gets a
-process per conversation. CodeBuddy, Pi and Oh My Pi do too: CodeBuddy stops
-answering a session once another one opens, and the other two have one session
-at a time.
+client leaves in the middle of a turn, only its session ends. So does a session
+with more than 8 MiB of unread messages, because it would hold up the others. An
+ACP agent must advertise `sessionCapabilities.close` for this, so an older Grok
+still gets a process per conversation. CodeBuddy, Pi and Oh My Pi do too:
+CodeBuddy stops answering a session once another one opens, and the other two
+have one session at a time.
 
 Pi converts a hidden `custom` item into ordinary user text. The managed
 extension records how the saved conversation ends and looks for the same
