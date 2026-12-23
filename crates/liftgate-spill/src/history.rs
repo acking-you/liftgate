@@ -9,7 +9,8 @@ use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, CodexOutputLayout,
 };
 use liftgate_types::session_key::{
-    SpillReaderName, fit_codex_tool_result, is_conversational_user_message,
+    SpillReaderName, TruncationSpillSink, fit_codex_tool_result, is_conversational_user_message,
+    truncate_head_tail_lines_from_source,
 };
 pub use liftgate_types::telemetry::HistoryScope;
 use liftgate_types::telemetry::{HistoryRange, SpillEvent, SpillKind, SpillReason, SpillStorage};
@@ -58,6 +59,7 @@ pub enum HistoryError {
 pub struct HistorySpill {
     store: SpillStore,
     refs: Arc<Mutex<Vec<String>>>,
+    only_long: bool,
 }
 
 impl HistorySpill {
@@ -67,6 +69,16 @@ impl HistorySpill {
         Self {
             store,
             refs: Arc::default(),
+            only_long: false,
+        }
+    }
+
+    /// Leaves a prompt that is not too long as it is, however many messages it has.
+    #[must_use]
+    pub fn only_long(self) -> Self {
+        Self {
+            only_long: true,
+            ..self
         }
     }
 
@@ -97,7 +109,8 @@ impl HistorySpill {
         scope: HistoryScope,
     ) -> Result<String, HistoryError> {
         let budget = available.min(MAX_BYTES);
-        let Some(reason) = spill_reason(text.len(), budget, ends.len()) else {
+        let counted = if self.only_long { 0 } else { ends.len() };
+        let Some(reason) = spill_reason(text.len(), budget, counted) else {
             return Ok(text);
         };
         let from_user: Vec<_> = messages
@@ -419,6 +432,59 @@ pub async fn fit_replies<'a>(
     })
     .await
     .map_err(HistoryError::Worker)?
+}
+
+/// How a shortened reply names the reader of the rest.
+struct LocalReader;
+
+impl TruncationSpillSink for LocalReader {
+    fn spill_reader(&self) -> SpillReaderName {
+        SpillReaderName::Local
+    }
+
+    fn spill_truncated_content(&mut self, _: &str, _: &str) -> Option<String> {
+        None
+    }
+}
+
+/// One reply for a CLI that takes no more than `limit` bytes: its beginning, its end and errors
+/// from between. Without a history nothing can read the rest, and the notice says so.
+pub async fn fit_reply(
+    history: Option<&HistorySpill>,
+    reply: String,
+    limit: usize,
+) -> Result<String, HistoryError> {
+    if reply.len() <= limit {
+        return Ok(reply);
+    }
+    let history = history.cloned();
+    tokio::task::spawn_blocking(move || {
+        let saved = history.as_ref().map(|history| history.save(&reply));
+        let path = saved.as_ref().and_then(|saved| saved.as_ref().ok());
+        let text = truncate_head_tail_lines_from_source(
+            &reply,
+            &reply,
+            path.map(|(path, _)| path.as_str()),
+            limit,
+            "tool output",
+            &mut LocalReader,
+        );
+        if let (Some(history), Some(saved)) = (&history, &saved) {
+            history.store.report(SpillEvent {
+                storage: match saved {
+                    Ok((_, true)) => SpillStorage::Created,
+                    Ok((_, false)) => SpillStorage::Reused,
+                    Err(_) => SpillStorage::Failed,
+                },
+                budget_bytes: Some(limit),
+                inline_bytes: Some(text.len()),
+                ..SpillEvent::context("tool output", reply.len())
+            });
+        }
+        text
+    })
+    .await
+    .map_err(HistoryError::Worker)
 }
 
 impl HistorySpill {

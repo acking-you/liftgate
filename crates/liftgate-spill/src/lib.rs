@@ -17,7 +17,7 @@ use liftgate_types::telemetry::SpillEvent;
 
 mod history;
 pub use history::{
-    HistoryError, HistoryScope, HistorySpill, MessageEnd, fit_replies, read_history,
+    HistoryError, HistoryScope, HistorySpill, MessageEnd, fit_replies, fit_reply, read_history,
 };
 
 type Observer = Arc<dyn Fn(SpillEvent) + Send + Sync>;

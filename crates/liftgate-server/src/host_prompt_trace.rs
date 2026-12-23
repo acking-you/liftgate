@@ -229,6 +229,10 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
                 .to_owned(),
         );
     }
+    suppressed_or_neutralized.push(format!(
+        "Rules in the session's folder deny commands, file access and MCP servers other than `lg`{}",
+        if turn.native_web_search { "" } else { ", WebSearch and WebFetch" }
+    ));
     suppressed_or_neutralized
         .push("`_meta.agentProfile` requests discoverSkills=false, agentsMd=false".to_owned());
     suppressed_or_neutralized.push(format!(

@@ -360,7 +360,6 @@ impl StatefulDialect {
             Self::GrokAcp => vec![
                 "agent".to_owned(),
                 "--no-leader".to_owned(),
-                "--always-approve".to_owned(),
                 "stdio".to_owned(),
             ],
             Self::CodeBuddyAcp => crate::codebuddy::codebuddy_default_args(),

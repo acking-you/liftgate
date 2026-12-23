@@ -54,8 +54,14 @@ pub(super) async fn execute_stateful_dialect_turn(
     // bridge is disabled. Its own workspace tools stay off.
     let mcp_enabled =
         cfg.mcp_tool_bridge.load(Ordering::Relaxed) || dialect == StatefulDialect::CodeBuddyAcp;
-    let use_loopback_mcp =
-        dialect.is_acp() && !req.client_tools.is_empty() && mcp_enabled && cfg.mcp_server.is_some();
+    // Grok puts the middle of a long prompt into a file, and its rules keep files from the model.
+    // Liftgate shortens the prompt instead. The rest is read through `lg`, also without tools.
+    let is_grok = dialect == StatefulDialect::GrokAcp;
+    let needs_reader = is_grok && grok::is_long(&req);
+    let use_loopback_mcp = dialect.is_acp()
+        && (!req.client_tools.is_empty() || needs_reader)
+        && mcp_enabled
+        && cfg.mcp_server.is_some();
     let (program, args) = stateful_command(
         &resolved,
         dialect,
@@ -108,6 +114,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         req.auxiliary_task.is_none()
             && !req.client_tools.is_empty()
             && (!dialect.is_acp() || use_loopback_mcp),
+        is_grok && use_loopback_mcp,
     );
 
     let data_dir = telemetry
@@ -137,13 +144,25 @@ pub(super) async fn execute_stateful_dialect_turn(
         data_dir.as_deref(),
     );
 
+    let isolated_cwd = || {
+        let cwd = cfg.isolated_session_cwd.clone();
+        cwd.unwrap_or_else(std::env::temp_dir)
+    };
+    let (cwd, session_cwd) = if is_grok {
+        let root = telemetry.provider_registry().state_root();
+        let root = root.unwrap_or_else(isolated_cwd);
+        // Only the session's folder depends on the request, so that one process serves both kinds.
+        (
+            grok::session_folder(&root, false)?,
+            grok::session_folder(&root, effective_native_web_search)?,
+        )
+    } else {
+        (isolated_cwd(), isolated_cwd())
+    };
     let spawn_cfg = StdioSpawnConfig {
         program,
         args,
-        cwd: cfg
-            .isolated_session_cwd
-            .clone()
-            .unwrap_or_else(std::env::temp_dir),
+        cwd,
         env,
         env_remove,
         max_line_bytes: cfg.limits.max_line_bytes().get(),
@@ -180,7 +199,9 @@ pub(super) async fn execute_stateful_dialect_turn(
             },
             &mut noop_spill,
         );
-        if !matches!(resolved.optimization.mode(), OptimizationMode::Passthrough) {
+        if !req.client_tools.is_empty()
+            && !matches!(resolved.optimization.mode(), OptimizationMode::Passthrough)
+        {
             let rules = if dialect == StatefulDialect::CodeBuddyAcp {
                 build_codebuddy_acp_bridge_rules(
                     "lg",
@@ -706,6 +727,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     stateful_pool.stateful_pool(),
                     shared_process.as_ref(),
                     &spawn_cfg,
+                    &session_cwd,
                     dialect,
                     &provider_id_for_run,
                     resolved.catalog_generation,

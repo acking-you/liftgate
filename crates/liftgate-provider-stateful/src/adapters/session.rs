@@ -12,7 +12,8 @@ pub const CODEX_SUPPRESSED_THREAD_CONTEXT: [&str; 5] = [
     "skills.include_instructions",
 ];
 
-/// Grok host tools a gateway session never allows (`_meta.agentProfile.disallowedTools`).
+/// Grok host tools a gateway session never allows (`_meta.agentProfile.disallowedTools`). Grok 2
+/// goes by the rules in [`crate::grok`] instead.
 pub const GROK_DISALLOWED_TOOLS: [&str; 13] = [
     "enter_plan_mode",
     "exit_plan_mode",
@@ -698,7 +699,8 @@ pub async fn open_dialect_session(
             let allowed_tools = grok_allowed_tools(enable_native_web_search);
 
             let mut meta = serde_json::Map::new();
-            meta.insert("yoloMode".to_owned(), Value::Bool(true));
+            // What the rules of the session's folder do not settle is asked for.
+            meta.insert("yoloMode".to_owned(), Value::Bool(false));
             meta.insert("askUserQuestion".to_owned(), Value::Bool(false));
             if !initial_target_model.is_empty() {
                 meta.insert(

@@ -323,31 +323,11 @@ where
                             }
                         }
                     }
-                    let is_mcp_permission = msg
+                    let allowed = msg
                         .params
                         .get("toolCall")
-                        .is_some_and(|tc| {
-                            let by_meta = tc
-                                .get("_meta")
-                                .and_then(|m| m.get("x.ai/tool"))
-                                .and_then(|t| t.get("namespace"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|ns| ns.eq_ignore_ascii_case("mcp"));
-                            let by_name = tc
-                                .get("title")
-                                .or_else(|| tc.get("name"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|n| {
-                                    n.starts_with("mcp_")
-                                        || n.starts_with("lg__")
-                                        || n.starts_with("lg:")
-                                        || n.starts_with("lg/")
-                                        || n == "use_tool"
-                                        || n == "search_tool"
-                                });
-                            by_meta || by_name
-                        });
-                    let option_id = select_permission_option_id(&msg.params, is_mcp_permission);
+                        .is_some_and(crate::grok::asks_for_client_tool);
+                    let option_id = select_permission_option_id(&msg.params, allowed);
                     let _ = peer
                         .respond(
                             req_id,

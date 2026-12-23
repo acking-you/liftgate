@@ -121,6 +121,7 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
                         .unwrap();
                 }
                 "session/new" => {
+                    assert_eq!(req["params"]["_meta"]["yoloMode"], false);
                     let resp = json!({"jsonrpc": "2.0", "id": id, "result": {
                         "sessionId": "grok_s1",
                         "models": {"currentModelId":"grok-4", "availableModels":[
@@ -158,6 +159,29 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
                         .unwrap();
                 }
                 "session/prompt" => {
+                    // Only the client's tools may run, whatever name a call gives itself.
+                    for (tool, title, answer) in [
+                        ("use_tool", "lg__exec", "once"),
+                        ("use_tool", "mine__exec", "no"),
+                        ("spawn_subagent", "lg__exec", "no"),
+                        ("run_terminal_command", "Execute `lg__exec`", "no"),
+                    ] {
+                        let ask = json!({"jsonrpc": "2.0", "id": 90, "method": "session/request_permission",
+                            "params": {"sessionId": "grok_s1",
+                                "toolCall": {"title": title, "_meta": {"x.ai/tool": {"name": tool}}},
+                                "options": [{"optionId": "always", "kind": "allow_always"},
+                                    {"optionId": "once", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}});
+                        server_write
+                            .write_all(format!("{ask}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        let line = lines.next_line().await.unwrap().expect("an answer");
+                        let reply: Value = serde_json::from_str(&line).expect("valid rpc");
+                        assert_eq!(
+                            reply["result"]["outcome"]["optionId"], answer,
+                            "{tool} {title}"
+                        );
+                    }
                     let note = json!({
                         "jsonrpc": "2.0",
                         "method": "session/update",

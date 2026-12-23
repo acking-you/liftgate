@@ -11,6 +11,11 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - All conversations on the same Codex app-server or Grok sign-in now share one CLI process. Each keeps a session of its own, so instructions, tools and results stay apart. Nine conversations take about 110 MB instead of 850 MB on Codex and about 130 MB instead of 650 MB on Grok, and a new Grok conversation starts in about 0.2 seconds instead of 2. Every sign-in still has its own process. If you sign in with `codex login` or `grok login` in your own terminal, new conversations can stay on the previous account for up to 30 minutes. CodeBuddy, Pi and Oh My Pi keep one process per conversation, because each of their processes serves only one at a time.
+- Liftgate itself now shortens a tool result over 40,000 bytes or a prompt over 96 KiB for Grok, also in passthrough mode and in requests without tools. Grok takes no more at once and used to put the rest into a file on the gateway host. The model reads the rest with `read_context_spill`.
+
+### Security
+
+- Grok's model can no longer run commands or read and change files on the gateway host. Grok 2 ignores the list of tools it may use, so with Liftgate 0.3.60 and earlier its own shell and file tools ran there without asking, and the client did not see it. The MCP servers in your own Grok, Claude Code and Cursor settings were open to it too. Rules in a folder of Liftgate's own now deny all of these. The model gets an error and goes on with the client's tools. Grok sessions also no longer run the hooks from your Claude Code and Cursor settings.
 
 ### Fixed
 

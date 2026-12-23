@@ -218,6 +218,20 @@ homes managed by Liftgate. Profiles with extra ACP arguments or a custom
 image discovery. Verify account access in agy and check image quota if an
 otherwise available route fails.
 
+### Grok (`grok agent stdio`)
+
+- **Tools.** Only the harness's tools run, through the gateway's MCP server `lg`. Grok 2 also
+  offers the model a shell, file tools and your own MCP servers. Liftgate runs Grok sessions in
+  `~/.liftgate/grok-sessions/`, where `.grok/config.toml` denies all of these. The model gets an
+  error for such a call and goes on. `WebSearch` and `WebFetch` run only when the request allows
+  hosted web access.
+- **Your own settings.** Grok also reads the hooks and MCP servers of Claude Code and Cursor.
+  Liftgate turns that off. Hooks from your Grok settings still run on the gateway, and the model
+  can list the MCP servers from those settings and read their resources.
+- **Long input.** Grok takes 40,000 bytes of a tool result and about 100,000 of a prompt. Liftgate
+  keeps the beginning and the end of anything longer, and the model reads the rest with
+  `read_context_spill`. This also applies in passthrough mode.
+
 ### CodeBuddy (WorkBuddy plans)
 
 The `codebuddy` instance serves a WorkBuddy or CodeBuddy plan through the official

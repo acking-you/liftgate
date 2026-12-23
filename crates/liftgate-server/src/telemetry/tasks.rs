@@ -40,21 +40,28 @@ impl ActiveTaskGuard {
         );
     }
 
+    /// Keeps what `provider` does not get of long prompts and results, if the policy allows it and
+    /// the request `has_tools`. Where it is `needed` regardless, a prompt that fits stays whole.
     pub(crate) fn history_spill(
         &self,
         cfg: &crate::turn_runner::GatewayRuntimeConfig,
         provider: &str,
         policy: &liftgate_types::provider::OptimizationPolicy,
         has_tools: bool,
+        needed: bool,
     ) -> Option<liftgate_spill::HistorySpill> {
-        let enabled = policy.spill_truncation.unwrap_or(!matches!(
-            policy.mode(),
-            liftgate_types::provider::OptimizationMode::Passthrough
-        ));
-        let dir = cfg.spill_dir.as_deref().filter(|_| enabled && has_tools)?;
-        Some(liftgate_spill::HistorySpill::new(
-            self.spill_store(dir, provider),
-        ))
+        let enabled = has_tools
+            && policy.spill_truncation.unwrap_or(!matches!(
+                policy.mode(),
+                liftgate_types::provider::OptimizationMode::Passthrough
+            ));
+        let dir = cfg.spill_dir.as_deref().filter(|_| enabled || needed)?;
+        let history = liftgate_spill::HistorySpill::new(self.spill_store(dir, provider));
+        Some(if enabled {
+            history
+        } else {
+            history.only_long()
+        })
     }
 
     #[must_use]

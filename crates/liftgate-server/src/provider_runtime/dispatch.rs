@@ -30,6 +30,10 @@ pub(crate) fn stateful_child_env(
         // No `report_issue` tool, which Oh My Pi's own QA adds beside the caller's tools.
         env.push(("PI_AUTO_QA".to_owned(), "0".to_owned()));
     }
+    if matches!(profile.driver, ProviderDriverKind::GrokAcp) {
+        let fixed = liftgate_provider_stateful::grok::ENV.iter();
+        env.extend(fixed.map(|&(name, value)| (name.to_owned(), value.to_owned())));
+    }
     if let Some(dir) = data_dir {
         for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
             env.push(((*var).to_owned(), dir.display().to_string()));

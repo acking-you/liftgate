@@ -1,6 +1,7 @@
 use super::*;
 
 use liftgate_provider_activity::{Activity, Phase, bounded};
+use liftgate_provider_stateful::grok;
 use liftgate_types::canonical::{CodexListings, CodexOutputLayout};
 
 /// Mirror a provider operation once, even if it arrives first as a tool announcement,
@@ -509,6 +510,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     pool: &StatefulSessionPool,
     shared_process: Option<&ProcessKey>,
     spawn_cfg: &StdioSpawnConfig,
+    session_cwd: &Path,
     dialect: StatefulDialect,
     provider_id: &str,
     account_generation: u64,
@@ -564,9 +566,14 @@ where
                 || conv_msgs.get(delta_start..).unwrap_or(&[]),
                 std::slice::from_ref,
             );
-            let replies = liftgate_spill::fit_replies(history, delta_slice, delta_start)
-                .await
-                .map_err(history_error)?;
+            // Grok gets each reply on its own, and each may have so many bytes.
+            let own_limit = (dialect == StatefulDialect::GrokAcp).then_some(grok::MAX_RESULT_BYTES);
+            let replies = match own_limit {
+                Some(_) => std::borrow::Cow::Borrowed(delta_slice),
+                None => liftgate_spill::fit_replies(history, delta_slice, delta_start)
+                    .await
+                    .map_err(history_error)?,
+            };
             // A batch can share one history file while only some results
             // lost text. Attribute only those slots, never the whole batch.
             if let std::borrow::Cow::Owned(shortened) = &replies {
@@ -656,6 +663,20 @@ where
                         }
                         text.push_str("[User follow-up]: ");
                         text.push_str(&note);
+                    }
+                    if let Some(limit) = own_limit
+                        && text.len() > limit
+                    {
+                        let sent = liftgate_spill::fit_reply(history, text.clone(), limit)
+                            .await
+                            .map_err(history_error)?;
+                        task.record_observed_tool_result_spill(
+                            &parked.call_id,
+                            &parked.tool_name,
+                            &text,
+                            &sent,
+                        );
+                        text = sent;
                     }
                     let mut content = Vec::with_capacity(1 + imgs.len());
                     content.push(McpContentItem::Text { text });
@@ -845,7 +866,7 @@ where
         system_instructions: system_instructions.map(str::to_owned),
         prompt_text: full_prompt_text,
         images: full_turn_images,
-        cwd: spawn_cfg.cwd.clone(),
+        cwd: session_cwd.to_owned(),
         mcp_servers,
         dynamic_tools: dynamic_tools.to_vec(),
     };

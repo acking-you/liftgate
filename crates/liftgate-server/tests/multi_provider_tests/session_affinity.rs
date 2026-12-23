@@ -101,7 +101,13 @@ def use(url, name, arguments):
 def prompt(mid, session, url, txt):
     sessions[session][1] += 1
     note({turns_lit}, f"PROMPT_{{sessions[session][1]}}:" + json.dumps(txt))
-    if sessions[session][1] == 1 and url:
+    if len(txt.encode()) > 100000:
+        txt = "Grok puts the middle of a longer prompt into a file"
+    if "stepped away" in txt and url:
+        assert "hidden row" not in txt
+        ref = txt.split('with path "')[1].split('"')[0]
+        say(session, "agent_message_chunk", use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}}))
+    elif sessions[session][1] == 1 and url and "Repeat all" not in txt:
         if "Read Cargo.toml" in txt:
             for kind, text in [("agent_message_chunk", "Looking"), ("agent_thought_chunk", "fixture"), ("agent_message_chunk", "Reading")]:
                 say(session, kind, text)
@@ -112,13 +118,20 @@ def prompt(mid, session, url, txt):
             arguments["commands"] = [f"cat fixture-{{i}}" for i in range(7)]
         if "Wait for cell" in txt:
             name, arguments = "wait", {{"cell_id":"1"}}
+        if "Long file" in txt:
+            name, arguments = "read_file", {{"path":"long.txt"}}
         tool_out = use(url, name, arguments)
+        assert len(tool_out.encode()) <= 40000, "Grok puts a longer result into a file"
         if "Queued batch" in txt:
             assert "read_context_spill" not in tool_out and tool_out.count("middle row") == 7
             tool_out = "complete batch"
         if "Large batch" in txt or "Wait for cell" in txt:
             assert "hidden row" not in tool_out and "short reply" in tool_out
             ref = tool_out.split("with path `")[1].split("`")[0]
+            tool_out = use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}})
+        if "Long file" in txt:
+            assert "hidden row" not in tool_out and tool_out.endswith("last row")
+            ref = tool_out.split("saved locally at `")[1].split("`")[0]
             tool_out = use(url, "read_context_spill", {{"path":ref,"query":"hidden row"}})
         if name == "wait_agent":
             tool_out = session + " " + tool_out
@@ -136,6 +149,10 @@ for raw in sys.stdin:
         send({{"id":mid,"result":{{"protocolVersion":1,"agentCapabilities":{{"sessionCapabilities":{{"close":{{}}}}}}}}}})
     elif method == "session/new":
         session = f"grok_{{os.getpid()}}_{{len(sessions) + 1}}"
+        if params.get("mcpServers"):
+            rules = open(os.path.join(params["cwd"], ".grok", "config.toml")).read()
+            assert all(f'"{{tool}}"' in rules for tool in ["Bash", "Read", "Edit", "Grep", "WebSearch"]), rules
+            assert os.environ["GROK_FOLDER_TRUST"] == "0", "the rules count in any folder"
         # Sign-in refresh can also open a read-only catalog session. Count
         # every inference session, whether or not it registered client tools.
         if params.get("_meta", {{}}).get("modelId"):
@@ -894,10 +911,16 @@ for raw in sys.stdin:
         })
         .collect();
     let oversized = [large, "short reply".to_owned()];
+    // An ordinary result has to fit as well: Grok's rules keep the model from any file.
+    let long = [format!(
+        "{0}hidden row\n{0}last row",
+        "line\n".repeat(6_000)
+    )];
     for (label, replies, expected, spilled) in [
         ("Large batch", oversized.as_slice(), "hidden row", true),
         ("Wait for cell", oversized.as_slice(), "hidden row", true),
         ("Queued batch", &queued, "complete batch", false),
+        ("Long file", &long, "hidden row", true),
     ] {
         let batch = |input: Value, previous: Option<&Value>| {
             json!({"model":"grok-4.20","stream":false,"tools":desktop_tools,
@@ -913,8 +936,12 @@ for raw in sys.stdin:
                 .iter()
                 .map(|text| json!({"type":"input_text","text":text})),
         );
-        let kind = if label == "Wait for cell" {
-            assert_eq!(first["output"][0]["name"], "wait");
+        let kind = if let Some(name) = match label {
+            "Wait for cell" => Some("wait"),
+            "Long file" => Some("read_file"),
+            _ => None,
+        } {
+            assert_eq!(first["output"][0]["name"], name);
             assert_eq!(first["output"][0]["type"], "function_call");
             "function_call_output"
         } else {
@@ -943,6 +970,26 @@ for raw in sys.stdin:
     let desktop_log = std::fs::read_to_string(&grok_turns).unwrap();
     assert!(desktop_log.contains("toolName=mcp_cua_repl_js "));
     assert_eq!(desktop_log.matches("tools.mcp__cua_repl__js").count(), 1);
+    // Grok takes no longer prompt in passthrough either, nor for a background request, which has
+    // no tools. What it does not get stays readable.
+    let verbatim_uri = "/p/grok-acp@passthrough/v1/messages";
+    let thoughts = format!("{0}hidden row\n{0}", "line\n".repeat(12_000));
+    let recap = json!({"model":"grok-4.20","max_tokens":64,"messages":[
+        {"role":"user","content":"Begin."},
+        {"role":"assistant","content":[
+            {"type":"thinking","thinking":thoughts,"signature":"c2ln"}, {"type":"text","text":"Done."}]},
+        {"role":"user","content":"The user stepped away and is coming back. Recap in 40 words."}]});
+    let (_, _, recap) = api_with(&router, "POST", verbatim_uri, &[], Some(recap)).await;
+    assert!(recap.to_string().contains("hidden row"), "{recap}");
+    // One that fits stays whole there, however many messages it has.
+    let mut many: Vec<_> = (0..40)
+        .map(|i| json!({"role":(["user", "assistant"][i % 2]),"content":format!("message {i}.")}))
+        .collect();
+    many.push(json!({"role":"user","content":"Repeat all."}));
+    let tool = json!([{"name":"exec","input_schema":{"type":"object","properties":{}}}]);
+    let many = json!({"model":"grok-4.20","max_tokens":64,"tools":tool,"messages":many});
+    let (_, _, whole) = api_with(&router, "POST", verbatim_uri, &[], Some(many)).await;
+    assert!(whole.to_string().contains("message 1."), "{whole}");
 
     // With a mailbox wake, the desktop can omit both wait_agent items.
     // Identical siblings must resume their own MCP calls, even out of LRU order.
