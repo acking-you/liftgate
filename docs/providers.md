@@ -516,6 +516,16 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
   -m claude-sonnet-5-5 --api-key-env CORP_LLM_KEY --proxy http://127.0.0.1:7890
 ```
 
+A `codex-app-server` instance takes an endpoint as well. Codex then sends the
+instance's conversations, with its key or ChatGPT sign-in, to that
+OpenAI-compatible server. The other CLI providers use the address of their CLI
+and refuse one:
+
+```bash
+lg provider add corp-codex --driver codex-app-server \
+  --endpoint https://llm.corp.example/v1 --api-key-stdin
+```
+
 Models: HTTP providers list the models their endpoint actually serves (discovered
 at startup, after edits, and on `test`), so harness pickers stay accurate.
 

@@ -211,6 +211,10 @@ pub(super) async fn add_provider(
     {
         name.clone_into(&mut profile.display_name);
     }
+    if !profile.driver.takes_endpoint() {
+        // The settings this one starts from can hold the address of another driver.
+        profile.endpoint = profile.driver.default_endpoint().map(str::to_owned);
+    }
     if let Some(ep) = args.endpoint.as_deref().map(str::trim) {
         profile.endpoint = (!ep.is_empty()).then(|| ep.to_owned());
     }

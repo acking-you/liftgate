@@ -540,7 +540,7 @@ pub struct ProviderAddArgs {
     #[arg(long)]
     pub name: Option<String>,
 
-    /// Base URL of an HTTP provider (e.g. `https://api.openai.com/v1` or an OpenAI-compatible server).
+    /// Base URL of an HTTP provider or of `codex-app-server` (e.g. an OpenAI-compatible server); empty clears it.
     #[arg(long)]
     pub endpoint: Option<String>,
 

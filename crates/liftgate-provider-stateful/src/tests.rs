@@ -72,6 +72,7 @@ async fn codex_app_server_dialect_streams_reasoning_text_and_usage() {
         cwd: PathBuf::from("."),
         mcp_servers: Vec::new(),
         dynamic_tools: Vec::new(),
+        base_url: None,
     };
     run_turn_on_peer(&peer, &input, &tx).await.expect("turn ok");
     drop(tx);
@@ -228,6 +229,7 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
         cwd: PathBuf::from("."),
         mcp_servers: Vec::new(),
         dynamic_tools: Vec::new(),
+        base_url: None,
     };
     run_turn_on_peer(&peer, &input, &tx).await.expect("turn ok");
     drop(tx);

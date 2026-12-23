@@ -293,6 +293,13 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
   -m claude-sonnet-5-5 --api-key-env CORP_LLM_KEY --proxy http://127.0.0.1:7890
 ```
 
+`codex-app-server` 实例也可以设置端点。Codex 会把该实例的对话连同它的 Key 或 ChatGPT 登录令牌发到这个兼容 OpenAI 的服务。其他 CLI Provider 使用 CLI 自己的地址，设置端点会报错：
+
+```bash
+lg provider add corp-codex --driver codex-app-server \
+  --endpoint https://llm.corp.example/v1 --api-key-stdin
+```
+
 模型：HTTP Provider 会列出端点实际提供的模型（启动时、修改后及每次 `test` 时自动发现），Harness 的模型选择器因此保持准确。
 
 托管网页搜索和抓取只由所选 Provider 执行；自定义端点需显式启用原生能力。Provider 无法表达的访问限制会报错，网关不会自行联网兜底。

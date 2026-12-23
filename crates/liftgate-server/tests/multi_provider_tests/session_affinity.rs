@@ -17,6 +17,7 @@ async fn warm_codex_grok_and_pi_stateful_pools_reuse_single_child_process_across
     let codex_py = format!(
         r#"#!/usr/bin/env python3
 import json, os, sys
+assert "secret" not in " ".join(sys.argv), "every user of the machine can read this"
 with open({spawns_lit}, "a") as sf:
     sf.write(f"{{os.getpid()}}\n")
 turns = {{}}
@@ -42,6 +43,10 @@ for raw in sys.stdin:
         thread = f"thr_{{len(turns) + 1}}"
         turns[thread] = 0
         note("TOOLS:" + json.dumps(params.get("dynamicTools")))
+        name = params["config"]["model_provider"]
+        entry = params["config"].get("model_providers", {{}}).get(name, {{}})
+        assert name == "openai" or entry["requires_openai_auth"], "it signs in as for OpenAI"
+        note(f"MODEL:{{name}} {{entry.get('base_url')}}")
         send({{"id":mid,"result":{{"thread":{{"id":thread}}}}}})
     elif method == "turn/start":
         turns[thread] += 1
@@ -880,6 +885,25 @@ for raw in sys.stdin:
     let before = spawns();
     ask("", &[show("CCCC")], &tool_decl).await;
     assert_eq!(spawns(), before + 1);
+    // An instance with an address of its own sends conversations and key there only, and starts a
+    // process that knows no other. OpenAI's address leaves the choice to Codex.
+    assert_eq!(logged("MODEL:"), logged("MODEL:openai None"));
+    let mut codex = registry
+        .profile(&ProviderId::try_new("codex-app-server").unwrap())
+        .unwrap();
+    for (endpoint, sent) in [
+        (
+            "http://me:secret@127.0.0.1:9/",
+            "MODEL:liftgate-endpoint http://me:secret@127.0.0.1:9/v1",
+        ),
+        ("https://api.openai.com/v1", "MODEL:openai None"),
+    ] {
+        codex.endpoint = Some(endpoint.to_owned());
+        registry.upsert_provider(codex.clone(), None).unwrap();
+        let before = (logged(sent), spawns());
+        ask("", &[show("DDDD")], &tool_decl).await;
+        assert_eq!((logged(sent), spawns()), (before.0 + 1, before.1 + 1));
+    }
     pool.evict_provider("codex-app-server");
 
     // The live ACP reader must reach the original batch via the reference

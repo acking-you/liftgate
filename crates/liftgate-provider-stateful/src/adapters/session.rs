@@ -408,17 +408,26 @@ where
     Ok(())
 }
 
-fn build_codex_thread_config(
-    mcp_servers: &[McpServerConfig],
-    enable_native_web_search: bool,
-) -> Value {
+fn build_codex_thread_config(input: &StatefulTurnInput, enable_native_web_search: bool) -> Value {
     let mut cfg = serde_json::Map::new();
     // Pin upstream model_provider to `openai` so `codex app-server` never loops back into
     // Liftgate when the user's global `~/.codex/config.toml` has `model_provider = "liftgate"`.
-    cfg.insert(
-        "model_provider".to_owned(),
-        Value::String("openai".to_owned()),
-    );
+    let mut provider = "openai";
+    if let Some(base_url) = &input.base_url {
+        // With `openai_base_url` Codex would try a WebSocket at that address first, for seconds
+        // if there is none. A provider of its own signs in the same way and has no WebSocket.
+        provider = "liftgate-endpoint";
+        cfg.insert(
+            "model_providers".to_owned(),
+            json!({ provider: {
+                "name": "Liftgate",
+                "base_url": base_url,
+                "wire_api": "responses",
+                "requires_openai_auth": true,
+            }}),
+        );
+    }
+    cfg.insert("model_provider".to_owned(), Value::from(provider));
     // The app-server's own context made models refuse edits the caller's tools would perform.
     for key in CODEX_SUPPRESSED_THREAD_CONTEXT {
         cfg.insert(key.to_owned(), Value::Bool(false));
@@ -435,7 +444,7 @@ fn build_codex_thread_config(
         ),
     );
     let mut servers = serde_json::Map::new();
-    for srv in mcp_servers {
+    for srv in &input.mcp_servers {
         if let Some(ref url) = srv.url {
             servers.insert(srv.name.clone(), json!({ "url": url }));
         } else if let Some(ref command) = srv.command {
@@ -633,7 +642,7 @@ pub async fn open_dialect_session(
                 "sandbox": "read-only",
                 "approvalPolicy": "never",
                 "ephemeral": true,
-                "config": build_codex_thread_config(&input.mcp_servers, enable_native_web_search),
+                "config": build_codex_thread_config(input, enable_native_web_search),
             });
             if let Some(obj) = thread_params.as_object_mut() {
                 if let Some(sys) = input

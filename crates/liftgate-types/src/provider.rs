@@ -704,6 +704,24 @@ impl ProviderDriverKind {
         }
     }
 
+    /// Whether an instance can use an address other than its vendor's.
+    #[must_use]
+    pub const fn takes_endpoint(self) -> bool {
+        match self {
+            Self::CodexAppServer
+            | Self::GrokBot
+            | Self::OpenAiResponses
+            | Self::AnthropicMessages
+            | Self::GoogleGemini => true,
+            Self::AgyAcp
+            | Self::GrokAcp
+            | Self::CodeBuddyAcp
+            | Self::PiRpc
+            | Self::OmpRpc
+            | Self::GeminiApp => false,
+        }
+    }
+
     /// What a person calls the credential an instance of this driver keeps.
     #[must_use]
     pub const fn credential_name(self) -> &'static str {

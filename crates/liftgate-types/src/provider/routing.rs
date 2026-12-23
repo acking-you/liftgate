@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 use crate::route::RouteId;
 
@@ -237,6 +239,18 @@ pub fn is_official_openai_endpoint(endpoint: &str) -> bool {
     extract_endpoint_host(endpoint).is_some_and(|h| {
         h.eq_ignore_ascii_case("api.openai.com") || h.eq_ignore_ascii_case("chatgpt.com")
     })
+}
+
+/// The base URL of an OpenAI-compatible `endpoint`, which may leave out `/v1` or end in
+/// `/responses`.
+#[must_use]
+pub fn openai_base_url(endpoint: &str) -> Cow<'_, str> {
+    let base = endpoint.trim().trim_end_matches('/');
+    match base.strip_suffix("/responses") {
+        Some(base) => Cow::Borrowed(base),
+        None if base.ends_with("/v1") => Cow::Borrowed(base),
+        None => Cow::Owned(format!("{base}/v1")),
+    }
 }
 
 /// Returns `true` when `endpoint` points to a local loopback interface (`127.0.0.1`, `localhost`, `::1`).

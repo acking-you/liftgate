@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 /// A fixed native login reference. Only the canonical ID can be a path component.
@@ -223,9 +225,13 @@ impl ProviderProfileConfig {
                         caps.supports_native_web_search = false;
                     }
                 }
+                ProviderDriverKind::CodexAppServer => {
+                    if self.codex_base_url().is_some() {
+                        caps.supports_native_web_search = false;
+                    }
+                }
                 ProviderDriverKind::GeminiApp
                 | ProviderDriverKind::AgyAcp
-                | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::PiRpc
@@ -398,6 +404,16 @@ impl ProviderProfileConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| self.driver.default_endpoint())
+    }
+
+    /// Where a Codex instance finds its model, if not at OpenAI. OpenAI has one address for keys
+    /// and one for ChatGPT accounts, and Codex knows which to use.
+    #[must_use]
+    pub fn codex_base_url(&self) -> Option<Cow<'_, str>> {
+        let endpoint = self.effective_endpoint()?;
+        let custom = self.driver == ProviderDriverKind::CodexAppServer
+            && !is_official_openai_endpoint(endpoint);
+        custom.then(|| openai_base_url(endpoint))
     }
 }
 

@@ -104,6 +104,8 @@ pub struct StatefulTurnInput {
     pub cwd: PathBuf,
     pub mcp_servers: Vec<McpServerConfig>,
     pub dynamic_tools: Vec<StatefulClientToolSpec>,
+    /// Where Codex finds its model, if not at OpenAI.
+    pub base_url: Option<String>,
 }
 
 /// Streaming event emitted by a stateful stdio session turn.

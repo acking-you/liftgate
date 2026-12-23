@@ -889,6 +889,9 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             }
             ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
+            ProviderRegistryError::EndpointUnsupported { .. } => format!(
+                "Leave out `--endpoint`, or add the server as an instance of its own: `{bin} provider add <id> --driver openai|anthropic|gemini --endpoint <url>`."
+            ),
             ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. } => {
                 "Fix the JSON by hand, or move the file away to start from defaults.".to_owned()

@@ -511,6 +511,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     shared_process: Option<&ProcessKey>,
     spawn_cfg: &StdioSpawnConfig,
     session_cwd: &Path,
+    base_url: Option<&str>,
     dialect: StatefulDialect,
     provider_id: &str,
     account_generation: u64,
@@ -869,6 +870,7 @@ where
         cwd: session_cwd.to_owned(),
         mcp_servers,
         dynamic_tools: dynamic_tools.to_vec(),
+        base_url: base_url.map(str::to_owned),
     };
 
     // A Pi or Oh My Pi process gets a token of its own: only this gateway can then `/lg_sync`

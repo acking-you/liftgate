@@ -159,6 +159,10 @@ pub(super) async fn execute_stateful_dialect_turn(
     } else {
         (isolated_cwd(), isolated_cwd())
     };
+    let base_url = resolved
+        .profile
+        .codex_base_url()
+        .map(std::borrow::Cow::into_owned);
     let spawn_cfg = StdioSpawnConfig {
         program,
         args,
@@ -728,6 +732,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     shared_process.as_ref(),
                     &spawn_cfg,
                     &session_cwd,
+                    base_url.as_deref(),
                     dialect,
                     &provider_id_for_run,
                     resolved.catalog_generation,

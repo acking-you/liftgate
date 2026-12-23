@@ -60,7 +60,7 @@ interface Draft {
 }
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
-/** Drivers that run a local CLI: an executable `command` and a `data_dir` instead of an endpoint. */
+/** Drivers that run a local CLI: an executable `command` and a `data_dir`. Only Codex takes an endpoint too. */
 const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp", "pi_rpc", "omp_rpc"]);
 const DRIVER_ORDER = [
   "openai_responses",
@@ -146,7 +146,7 @@ function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
     driver: d.driver,
     display_name: d.displayName.trim(),
     enabled: d.enabled,
-    endpoint: !isCli ? d.endpoint.trim() || null : null,
+    endpoint: !isCli || d.driver === "codex_app_server" ? d.endpoint.trim() || null : null,
     command: isCli ? d.command.trim() || null : null,
     data_dir: isCli ? d.dataDir.trim() || null : null,
     auth:
@@ -385,6 +385,8 @@ export function ProviderEditor({
 
   const isCli = draft ? LOCAL_CLI_DRIVERS.has(draft.driver) : false;
   const isWebsite = worksInBrowser(draft?.driver ?? null);
+  const isCodex = draft?.driver === "codex_app_server";
+  const hasEndpoint = isCodex ? draft.endpoint.trim() !== "" : !isCli && !isWebsite;
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";
@@ -414,16 +416,19 @@ export function ProviderEditor({
             void save(false);
           }}
         >
-          <Tabs<EditorTab>
-            ariaLabel={t.tabsLabel}
-            value={tab}
-            onChange={setTab}
-            tabs={[
-              { value: "connection", label: t.tabConnection },
-              { value: "models", label: t.tabModels, count: catalog.length > 0 ? catalog.length : undefined },
-              { value: "advanced", label: t.tabAdvanced },
-            ]}
-          />
+          {/* The tabs scroll sideways, so they would give up their height to a long form. */}
+          <div className="shrink-0">
+            <Tabs<EditorTab>
+              ariaLabel={t.tabsLabel}
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { value: "connection", label: t.tabConnection },
+                { value: "models", label: t.tabModels, count: catalog.length > 0 ? catalog.length : undefined },
+                { value: "advanced", label: t.tabAdvanced },
+              ]}
+            />
+          </div>
           {tab === "connection" && (
           <>
           {target?.kind === "new" && (
@@ -536,6 +541,18 @@ export function ProviderEditor({
                     </span>
                   </Note>
                 )}
+              {isCodex && (
+                <Field label={t.endpoint} htmlFor="pe-endpoint" hint={t.codexEndpointHint}>
+                  <input
+                    id="pe-endpoint"
+                    className="lg-input lg-num w-full"
+                    value={draft.endpoint}
+                    placeholder="https://api.openai.com/v1"
+                    autoComplete="off"
+                    onChange={(ev) => patch({ endpoint: ev.target.value })}
+                  />
+                </Field>
+              )}
             </>
           )}
 
@@ -693,7 +710,7 @@ export function ProviderEditor({
             </div>
           </div>
 
-          {!isCli && !isWebsite && (
+          {hasEndpoint && (
             <div className="flex flex-col gap-2.5">
               <span className="lg-label">{t.capabilities}</span>
               <CapabilityOverride
@@ -712,7 +729,7 @@ export function ProviderEditor({
             </div>
           )}
 
-          {isCli && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
+          {isCli && !hasEndpoint && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
           </>
           )}
 

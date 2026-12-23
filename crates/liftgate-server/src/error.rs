@@ -347,6 +347,15 @@ impl From<ProviderRegistryError> for GatewayError {
                 anthropic_type: "invalid_request_error",
                 message: source.to_string(),
             },
+            source @ ProviderRegistryError::EndpointUnsupported { .. } => {
+                Self::UpstreamProviderHttp {
+                    status: StatusCode::BAD_REQUEST,
+                    openai_type: "invalid_request_error",
+                    openai_code: "endpoint_unsupported",
+                    anthropic_type: "invalid_request_error",
+                    message: source.to_string(),
+                }
+            }
             source @ (ProviderRegistryError::InstanceLimit
             | ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. }

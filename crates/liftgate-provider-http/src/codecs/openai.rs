@@ -10,14 +10,7 @@ use liftgate_types::canonical::ClientToolChoice;
 pub(super) fn build_openai_responses_request(
     input: &NativeDriverInput,
 ) -> Result<(HttpRequestSpec, PreparedWireMetrics), PlatformApiError> {
-    let base = input.endpoint.trim().trim_end_matches('/');
-    let url = if base.ends_with("/responses") {
-        base.to_owned()
-    } else if base.ends_with("/v1") {
-        format!("{base}/responses")
-    } else {
-        format!("{base}/v1/responses")
-    };
+    let url = format!("{}/responses", openai_base_url(&input.endpoint));
 
     let mut items: Vec<Value> = Vec::with_capacity(input.messages.len() + 4);
     let custom_tool_names: std::collections::HashSet<&str> = input

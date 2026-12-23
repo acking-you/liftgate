@@ -1224,6 +1224,15 @@ impl ProviderRegistry {
                 profile.data_dir = Some(next.normalize_explicit_data_dir(explicit));
             }
             let old = next.config.get(&profile.id);
+            // One stored before this check has no effect and does not get in the way of an edit.
+            if !profile.driver.takes_endpoint()
+                && profile.effective_endpoint() != profile.driver.default_endpoint()
+                && old.is_none_or(|p| p.driver != profile.driver || p.endpoint != profile.endpoint)
+            {
+                return Err(ProviderRegistryError::EndpointUnsupported {
+                    driver: profile.driver.display_name(),
+                });
+            }
             let prior_link = old.and_then(|p| p.local_account.as_ref());
             // General profile editors may change models and proxies, never
             // choose a native login, replace its command or overwrite its keys.
@@ -2155,6 +2164,14 @@ mod tests {
         reg.upsert_provider(corp, Some("test-only".into()))?;
         let corp_fork = reg.fork_provider(&id("corp")?, None, None)?.ok_or("corp")?;
         assert!(reg.has_stored_key(&corp_fork));
+        // A key goes to no server the user did not choose, so an address without effect is refused.
+        let mut grok =
+            liftgate_provider_instances::new_instance(id("grok-2")?, ProviderDriverKind::GrokAcp);
+        grok.endpoint = Some("https://llm.example.test/v1".into());
+        assert!(matches!(
+            reg.upsert_provider(grok, Some("test-only".into())),
+            Err(ProviderRegistryError::EndpointUnsupported { .. })
+        ));
         let fresh = reg
             .add_driver_instance(ProviderDriverKind::AnthropicMessages, None)?
             .ok_or("fresh")?;
