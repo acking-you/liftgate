@@ -657,6 +657,24 @@ pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderMode
                 harness_auto_compact_token_limit: None,
             },
         ],
+        ProviderDriverKind::GeminiApp => ["Carbon", "Neon", "Helium"]
+            .map(|name| ProviderModelEntry {
+                id: format!(
+                    "{}{}",
+                    crate::model::GEMINI_APP_MODEL_PREFIX,
+                    name.to_ascii_lowercase()
+                ),
+                display_name: format!("Gemini App {name}"),
+                context_window_tokens: 128_000,
+                auto_compact_token_limit: 108_800,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                native_efforts: None,
+                supports_vision: false,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            })
+            .into(),
         ProviderDriverKind::PiRpc => pi_subscription_models("Pi"),
         ProviderDriverKind::OmpRpc => pi_subscription_models("OMP"),
     }

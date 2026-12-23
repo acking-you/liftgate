@@ -4,7 +4,7 @@ Liftgate started as a way to put Google Antigravity behind standard APIs. Since
 0.3.0 the same gateway can route any harness to **any provider**: Antigravity,
 the OpenAI, Anthropic and Gemini platform APIs, local CLI agents (`codex
 app-server`, `grok`, `codebuddy`, `pi`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
-Connect RPC), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
+Connect RPC), the Gemini App web chat (`gemini-app`), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
 (vLLM, LM Studio, a company proxy). The harness keeps speaking OpenAI Responses
 or Anthropic Messages to Liftgate; Liftgate translates, optimizes, and forwards.
 
@@ -23,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok, CodeBuddy, Pi, Oh My Pi, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, CodeBuddy, Pi, Oh My Pi, Grok Bot, Gemini App), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -126,6 +126,7 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `codex-app-server` | local CLI session | `codex app-server` (stdio JSON-RPC) | the Codex CLI's own login, or a stored OpenAI key |
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
 | `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
+| `gemini-app` | web chat | the chat page of `gemini.google.com` in your browser | the sign-in of that browser, which the dashboard connects |
 | `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
 | `pi` | local CLI session | `pi --mode rpc` (Pi coding agent, JSONL RPC) | whatever `pi auth login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, …) or an API key Pi keeps |
 | `omp` | local CLI session | `omp --mode rpc` (Oh My Pi coding agent, JSONL RPC) | whatever `omp login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, Cursor, …) or an API key Oh My Pi keeps |
@@ -149,6 +150,63 @@ so commands run only in your harness); where the bot cannot attach it, the tools
 are described in the prompt and its XML tool calls are parsed from its reply.
 
 If a turn settles before its reply arrives, Liftgate checks the current bot's transcript for the missing rows. It does not resend the user message. It waits for a final transcript row before accepting a simulated tool call. The dashboard can show searches and page reads reported by the bot, including any result details it provides.
+
+**Gemini App (`gemini-app`).** Gemini App has no public API, so this opt-in provider
+works the way a person does: on Google's own page at `gemini.google.com`, in the browser
+you already use. Liftgate's extension opens the page in a background tab, writes the
+message, picks the model and reads the answer. The page itself makes every request, and
+your sign-in never leaves the browser. Google does not offer the chat for this. Its
+[terms](https://policies.google.com/terms) restrict automated access and it can limit or
+suspend an account, so decide for yourself whether to use yours. The
+[Gemini API](https://ai.google.dev/) (`gemini`) is the supported way.
+
+To connect, open the dashboard in Chrome, Edge, Brave or Vivaldi on the gateway's
+computer, choose **Gemini App** and **Connect browser**. The first time, the dialog has
+you load the extension from Liftgate's state directory (`browser-extension`): turn on
+Developer mode on the browser's extensions page, choose **Load unpacked** and pick the
+folder. The browser then asks you to allow this gateway. The extension updates with
+Liftgate. It can reach `gemini.google.com` and gateways on this computer, nothing else.
+
+- **Keep the browser open.** The page is one tab in a group called **Liftgate**, closed
+  after five minutes without work. While it is open, the browser shows that Liftgate is
+  debugging it: that is how a background tab runs at full speed. Cancelling it closes
+  the tab. If you open a chat of your own in that tab, it is yours: Liftgate neither
+  reads nor deletes that chat, and goes on in another tab.
+- **Disconnecting.** **Disconnect** on the instance's page, or the extension's button in
+  the browser's toolbar, ends the pairing. One browser works for a gateway at a time, so
+  connecting another replaces the first.
+- **Pace.** A coding agent sends far more messages than a person, so Liftgate slows it
+  down. All sessions share one line: one message at a time, with a pause of at least 5
+  seconds after each, longer when the page had trouble. Up to 30 messages can follow each
+  other like that, then one is added every 90 seconds, which is about 70 in the first
+  hour and 40 an hour after it. A long task gets slow from there. Titles, recaps and
+  suggestions are left out once half of the 30 are used.
+- **Models.** `gemini-app-carbon`, `gemini-app-neon` and `gemini-app-helium` are the
+  entries of the chat's model menu, and the efforts low, medium and high its thinking
+  levels. Your plan decides which there are; any other name in your menu works as
+  `gemini-app-<name>`. The page remembers the last choice for your own chats too.
+- **Chats.** Every request is a chat of its own with the whole history of the session,
+  deleted once it is answered. Titles, recaps and suggestions use a temporary chat, for
+  which Gemini chooses the model.
+- **Speed.** Gemini takes about five seconds before it begins an answer, on its own page
+  as well. A step of a coding agent takes 10 to 20 seconds.
+- **Tools.** The chat has no tool interface, so the harness's tools are described in the
+  prompt and called in the reply's text. A reply's calls are checked together before any
+  of them reaches the harness, and a malformed batch is sent back once for correction.
+  Images are not sent, and the prompt says so.
+- **Context.** Google gives the chat
+  [32k tokens without a plan, 128k on AI Plus and 1M above it](https://support.google.com/gemini/answer/16275805)
+  and drops what no longer fits. Liftgate assumes 128k. Set the real window under
+  **Models & context** in the instance's settings. The chat reports no token counts, so
+  clients get an estimate to compact by and the usage page shows none.
+- **Checks.** Google can still ask whether a person is there. It judges the network
+  address too, so a proxy or VPN that many people share makes it more likely. Liftgate
+  never answers the check and sends nothing more. Open `gemini.google.com` in that
+  browser, answer it, and test the instance. Messages then start again at the slow pace.
+- **Limits.** **Plan quota** and `lg quota` show the 5-hour and weekly limits from
+  Gemini's usage page, read at most every five minutes and only when someone looks.
+  Coding agents use them up quickly. A model that is used up is
+  reported as a quota error with the time it is back.
 
 ### Antigravity images
 
@@ -394,6 +452,7 @@ lg omp -P my-vllm --opt passthrough
 lg pi  -P codex-app-server       # Pi
 lg dsh -P grok-acp               # DeepSeek Harness
 lg cx  -P grok-bot               # Codex CLI on Grok Bot (Cursor RPC)
+lg cc  -P gemini-app             # Claude Code on the Gemini App web chat
 ```
 
 `-P` is uppercase on purpose: lowercase `-p` always belongs to the harness
@@ -582,11 +641,11 @@ header). Changes never affect sessions already running.
 
 ## How providers differ under the hood
 
-| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
+| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`, `gemini-app`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
-| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
+| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session; `gemini-app`: a page in your browser, one chat per request | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
+| Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`); `gemini-app`: XML blocks in the conversation | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

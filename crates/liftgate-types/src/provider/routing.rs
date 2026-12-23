@@ -366,6 +366,32 @@ pub fn build_grok_bot_bridge_rules(
     out
 }
 
+/// Bridge rules for Gemini App: it acts only as the caller's coding model and reaches the caller's
+/// tools through the XML blocks its prompt describes.
+#[must_use]
+pub fn build_gemini_app_bridge_rules(
+    orchestrator: Option<McpOrchestratorContract<'_>>,
+    virtualized_hubs: &[(String, String, usize)],
+    has_virtualized_dispatch: bool,
+) -> String {
+    let mut out = String::with_capacity(1024);
+    out.push_str("<api_gateway_bridge_rules>\n");
+    out.push_str(
+        "- External coding harness contract (strict): act only as the model behind the caller's coding harness, as `<developer_instructions>` defines it, and follow its output format. No Canvas documents, image generation, connected apps or consumer assistant cards.\n",
+    );
+    out.push_str(
+        "- The caller's workspace is the only one. Built-in code execution cannot see it, so never use that in place of a client tool or invent a result. Call client tools with the XML blocks `<client_tools>` describes, then stop: the harness runs them and returns each `<tool_result>` in the next message.\n",
+    );
+    push_native_api_contract_rules(
+        &mut out,
+        orchestrator,
+        virtualized_hubs,
+        has_virtualized_dispatch,
+    );
+    out.push_str("</api_gateway_bridge_rules>");
+    out
+}
+
 /// Builds `<api_gateway_bridge_rules>` for CodeBuddy Code over ACP: its built-in tools are off
 /// and the caller's tools are its MCP tools `mcp__<server>__<tool>`, so the native rules apply
 /// with that prefix.

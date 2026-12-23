@@ -45,6 +45,9 @@ liftgate-media-retention = { workspace = true }
 liftgate-live-conversations = { workspace = true }
 liftgate-grok-bot-auth = { workspace = true }
 liftgate-provider-grok-bot = { workspace = true }
+liftgate-provider-chat = { workspace = true }
+liftgate-browser-bridge.workspace = true
+liftgate-provider-gemini-app = { workspace = true }
 liftgate-provider-http = { workspace = true }
 liftgate-provider-quota = { workspace = true }
 liftgate-scheduler = { workspace = true }
@@ -99,6 +102,7 @@ libc = { workspace = true }
 base64.workspace = true
 image.workspace = true
 liftgate-provider-grok-bot = { workspace = true, features = ["test-support"] }
+liftgate-provider-gemini-app = { workspace = true, features = ["test-support"] }
 liftgate-grounding-redirect = { workspace = true, features = ["test-support"] }
 liftgate-types = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

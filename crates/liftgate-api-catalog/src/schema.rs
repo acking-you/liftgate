@@ -47,6 +47,7 @@ const DRIVERS: &[&str] = &[
     "grok_acp",
     "codebuddy_acp",
     "grok_bot",
+    "gemini_app",
     "pi_rpc",
     "omp_rpc",
     "openai_responses",

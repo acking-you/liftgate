@@ -7,13 +7,14 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use liftgate_provider_chat::{ChatError as _, ToolCallOutcome};
 use tokio::time::Instant;
 
 use crate::{
     client::UNARY_TIMEOUT,
     error::GrokBotRuntimeError,
     route::{Route, RouteEvent},
-    tools::ToolCallOutcome,
+    tools::desktop_tools,
     worker::Worker,
 };
 use liftgate_grok_bot_proto::{
@@ -416,7 +417,7 @@ async fn handle_mcp(
                             status_detail: None,
                             tools: route
                                 .as_ref()
-                                .map_or_else(Vec::new, |r| r.tools.listed.clone()),
+                                .map_or_else(Vec::new, |r| desktop_tools(&r.tools)),
                         }
                     } else {
                         ListedServer {
@@ -455,12 +456,15 @@ async fn handle_mcp(
             };
             match route
                 .tools
-                .evaluate(request_id, &tool_name, &args, tool_call_id.as_deref())
+                .evaluate(request_id, &tool_name, args, tool_call_id.as_deref())
                 .await
             {
-                ToolCallOutcome::Local { result, kind } => {
-                    route.offer(RouteEvent::LocalTool(kind));
-                    Some((result, Some(route)))
+                ToolCallOutcome::Local(reply) => {
+                    route.offer(RouteEvent::LocalTool(reply.kind));
+                    Some((
+                        DesktopMcpResult::text(reply.text, reply.is_error),
+                        Some(route),
+                    ))
                 }
                 ToolCallOutcome::Client(call) => {
                     let queued = route.deliver(RouteEvent::ToolCall {

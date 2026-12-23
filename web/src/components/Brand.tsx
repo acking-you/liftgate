@@ -12,6 +12,7 @@ const DRIVER_BRAND: Partial<Record<ProviderDriverKind, Brand>> = {
   codex_app_server: "codex",
   grok_acp: "grok",
   grok_bot: "grok",
+  gemini_app: "gemini",
   codebuddy_acp: "codebuddy",
   pi_rpc: "pi",
   omp_rpc: "omp",

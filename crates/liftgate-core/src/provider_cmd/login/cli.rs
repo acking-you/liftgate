@@ -356,6 +356,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             Ok(matches!(checked, Some(Ok(true))))
         }
         ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => Err(CliError::ProviderCliLoginUnsupported {

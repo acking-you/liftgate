@@ -9,13 +9,13 @@ use liftgate_grok_bot_proto::messages::{
     CompleteAttachmentUploadResponse, PresignUploadPartsRequest, PresignUploadPartsResponse,
     UploadAttachmentChunkRequest, UploadAttachmentChunkResponse, UploadPartChecksum, rpc,
 };
+use liftgate_provider_chat::message::Image;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
     client::{RpcClient, UNARY_TIMEOUT},
     config::GrokBotInstanceConfig,
     error::GrokBotRuntimeError,
-    prompt::Image,
 };
 
 const CHUNK_BYTES: usize = 2 * 1024 * 1024;

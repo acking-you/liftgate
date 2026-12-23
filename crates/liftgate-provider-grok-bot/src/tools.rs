@@ -1,272 +1,31 @@
-//! The harness's tools as the bot sees them, what happens when the bot calls one, and the
-//! bot's own web activity.
-
-use std::hash::{Hash as _, Hasher as _};
+//! The harness's tools on Grok Bot's wire, and the bot's own web activity.
 
 use base64::Engine as _;
 use liftgate_grok_bot_proto::{
-    desktop_mcp::{DesktopMcpResult, ToolInfo},
-    messages::AgentLiveActivity,
-    transcript::ToolCallEntry,
+    desktop_mcp::ToolInfo, messages::AgentLiveActivity, transcript::ToolCallEntry,
 };
-use liftgate_provider_stateful::adapters::HostedWebActivity;
-use liftgate_tool_virtualizer::{
-    LocalReplyKind, McpSessionCatalog, VirtualizedCallDecision, normalize_mcp_object_schema,
-};
-use liftgate_types::canonical::{CanonicalToolKind, CanonicalToolSpec};
-use serde_json::{Map, Value, json};
+use liftgate_provider_activity::HostedWebActivity;
+use liftgate_provider_chat::ToolBridge;
+use serde_json::Value;
 
-/// Bounds on what one tool listing may carry.
-const MAX_TOOLS: usize = 256;
-const MAX_TOOL_NAME_BYTES: usize = 255;
-const MAX_DESCRIPTION_BYTES: usize = 32 * 1024;
-const MAX_SCHEMA_BYTES: usize = 256 * 1024;
-
-/// The harness tools of one turn and how a call to one is answered.
-pub(crate) struct ToolBridge {
-    pub(crate) listed: Vec<ToolInfo>,
-    client_tools: Vec<CanonicalToolSpec>,
-    catalog: Option<McpSessionCatalog>,
-    pub(crate) history: Option<liftgate_spill::HistorySpill>,
-}
-
-/// What a tool call becomes.
-pub(crate) enum ToolCallOutcome {
-    /// Answered here at once (tool search, a disabled tool).
-    Local {
-        result: DesktopMcpResult,
-        kind: LocalReplyKind,
-    },
-    /// Handed to the harness; the bot waits for its result.
-    Client(ClientToolCall),
-}
-
-/// A tool call the harness runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ClientToolCall {
-    pub(crate) call_id: String,
-    pub(crate) name: String,
-    pub(crate) arguments_json: String,
-    pub(crate) is_custom: bool,
-    pub(crate) patch_repaired: bool,
-}
-
-impl ToolBridge {
-    pub(crate) fn new(
-        client_tools: Vec<CanonicalToolSpec>,
-        catalog: Option<McpSessionCatalog>,
-        history: Option<liftgate_spill::HistorySpill>,
-    ) -> Self {
-        // Reserve the reader before either the desktop count cap or the XML
-        // byte cap. A direct catalog may contain hundreds of tools.
-        let is_reader = |tool: &liftgate_tool_virtualizer::McpWireTool| {
-            history.is_some() && tool.name == liftgate_tool_virtualizer::READ_CONTEXT_SPILL_MCP_NAME
-        };
-        let listed: Vec<ToolInfo> = match &catalog {
-            Some(cat) => cat
-                .wire_tools
-                .iter()
-                .find(|tool| is_reader(tool))
-                .into_iter()
-                .chain(cat.wire_tools.iter().filter(|tool| !is_reader(tool)))
-                .take(MAX_TOOLS)
-                .filter_map(|tool| tool_info(&tool.name, tool.description.as_deref(), &tool.input_schema))
-                .collect(),
-            None => client_tools
-                .iter()
-                .take(MAX_TOOLS)
-                .filter_map(|spec| {
-                    let schema = match &spec.kind {
-                        CanonicalToolKind::Function { parameters_json } => {
-                            normalize_mcp_object_schema(parameters_json)
-                        }
-                        CanonicalToolKind::Custom { .. } => json!({
-                            "type": "object",
-                            "properties": {
-                                "input": { "type": "string", "description": "Raw freeform tool input text." }
-                            },
-                            "required": ["input"]
-                        }),
-                    };
-                    tool_info(&spec.name, spec.description.as_deref(), &schema)
-                })
-                .collect(),
-        };
-        Self {
-            history,
-            listed,
-            client_tools,
-            catalog,
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.listed.is_empty()
-    }
-
-    /// A function with the same name still needs its object schema.
-    pub(crate) fn has_custom(&self, name: &str) -> bool {
-        self.listed.iter().any(|t| t.name == name)
-            && self
-                .client_tools
-                .iter()
-                .any(|t| t.name == name && matches!(t.kind, CanonicalToolKind::Custom { .. }))
-    }
-
-    pub(crate) fn xml_kind(&self, name: &str) -> liftgate_xml_tools::ToolKind {
-        use liftgate_xml_tools::ToolKind;
-        if self.has_custom(name) {
-            ToolKind::Custom
-        } else if self.listed.iter().any(|tool| tool.name == name) {
-            ToolKind::Function
-        } else {
-            ToolKind::Unavailable
-        }
-    }
-
-    /// Changes when a tool's name, description or schema changes.
-    pub(crate) fn fingerprint(&self) -> u64 {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.listed.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    /// Decides a call of `name`. `call_id` is the bot's id for it, or one made from `request_id`.
-    pub(crate) async fn evaluate(
-        &self,
-        request_id: &str,
-        name: &str,
-        args: &Map<String, Value>,
-        call_id: Option<&str>,
-    ) -> ToolCallOutcome {
-        let call_id = call_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map_or_else(|| format!("call_{request_id}"), str::to_owned);
-        let args = Value::Object(args.clone());
-        if let Some(catalog) = &self.catalog {
-            return match catalog
-                .routing_table
-                .resolve_call(name, &args, &self.client_tools)
-            {
-                VirtualizedCallDecision::LocalReply {
-                    text,
-                    is_error,
-                    kind,
-                } => ToolCallOutcome::Local {
-                    result: DesktopMcpResult::text(text, is_error),
-                    kind,
-                },
-                VirtualizedCallDecision::ReadContextSpill {
-                    path,
-                    start_line,
-                    byte_offset,
-                    max_lines,
-                    query,
-                } => {
-                    let (text, error) = liftgate_spill::read_history(
-                        self.history.as_ref(),
-                        &path,
-                        start_line,
-                        byte_offset,
-                        max_lines,
-                        query,
-                    )
-                    .await;
-                    ToolCallOutcome::Local {
-                        result: DesktopMcpResult::text(text, error),
-                        kind: LocalReplyKind::SpillRead,
-                    }
-                }
-                VirtualizedCallDecision::ForwardToClient {
-                    client_name,
-                    arguments,
-                    is_custom,
-                    patch_repaired,
-                } => ToolCallOutcome::Client(ClientToolCall {
-                    call_id,
-                    name: client_name,
-                    arguments_json: arguments,
-                    is_custom,
-                    patch_repaired,
-                }),
-            };
-        }
-        let Some(spec) = self
-            .client_tools
-            .iter()
-            .find(|t| t.name == name)
-            .filter(|_| self.listed.iter().any(|tool| tool.name == name))
-        else {
-            return ToolCallOutcome::Local {
-                result: DesktopMcpResult::text("Use one of the listed tools.".to_owned(), true),
-                kind: LocalReplyKind::DisabledTool,
-            };
-        };
-        let is_custom = matches!(spec.kind, CanonicalToolKind::Custom { .. });
-        let arguments_json = if is_custom {
-            let input = args.get("input").or_else(|| {
-                (name == "exec" && args.as_object().is_some_and(|m| m.len() == 1))
-                    .then(|| args.get("code"))
-                    .flatten()
-            });
-            let Some(text) = input.and_then(Value::as_str) else {
-                return ToolCallOutcome::Local {
-                    result: DesktopMcpResult::text(
-                        "Provide the tool's string input.".to_owned(),
-                        true,
-                    ),
-                    kind: LocalReplyKind::PreflightError,
-                };
-            };
-            text.to_owned()
-        } else {
-            args.to_string()
-        };
-        ToolCallOutcome::Client(ClientToolCall {
-            call_id,
-            name: name.to_owned(),
-            arguments_json,
-            is_custom,
-            patch_repaired: false,
+/// The tools the bot's `lg` desktop MCP server lists.
+pub(crate) fn desktop_tools(tools: &ToolBridge) -> Vec<ToolInfo> {
+    tools
+        .listed()
+        .iter()
+        .map(|tool| ToolInfo {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            input_schema_json: tool.input_schema_json.clone(),
         })
-    }
-}
-
-fn tool_info(name: &str, description: Option<&str>, schema: &Value) -> Option<ToolInfo> {
-    let name = name.trim();
-    if name.is_empty() || name.len() > MAX_TOOL_NAME_BYTES {
-        return None;
-    }
-    let schema = schema.to_string();
-    Some(ToolInfo {
-        name: name.to_owned(),
-        description: description
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-            .map(|d| truncate(d, MAX_DESCRIPTION_BYTES).to_owned()),
-        input_schema_json: if schema.len() <= MAX_SCHEMA_BYTES {
-            schema
-        } else {
-            r#"{"type":"object"}"#.to_owned()
-        },
-    })
-}
-
-fn truncate(s: &str, max: usize) -> &str {
-    let mut end = max.min(s.len());
-    while !s.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    s.get(..end).unwrap_or_default()
+        .collect()
 }
 
 const ANTHROPIC_TOOL_ID_PREFIX: &str = "toolu_lg_gb_v1_";
 
 /// The id an Anthropic client sees for a Grok Bot tool call: a fixed prefix and the original id
 /// in URL-safe Base64, so any id becomes a valid, reversible `toolu_` id.
-#[must_use]
-pub fn anthropic_grok_bot_tool_id(original: &str) -> String {
+pub(crate) fn anthropic_grok_bot_tool_id(original: &str) -> String {
     format!(
         "{ANTHROPIC_TOOL_ID_PREFIX}{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(original)

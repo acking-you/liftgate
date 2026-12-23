@@ -14,7 +14,7 @@ import {
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, loginCommand } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, loginCommand, worksInBrowser } from "@/lib/provider";
 import type {
   OptimizationPolicy,
   ProxyView,
@@ -70,6 +70,7 @@ const DRIVER_ORDER = [
   "grok_acp",
   "codebuddy_acp",
   "grok_bot",
+  "gemini_app",
   "pi_rpc",
   "omp_rpc",
   "agy_acp",
@@ -383,6 +384,7 @@ export function ProviderEditor({
   };
 
   const isCli = draft ? LOCAL_CLI_DRIVERS.has(draft.driver) : false;
+  const isWebsite = worksInBrowser(draft?.driver ?? null);
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";
@@ -469,7 +471,7 @@ export function ProviderEditor({
 
           {base?.local_account ? (
             <Note>{m.accounts.linked}</Note>
-          ) : !isCli ? (
+          ) : isWebsite ? null : !isCli ? (
             <Field label={t.endpoint} htmlFor="pe-endpoint" hint={t.endpointHint}>
               <input
                 id="pe-endpoint"
@@ -691,7 +693,7 @@ export function ProviderEditor({
             </div>
           </div>
 
-          {!isCli && (
+          {!isCli && !isWebsite && (
             <div className="flex flex-col gap-2.5">
               <span className="lg-label">{t.capabilities}</span>
               <CapabilityOverride

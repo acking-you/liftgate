@@ -6,6 +6,7 @@ import {
   CircleAlert,
   CircleCheck,
   GitFork,
+  Globe,
   KeyRound,
   Link2,
   LogIn,
@@ -32,6 +33,7 @@ import { harnessMeta } from "@/lib/harness";
 import { useWebAccess } from "@/hooks/webAccess";
 import { useI18n } from "@/lib/i18n";
 import {
+  connectionKind,
   driverLabel,
   isBuiltinProvider,
   isLoopbackPage,
@@ -40,6 +42,7 @@ import {
   providerReadiness,
   signInKind,
   supportsWebSignIn,
+  worksInBrowser,
 } from "@/lib/provider";
 import type {
   PiAuthProviderEntry,
@@ -193,11 +196,13 @@ function SignIn({
   origin,
   signIns,
   onOpenSignIn,
+  onDisconnect,
 }: {
   p: ProviderTelemetrySummary;
   origin: string;
   signIns: number;
   onOpenSignIn: (initialUpstream?: string) => void;
+  onDisconnect: () => void;
 }): React.JSX.Element | null {
   const { m } = useI18n();
   const t = m.providers;
@@ -221,7 +226,10 @@ function SignIn({
     );
   }
 
-  const hint = !webCapable
+  const inBrowser = worksInBrowser(p.driver);
+  const hint = inBrowser
+    ? webCapable ? t.browser.panelHint : t.browser.unusable
+    : !webCapable
     ? t.panel.hostOnlyHint
     : kind === "key"
       ? t.panel.keyHint
@@ -239,17 +247,22 @@ function SignIn({
         {webCapable ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button size="sm" variant="primary" onClick={() => onOpenSignIn()}>
-              {kind === "key" ? <KeyRound /> : <LogIn />}
-              {kind === "key" ? t.panel.updateKey : t.login}
+              {inBrowser ? <Globe /> : kind === "key" ? <KeyRound /> : <LogIn />}
+              {inBrowser ? t.browser.submit : kind === "key" ? t.panel.updateKey : t.login}
             </Button>
-            <details className="min-w-0 text-[11.5px] text-fg-3">
+            {inBrowser && p.auth_source === "browser" && (
+              <Button size="sm" variant="ghost" onClick={onDisconnect}>
+                {t.browser.disconnect}
+              </Button>
+            )}
+            {!inBrowser && <details className="min-w-0 text-[11.5px] text-fg-3">
               <summary className="cursor-pointer select-none hover:text-fg-2">{t.panel.cliFallbackLabel}</summary>
               <div className="mt-1.5">
                 <CommandRow command={command} />
               </div>
-            </details>
+            </details>}
           </div>
-        ) : (
+        ) : !inBrowser && (
           <CommandRow command={command} />
         )}
       </div>
@@ -270,6 +283,7 @@ export function InstancePanel({
   clients,
   onMakeDefault,
   onSignIn,
+  onDisconnect,
   onEdit,
   onFork,
   onDelete,
@@ -285,6 +299,7 @@ export function InstancePanel({
   clients: readonly { id: string; count: number }[];
   onMakeDefault: () => void;
   onSignIn: (initialUpstream?: string) => void;
+  onDisconnect: () => void;
   onEdit: () => void;
   onFork: () => void;
   onDelete: () => void;
@@ -324,7 +339,7 @@ export function InstancePanel({
       </>,
     ],
     [t.endpoint, p.endpoint ?? t.localCli, p.endpoint ?? undefined],
-    [t.credentials, p.uses_local_account ? m.accounts.linkedLabel : <CredentialLabel source={p.auth_source} />],
+    [t.credentials, p.uses_local_account ? m.accounts.linkedLabel : worksInBrowser(p.driver) ? t.browser.credential : <CredentialLabel source={p.auth_source} />],
     [
       t.proxyFact,
       <a href="#/proxies" className="lg-link">
@@ -351,11 +366,11 @@ export function InstancePanel({
                 {t.isDefault}
               </Pill>
             )}
-            <Pill tone={READINESS_TONE[readiness]}>{t.status[readiness]}</Pill>
+            <Pill tone={READINESS_TONE[readiness]}>{worksInBrowser(p.driver) && readiness === "missing_credentials" ? t.browser.missing : t.status[readiness]}</Pill>
           </div>
           <div className="mt-0.5 truncate text-[12px] text-fg-3">
             <code className="lg-num">{p.id}</code> · {driverLabel(p.driver)} ·{" "}
-            {isStatefulProvider(p) ? t.kind.stateful : t.kind.http}
+            {t.kind[connectionKind(p)]}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -437,7 +452,7 @@ export function InstancePanel({
               {t.enableHint(<code>lg provider enable {p.id}</code>)}
             </p>
           )}
-          <SignIn p={p} origin={origin} signIns={signIns} onOpenSignIn={onSignIn} />
+          <SignIn p={p} origin={origin} signIns={signIns} onOpenSignIn={onSignIn} onDisconnect={onDisconnect} />
           <Section title={t.sheet.connect}>
             <CopyRows
               rows={[

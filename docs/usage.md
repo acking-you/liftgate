@@ -482,7 +482,7 @@ On a new optimized Grok ACP session, Liftgate identifies the Codex workspace too
 
 For a verified Codex App Server subscription, Liftgate asks the official CLI for its visible models, effort levels and defaults through `model/list` at startup and on `lg provider test`. If the CLI is unavailable it keeps the last successful list in memory, falling back to built-in presets on a cold start. API key profiles use their own settings. An explicit `codex_efforts` entry can set the preferred level within the supported list.
 
-For providers with a native effort field, the picker follows the specific model and transport. The [Responses API](https://developers.openai.com/api/docs/guides/reasoning) and Codex App Server can offer different settings for the same model. If a compatible service has its own limits, add a `codex_efforts` map to its existing provider profile in `providers.json` on the gateway host. This setting applies to field-based drivers. It can narrow the levels advertised by a CLI or supported by the Anthropic and Gemini codecs. An unavailable setting is omitted. Antigravity uses its listed variants and Grok Bot keeps its fixed controls. Use the provider's exact model ID. The first value is the default. An empty list disables the control.
+For providers with a native effort field, the picker follows the specific model and transport. The [Responses API](https://developers.openai.com/api/docs/guides/reasoning) and Codex App Server can offer different settings for the same model. If a compatible service has its own limits, add a `codex_efforts` map to its existing provider profile in `providers.json` on the gateway host. This setting applies to field-based drivers. It can narrow the levels advertised by a CLI or supported by the Anthropic and Gemini codecs. An unavailable setting is omitted. Antigravity uses its listed variants. Grok Bot and Gemini App keep their fixed controls. Use the provider's exact model ID. The first value is the default. An empty list disables the control.
 
 ```json
 {
@@ -650,6 +650,7 @@ evicts large coding tools (`exec`, `exec_command`, `Bash`):
   Dashboard, or `POST /api/telemetry/mcp-tool-bridge` to switch between
   MCP and XML for `agy`. CodeBuddy requires MCP. Grok Bot uses its own
   desktop MCP plugin and falls back to XML when it cannot attach the plugin.
+  Gemini App always uses XML.
 
 ### Keep workspace operations in the client
 

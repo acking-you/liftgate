@@ -15,6 +15,7 @@ fn driver_for(id: &ProviderId, explicit: Option<&str>) -> Result<ProviderDriverK
         ProviderId::GROK_ACP => Ok(ProviderDriverKind::GrokAcp),
         ProviderId::CODEBUDDY => Ok(ProviderDriverKind::CodeBuddyAcp),
         ProviderId::GROK_BOT => Ok(ProviderDriverKind::GrokBot),
+        ProviderId::GEMINI_APP => Ok(ProviderDriverKind::GeminiApp),
         ProviderId::PI => Ok(ProviderDriverKind::PiRpc),
         ProviderId::OMP => Ok(ProviderDriverKind::OmpRpc),
         other => Err(CliError::CustomProviderNeedsDriver {
@@ -83,13 +84,10 @@ fn readiness_hint(
                 Some(format!(
                     "`{id}` has no credentials yet: run `lg provider login {id} --cli` or `lg provider login {id}`."
                 ))
-            } else if profile.is_some_and(|p| p.driver == ProviderDriverKind::GrokBot) {
-                Some(format!(
-                    "`{id}` has no Cursor sign-in yet: run `lg provider login {id}`."
-                ))
             } else {
+                let missing = profile.map_or("API key", |p| p.driver.credential_name());
                 Some(format!(
-                    "`{id}` has no API key yet: run `lg provider login {id}`."
+                    "`{id}` has no {missing} yet: run `lg provider login {id}`."
                 ))
             }
         }
@@ -361,6 +359,11 @@ pub(super) async fn logout_provider(
         .cloned()
         .ok_or_else(|| unknown_provider(&id))?;
     let driver = profile.driver;
+    if driver == ProviderDriverKind::GeminiApp {
+        return Err(CliError::ConnectsInDashboard {
+            id: id.as_str().to_owned(),
+        });
+    }
     if matches!(profile.auth, ApiKeySource::Stored) {
         // Back to how a new instance signs in: a built-in reads its variable again, any other
         // instance waits for a key (or login) of its own, never the built-in's variable.
@@ -372,11 +375,7 @@ pub(super) async fn logout_provider(
     let profile_after = reg.config_snapshot().get(&id).cloned();
     let sync = link.sync_local_change().await;
     Ok(ProviderMutationReport {
-        headline: if driver == ProviderDriverKind::GrokBot {
-            format!("Forgot the stored sign-in credentials of `{id}`")
-        } else {
-            format!("Forgot the stored API key of `{id}`")
-        },
+        headline: format!("Forgot the stored {} of `{id}`", driver.credential_name()),
         provider_id: id.as_str().to_owned(),
         active_provider: reg.active_provider().as_str().to_owned(),
         sync,

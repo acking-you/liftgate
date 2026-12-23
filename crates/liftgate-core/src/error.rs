@@ -394,6 +394,9 @@ pub enum CliError {
         source: liftgate_grok_bot_auth::GrokBotAuthError,
     },
 
+    #[error("`{id}` works in your browser, which the dashboard connects")]
+    ConnectsInDashboard { id: String },
+
     #[error("`{id}` signs in to Antigravity on its own, in its own home")]
     AgySignsInOnItsOwn { id: String },
 
@@ -899,10 +902,13 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|gemini-app|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
         CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),
+        CliError::ConnectsInDashboard { .. } => Some(format!(
+            "Open the dashboard (`{bin} ui`) in that browser and choose Providers, Gemini App."
+        )),
         CliError::InvalidOptimizationMode { .. } => {
             Some("Use `optimized` (default) or `passthrough` (forward harness context verbatim).".to_owned())
         }
