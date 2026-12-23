@@ -52,9 +52,10 @@ export function driverLabel(driver: ProviderDriverKind): string {
   return DRIVER_LABELS[driver] ?? driver;
 }
 
-/** Hosts of each API vendor's own endpoint; any other host serves a compatible API. */
+/** Hosts of each API vendor's own endpoint; any other host serves a compatible API. Codex is the one CLI that can use another. */
 const VENDOR_HOSTS: Readonly<Record<string, RegExp>> = {
   openai_responses: /(^|\.)openai\.com$/,
+  codex_app_server: /^(api\.openai|chatgpt)\.com$/,
   anthropic_messages: /(^|\.)anthropic\.com$/,
   google_gemini: /(^|\.)googleapis\.com$/,
 };
@@ -70,9 +71,9 @@ export function endpointHost(endpoint: string | null | undefined): string | null
 }
 
 /**
- * Whether an API provider talks to its vendor's own endpoint; no endpoint means the driver's
- * default, which is. `false` for a driver without a vendor endpoint (a local CLI, or one this
- * build does not know).
+ * Whether an API provider or Codex talks to its vendor's own endpoint; no endpoint means the
+ * driver's default, which is. `false` for a driver without a vendor endpoint (any other local CLI,
+ * or one this build does not know).
  */
 export function usesVendorEndpoint(p: { driver: ProviderDriverKind; endpoint?: string | null }): boolean {
   const hosts = VENDOR_HOSTS[p.driver];
@@ -80,6 +81,12 @@ export function usesVendorEndpoint(p: { driver: ProviderDriverKind; endpoint?: s
   if (!p.endpoint) return true;
   const host = endpointHost(p.endpoint);
   return host !== null && hosts.test(host);
+}
+
+/** The server a Codex instance uses instead of OpenAI's, or "". It takes a key only: a ChatGPT sign-in is for OpenAI alone. */
+export function codexServer(p: { driver: ProviderDriverKind; endpoint?: string | null }): string {
+  const endpoint = p.driver === "codex_app_server" ? (p.endpoint ?? "").trim() : "";
+  return usesVendorEndpoint({ driver: p.driver, endpoint }) ? "" : endpoint;
 }
 
 const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
@@ -173,7 +180,7 @@ export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
  * prompt. Codex `--cli` opts out of API-key auth and can clear a stored key, so only CLI logins
  * get it.
  */
-export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" | "id" | "auth_source">): string {
+export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" | "id" | "auth_source" | "endpoint">): string {
   return loginCommand(p.id, p.driver, opensLoginTerminal(p));
 }
 
@@ -226,19 +233,19 @@ export function signInCommand({
 }
 
 /** Whether this kind of instance signs in through its CLI's own account flow (Grok Bot: Cursor sign-in). */
-export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
+export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "endpoint">): boolean {
   if (p.driver === "grok_bot") return !p.auth_source.startsWith("env:");
   return (
     p.driver === "agy_acp" ||
     p.driver === "pi_rpc" ||
     p.driver === "omp_rpc" ||
-    (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none")
+    (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none" && !codexServer(p))
   );
 }
 
 /** Whether the dashboard can run this instance's sign-in itself, with no terminal. */
 export function supportsWebSignIn(
-  p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family" | "native_login" | "web_login">,
+  p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "endpoint" | "family" | "native_login" | "web_login">,
 ): boolean {
   if (p.web_login !== undefined) return p.web_login;
   if (p.family === "stateless_http") return true;
@@ -255,9 +262,9 @@ export function connectionKind(p: ProviderTelemetrySummary): "chat" | "stateful"
 }
 
 /** How an instance signs in: its CLI's own login, a key, or nothing at all (a keyless endpoint). */
-export function signInKind(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family">): "login" | "key" | null {
+export function signInKind(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "endpoint" | "family">): "login" | "key" | null {
   if (opensLoginTerminal(p)) return "login";
-  if (p.auth_source !== "cli/none") return "key";
+  if (p.auth_source !== "cli/none" || codexServer(p)) return "key";
   return p.family === "stateful_session" ? "login" : null;
 }
 

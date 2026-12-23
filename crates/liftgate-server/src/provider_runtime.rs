@@ -724,6 +724,12 @@ impl ProviderRuntimeRegistry {
                         binary: binary.clone(),
                     })?;
                 report.binary = Some(found.display().to_string());
+                if profile.codex_base_url().is_some() && api_key.is_none() {
+                    return Err(ProviderProbeError::MissingCredentials {
+                        provider_id: profile.id.as_str().to_owned(),
+                        source_label: profile.auth.summary_label(),
+                    });
+                }
                 // A key-backed instance must not borrow the desktop subscription's
                 // catalog. The normal turn signs it in with its own ephemeral key.
                 if profile.auth == ApiKeySource::None && api_key.is_none() {

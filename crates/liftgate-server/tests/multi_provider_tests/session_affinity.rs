@@ -39,14 +39,17 @@ for raw in sys.stdin:
     thread = params.get("threadId")
     if method == "initialize":
         send({{"id":mid,"result":{{"userAgent":"warm-codex"}}}})
+    elif method == "account/login/start":
+        note("LOGIN:" + params["apiKey"])
+        send({{"id":mid,"result":{{}}}})
     elif method == "thread/start":
         thread = f"thr_{{len(turns) + 1}}"
         turns[thread] = 0
         note("TOOLS:" + json.dumps(params.get("dynamicTools")))
         name = params["config"]["model_provider"]
         entry = params["config"].get("model_providers", {{}}).get(name, {{}})
-        assert name == "openai" or entry["requires_openai_auth"], "it signs in as for OpenAI"
-        note(f"MODEL:{{name}} {{entry.get('base_url')}}")
+        assert "requires_openai_auth" not in entry, "the account is for OpenAI alone"
+        note(f"MODEL:{{name}} {{entry.get('base_url')}} {{os.environ.get(entry.get('env_key', ''))}}")
         send({{"id":mid,"result":{{"thread":{{"id":thread}}}}}})
     elif method == "turn/start":
         turns[thread] += 1
@@ -919,29 +922,57 @@ for raw in sys.stdin:
     let (status, _, body) = api_with(&router, "POST", codex_uri, &[], Some(body)).await;
     assert_ne!(status, StatusCode::OK, "{body}");
     assert_eq!(spawns(), before.1);
-    // An instance with an address of its own sends conversations and key there only, and starts a
-    // process that knows no other. OpenAI's address leaves the choice to Codex.
-    assert_eq!(logged("MODEL:"), logged("MODEL:openai None"));
-    let mut codex = registry
-        .profile(&ProviderId::try_new("codex-app-server").unwrap())
-        .unwrap();
-    for (endpoint, sent) in [
+    // An instance that is signed in to a ChatGPT account gets the address of another server. That
+    // one gets nothing until it has a key of its own, and then only this key, from a new process.
+    // Back at OpenAI's address the account counts again, and nobody gets the key.
+    assert_eq!(logged("MODEL:"), logged("MODEL:openai None None"));
+    let codex_id = ProviderId::try_new("codex-app-server").unwrap();
+    let edit = |endpoint: &str, auth: ApiKeySource, secret: Option<&str>| {
+        let mut codex = registry.profile(&codex_id).unwrap();
+        (codex.endpoint, codex.auth) = (Some(endpoint.to_owned()), auth);
+        let secret = secret.map(str::to_owned);
+        registry.upsert_provider(codex, secret).unwrap();
+        registry.readiness(&codex_id).unwrap()
+    };
+    let corp = "http://me:secret@127.0.0.1:9/";
+    let readiness = edit(corp, ApiKeySource::None, None);
+    assert_eq!(readiness, ProviderReadiness::MissingCredentials);
+    let before = spawns();
+    let body = json!({"model":"gpt-5.4", "stream":false, "input":[show("DDDD")]});
+    let (status, _, refused) = api_with(&router, "POST", codex_uri, &[], Some(body)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+    assert_eq!(spawns(), before);
+    for (endpoint, auth, secret, sent) in [
         (
-            "http://me:secret@127.0.0.1:9/",
-            "MODEL:liftgate-endpoint http://me:secret@127.0.0.1:9/v1",
+            corp,
+            ApiKeySource::Stored,
+            Some("corp-secret"),
+            "MODEL:liftgate-endpoint http://me:secret@127.0.0.1:9/v1 corp-secret",
         ),
-        ("https://api.openai.com/v1", "MODEL:openai None"),
         (
             "http://127.0.0.1:9/v1/responses",
-            "MODEL:liftgate-endpoint http://127.0.0.1:9/v1",
+            ApiKeySource::Stored,
+            Some("other-secret"),
+            "MODEL:liftgate-endpoint http://127.0.0.1:9/v1 other-secret",
+        ),
+        (
+            "https://api.openai.com/v1",
+            ApiKeySource::None,
+            None,
+            "MODEL:openai None None",
         ),
     ] {
-        codex.endpoint = Some(endpoint.to_owned());
-        registry.upsert_provider(codex.clone(), None).unwrap();
+        assert_eq!(edit(endpoint, auth, secret), ProviderReadiness::Ready);
         let before = (logged(sent), spawns());
         ask("", &[show("DDDD")], &tool_decl).await;
         assert_eq!((logged(sent), spawns()), (before.0 + 1, before.1 + 1));
     }
+    assert_eq!(
+        logged("LOGIN:"),
+        0,
+        "no key for another server signs in at OpenAI"
+    );
+    assert!(!registry.has_stored_key(&codex_id));
     pool.evict_provider("codex-app-server");
 
     // The live ACP reader must reach the original batch via the reference

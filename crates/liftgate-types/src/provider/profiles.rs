@@ -406,38 +406,28 @@ impl ProviderProfileConfig {
             .or_else(|| self.driver.default_endpoint())
     }
 
-    /// Whether the driver can use the address. One that it cannot use was left by the instance that
-    /// this one was made from, and counts as none.
-    #[must_use]
-    pub fn endpoint_fits(&self) -> bool {
-        let Some(endpoint) = self.effective_endpoint() else {
-            return true;
-        };
-        let endpoint = endpoint.trim_end_matches('/');
-        let is_default_of =
-            |driver: ProviderDriverKind| driver.default_endpoint() == Some(endpoint);
-        // Codex speaks OpenAI's protocol, and these vendors have another one at their address.
-        let no_codex = [
-            ProviderDriverKind::AnthropicMessages,
-            ProviderDriverKind::GoogleGemini,
-            ProviderDriverKind::GrokBot,
-            ProviderDriverKind::GeminiApp,
-        ];
-        let is_codex = self.driver == ProviderDriverKind::CodexAppServer;
-        is_default_of(self.driver)
-            || (self.driver.takes_endpoint()
-                && !(is_codex && no_codex.into_iter().any(is_default_of)))
-    }
-
     /// Where a Codex instance finds its model, if not at OpenAI. OpenAI has one address for keys
-    /// and one for ChatGPT accounts, and Codex knows which to use.
+    /// and one for ChatGPT accounts, and Codex knows which to use. Any other server needs a key of
+    /// its own, because the sign-in of a ChatGPT account is for OpenAI alone.
     #[must_use]
     pub fn codex_base_url(&self) -> Option<Cow<'_, str>> {
         let endpoint = self.effective_endpoint()?;
         let custom = self.driver == ProviderDriverKind::CodexAppServer
-            && self.endpoint_fits()
             && !is_official_openai_endpoint(endpoint);
         custom.then(|| openai_base_url(endpoint))
+    }
+
+    /// Whether this instance keeps the key that it had as `old`, before an edit. A key is for one
+    /// server. It does not follow to another vendor, nor to or from the server of a Codex instance.
+    #[must_use]
+    pub fn keeps_key_of(&self, old: &Self) -> bool {
+        const CODEX: ProviderDriverKind = ProviderDriverKind::CodexAppServer;
+        fn server(p: &ProviderProfileConfig) -> &str {
+            p.effective_endpoint()
+                .filter(|_| p.driver != CODEX || p.codex_base_url().is_some())
+                .map_or(p.driver.as_str(), |ep| ep.trim_end_matches('/'))
+        }
+        (self.driver == old.driver && self.driver != CODEX) || server(self) == server(old)
     }
 }
 

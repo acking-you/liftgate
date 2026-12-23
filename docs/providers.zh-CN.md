@@ -106,7 +106,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 - **工具。** 只有 Harness 自己的工具会运行，经由网关的 MCP 服务 `lg`。Grok 2 还会给模型提供 Shell、文件工具和你自己配置的 MCP 服务。Liftgate 让 Grok 会话运行在 `~/.liftgate/grok-sessions/` 里，那里的 `.grok/config.toml` 会拒绝上述工具。模型调用时会收到错误，然后继续。只有请求允许使用托管联网时，`WebSearch` 和 `WebFetch` 才会运行。
 - **你自己的设置。** Grok 还会读取你为 Claude Code 和 Cursor 准备的说明、规则、技能、钩子和 MCP 服务，Liftgate 会关掉这些。你为 Grok 自己设置的内容仍然有效：说明和技能会进入提示，钩子在网关上运行，模型能列出那里的 MCP 服务并读取其中的资源。
-- **长内容。** Grok 一次最多接收 40,000 字节的工具结果和约 100,000 字节的提示。更长的内容由 Liftgate 保留开头和结尾，模型用 `read_context_spill` 读取其余部分。直通模式下同样如此。
+- **长内容。** Grok 一次最多接收 40,000 字节的工具结果和约 100,000 字节的提示。更长的内容由 Liftgate 缩短，模型用 `read_context_spill` 读取其余部分。直通模式下同样如此。
 
 ### CodeBuddy（WorkBuddy 套餐）
 
@@ -293,7 +293,7 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
   -m claude-sonnet-5-5 --api-key-env CORP_LLM_KEY --proxy http://127.0.0.1:7890
 ```
 
-`codex-app-server` 实例也可以设置端点。Codex 会把该实例的对话连同它的 Key 或 ChatGPT 登录令牌发到这个兼容 OpenAI 的服务。其他 CLI Provider 使用 CLI 自己的地址，设置端点会报错：
+`codex-app-server` 实例也可以设置端点。Codex 会用你为它提供的 Key 把该实例的对话发到这个兼容 OpenAI 的服务。ChatGPT 登录只用于 OpenAI，不会发到那里。如果该服务不需要 Key，填写任意内容即可。更换端点后，旧 Key 会被清除。其他 CLI Provider 使用 CLI 自己的地址，设置端点会报错：
 
 ```bash
 lg provider add corp-codex --driver codex-app-server \

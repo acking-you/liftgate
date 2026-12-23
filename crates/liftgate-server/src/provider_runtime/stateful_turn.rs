@@ -39,6 +39,31 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
     };
 
+    let base_url = resolved
+        .profile
+        .codex_base_url()
+        .map(std::borrow::Cow::into_owned);
+    let key = resolved.api_key.as_deref().map(str::trim);
+    if base_url.is_some() && key.is_none_or(str::is_empty) {
+        let id = resolved.profile.id.as_str();
+        let missing = PlatformApiError::MissingCredentials {
+            provider_id: id.to_owned(),
+            hint: format!(
+                "its address needs a key of its own, because a ChatGPT sign-in is only for OpenAI. Run `lg provider login {id}`, or remove the address"
+            ),
+        };
+        let model = req.requested_model.clone().unwrap_or_default();
+        let err = map_platform_error_to_gateway(missing, &model);
+        return Err(reject_before_task(
+            telemetry,
+            &resolved,
+            protocol,
+            &req,
+            &response_id,
+            err,
+        ));
+    }
+
     // Claude Code's WebSearch / WebFetch are deferred tools a running Codex thread cannot load;
     // give `codex app-server` its own live web search (which also opens pages) instead.
     let (caller_search, caller_fetch) =
@@ -156,10 +181,6 @@ pub(super) async fn execute_stateful_dialect_turn(
     } else {
         (isolated_cwd(), isolated_cwd())
     };
-    let base_url = resolved
-        .profile
-        .codex_base_url()
-        .map(std::borrow::Cow::into_owned);
     let spawn_cfg = StdioSpawnConfig {
         program,
         args,

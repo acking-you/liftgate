@@ -230,8 +230,8 @@ otherwise available route fails.
   itself still applies: its instructions and skills are part of the prompt, its hooks run on the
   gateway, and the model can list its MCP servers and read their resources.
 - **Long input.** Grok takes 40,000 bytes of a tool result and about 100,000 of a prompt. Liftgate
-  keeps the beginning and the end of anything longer, and the model reads the rest with
-  `read_context_spill`. This also applies in passthrough mode.
+  shortens anything longer, and the model reads the rest with `read_context_spill`. This also
+  applies in passthrough mode.
 
 ### CodeBuddy (WorkBuddy plans)
 
@@ -518,9 +518,10 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
 ```
 
 A `codex-app-server` instance takes an endpoint as well. Codex then sends the
-instance's conversations, with its key or ChatGPT sign-in, to that
-OpenAI-compatible server. The other CLI providers use the address of their CLI
-and refuse one:
+instance's conversations to that OpenAI-compatible server, with the key you give
+for it. A ChatGPT sign-in is for OpenAI only and never goes there. If the server
+needs no key, give any text as one. When you change the address, the old key is
+forgotten. The other CLI providers use the address of their CLI and refuse one:
 
 ```bash
 lg provider add corp-codex --driver codex-app-server \

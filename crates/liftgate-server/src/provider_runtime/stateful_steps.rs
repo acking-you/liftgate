@@ -1,7 +1,7 @@
 use super::*;
 
 use liftgate_provider_activity::{Activity, Phase, bounded};
-use liftgate_provider_stateful::grok;
+use liftgate_provider_stateful::{adapters::CODEX_KEY_ENV, grok};
 use liftgate_types::canonical::{CodexListings, CodexOutputLayout};
 
 /// Mirror a provider operation once, even if it arrives first as a tool announcement,
@@ -885,10 +885,12 @@ where
     });
     let credentials = match &pi_sync_token {
         Some(token) => SessionCredentials::PiSyncToken(token),
+        // A key for another server is no sign-in at OpenAI. Threads read it from the environment.
+        None if base_url.is_some() => SessionCredentials::None,
         None => spawn_cfg
             .env
             .iter()
-            .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()))
+            .find_map(|(k, v)| (k == CODEX_KEY_ENV).then_some(v.as_str()))
             .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey),
     };
     // A process that ran before this request can have died, hang, or hold a sign-in that was

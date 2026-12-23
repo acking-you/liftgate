@@ -265,10 +265,12 @@ impl RegistryInner {
         }
         match &profile.auth {
             // A CLI or Grok Bot.app keeps its own sign-in, which is only asked when used. Any
-            // other Grok Bot instance needs a sign-in of its own.
+            // other Grok Bot instance needs a sign-in of its own, and a Codex instance a key for a
+            // server other than OpenAI's.
             ApiKeySource::None => {
-                profile.driver != ProviderDriverKind::GrokBot
-                    || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
+                profile.codex_base_url().is_none()
+                    && (profile.driver != ProviderDriverKind::GrokBot
+                        || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile))
             }
             ApiKeySource::Env { .. } | ApiKeySource::Stored => {
                 resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys).is_some()
@@ -1224,18 +1226,25 @@ impl ProviderRegistry {
                 profile.data_dir = Some(next.normalize_explicit_data_dir(explicit));
             }
             let old = next.config.get(&profile.id);
-            let is_kept =
-                old.is_some_and(|p| p.driver == profile.driver && p.endpoint == profile.endpoint);
-            if !profile.endpoint_fits() && !is_kept {
-                return Err(ProviderRegistryError::EndpointUnsupported {
-                    driver: profile.driver.display_name(),
-                });
-            }
-            let is_codex = profile.driver == ProviderDriverKind::CodexAppServer;
-            if !profile.endpoint_fits() || (is_codex && profile.codex_base_url().is_none()) {
-                // It was stored before this check and has no effect, or is what Codex uses anyway.
+            if !profile.driver.takes_endpoint()
+                && profile.effective_endpoint() != profile.driver.default_endpoint()
+            {
+                if old
+                    .is_none_or(|p| (p.driver, &p.endpoint) != (profile.driver, &profile.endpoint))
+                {
+                    return Err(ProviderRegistryError::EndpointUnsupported {
+                        driver: profile.driver.display_name(),
+                    });
+                }
+                // It was stored before this check, and has no effect.
                 profile.endpoint = profile.driver.default_endpoint().map(str::to_owned);
             }
+            let is_codex = profile.driver == ProviderDriverKind::CodexAppServer;
+            if is_codex && profile.codex_base_url().is_none() {
+                // It is what Codex uses anyway, and the instance can sign in like any other.
+                profile.endpoint = None;
+            }
+            let keeps_key = old.is_none_or(|old| profile.keeps_key_of(old));
             let prior_link = old.and_then(|p| p.local_account.as_ref());
             // General profile editors may change models and proxies, never
             // choose a native login, replace its command or overwrite its keys.
@@ -1265,6 +1274,8 @@ impl ProviderRegistry {
                 } else {
                     next.credentials.keys.insert(id, trimmed.to_owned());
                 }
+            } else if !keeps_key {
+                next.credentials.keys.remove(&id);
             }
             Ok(true)
         })
@@ -2168,20 +2179,13 @@ mod tests {
         let corp_fork = reg.fork_provider(&id("corp")?, None, None)?.ok_or("corp")?;
         assert!(reg.has_stored_key(&corp_fork));
         // A key goes to no server the user did not choose, so an address without effect is refused.
-        for (driver, endpoint) in [
-            (ProviderDriverKind::GrokAcp, "https://llm.example.test/v1"),
-            (
-                ProviderDriverKind::CodexAppServer,
-                "https://api.anthropic.com/",
-            ),
-        ] {
-            let mut keyed = liftgate_provider_instances::new_instance(id("keyed")?, driver);
-            keyed.endpoint = Some(endpoint.into());
-            assert!(matches!(
-                reg.upsert_provider(keyed, Some("test-only".into())),
-                Err(ProviderRegistryError::EndpointUnsupported { .. })
-            ));
-        }
+        let mut grok =
+            liftgate_provider_instances::new_instance(id("grok-2")?, ProviderDriverKind::GrokAcp);
+        grok.endpoint = Some("https://llm.example.test/v1".into());
+        assert!(matches!(
+            reg.upsert_provider(grok, Some("test-only".into())),
+            Err(ProviderRegistryError::EndpointUnsupported { .. })
+        ));
         let fresh = reg
             .add_driver_instance(ProviderDriverKind::AnthropicMessages, None)?
             .ok_or("fresh")?;

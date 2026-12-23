@@ -14,7 +14,7 @@ import {
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, loginCommand, worksInBrowser } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, codexServer, loginCommand, worksInBrowser } from "@/lib/provider";
 import type {
   OptimizationPolicy,
   ProxyView,
@@ -92,6 +92,13 @@ const PASSTHROUGH: OptimizationPolicy = {
   spill_truncation: false,
   media_retention: false,
 };
+
+/** Whether a Codex instance would be saved without the key for its server. The gateway forgets a stored key when that server changes. */
+function lacksServerKey(base: ProviderProfile | null, isNew: boolean, d: Draft): boolean {
+  const server = codexServer(d);
+  if (d.authKind === "none") return server !== "";
+  return d.authKind === "stored" && !isNew && !d.apiKey.trim() && base !== null && server !== codexServer(base);
+}
 
 /** Built-in model limits keyed by lower-cased id (empty on gateways without `default_catalog`). */
 function defaultsOf(list: ProviderModelEntry[] | undefined): LimitDefaults {
@@ -310,11 +317,12 @@ export function ProviderEditor({
     if (!draft) return null;
     if (!PROVIDER_ID_PATTERN.test(draft.id.trim())) return { tab: "connection", text: t.invalidId };
     if (HTTP_DRIVERS.has(draft.driver) && !draft.endpoint.trim()) return { tab: "connection", text: t.needEndpoint };
+    if (lacksServerKey(base, isNew, draft)) return { tab: "connection", text: t.needEndpointKey };
     if (!draft.defaultModel.trim()) return { tab: "models", text: t.needModel };
     const badLimit = invalidLimitModel(catalog, limitDefaults, limitDrafts);
     if (badLimit) return { tab: "models", text: t.limitsInvalid(badLimit) };
     return null;
-  }, [draft, t, catalog, limitDefaults, limitDrafts]);
+  }, [draft, base, isNew, t, catalog, limitDefaults, limitDrafts]);
   // A new instance signs in on its own (sharing an account is what Fork is for). Until its key is
   // entered, saving waits quietly: the field and its hint say why.
   const keyMissing = isNew && draft?.authKind === "stored" && !draft.apiKey.trim();
@@ -529,6 +537,7 @@ export function ProviderEditor({
                 />
               </Field>
               {(draft.driver === "agy_acp" || draft.driver === "codex_app_server") &&
+                codexServer(draft) === "" &&
                 (draft.dataDir.trim() !== "" ||
                   resolvedDataDir !== null ||
                   (isNew && (activeTemplate?.uses_isolated_state_dir ?? false))) && (

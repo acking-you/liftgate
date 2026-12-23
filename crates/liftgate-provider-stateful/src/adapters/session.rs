@@ -409,14 +409,18 @@ where
     Ok(())
 }
 
+/// The variable that holds the key of a Codex instance.
+pub const CODEX_KEY_ENV: &str = "CODEX_API_KEY";
+
 fn build_codex_thread_config(input: &StatefulTurnInput, enable_native_web_search: bool) -> Value {
     let mut cfg = serde_json::Map::new();
     // Pin upstream model_provider to `openai` so `codex app-server` never loops back into
     // Liftgate when the user's global `~/.codex/config.toml` has `model_provider = "liftgate"`.
     let mut provider = "openai";
     if let Some(base_url) = &input.base_url {
-        // With `openai_base_url` Codex would try a WebSocket at that address first, for seconds
-        // if there is none. A provider of its own signs in the same way and has no WebSocket.
+        // This server gets the key it was given and never the account that Codex is signed in
+        // with. With `openai_base_url` it would, and Codex would first try a WebSocket there, for
+        // seconds if there is none.
         provider = "liftgate-endpoint";
         cfg.insert(
             "model_providers".to_owned(),
@@ -424,7 +428,7 @@ fn build_codex_thread_config(input: &StatefulTurnInput, enable_native_web_search
                 "name": "Liftgate",
                 "base_url": base_url,
                 "wire_api": "responses",
-                "requires_openai_auth": true,
+                "env_key": CODEX_KEY_ENV,
             }}),
         );
     }
