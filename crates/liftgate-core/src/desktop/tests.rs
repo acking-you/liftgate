@@ -256,9 +256,10 @@ default_tools_approval_mode = "auto"
     assert!(!disposable.contains("liftgate_sessions") && disposable.contains("[mcp_servers.demo]"));
     // Named permissions have their own selector. A native reviewer or
     // read-only default must not override the explicit managed preset.
-    let template = "approval_policy='on-request'\napprovals_reviewer='auto_review'\ndefault_permissions=':read-only'\n";
+    let template = "approval_policy='on-request'\napprovals_reviewer='auto_review'\ndefault_permissions=':read-only'\n[windows]\nsandbox='elevated'\n";
     let reviewed = review.render(template).unwrap();
     assert!(reviewed.contains(r#"default_permissions = ":workspace""#));
+    assert!(reviewed.contains(r#"sandbox = "elevated""#));
     let unrestricted = liftgate_codex_home::DesktopConfig {
         no_bypass: false,
         approve_for_me: false,
@@ -274,6 +275,11 @@ default_tools_approval_mode = "auto"
         assert!(unrestricted.contains(field));
     }
     assert!(!unrestricted.contains("sandbox_mode") && !unrestricted.contains("auto_review"));
+    // The Windows App cannot finish elevated setup while Full Access is on.
+    assert_eq!(
+        unrestricted.contains(r#"sandbox = "unelevated""#),
+        cfg!(windows)
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 

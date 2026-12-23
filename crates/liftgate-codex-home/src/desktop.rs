@@ -249,6 +249,16 @@ impl DesktopConfig<'_> {
             } else {
                 config.insert("sandbox_mode".into(), Value::from(sandbox));
             }
+            // On Windows the App ignores Full Access until a sandbox is ready.
+            // Elevated setup is per CODEX_HOME and rejects unrestricted profiles,
+            // so it can never finish here. The unelevated sandbox needs no setup.
+            if cfg!(windows)
+                && !self.approve_for_me
+                && let Some(windows) = child_table(&mut config, "windows")
+                && windows.get("sandbox").and_then(Value::as_str) != Some("mxc")
+            {
+                windows.insert("sandbox".into(), Value::from("unelevated"));
+            }
         }
         if !self.no_code_mode {
             config.insert(
