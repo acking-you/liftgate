@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use liftgate_browser_bridge::{Answer as News, BridgeError, BrowserBridge, Failure};
+use liftgate_browser_bridge::{Answer as News, BridgeError, BrowserBridge};
 use liftgate_provider_chat::{
     ChatEnd, ChatEvent, ChatEvents, ChatSession, ChatStop, ChatTurnRequest, XmlFraming,
     message::{self, ImageSupport, Outgoing},
@@ -34,7 +34,7 @@ const MAX_TOOL_LIST_BYTES: usize = 128 * 1024;
 /// How long the page's script may say nothing at all. It speaks up every few seconds while it waits
 /// for an answer, and gives up by itself when none comes.
 const SILENCE: Duration = Duration::from_secs(180);
-const HOST_RULE: &str = "Put each block in a ```text code fence of its own, whatever is said above: this page reads everything else as Markdown. Do NOT use built-in code execution, Canvas, image generation or connected-app tools instead. The number of replies is limited and each is slow, so put every call you can already make in one reply: all the files to read, all the searches, all the edits that do not depend on a result.";
+const HOST_RULE: &str = "Put each block in a ````text code fence of its own (four backticks, on a new line), whatever is said above: this page reads everything else as Markdown. Do NOT use built-in code execution, Canvas, image generation or connected-app tools instead. The number of replies is limited and each is slow, so put every call you can already make in one reply: all the files to read, all the searches, all the edits that do not depend on a result.";
 
 /// Why a turn stopped early.
 enum Stop {
@@ -59,8 +59,6 @@ pub(crate) struct Turn {
     output: Output,
     /// The text the chat held when the model wrote its last reply.
     context_bytes: usize,
-    /// Why the page took no message last.
-    stuck: Option<Failure>,
     deadline: Instant,
 }
 
@@ -81,7 +79,6 @@ impl Turn {
             id: Uuid::new_v4().to_string(),
             output: Output::new(events),
             context_bytes: 0,
-            stuck: None,
         }
     }
 
@@ -166,7 +163,7 @@ impl Turn {
             images: ImageSupport::TextOnly,
             max_units: usize::MAX,
         };
-        Ok(outgoing.render(tools.history()).await?.text)
+        Ok(outgoing.render(None).await?.text)
     }
 
     fn framing(&self) -> XmlFraming {
@@ -178,35 +175,37 @@ impl Turn {
     async fn exchange(&mut self, prompt: &str) -> Result<Answer, Stop> {
         self.output.next_reply();
         let pace = Arc::clone(&self.pace);
-        for _ in 0..2 {
-            let mut message = pace.message(self.request.dispensable).await?;
-            let attempt = self.attempt(prompt).await;
-            match &attempt {
-                Ok(Some(_)) => message.note(None),
-                Ok(None) => message.note(Some(&GeminiAppError::Silent)),
-                Err(Stop::Failed(err)) => message.note(Some(err)),
-                Err(Stop::Client) => {}
+        let mut again = true;
+        loop {
+            // Nothing to wait in line for.
+            if self.bridge.connected().is_none() {
+                return Err(BridgeError::NotConnected.into());
             }
-            drop(message);
-            if let Some(answer) = attempt? {
-                self.context_bytes = prompt.len();
-                if answer.empty {
-                    return Err(GeminiAppError::EmptyReply.into());
+            let mut message = pace.message(self.request.dispensable).await?;
+            let mut began = false;
+            match self.attempt(prompt, &mut began).await {
+                Ok(answer) => {
+                    message.note(None);
+                    self.context_bytes = prompt.len();
+                    if answer.empty {
+                        return Err(GeminiAppError::EmptyReply.into());
+                    }
+                    return Ok(answer);
                 }
-                return Ok(answer);
+                Err(Stop::Failed(err)) => {
+                    message.note(Some(&err));
+                    if began || !err.is_stuck() || !std::mem::take(&mut again) {
+                        return Err(err.into());
+                    }
+                    tracing::info!(%err, "sending the message to Gemini once more");
+                }
+                Err(Stop::Client) => return Err(Stop::Client),
             }
         }
-        Err(self
-            .stuck
-            .take()
-            .map_or(GeminiAppError::Silent, |failure| {
-                BridgeError::Failed(failure).into()
-            })
-            .into())
     }
 
-    /// `None` when no answer began, or the page got stuck before one did.
-    async fn attempt(&mut self, prompt: &str) -> Result<Option<Answer>, Stop> {
+    /// Sends the message once. `began` tells whether an answer did.
+    async fn attempt(&mut self, prompt: &str, began: &mut bool) -> Result<Answer, Stop> {
         let bridge = Arc::clone(&self.bridge);
         let mut call = bridge.call(
             SITE,
@@ -215,28 +214,20 @@ impl Turn {
                 "prompt": prompt,
                 "model": self.mode.model,
                 "level": self.mode.level.name(),
-                "brief": self.request.ephemeral,
+                "brief": self.request.dispensable,
             }),
         )?;
         let tools = Arc::clone(&self.request.tools);
         let mut reader = Reader::new(&tools, (!tools.is_empty()).then(|| self.framing().parser()));
-        let mut began = false;
         loop {
-            let news = match timeout(SILENCE, call.next()).await {
-                Ok(Err(BridgeError::Failed(failure))) if failure.kind == "page" && !began => {
-                    tracing::info!(%failure, "the Gemini page got stuck; sending the message once more");
-                    self.stuck = Some(failure);
-                    return Ok(None);
-                }
-                Ok(news) => news?,
-                Err(_) if began => return Err(GeminiAppError::Silent.into()),
-                Err(_) => return Ok(None),
-            };
+            let news = timeout(SILENCE, call.next())
+                .await
+                .map_err(|_| GeminiAppError::Silent)??;
             match news {
                 News::Event(Value::Null) => {}
                 News::Event(event) => {
                     let shown = shown(event)?;
-                    began |= !shown.blocks.is_empty();
+                    *began |= !shown.blocks.is_empty();
                     let new = reader.look(&shown);
                     self.output.prose(new).await?;
                 }
@@ -246,7 +237,7 @@ impl Turn {
                     if let Some(xml) = answer.xml.take() {
                         self.output.emit(ChatEvent::Xml(xml)).await?;
                     }
-                    return Ok(Some(answer));
+                    return Ok(answer);
                 }
             }
         }
@@ -281,12 +272,15 @@ impl Turn {
         for kind in calls.local_kinds {
             self.output.emit(ChatEvent::LocalTool(kind)).await?;
         }
-        let answers = message::local_answers(&calls.local);
-        if calls.client.is_empty() && !answers.is_empty() {
+        let mut answers = message::local_answers(&calls.local);
+        let any = !calls.client.is_empty();
+        if !answers.is_empty() {
+            // The harness would not hand these answers back with its results.
+            if any {
+                answers.push_str("\n\nThe other calls of that reply did not run. Make them again if you still need them, without any that is answered here.");
+            }
             return Ok(ControlFlow::Continue(answers));
         }
-        // Answers beside calls for the harness are lost with this chat: the model asks again.
-        let any = !calls.client.is_empty();
         for call in calls.client {
             self.output.emit(ChatEvent::ToolCall(call)).await?;
         }

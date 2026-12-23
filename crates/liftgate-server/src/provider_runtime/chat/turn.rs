@@ -23,7 +23,7 @@ pub(super) struct ChatTurn {
 struct Given {
     text: String,
     calls: Vec<CanonicalPart>,
-    /// Everything the model wrote, its thoughts included.
+    /// Everything the model wrote.
     bytes: usize,
 }
 
@@ -89,11 +89,6 @@ impl ChatTurn {
                 event = stream.next() => event,
             };
             let shown = match event {
-                Some(Ok(ChatEvent::Thought(delta))) => {
-                    given.bytes += delta.len();
-                    self.task.record_thought(&delta);
-                    TurnEvent::ThoughtDelta(delta)
-                }
                 Some(Ok(ChatEvent::Text(delta))) => {
                     given.bytes += delta.len();
                     given.text.push_str(&delta);

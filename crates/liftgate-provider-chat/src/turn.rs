@@ -57,7 +57,6 @@ pub struct ChatSession {
 pub enum ChatEvent {
     /// Payload-free diagnostics of the tool calls in a reply's text. Never sent as model output.
     Xml(XmlEvent),
-    Thought(String),
     Text(String),
     /// A tool call the harness runs, with the id the harness sees.
     ToolCall(ClientToolCall),
@@ -105,6 +104,11 @@ impl ChatStop {
 pub trait ChatError: std::error::Error + Send + Sync + 'static {
     /// The class failover and cooldowns act on.
     fn error_class(&self) -> ErrorClass;
+
+    /// Whether the failure is about the model alone, so that others of the instance may work.
+    fn is_model_only(&self) -> bool {
+        false
+    }
 
     /// How long the provider asked to be left alone.
     fn retry_after_ms(&self) -> Option<u64>;

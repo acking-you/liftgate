@@ -30,6 +30,9 @@ pub(super) trait ChatProvider: Sized {
     const LABEL: &'static str;
     /// How much its model is told about tools before they are folded into fewer.
     const TOOL_BUDGET: VirtualizerBudget;
+    /// Whether a long history is cut to an excerpt and archived for the model to look up. That is
+    /// for a chat which is sent all of it only once.
+    const ARCHIVES_HISTORY: bool;
 
     fn set_up(
         registry: &ProviderRuntimeRegistry,
@@ -84,7 +87,15 @@ pub(super) async fn execute_chat_turn<P: ChatProvider>(
     let label = format!("{}:{}", P::LABEL, resolved.profile.id.as_str());
     task.bind_session(&format!("{label}:{model}"), false, model.as_str());
     let budget = (!provider.is_plain_chat()).then_some(P::TOOL_BUDGET);
-    let tools = ToolPlan::new(&task, cfg, &resolved, protocol, &req, budget);
+    let tools = ToolPlan::new(
+        &task,
+        cfg,
+        &resolved,
+        protocol,
+        &req,
+        budget,
+        P::ARCHIVES_HISTORY,
+    );
     tools.attribute(&task, 1);
     let prompt = Prompt::new(&provider, &resolved, &req, &tools.bridge);
     tools.capture(&task, &resolved, &req, prompt.injected());
@@ -208,7 +219,7 @@ fn acp_error(err: &impl ChatError, model: &ModelId, turn_timeout: Duration) -> A
         ErrorClass::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model,
             detail,
-            model_only: false,
+            model_only: err.is_model_only(),
             retry_after_ms: None,
         },
         ErrorClass::RateLimited => AcpError::UpstreamRateLimited {

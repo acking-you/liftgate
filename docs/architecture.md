@@ -230,9 +230,10 @@ counters count only newly created files. A single batch file can account for
 multiple shortened replies, a reused file adds zero, and re-archiving old
 tool output counts as history without changing the original live call.
 
-Grok Bot, Gemini App, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi can also
+Grok Bot, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi can also
 receive a large replay on a cold connection or an unusually large delta on
-a warm one. With spill enabled and a local reader available, the gateway
+a warm one. (Gemini App is sent the whole history each time, as an API is, and reports its
+size, so that the harness compacts it.) With spill enabled and a local reader available, the gateway
 writes the rendered text of those messages to `spills/history/` when it
 exceeds 32 messages or 96 KiB. Grok Bot first reserves space for its system
 instructions, tool catalog and any pending replies. The prompt keeps up to
@@ -339,6 +340,12 @@ reports streams back to the caller, and a caller that goes away stops the script
 bridge knows no site, so another website needs a script and a provider, not another
 bridge. The gateway keeps the extension's files in its state directory. An extension that
 runs other ones loads these.
+
+One browser works for a gateway. The dashboard gets a new key each time it pairs, the
+browser asks the person, and the first request with that key puts it in place of the one
+before. A request and a job end with the pairing they began under, so nothing of theirs
+goes to another one. Browsers end and start the extension's script as they see fit: each
+run names itself, and what an earlier one had in hand fails at once instead of waiting.
 
 The script writes the message, picks the model and shows the answer as Markdown blocks
 again and again, the last of which may still change. The provider gives out what is

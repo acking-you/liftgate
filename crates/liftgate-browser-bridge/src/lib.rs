@@ -42,6 +42,9 @@ pub struct Browser {
     pub build: String,
     /// The browser's name.
     pub name: String,
+    /// Names this run of the extension's script. Browsers end and start it as they see fit.
+    #[serde(default)]
+    pub run: String,
 }
 
 /// Something to do on a page of `site`.
@@ -120,12 +123,43 @@ struct State {
     outdated: Option<String>,
     last_id: u64,
     queue: VecDeque<Job>,
-    calls: HashMap<String, mpsc::UnboundedSender<News>>,
+    calls: HashMap<String, Pending>,
+}
+
+struct Pending {
+    news: mpsc::UnboundedSender<News>,
+    /// Whether the extension has the job.
+    handed_over: bool,
 }
 
 impl State {
     fn is_active(&self, key: &str) -> bool {
         same(self.active_key.as_deref(), key)
+    }
+
+    /// The browser that works for the gateway now.
+    fn browser(&self) -> Option<&Browser> {
+        let (seen, browser) = self.seen.as_ref()?;
+        (seen.elapsed() < GONE).then_some(browser)
+    }
+
+    /// Notes that `browser` asks. What another run of its script was doing is lost, and its callers
+    /// hear of it.
+    fn see(&mut self, browser: &Browser) {
+        if let Some((_, before)) = &self.seen
+            && before.run != browser.run
+        {
+            self.calls.retain(|_, call| !call.handed_over);
+        }
+        self.seen = Some((Instant::now(), browser.clone()));
+    }
+
+    /// What one extension was doing must not reach another one.
+    fn drop_work(&mut self) {
+        self.seen = None;
+        self.outdated = None;
+        self.queue.clear();
+        self.calls.clear();
     }
 }
 
@@ -167,10 +201,10 @@ impl BrowserBridge {
         Ok(bridge)
     }
 
-    /// What the extension that works for the gateway proves itself with, once one has.
+    /// Whether a browser is paired, connected or not.
     #[must_use]
-    pub fn key(&self) -> Option<String> {
-        self.lock().active_key.clone()
+    pub fn has_pairing(&self) -> bool {
+        self.lock().active_key.is_some()
     }
 
     /// A key for a new extension, which the dashboard hands over. The extension that works now
@@ -195,10 +229,7 @@ impl BrowserBridge {
             let mut state = self.lock();
             state.active_key = None;
             state.pending_key = None;
-            state.seen = None;
-            state.outdated = None;
-            state.queue.clear();
-            state.calls.clear();
+            state.drop_work();
         }
         // Those who wait for a job find out that they are no longer paired.
         self.queued.notify_waiters();
@@ -208,12 +239,12 @@ impl BrowserBridge {
         }
     }
 
-    /// Lets the extension of `key` in if it works for the gateway, or if it is the one that was
-    /// just paired: that one replaces the other, whose calls end.
-    fn admit(&self, key: &str) -> Result<(), Unauthorized> {
+    /// Lets `browser` in if it works for the gateway, or if it is the one that was just paired:
+    /// that one replaces the other, whose calls end. Whether it is new.
+    fn admit(&self, key: &str, browser: &Browser) -> Result<bool, Unauthorized> {
         let mut state = self.lock();
         if state.is_active(key) {
-            return Ok(());
+            return Ok(false);
         }
         if !same(state.pending_key.as_deref(), key) {
             return Err(Unauthorized);
@@ -229,22 +260,17 @@ impl BrowserBridge {
             .map_err(|_| Unauthorized)?;
         }
         state.active_key = state.pending_key.take();
-        state.seen = None;
-        state.outdated = None;
-        // What the replaced extension was doing must not reach the new one.
-        state.queue.clear();
-        state.calls.clear();
+        state.drop_work();
+        state.see(browser);
         drop(state);
         self.queued.notify_waiters();
-        Ok(())
+        Ok(true)
     }
 
     /// The browser that works for this gateway now.
     #[must_use]
     pub fn connected(&self) -> Option<Browser> {
-        let state = self.lock();
-        let (seen, browser) = state.seen.as_ref()?;
-        (seen.elapsed() < GONE).then(|| browser.clone())
+        self.lock().browser().cloned()
     }
 
     /// Writes the extension's files and says where. A browser that runs older ones loads these.
@@ -257,10 +283,12 @@ impl BrowserBridge {
     }
 
     /// Hands `browser`, the extension of `key`, the next job. `None` when there was none for a
-    /// while: it is to ask again. It is not to ask again when it is not, or no longer, the one
-    /// that works for the gateway.
+    /// while, and at once when it is new and wants to know whether it is let in: it is to ask
+    /// again. It is not to when it is not, or no longer, the one that works for the gateway.
     pub async fn next(&self, key: &str, browser: Browser) -> Result<Option<Job>, Unauthorized> {
-        self.admit(key)?;
+        if self.admit(key, &browser)? {
+            return Ok(None);
+        }
         if let Some(reload) = self.update(&browser) {
             return Ok(Some(reload));
         }
@@ -273,8 +301,11 @@ impl BrowserBridge {
                 if !state.is_active(key) {
                     return Err(Unauthorized);
                 }
-                state.seen = Some((Instant::now(), browser.clone()));
+                state.see(&browser);
                 if let Some(job) = state.queue.pop_front() {
+                    if let Some(call) = state.calls.get_mut(&job.id) {
+                        call.handed_over = true;
+                    }
                     return Ok(Some(job));
                 }
             }
@@ -318,7 +349,7 @@ impl BrowserBridge {
         let heard = state
             .calls
             .get(&report.id)
-            .is_some_and(|call| call.send(report.news).is_ok());
+            .is_some_and(|call| call.news.send(report.news).is_ok());
         if last || !heard {
             state.calls.remove(&report.id);
         }
@@ -332,14 +363,21 @@ impl BrowserBridge {
         call: &'static str,
         args: Value,
     ) -> Result<Call<'_>, BridgeError> {
-        if self.connected().is_none() {
+        let (news, heard) = mpsc::unbounded_channel();
+        // One lock for all of it: the browser that is connected is the one that gets the job.
+        let mut state = self.lock();
+        if state.browser().is_none() {
             return Err(BridgeError::NotConnected);
         }
-        let (news, heard) = mpsc::unbounded_channel();
-        let mut state = self.lock();
         state.last_id += 1;
         let id = format!("{}-{}", self.instance_id, state.last_id);
-        state.calls.insert(id.clone(), news);
+        state.calls.insert(
+            id.clone(),
+            Pending {
+                news,
+                handed_over: false,
+            },
+        );
         state.queue.push_back(Job {
             id: id.clone(),
             site,

@@ -170,7 +170,11 @@ Liftgate. It can reach `gemini.google.com` and gateways on this computer, nothin
 - **Keep the browser open.** The page is one tab in a group called **Liftgate**, closed
   after five minutes without work. While it is open, the browser shows that Liftgate is
   debugging it: that is how a background tab runs at full speed. Cancelling it closes
-  the tab.
+  the tab. If you open a chat of your own in that tab, it is yours: Liftgate neither
+  reads nor deletes that chat, and goes on in another tab.
+- **Disconnecting.** **Disconnect** on the instance's page, or the extension's button in
+  the browser's toolbar, ends the pairing. One browser works for a gateway at a time, so
+  connecting another replaces the first.
 - **Pace.** A coding agent sends far more messages than a person, so Liftgate slows it
   down. All sessions share one line: one message at a time, with a pause of at least 5
   seconds after each, longer when the page had trouble. Up to 30 messages can follow each
@@ -182,8 +186,8 @@ Liftgate. It can reach `gemini.google.com` and gateways on this computer, nothin
   levels. Your plan decides which there are; any other name in your menu works as
   `gemini-app-<name>`. The page remembers the last choice for your own chats too.
 - **Chats.** Every request is a chat of its own with the whole history of the session,
-  deleted once it is answered. A harness's small tasks such as titles use a temporary
-  chat, for which Gemini chooses the model.
+  deleted once it is answered. Titles, recaps and suggestions use a temporary chat, for
+  which Gemini chooses the model.
 - **Speed.** Gemini takes about five seconds before it begins an answer, on its own page
   as well. A step of a coding agent takes 10 to 20 seconds.
 - **Tools.** The chat has no tool interface, so the harness's tools are described in the

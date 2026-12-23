@@ -58,6 +58,17 @@ impl GeminiAppError {
         }
     }
 
+    /// Whether the page got stuck. Another one may do.
+    pub(crate) fn is_stuck(&self) -> bool {
+        self.kind() == "page"
+    }
+
+    /// Whether no message can have gone out.
+    pub(crate) fn is_unsent(&self) -> bool {
+        matches!(self, Self::Browser(BridgeError::NotConnected))
+            || matches!(self.kind(), "signed_out" | "model" | "limit" | "check")
+    }
+
     /// The failure the quota view shows.
     #[must_use]
     pub fn quota_failure(&self) -> QuotaFailure {
@@ -93,8 +104,8 @@ impl GeminiAppError {
 impl ChatError for GeminiAppError {
     fn error_class(&self) -> ErrorClass {
         match self {
-            Self::Browser(BridgeError::NotConnected) => ErrorClass::AuthFailed,
-            Self::Browser(BridgeError::Gone) => ErrorClass::Connection,
+            // It comes back when the person opens the browser.
+            Self::Browser(BridgeError::NotConnected | BridgeError::Gone) => ErrorClass::Connection,
             Self::Browser(BridgeError::Failed(_)) => match self.kind() {
                 // Both last until the person does something in the browser.
                 "signed_out" | "check" => ErrorClass::AuthFailed,
@@ -111,6 +122,10 @@ impl ChatError for GeminiAppError {
             | Self::LocalToolLimit => ErrorClass::Protocol,
             Self::History(_) => ErrorClass::Unknown,
         }
+    }
+
+    fn is_model_only(&self) -> bool {
+        self.kind() == "limit"
     }
 
     fn retry_after_ms(&self) -> Option<u64> {

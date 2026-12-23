@@ -67,7 +67,7 @@ fn tool(name: &str) -> CanonicalToolSpec {
 
 /// A call as the model writes it, in a code fence of its own.
 fn call(body: &str) -> String {
-    format!("```text\n<agy_tool_call_$nonce>\n{body}\n</agy_tool_call_$nonce>\n```")
+    format!("````text\n<agy_tool_call_$nonce>\n{body}\n</agy_tool_call_$nonce>\n````")
 }
 
 #[tokio::test(start_paused = true)]
@@ -80,7 +80,8 @@ async fn calls_are_checked_as_a_batch_and_a_stuck_page_is_replaced() {
             // An unknown tool holds back its valid sibling, and is corrected once.
             FakeReply::blocks(["Let me look.", &read, &unknown]),
             FakeReply::failure("page", "stuck"),
-            FakeReply::blocks([&read]),
+            // The model opened the fence in the middle of a line.
+            FakeReply::blocks([&format!("Once more.{read}")]),
         ],
     )
     .await;
@@ -93,7 +94,7 @@ async fn calls_are_checked_as_a_batch_and_a_stuck_page_is_replaced() {
     // A pause follows each message, and a longer one a page that got stuck.
     assert_eq!(started.elapsed().as_secs(), 5 + 15);
     assert!(matches!(out.end, Some(Ok(ChatStop::ToolUse))), "{out:?}");
-    assert_eq!(out.text, "Let me look.");
+    assert_eq!(out.text, "Let me look.\n\nOnce more.");
     let [call] = out.calls.as_slice() else {
         panic!("one call: {out:?}");
     };

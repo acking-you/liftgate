@@ -8,6 +8,7 @@ fn browser() -> Browser {
     Browser {
         build: crate::extension::build().to_owned(),
         name: "Test".to_owned(),
+        run: "1".to_owned(),
     }
 }
 
@@ -29,10 +30,10 @@ fn report(id: &str, news: News) -> Report {
 async fn a_paired_browser_runs_calls_until_nobody_wants_them() {
     let root = state_root();
     let first = BrowserBridge::open(Some(&root)).unwrap();
-    assert!(first.key().is_none(), "nothing is paired yet");
+    assert!(!first.has_pairing(), "nothing is paired yet");
     let key = first.issue_pairing();
     assert!(first.next(&key, browser()).await.unwrap().is_none());
-    assert_eq!(first.key().as_deref(), Some(key.as_str()));
+    assert!(first.has_pairing());
     drop(first);
 
     let bridge = Arc::new(BrowserBridge::open(Some(&root)).unwrap());
@@ -69,6 +70,19 @@ async fn a_paired_browser_runs_calls_until_nobody_wants_them() {
         Err(Unauthorized)
     );
 
+    // A script that started anew does not know what it was doing, only what it has yet to get.
+    let lost = bridge.call("site", "work", json!({})).unwrap();
+    bridge.next(&key, browser()).await.unwrap().unwrap();
+    let kept = bridge.call("site", "work", json!({ "n": 2 })).unwrap();
+    let anew = Browser {
+        run: "2".to_owned(),
+        ..browser()
+    };
+    let job = bridge.next(&key, anew).await.unwrap().unwrap();
+    assert_eq!(job.args, json!({ "n": 2 }));
+    assert!(matches!(lost.result().await, Err(BridgeError::Gone)));
+    drop(kept);
+
     // A browser that no longer asks is gone, and so is what it was doing.
     let waiting = bridge.call("site", "work", json!({})).unwrap();
     assert!(matches!(waiting.result().await, Err(BridgeError::Gone)));
@@ -86,33 +100,27 @@ async fn a_new_pairing_replaces_the_extension_and_a_revoked_one_is_ended() {
     let old_job = bridge.next(&one, browser()).await.unwrap().unwrap();
     assert_eq!(old_job.args, json!({ "secret": 1 }));
 
-    // The first is waiting for its next job when the second one takes over.
-    let waiting = tokio::spawn({
-        let (bridge, one) = (Arc::clone(&bridge), one.clone());
-        async move { bridge.next(&one, browser()).await }
-    });
-    tokio::task::yield_now().await;
+    let queued = bridge.call("site", "work", json!({ "secret": 2 })).unwrap();
+
     let two = bridge.issue_pairing();
     assert!(
         bridge.is_paired(&one),
         "the first goes on until the second asks"
     );
-    let second = tokio::spawn({
-        let (bridge, two) = (Arc::clone(&bridge), two.clone());
-        async move { bridge.next(&two, browser()).await }
-    });
-    assert_eq!(waiting.await.unwrap().unwrap_err(), Unauthorized);
+    // The second hears at once that it is let in, and gets nothing of what the first was to do.
+    assert!(bridge.next(&two, browser()).await.unwrap().is_none());
+    assert!(bridge.connected().is_some() && !bridge.is_paired(&one));
     assert!(matches!(old_call.next().await, Err(BridgeError::Gone)));
-    assert!(!bridge.is_paired(&one));
+    assert!(matches!(queued.result().await, Err(BridgeError::Gone)));
 
-    let mut call = bridge.call("site", "work", json!({ "secret": 2 })).unwrap();
+    let mut call = bridge.call("site", "work", json!({ "secret": 3 })).unwrap();
     assert_eq!(
         bridge.next(&one, browser()).await.unwrap_err(),
         Unauthorized,
         "the first gets nothing"
     );
-    let job = second.await.unwrap().unwrap().unwrap();
-    assert_eq!(job.args, json!({ "secret": 2 }));
+    let job = bridge.next(&two, browser()).await.unwrap().unwrap();
+    assert_eq!(job.args, json!({ "secret": 3 }));
     assert_eq!(
         bridge.report(&one, report(&job.id, News::Result(json!("stolen")))),
         Err(Unauthorized)
@@ -123,8 +131,14 @@ async fn a_new_pairing_replaces_the_extension_and_a_revoked_one_is_ended() {
     );
     assert!(matches!(call.next().await, Ok(Answer::Done(done)) if done == "done"));
 
+    let waiting = tokio::spawn({
+        let (bridge, two) = (Arc::clone(&bridge), two.clone());
+        async move { bridge.next(&two, browser()).await }
+    });
+    tokio::task::yield_now().await;
     bridge.revoke().unwrap();
-    assert!(bridge.key().is_none() && bridge.connected().is_none());
+    assert_eq!(waiting.await.unwrap().unwrap_err(), Unauthorized);
+    assert!(!bridge.has_pairing() && bridge.connected().is_none());
     assert_eq!(
         bridge.next(&two, browser()).await.unwrap_err(),
         Unauthorized

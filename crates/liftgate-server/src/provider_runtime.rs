@@ -537,6 +537,9 @@ impl ProviderRuntimeRegistry {
             if provider.driver == ProviderDriverKind::GeminiApp {
                 provider.auth_configured = browser;
                 provider.status = ProviderReadiness::derive(provider.enabled, browser);
+                if self.browser.has_pairing() {
+                    "browser".clone_into(&mut provider.auth_source);
+                }
             }
             if let Some(revision) = &mut provider.launch_revision {
                 self.stamp_account(&provider.id, revision);

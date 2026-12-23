@@ -13,6 +13,7 @@ impl ChatProvider for GeminiApp {
     /// The tools are listed in a message, so they are held to the budget of a chat session rather
     /// than to that of an API's `tools` array.
     const TOOL_BUDGET: VirtualizerBudget = VirtualizerBudget::CODEX_AGY_ACP;
+    const ARCHIVES_HISTORY: bool = false;
 
     fn set_up(
         _: &ProviderRuntimeRegistry,

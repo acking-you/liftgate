@@ -1,38 +1,28 @@
 // Pairs with the Liftgate gateways a person allows and works for them.
 
-import { serve, start } from "./gateway.js";
+import { join, start } from "./gateway.js";
 import { tidy } from "./pages.js";
+import { keyOf, remember } from "./pairings.js";
 
-// A dashboard on this computer asks: whether the extension is here, to be paired, and to be unpaired.
+// A dashboard on this computer asks: whether the extension is here, and to be paired.
 chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
   if (message?.ask === "hello") {
     reply({ version: chrome.runtime.getManifest().version });
   } else if (message?.ask === "pair" && typeof message.key === "string") {
-    pair(sender.origin, message.key).then(reply, () => reply({ paired: false }));
-    return true;
-  } else if (message?.ask === "revoke") {
-    revoke(sender.origin).then(reply, () => reply({ revoked: false }));
+    pair(sender.origin, message.key).then((paired) => reply({ paired }), () => reply({ paired: false }));
     return true;
   }
 });
 
 async function pair(origin, key) {
-  const { gateways = {} } = await chrome.storage.local.get("gateways");
-  // A new key for an address is a new pairing, however it came by: the person is asked again.
-  if (gateways[origin] !== key && !(await isAllowed(origin))) return { paired: false };
-  // The window took a while, in which the pairings may have changed.
-  const { gateways: current = {} } = await chrome.storage.local.get("gateways");
-  await chrome.storage.local.set({ gateways: { ...current, [origin]: key } });
-  serve(origin);
-  return { paired: true };
-}
-
-/** Forgets the pairing with a gateway, which is then no longer asked for jobs. */
-async function revoke(origin) {
-  const { gateways = {} } = await chrome.storage.local.get("gateways");
-  delete gateways[origin];
-  await chrome.storage.local.set({ gateways });
-  return { revoked: true };
+  if ((await keyOf(origin)) !== key) {
+    // A new key is a new pairing, also at an address that had one: another program may be there now.
+    // The one before stays when the person or the gateway refuses.
+    if (!(await isAllowed(origin)) || !(await join(origin, key))) return false;
+    await remember(origin, key);
+  }
+  await start();
+  return true;
 }
 
 /** Asks the person in a window of its own, which the page cannot cover or click. */

@@ -13,7 +13,7 @@ pub(super) struct ToolPlan {
 
 impl ToolPlan {
     /// The request's tools, virtualized to `budget` as far as the instance's optimization policy
-    /// says. A chat without a `budget` is told of none.
+    /// says. A chat without a `budget` is told of none. `archives` lets the turn cut its history.
     pub(super) fn new(
         task: &ActiveTaskGuard,
         cfg: &GatewayRuntimeConfig,
@@ -21,6 +21,7 @@ impl ToolPlan {
         protocol: TaskProtocol,
         req: &NormalizedTurnRequest,
         budget: Option<VirtualizerBudget>,
+        archives: bool,
     ) -> Self {
         let policy = &resolved.optimization;
         let (client_tools, detected_harness) = match budget {
@@ -35,7 +36,7 @@ impl ToolPlan {
             cfg,
             resolved.profile.id.as_str(),
             policy,
-            req.auxiliary_task.is_none() && !client_tools.is_empty(),
+            archives && req.auxiliary_task.is_none() && !client_tools.is_empty(),
         );
         let catalog = (!client_tools.is_empty()
             && (policy.tool_virtualization || policy.code_mode_enhancements || history.is_some()))
@@ -95,11 +96,11 @@ impl ToolPlan {
                 catalog.wire_tools.len(),
                 catalog.wire_tool_bytes,
             ),
-            None => (
-                self.listed(),
-                self.bridge.client_tools().len(),
-                estimate_raw_tool_bytes(self.bridge.client_tools()),
-            ),
+            None => {
+                let listed = self.listed();
+                let (count, bytes) = (listed.len(), listed.iter().map(|tool| tool.bytes).sum());
+                (listed, count, bytes)
+            }
         };
         task.record_forwarded_context(forwarded, injected.iter().map(String::as_str));
         // Set now so a turn that fails before it completes keeps it too.

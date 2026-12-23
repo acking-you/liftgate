@@ -164,8 +164,10 @@ fn select_driver_model(
             ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => {
                 is_claude || is_gemini || is_openai
             }
-            // The chat has no model but the one it is set to.
-            ProviderDriverKind::GeminiApp => true,
+            // Any name in the chat's menu, listed here or not. The page says when it has none.
+            ProviderDriverKind::GeminiApp => {
+                !lower.starts_with(liftgate_types::model::GEMINI_APP_MODEL_PREFIX)
+            }
             // CodeBuddy and Pi serve several vendors' models; an id their CLI does not list
             // falls back to the session's own model in the dialect.
             ProviderDriverKind::AgyAcp

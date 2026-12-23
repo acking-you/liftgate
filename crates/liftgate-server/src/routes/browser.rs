@@ -97,7 +97,7 @@ pub(super) async fn handle_revoke_browser<B: AcpBackend>(
 ) -> Result<Response, Response> {
     guard(&state, &headers, true)?;
     match state.telemetry.provider_registry().browser().revoke() {
-        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Ok(()) => Ok(Json(json!({ "connected": null })).into_response()),
         Err(error) => {
             tracing::warn!(?error, "the browser pairing could not be removed");
             Err(error_response(

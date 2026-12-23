@@ -24,7 +24,7 @@ async fn post(router: &axum::Router, uri: &str, key: &str, body: Value) -> (Stat
     )
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn gemini_app_runs_a_client_tool_round_in_the_paired_browser_alone() {
     let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None);
     let bridge = Arc::clone(registry.browser());

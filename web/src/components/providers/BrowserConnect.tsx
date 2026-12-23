@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleAlert, Globe, LoaderCircle } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
 import { Button, Note } from "@/components/ui";
@@ -55,6 +55,14 @@ export function BrowserConnect({
   const pairing = useResource(usable ? client.pairBrowser : null, client);
   const [ready, setReady] = useState(false);
   const [refused, setRefused] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!usable || ready) return;
     const look = () => void isExtensionReady().then((found) => found && setReady(true));
@@ -66,8 +74,15 @@ export function BrowserConnect({
   const connect = async (): Promise<void> => {
     if (!pairing.data) return;
     setRefused(false);
-    if (await pairExtension(pairing.data.key)) onConnected();
-    else setRefused(true);
+    setAsking(true);
+    const paired = await pairExtension(pairing.data.key);
+    // The person may have closed the dialog before they answered the browser.
+    if (!open.current) return;
+    setAsking(false);
+    if (paired) return onConnected();
+    setRefused(true);
+    // Another page may have asked for a key since, which makes this one void.
+    pairing.reload();
   };
   const problem = refused ? t.refused : error;
   return (
@@ -97,9 +112,9 @@ export function BrowserConnect({
       )}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onCancel}>{m.providers.editor.cancel}</Button>
-        <Button variant="primary" disabled={!ready || busy || !pairing.data} onClick={() => void connect()}>
-          <Globe />
-          {t.submit}
+        <Button variant="primary" disabled={!ready || busy || asking || pairing.refreshing || !pairing.data} onClick={() => void connect()}>
+          {asking ? <LoaderCircle className="animate-spin motion-reduce:animate-none" /> : <Globe />}
+          {asking ? t.asking : t.submit}
         </Button>
       </div>
     </div>

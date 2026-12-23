@@ -196,11 +196,13 @@ function SignIn({
   origin,
   signIns,
   onOpenSignIn,
+  onDisconnect,
 }: {
   p: ProviderTelemetrySummary;
   origin: string;
   signIns: number;
   onOpenSignIn: (initialUpstream?: string) => void;
+  onDisconnect: () => void;
 }): React.JSX.Element | null {
   const { m } = useI18n();
   const t = m.providers;
@@ -248,6 +250,11 @@ function SignIn({
               {inBrowser ? <Globe /> : kind === "key" ? <KeyRound /> : <LogIn />}
               {inBrowser ? t.browser.submit : kind === "key" ? t.panel.updateKey : t.login}
             </Button>
+            {inBrowser && p.auth_source === "browser" && (
+              <Button size="sm" variant="ghost" onClick={onDisconnect}>
+                {t.browser.disconnect}
+              </Button>
+            )}
             {!inBrowser && <details className="min-w-0 text-[11.5px] text-fg-3">
               <summary className="cursor-pointer select-none hover:text-fg-2">{t.panel.cliFallbackLabel}</summary>
               <div className="mt-1.5">
@@ -276,6 +283,7 @@ export function InstancePanel({
   clients,
   onMakeDefault,
   onSignIn,
+  onDisconnect,
   onEdit,
   onFork,
   onDelete,
@@ -291,6 +299,7 @@ export function InstancePanel({
   clients: readonly { id: string; count: number }[];
   onMakeDefault: () => void;
   onSignIn: (initialUpstream?: string) => void;
+  onDisconnect: () => void;
   onEdit: () => void;
   onFork: () => void;
   onDelete: () => void;
@@ -443,7 +452,7 @@ export function InstancePanel({
               {t.enableHint(<code>lg provider enable {p.id}</code>)}
             </p>
           )}
-          <SignIn p={p} origin={origin} signIns={signIns} onOpenSignIn={onSignIn} />
+          <SignIn p={p} origin={origin} signIns={signIns} onOpenSignIn={onSignIn} onDisconnect={onDisconnect} />
           <Section title={t.sheet.connect}>
             <CopyRows
               rows={[

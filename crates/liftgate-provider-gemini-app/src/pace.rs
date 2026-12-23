@@ -137,9 +137,12 @@ impl Page {
 pub(crate) struct Message<'a>(MutexGuard<'a, Page>);
 
 impl Message<'_> {
-    /// Says how it went: answered, or why not.
+    /// Says how it went: answered, or why not. One that did not go out is not counted.
     pub(crate) fn note(&mut self, failed: Option<&GeminiAppError>) {
         self.0.note(failed);
+        if failed.is_some_and(GeminiAppError::is_unsent) {
+            self.0.full_at = self.0.full_at.checked_sub(REFILL).unwrap_or(self.0.full_at);
+        }
     }
 }
 

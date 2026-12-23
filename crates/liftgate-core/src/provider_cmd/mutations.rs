@@ -359,6 +359,11 @@ pub(super) async fn logout_provider(
         .cloned()
         .ok_or_else(|| unknown_provider(&id))?;
     let driver = profile.driver;
+    if driver == ProviderDriverKind::GeminiApp {
+        return Err(CliError::ConnectsInDashboard {
+            id: id.as_str().to_owned(),
+        });
+    }
     if matches!(profile.auth, ApiKeySource::Stored) {
         // Back to how a new instance signs in: a built-in reads its variable again, any other
         // instance waits for a key (or login) of its own, never the built-in's variable.

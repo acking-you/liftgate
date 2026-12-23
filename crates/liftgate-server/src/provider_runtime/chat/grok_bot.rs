@@ -18,6 +18,7 @@ impl ChatProvider for GrokBot {
 
     const LABEL: &'static str = "grok-bot";
     const TOOL_BUDGET: VirtualizerBudget = VirtualizerBudget::NATIVE_PLATFORM_API;
+    const ARCHIVES_HISTORY: bool = true;
 
     fn set_up(
         registry: &ProviderRuntimeRegistry,

@@ -1,6 +1,8 @@
 //! Reads one answer: what each look at it adds for a person to see, and the tool calls it ends
 //! with. No I/O.
 
+use std::borrow::Cow;
+
 use liftgate_provider_chat::ToolBridge;
 use liftgate_xml_tools::{IncrementalToolParser, ParsedStreamItem, XmlBatch, XmlEvent};
 use serde::Deserialize;
@@ -20,21 +22,31 @@ impl Shown {
         };
         blocks
             .iter()
-            .map(|block| unfenced(block))
+            .map(|block| plainly_fenced(block))
             .collect::<Vec<_>>()
             .join("\n\n")
     }
 }
 
-/// `block` without its code fence when that holds a tool call. The model puts calls in one, which
-/// keeps the page from reading them as Markdown.
-fn unfenced(block: &str) -> &str {
-    block
-        .strip_prefix("```")
-        .and_then(|rest| rest.trim_start_matches('`').split_once('\n'))
-        .map(|(_, code)| code.trim_end_matches('`').trim_end())
-        .filter(|code| code.trim_start().starts_with("<agy_tool_call_"))
-        .unwrap_or(block)
+/// What every tool call begins with.
+const CALL: &str = "<agy_tool_call_";
+
+/// `block` with a tool call of its in the plainest code fence. The model puts calls in a fence,
+/// which keeps the page from reading them as Markdown, and the parser takes off a plain one.
+fn plainly_fenced(block: &str) -> Cow<'_, str> {
+    let Some((before, call)) = block.find(CALL).and_then(|at| block.split_at_checked(at)) else {
+        return Cow::Borrowed(block);
+    };
+    let head = before.trim_end();
+    let fence = head.trim_end_matches(|c: char| c.is_ascii_alphanumeric());
+    let prose = fence.trim_end_matches('`');
+    if fence.len() - prose.len() < 3 {
+        return Cow::Borrowed(block);
+    }
+    let call = call.trim_end().trim_end_matches('`').trim_end();
+    // One that was opened in the middle of a line is a part of the text to the page.
+    let gap = if prose.is_empty() { "" } else { "\n\n" };
+    Cow::Owned(format!("{prose}{gap}```\n{call}\n```"))
 }
 
 /// A complete answer.

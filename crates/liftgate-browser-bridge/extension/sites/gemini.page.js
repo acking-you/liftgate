@@ -74,6 +74,22 @@
     return parts.filter(Boolean).join(/^(ul|ol|li)$/.test(element.localName) ? "\n" : "\n\n");
   };
 
+  /** The JSON object `text` begins with. */
+  const object = (text) => {
+    let depth = 0;
+    let quoted = false;
+    for (let at = 0; at < text.length; at += 1) {
+      const char = text[at];
+      if (quoted) {
+        if (char === "\\") at += 1;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === "{") depth += 1;
+      else if (char === "}" && (depth -= 1) === 0) return JSON.parse(text.slice(0, at + 1));
+    }
+    return null;
+  };
+
   globalThis.liftgate = {
     /** Where the page is and whether it can take a message. */
     state: () => ({
@@ -125,6 +141,7 @@
       const answers = all("model-response");
       const last = answers.at(-1);
       return {
+        path: location.pathname,
         answers: answers.length,
         blocks: last ? all("message-content .markdown", last).flatMap((content) => [...content.children].map(block)).filter(Boolean) : [],
         busy: Boolean(one(".send-button.stop")),
@@ -145,7 +162,27 @@
       return false;
     },
 
-    text: async (path) => (await fetch(path)).text(),
-    markup: (selector) => all(selector).map((element) => element.outerHTML.replace(/ (_ng[\w-]+|jslog)="[^"]*"|<!---->/g, "").slice(0, 3000)),
+    /**
+     * The limits the usage page was sent with, and nothing else of it. They are JSON in a string of
+     * one of its scripts, beside other answers that name only some of the fields.
+     */
+    limits() {
+      const field = '\\"getUsageInfo\\":';
+      for (const { textContent } of document.scripts) {
+        for (const rest of textContent.split(field).slice(1)) {
+          const [string] = /^[^"\\]*(?:\\.[^"\\]*)*/s.exec(rest);
+          const { pools } = object(JSON.parse(`"${string}"`)) ?? {};
+          if (!pools) continue;
+          return {
+            pools: pools.map(({ poolType, percentageUsed, gxu }) => ({
+              poolType,
+              percentageUsed,
+              gxu: gxu && { windowRefreshesAt: gxu.windowRefreshesAt },
+            })),
+          };
+        }
+      }
+      return null;
+    },
   };
 }

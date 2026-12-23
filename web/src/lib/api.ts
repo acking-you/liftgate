@@ -197,6 +197,8 @@ export interface GatewayClient {
   startLogin(request: StartLoginRequest): Promise<LoginStarted>;
   /** Puts the browser extension in place and says what pairs it with this gateway. */
   pairBrowser(): Promise<{ key: string; folder: string | null }>;
+  /** Ends the pairing, so that no browser works for this gateway. */
+  unpairBrowser(): Promise<{ connected: null }>;
   loginStatus(session: string): Promise<LoginStatus>;
   submitLoginInput(session: string, payload: { prompt_seq?: number; value: string }): Promise<{ ok: boolean }>;
   /** Cancels a sign-in; a new instance it was signing in is never created. */
@@ -718,6 +720,9 @@ export class HttpGatewayClient implements GatewayClient {
   // Handed to `useResource` as it is.
   readonly pairBrowser = (): Promise<{ key: string; folder: string | null }> =>
     this.request("/api/telemetry/browser", { method: "POST", body: {} });
+  unpairBrowser(): Promise<{ connected: null }> {
+    return this.request("/api/telemetry/browser", { method: "DELETE", headers: { "X-Liftgate-Client": "dashboard" } });
+  }
   startLogin(request: StartLoginRequest): Promise<LoginStarted> {
     return this.request("/api/telemetry/providers/login", {
       method: "POST", headers: { "X-Liftgate-Client": "dashboard" }, body: request,

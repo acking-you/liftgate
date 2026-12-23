@@ -15,6 +15,9 @@ const RESEND = 10_000;
  */
 const QUIET = 60_000;
 
+/** The address of a chat. */
+const CHAT = /^\/app\/\w+$/;
+
 /** Works on the page, and says so when Google shows another in its place. */
 async function onPage(work) {
   try {
@@ -41,10 +44,13 @@ export const gemini = {
     return { models: open?.models ?? [] };
   }),
 
-  /** The page with the usage limits. */
+  /** The limits on Gemini's usage page. */
   usage: () => onPage(async (page) => {
-    await ready(page);
-    return page.do("text", "/usage");
+    page.after = () => page.load();
+    await page.load(new URL("/usage?hl=en", SITE.start).href);
+    const limits = await page.until(15_000, () => page.do("limits"), Boolean, 250);
+    if (!limits && (await page.do("state")).signedOut) throw signedOut();
+    return limits;
   }),
 
   /**
@@ -57,19 +63,22 @@ export const gemini = {
     await fresh(page);
     if (brief) await page.do("temporaryChat");
     else await choose(page, model, level);
+    const chat = { path: null, sent: false };
     // Leaves the page as the next message needs it. The chat would only clutter the history.
     page.after = async () => {
       await page.do("stop");
-      const { path } = await page.do("state");
-      if (/^\/app\/\w+$/.test(path)) await page.until(8000, () => page.do("remove", path), Boolean, 250);
+      // One that was stopped early may be about to get its address.
+      if (chat.sent && !brief) chat.path ??= (await page.until(5000, () => page.do("state"), ({ path }) => CHAT.test(path)))?.path;
+      if (chat.path) await page.until(8000, () => page.do("remove", chat.path), Boolean, 250);
       await fresh(page);
     };
-    return await answer(page, prompt, tell);
+    return await answer(page, chat, prompt, tell);
   }),
 };
 
 async function ready(page) {
-  const look = () => page.until(15_000, () => page.do("state"), ({ ready, signedOut }) => ready || signedOut);
+  // A cold start of the page can take more than ten seconds.
+  const look = () => page.until(30_000, () => page.do("state"), ({ ready, signedOut }) => ready || signedOut);
   let state = await look();
   if (!state) {
     await page.load();
@@ -127,15 +136,23 @@ async function choose(page, model, level) {
   await page.do("showMenu", false);
 }
 
-async function answer(page, prompt, tell) {
+/**
+ * Sends `prompt` and tells the answer. `chat` learns the address of the chat this begins. The person
+ * can use the tab meanwhile: a chat of theirs is neither read nor removed.
+ */
+async function answer(page, chat, prompt, tell) {
   // One press at a time: a page that is busy reacts late, and sends a message twice for two.
   const send = async () => {
+    // Nobody may want it any more: getting here takes a while.
+    await tell(null);
     for (let press = 0; press < 3; press += 1) {
+      chat.sent = true;
       await page.until(5000, () => page.do("send"));
       if (await page.until(5000, () => page.do("sent"))) return;
     }
     throw new Failure("page", "Gemini did not take the message");
   };
+  const { notice: old } = await page.do("answer");
   await page.do("write", prompt);
   await send();
   let sends = 1;
@@ -146,6 +163,12 @@ async function answer(page, prompt, tell) {
   let changed = Date.now();
   for (let round = 0; ; round += 1) {
     const now = await page.do("answer");
+    if (!chat.path && CHAT.test(now.path) && now.answers <= 1) chat.path = now.path;
+    if (now.path !== "/app" && now.path !== chat.path) {
+      page.after = null;
+      await page.leave();
+      throw new Failure("page", "the tab Liftgate worked in was used for something else");
+    }
     const text = JSON.stringify(now.blocks);
     if (text !== last) {
       last = text;
@@ -161,10 +184,9 @@ async function answer(page, prompt, tell) {
       changed = Date.now();
     }
     if (Date.now() - changed > QUIET) {
-      const { path } = await page.do("state");
-      if (reopened || now.blocks.length || path === "/app") throw new Failure("page", "Gemini stopped answering");
+      if (reopened || now.blocks.length || !chat.path) throw new Failure("page", "Gemini stopped answering");
       reopened = true;
-      await page.load(`${new URL(path, SITE.start)}?hl=en`);
+      await page.load(`${new URL(chat.path, SITE.start)}?hl=en`);
       changed = Date.now();
       same = 0;
     } else if (!now.busy && !now.answers && now.returned && same >= 4) {
@@ -176,7 +198,7 @@ async function answer(page, prompt, tell) {
       changed = Date.now();
     } else if (!now.busy && now.blocks.length) {
       return { blocks: now.blocks };
-    } else if (!now.busy && now.notice && same >= 4) {
+    } else if (!now.busy && now.notice && now.notice !== old && same >= 4) {
       throw new Failure("refused", now.notice);
     }
     await sleep(120);

@@ -2719,6 +2719,7 @@ export function createDemoClient(): GatewayClient {
       return wait({ provider_id: id });
     },
     pairBrowser: async () => ({ key: "demo", folder: "/Users/demo/.liftgate/browser-extension" }),
+    unpairBrowser: async () => ({ connected: null }),
     startLogin({ provider_id, driver }) {
       const existing = DEMO_PROVIDERS.find((p) => p.id === provider_id);
       const kind = driver ?? existing?.driver;

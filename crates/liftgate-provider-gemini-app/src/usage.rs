@@ -1,4 +1,4 @@
-//! The usage limits on the `/usage` page.
+//! The usage limits, as the page's script takes them from Gemini's usage page.
 
 use serde::Deserialize;
 
@@ -29,25 +29,4 @@ impl Pool {
     pub(crate) fn refreshes_at(&self) -> Option<&str> {
         self.gxu.as_ref()?.window_refreshes_at.as_deref()
     }
-}
-
-impl Usage {
-    /// Reads the limits out of the page. It holds the answer to its own query as JSON inside a
-    /// JSON string, beside other answers that name only some of the fields.
-    pub(crate) fn parse(html: &str) -> Option<Self> {
-        const FIELD: &str = r#"\"getUsageInfo\":"#;
-        html.match_indices(FIELD).find_map(|(at, _)| {
-            let escaped = format!("\"{}", html.get(at + FIELD.len()..)?);
-            let json = first::<String>(&escaped)?;
-            first(&json)
-        })
-    }
-}
-
-/// The JSON value `text` begins with.
-fn first<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
-    serde_json::Deserializer::from_str(text)
-        .into_iter()
-        .next()?
-        .ok()
 }

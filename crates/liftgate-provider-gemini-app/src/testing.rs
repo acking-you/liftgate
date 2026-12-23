@@ -89,6 +89,7 @@ async fn work(bridge: Arc<BrowserBridge>, script: Arc<Mutex<Script>>) {
     let browser = Browser {
         build: String::new(),
         name: "Test".to_owned(),
+        run: String::new(),
     };
     let key = bridge.issue_pairing();
     loop {

@@ -221,6 +221,7 @@ export function ProvidersView({
           onSignIn={(initialUpstream) =>
             setSignInTarget({ kind: "existing", provider: shown, initialUpstream })
           }
+          onDisconnect={() => run(() => client.unpairBrowser().then(() => t.browser.disconnected))}
           onEdit={() => setEditor({ kind: "edit", id: shown.id })}
           onFork={() => setForking(shown)}
           onDelete={() => setDeleting(shown)}
