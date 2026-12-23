@@ -193,19 +193,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                     enable_context_spill_reader: history_spill.is_some(),
                 },
                 target_mode: VirtualizationTargetMode::AcpLoopbackMcp,
-                // Unless tools are folded, nothing reaches one that is left out. Grok takes all.
-                budget_override: (is_grok && !resolved.optimization.tool_virtualization).then(
-                    || {
-                        let budget = VirtualizerBudget::DEFAULT_AGY_ACP;
-                        let reader = 1;
-                        VirtualizerBudget {
-                            max_eager_tools: budget
-                                .max_eager_tools
-                                .max(req.client_tools.len().saturating_add(reader)),
-                            ..budget
-                        }
-                    },
-                ),
+                budget_override: None,
                 enable_lazy_schemas: false,
                 disable_virtualization: !resolved.optimization.tool_virtualization,
                 disable_code_mode_enhancements: !resolved.optimization.code_mode_enhancements,

@@ -1223,21 +1223,18 @@ impl ProviderRegistry {
             if let Some(explicit) = profile.explicit_data_dir() {
                 profile.data_dir = Some(next.normalize_explicit_data_dir(explicit));
             }
-            if profile.driver == ProviderDriverKind::CodexAppServer
-                && profile.codex_base_url().is_none()
-            {
-                // The instance then uses OpenAI's, and can sign in like any other.
-                profile.endpoint = None;
-            }
             let old = next.config.get(&profile.id);
-            // One stored before this check has no effect and does not get in the way of an edit.
-            if !profile.driver.takes_endpoint()
-                && profile.effective_endpoint() != profile.driver.default_endpoint()
-                && old.is_none_or(|p| p.driver != profile.driver || p.endpoint != profile.endpoint)
-            {
+            let is_kept =
+                old.is_some_and(|p| p.driver == profile.driver && p.endpoint == profile.endpoint);
+            if !profile.endpoint_fits() && !is_kept {
                 return Err(ProviderRegistryError::EndpointUnsupported {
                     driver: profile.driver.display_name(),
                 });
+            }
+            let is_codex = profile.driver == ProviderDriverKind::CodexAppServer;
+            if !profile.endpoint_fits() || (is_codex && profile.codex_base_url().is_none()) {
+                // It was stored before this check and has no effect, or is what Codex uses anyway.
+                profile.endpoint = profile.driver.default_endpoint().map(str::to_owned);
             }
             let prior_link = old.and_then(|p| p.local_account.as_ref());
             // General profile editors may change models and proxies, never
@@ -2171,13 +2168,20 @@ mod tests {
         let corp_fork = reg.fork_provider(&id("corp")?, None, None)?.ok_or("corp")?;
         assert!(reg.has_stored_key(&corp_fork));
         // A key goes to no server the user did not choose, so an address without effect is refused.
-        let mut grok =
-            liftgate_provider_instances::new_instance(id("grok-2")?, ProviderDriverKind::GrokAcp);
-        grok.endpoint = Some("https://llm.example.test/v1".into());
-        assert!(matches!(
-            reg.upsert_provider(grok, Some("test-only".into())),
-            Err(ProviderRegistryError::EndpointUnsupported { .. })
-        ));
+        for (driver, endpoint) in [
+            (ProviderDriverKind::GrokAcp, "https://llm.example.test/v1"),
+            (
+                ProviderDriverKind::CodexAppServer,
+                "https://api.anthropic.com/",
+            ),
+        ] {
+            let mut keyed = liftgate_provider_instances::new_instance(id("keyed")?, driver);
+            keyed.endpoint = Some(endpoint.into());
+            assert!(matches!(
+                reg.upsert_provider(keyed, Some("test-only".into())),
+                Err(ProviderRegistryError::EndpointUnsupported { .. })
+            ));
+        }
         let fresh = reg
             .add_driver_instance(ProviderDriverKind::AnthropicMessages, None)?
             .ok_or("fresh")?;

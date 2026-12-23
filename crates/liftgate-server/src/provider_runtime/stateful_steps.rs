@@ -540,17 +540,23 @@ where
 {
     let active_client_tools = &req.client_tools;
     let tool_choice = req.tool_constraints.as_deref();
-    // The turn takes tool calls from the newest registration.
-    let take_calls_from = |handle: Arc<McpSessionHandle>| {
+    // The turn takes tool calls from the newest registration, and none that comes too late.
+    let take_calls_from = |handle: Option<Arc<McpSessionHandle>>| {
         match shared_mcp_handle.lock() {
-            Ok(mut g) => *g = Some(handle),
-            Err(p) => *p.into_inner() = Some(handle),
+            Ok(mut g) => *g = handle,
+            Err(p) => *p.into_inner() = handle,
         }
         mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
     };
-    // Only then may another process start over. What the turn has not taken yet counts as seen.
-    let client_saw_nothing = || {
-        !any_client_event_emitted.load(Ordering::Acquire)
+    // Whether another process may do what this one failed to: only as long as the client has seen
+    // nothing. What the turn has not taken yet counts as seen.
+    let may_start_over = |err: &StatefulRpcError| {
+        let died = matches!(
+            err,
+            StatefulRpcError::ChannelClosed | StatefulRpcError::Spawn { .. }
+        );
+        (died || (shared_process.is_some() && err.shows_stale_process()))
+            && !any_client_event_emitted.load(Ordering::Acquire)
             && st_tx.capacity() == st_tx.max_capacity()
     };
     if dialect == StatefulDialect::CodeBuddyAcp
@@ -609,7 +615,7 @@ where
                 .and_then(|b| b.downcast_mut::<AttachedGrokMcpState>())
             {
                 attached.handle.sync_client_tools(active_client_tools);
-                take_calls_from(Arc::clone(&attached.handle));
+                take_calls_from(Some(Arc::clone(&attached.handle)));
 
                 let parked_len = attached.parked_calls.len();
                 for (idx, parked) in attached.parked_calls.drain(..).enumerate() {
@@ -725,12 +731,9 @@ where
                         idle_ms: Some(idle_ms),
                     });
                 }
-                Err(err) if client_saw_nothing() && err.is_cured_by_restart() => {
+                Err(err) if may_start_over(&err) => {
                     session.peer.blame(&err);
-                    match shared_mcp_handle.lock() {
-                        Ok(mut g) => *g = None,
-                        Err(p) => *p.into_inner() = None,
-                    }
+                    take_calls_from(None);
                 }
                 Err(err) => {
                     session.peer.blame(&err);
@@ -751,7 +754,7 @@ where
                 .map(|s| &s.handle);
             if let Some(handle) = handle {
                 handle.sync_client_tools(active_client_tools);
-                take_calls_from(Arc::clone(handle));
+                take_calls_from(Some(Arc::clone(handle)));
             }
 
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
@@ -788,12 +791,9 @@ where
                         idle_ms: Some(idle_ms),
                     });
                 }
-                Err(err) if client_saw_nothing() && err.is_cured_by_restart() => {
+                Err(err) if may_start_over(&err) => {
                     session.peer.blame(&err);
-                    match shared_mcp_handle.lock() {
-                        Ok(mut g) => *g = None,
-                        Err(p) => *p.into_inner() = None,
-                    }
+                    take_calls_from(None);
                 }
                 Err(err) => {
                     session.peer.blame(&err);
@@ -847,7 +847,7 @@ where
             Some(&handle),
             dynamic_name,
         );
-        take_calls_from(handle);
+        take_calls_from(Some(handle));
     } else {
         apply_step_choice(
             &mut full_prompt_text,
@@ -982,7 +982,7 @@ where
             }
             Err(err) => {
                 peer.blame(&err);
-                if !(may_be_stale && err.is_cured_by_restart() && client_saw_nothing()) {
+                if !(may_be_stale && may_start_over(&err)) {
                     return Err(err);
                 }
                 second_try = true;
@@ -993,7 +993,7 @@ where
                         handle.record_bridge_rules(rules);
                     }
                     turn_input.mcp_servers = vec![handle.server_config().clone()];
-                    take_calls_from(handle);
+                    take_calls_from(Some(handle));
                 }
             }
         }

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::adapters::{SessionCredentials, StatefulDialect, initialize_process};
 use crate::sessions::SessionKind;
-use crate::stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, Unanswered};
+use crate::stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig};
 
 /// How long a process takes new sessions. A sign-in or setting that changed outside Liftgate
 /// reaches the conversations that start after that.
@@ -150,6 +150,18 @@ impl Processes {
     }
 }
 
+/// Retires a process whose start did not finish, so that a request given up halfway leaves the
+/// others a process that works.
+struct Starting<'a>(Option<&'a StdioRpcPeer>);
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        if let Some(peer) = self.0 {
+            peer.retire();
+        }
+    }
+}
+
 impl crate::pool::StatefulSessionPool {
     /// Adds a session to the process for `key`, starting it when there is none. `None` when this
     /// CLI gives each session a process of its own.
@@ -181,8 +193,7 @@ impl crate::pool::StatefulSessionPool {
                 // Whoever started it gave up.
                 continue;
             }
-            // A start given up halfway leaves the others a process that works.
-            let starting = Unanswered::new(&process.peer, Duration::ZERO);
+            let mut starting = Starting(Some(&process.peer));
             let start = initialize_process(&process.peer, dialect, true, None, credentials);
             let init = tokio::time::timeout(START_TIMEOUT, start)
                 .await
@@ -191,7 +202,7 @@ impl crate::pool::StatefulSessionPool {
                 self.with_processes(|all| all.do_not_share(&process));
                 return Ok(None);
             }
-            starting.answered();
+            starting.0 = None;
             *ready = Some(init.clone());
             return Ok(Some(SharedPeer {
                 peer: process.peer.share(),

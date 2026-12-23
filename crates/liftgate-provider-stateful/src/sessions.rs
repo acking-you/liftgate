@@ -1,17 +1,21 @@
 //! Which session of a shared CLI process each message is for.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::stdio_rpc::{RpcInboundMessage, StatefulRpcError, lock};
 
 /// Bytes of messages a session may leave unread. A long answer to a client that has stopped
 /// reading fits.
 pub(crate) const MAX_UNREAD_BYTES: usize = 8 * 1024 * 1024;
+/// A CLI that has not opened a session for so long is not asked for others meanwhile.
+const SLOW_TO_OPEN: Duration = Duration::from_secs(10);
 
 /// How a CLI names its sessions, and how one of them ends while the process goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +84,7 @@ type Queued = (usize, RpcInboundMessage);
 pub(crate) struct Inbox {
     messages: Mutex<mpsc::Receiver<Queued>>,
     bytes: AtomicUsize,
+    was_cut: AtomicBool,
 }
 
 impl Inbox {
@@ -88,6 +93,7 @@ impl Inbox {
         let inbox = Self {
             messages: Mutex::new(messages),
             bytes: AtomicUsize::new(0),
+            was_cut: AtomicBool::new(false),
         };
         (sender, Arc::new(inbox))
     }
@@ -112,9 +118,15 @@ impl Inbox {
     }
 
     /// Frees what was not read.
-    fn clear(&self) {
+    fn cut(&self) {
+        self.was_cut.store(true, Ordering::Relaxed);
         let mut messages = lock(&self.messages);
         while messages.try_recv().is_ok() {}
+    }
+
+    /// Whether the peer missed messages.
+    pub(crate) fn was_cut(&self) -> bool {
+        self.was_cut.load(Ordering::Relaxed)
     }
 }
 
@@ -141,11 +153,10 @@ impl Listener {
 
 /// Someone waiting for the answer to a request.
 struct Waiter {
-    /// The peer that asked, where several share the connection.
-    peer: Option<u64>,
     reply: oneshot::Sender<Outcome>,
     /// Set for a request that opens a session.
     opens_for: Option<Listener>,
+    since: Instant,
 }
 
 /// Where a message goes.
@@ -179,12 +190,11 @@ impl Routes {
         self.max_unread = max_unread;
     }
 
-    /// Registers request `id` of `peer`, or returns `None` when no answer can come. The session it
-    /// opens goes to `opens_for`.
+    /// Registers request `id`, or returns `None` when no answer can come. The session it opens
+    /// goes to `opens_for`.
     pub(crate) fn wait(
         &mut self,
         id: u64,
-        peer: Option<u64>,
         opens_for: Option<Listener>,
     ) -> Option<oneshot::Receiver<Outcome>> {
         if self.reader_gone {
@@ -192,12 +202,19 @@ impl Routes {
         }
         let (reply, answer) = oneshot::channel();
         let waiter = Waiter {
-            peer,
             reply,
             opens_for,
+            since: Instant::now(),
         };
         self.waiters.insert(id, waiter);
         Some(answer)
+    }
+
+    /// Whether a session should have opened by now, also when nobody waits for it anymore.
+    pub(crate) fn is_slow_to_open(&self) -> bool {
+        self.waiters
+            .values()
+            .any(|waiter| waiter.opens_for.is_some() && waiter.since.elapsed() >= SLOW_TO_OPEN)
     }
 
     /// Hands out the answer to request `id`. Returns what ends a session nobody waits for anymore.
@@ -241,18 +258,9 @@ impl Routes {
             return Delivery::Done;
         }
         // A peer that far behind loses its session, so that it does not hold up the others.
-        let (peer, inbox) = (listener.peer, Arc::clone(&listener.inbox));
-        let end = self.leave(peer);
-        inbox.clear();
-        // Its turn fails here. A CLI answers for a session that was ended as for a finished turn.
-        let asked = |_: &u64, waiter: &mut Waiter| waiter.peer == Some(peer);
-        for (_, waiter) in self.waiters.extract_if(asked) {
-            let _ = waiter.reply.send(Err(StatefulRpcError::Rpc {
-                code: -32603,
-                message: "the client fell too far behind the provider's output".to_owned(),
-            }));
-        }
-        Delivery::Overrun(end)
+        listener.inbox.cut();
+        let peer = listener.peer;
+        Delivery::Overrun(self.leave(peer))
     }
 
     /// Lets `peer` go. Returns what ends the session it had.

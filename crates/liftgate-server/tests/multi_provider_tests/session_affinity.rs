@@ -920,8 +920,7 @@ for raw in sys.stdin:
     assert_ne!(status, StatusCode::OK, "{body}");
     assert_eq!(spawns(), before.1);
     // An instance with an address of its own sends conversations and key there only, and starts a
-    // process that knows no other. OpenAI's address leaves the choice to Codex, and another
-    // vendor's does not get a sign-in for OpenAI.
+    // process that knows no other. OpenAI's address leaves the choice to Codex.
     assert_eq!(logged("MODEL:"), logged("MODEL:openai None"));
     let mut codex = registry
         .profile(&ProviderId::try_new("codex-app-server").unwrap())
@@ -936,7 +935,6 @@ for raw in sys.stdin:
             "http://127.0.0.1:9/v1/responses",
             "MODEL:liftgate-endpoint http://127.0.0.1:9/v1",
         ),
-        ("https://api.anthropic.com", "MODEL:openai None"),
     ] {
         codex.endpoint = Some(endpoint.to_owned());
         registry.upsert_provider(codex.clone(), None).unwrap();
@@ -1055,13 +1053,13 @@ for raw in sys.stdin:
         .map(|i| json!({"role":(["user", "assistant"][i % 2]),"content":format!("message {i}.")}))
         .collect();
     many.push(json!({"role":"user","content":"Repeat all."}));
-    let tools: Vec<_> = (0..45)
+    let tools: Vec<_> = (0..60)
         .map(|i| json!({"name":format!("tool_{i}"),"input_schema":{"type":"object","properties":{}}}))
         .collect();
     let many = json!({"model":"grok-4.20","max_tokens":64,"tools":tools,"messages":many});
     let (_, _, whole) = api_with(&router, "POST", verbatim_uri, &[], Some(many)).await;
     assert!(whole.to_string().contains("message 1."), "{whole}");
-    assert!(whole.to_string().contains("tool_44"), "every tool: {whole}");
+    assert!(whole.to_string().contains("tool_59"), "every tool: {whole}");
     let hello = json!({"model":"grok-4.20","max_tokens":64,
                        "messages":[{"role":"user","content":"Hello"}]});
     let (_, _, hello) = api_with(&router, "POST", verbatim_uri, &[], Some(hello)).await;

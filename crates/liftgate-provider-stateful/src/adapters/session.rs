@@ -1,4 +1,5 @@
 use super::*;
+use crate::stdio_rpc::START_ANSWER_TIMEOUT;
 use liftgate_acp_catalog::{Model as AcpModel, Models as AcpModels, effort_id};
 
 /// `thread/start.config` switches the gateway turns off: the caller harness brings its own
@@ -910,7 +911,13 @@ where
                     );
                 }
             }
-            let _: Value = peer.request("turn/start", &turn_params).await?;
+            // It only accepts the turn, and does so at once unless it hangs.
+            let _: Value = tokio::time::timeout(
+                START_ANSWER_TIMEOUT,
+                peer.request("turn/start", &turn_params),
+            )
+            .await
+            .map_err(|_| StatefulRpcError::timeout(START_ANSWER_TIMEOUT))??;
             pump_codex_turn_stream(
                 peer,
                 custom_tool_names,

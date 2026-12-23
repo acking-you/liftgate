@@ -17,7 +17,6 @@ use tokio::{
     process::Command,
     sync::{Semaphore, mpsc, oneshot},
     task::JoinSet,
-    time::Instant,
 };
 use tokio_stream::StreamExt;
 use tokio_util::{
@@ -109,15 +108,13 @@ impl StatefulRpcError {
         }
     }
 
-    /// Whether the same request may do in a new process, because this one died, hangs or holds a
-    /// sign-in that was replaced.
+    /// Whether the process runs but may hang, or hold a sign-in that was replaced meanwhile. The
+    /// same request can then do in a new one.
     #[must_use]
-    pub const fn is_cured_by_restart(&self) -> bool {
+    pub const fn shows_stale_process(&self) -> bool {
         matches!(
             self,
-            Self::ChannelClosed
-                | Self::Spawn { .. }
-                | Self::Timeout { .. }
+            Self::Timeout { .. }
                 | Self::Upstream {
                     kind: UpstreamFailure::AuthRequired,
                     ..
@@ -289,41 +286,8 @@ pub struct RpcInboundMessage {
     pub params: Value,
 }
 
-/// How long a CLI may take to open a session in a process that others use too.
-const SESSION_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
-/// A process that has not opened a session by then gets no others once its client gives up.
-const SLOW_SESSION_OPEN: Duration = Duration::from_secs(10);
-
-/// Retires a process when a request to it is given up after `patience` without an answer.
-pub(crate) struct Unanswered<'a> {
-    peer: Option<&'a StdioRpcPeer>,
-    since: Instant,
-    patience: Duration,
-}
-
-impl<'a> Unanswered<'a> {
-    pub(crate) fn new(peer: &'a StdioRpcPeer, patience: Duration) -> Self {
-        Self {
-            peer: Some(peer),
-            since: Instant::now(),
-            patience,
-        }
-    }
-
-    pub(crate) fn answered(mut self) {
-        self.peer = None;
-    }
-}
-
-impl Drop for Unanswered<'_> {
-    fn drop(&mut self) {
-        if let Some(peer) = self.peer
-            && self.since.elapsed() >= self.patience
-        {
-            peer.retire();
-        }
-    }
-}
+/// How long a process that others use too may take to open a session or to accept a turn.
+pub(crate) const START_ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What goes to the child, one JSON object per line.
 struct Outbox {
@@ -504,7 +468,7 @@ impl StdioRpcPeer {
         if err.discredits_process() {
             self.retire();
         }
-        if err.is_cured_by_restart() {
+        if err.shows_stale_process() {
             self.connection.broken.store(true, Ordering::Relaxed);
         }
     }
@@ -512,7 +476,9 @@ impl StdioRpcPeer {
     /// Whether another session may open in this process.
     #[must_use]
     pub(crate) fn takes_sessions(&self) -> bool {
-        !self.connection.retired.load(Ordering::Relaxed) && !self.is_closed()
+        !self.connection.retired.load(Ordering::Relaxed)
+            && !self.is_closed()
+            && !lock(&self.connection.routes).is_slow_to_open()
     }
 
     /// Constructs a JSON-RPC peer over arbitrary async reader and writer streams.
@@ -736,7 +702,7 @@ impl StdioRpcPeer {
         // Nothing waits for an answer before its request is certain to go out.
         let room = out.tx.reserve().await;
         let room = room.map_err(|_| StatefulRpcError::ChannelClosed)?;
-        let answer = lock(routes).wait(id, self.shares_as, opens_for);
+        let answer = lock(routes).wait(id, opens_for);
         let answer = answer.ok_or(StatefulRpcError::ChannelClosed)?;
         room.send(line);
         Ok(answer)
@@ -777,12 +743,9 @@ impl StdioRpcPeer {
             let answer = self.start_rpc(method, params, Some(listener)).await?;
             answer.await.map_err(|_| StatefulRpcError::ChannelClosed)?
         };
-        let waiting = Unanswered::new(self, SLOW_SESSION_OPEN);
-        let opened = tokio::time::timeout(SESSION_OPEN_TIMEOUT, opened)
+        tokio::time::timeout(START_ANSWER_TIMEOUT, opened)
             .await
-            .map_err(|_| StatefulRpcError::timeout(SESSION_OPEN_TIMEOUT))?;
-        waiting.answered();
-        opened
+            .map_err(|_| StatefulRpcError::timeout(START_ANSWER_TIMEOUT))?
     }
 
     /// Dispatches a JSON-RPC 2.0 request and returns a `'static` response receiver so callers
@@ -837,6 +800,18 @@ impl StdioRpcPeer {
     /// Receives the next inbound notification or server-initiated request.
     pub async fn next_inbound(&self) -> Option<RpcInboundMessage> {
         self.inbox.get()?.next().await
+    }
+
+    /// Fails when messages were freed because this peer left too many unread. Its session is over
+    /// then, and what it got is not the whole answer.
+    pub(crate) fn ensure_nothing_lost(&self) -> Result<(), StatefulRpcError> {
+        if self.inbox.get().is_some_and(|inbox| inbox.was_cut()) {
+            return Err(StatefulRpcError::Rpc {
+                code: -32603,
+                message: "the client fell too far behind the provider's output".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Non-blocking drain of any already-buffered inbound notifications before closing a turn.

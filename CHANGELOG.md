@@ -20,6 +20,8 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - The `--endpoint` of a `codex-app-server` instance takes effect. Codex no longer reads the variable that Liftgate passed it in, so conversations and the key went to OpenAI instead of the server you chose. If you set one before, it applies from now on. The dashboard has a field for it and no longer clears it when you save the instance. Grok, CodeBuddy, Pi, Oh My Pi and Antigravity cannot use another address, and now say so.
+- An instance that you give another `--driver`, or make from one with `--from`, no longer keeps the address of the old vendor. One that you change also needs a key of its own, because its old key would have gone to the new vendor.
+- In passthrough mode, Grok and CodeBuddy get all of the client's tools. From the 41st on, they were left out without notice.
 - When Grok Bot's XML tool list runs out of room, the remaining tools are listed by name instead of disappearing.
 - Quota errors no longer name Antigravity when another provider refused the request.
 - When Claude Code loads an MCP tool in the middle of a turn, the conversation leaves nothing running behind on Codex app-server, Grok or CodeBuddy. Until now each such tool left one more process.

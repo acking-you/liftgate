@@ -1,10 +1,15 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::adapters::{StatefulDialect, StatefulStreamEvent, StatefulTurnInput, run_turn_on_peer};
+use crate::adapters::{
+    DynamicToolDisposition, StatefulDialect, StatefulStreamEvent, StatefulTurnInput,
+    execute_session_turn_step, open_dialect_session, run_turn_on_peer,
+};
+use crate::sessions::SessionKind;
 use crate::stdio_rpc::StdioRpcPeer;
 
 #[tokio::test]
@@ -252,73 +257,123 @@ async fn standard_acp_dialect_streams_updates_and_usage() {
     }));
 }
 
-/// Of two sessions in one process, one stops reading. It loses its session and what it had not
-/// read, and the other goes on.
+/// Of two sessions in one process, the client of one stops reading. That one loses its session and
+/// what it had not read, and its turn fails. The other goes on.
 #[tokio::test(start_paused = true)]
 async fn a_session_that_stops_reading_does_not_hold_up_another() {
-    let (client_read, mut cli) = tokio::io::duplex(1024);
-    let (cli_input, client_write) = tokio::io::duplex(1024);
-    let process = StdioRpcPeer::from_io(client_read, client_write, 1024 * 1024, None)
-        .serve(crate::sessions::SessionKind::Acp, 2_000);
-    let cli = tokio::spawn(async move {
-        let mut lines = BufReader::new(cli_input).lines();
-        for session in ["slow", "healthy"] {
-            let line = lines.next_line().await.unwrap().expect("a request");
-            let open: Value = serde_json::from_str(&line).expect("valid rpc");
-            let answer =
-                json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": session}});
-            cli.write_all(format!("{answer}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-        lines.next_line().await.unwrap().expect("a prompt");
-        for (session, count) in [("slow", 100), ("healthy", 1)] {
-            let update = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session}});
-            for _ in 0..count {
-                cli.write_all(format!("{update}\n").as_bytes())
-                    .await
-                    .unwrap();
+    for (dialect, kind) in [
+        (StatefulDialect::GrokAcp, SessionKind::Acp),
+        (StatefulDialect::CodexAppServer, SessionKind::CodexThread),
+    ] {
+        let (client_read, mut cli) = tokio::io::duplex(1024);
+        let (cli_input, client_write) = tokio::io::duplex(1024);
+        let process =
+            StdioRpcPeer::from_io(client_read, client_write, 1024 * 1024, None).serve(kind, 2_000);
+        let (ended_tx, ended) = oneshot::channel();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(cli_input).lines();
+            let mut sessions = vec!["healthy", "slow"];
+            let (mut prompt, mut ended_tx) = (Value::Null, Some(ended_tx));
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).expect("valid rpc");
+                let (id, mut out) = (req["id"].clone(), Vec::new());
+                let answer = |id: &Value, result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
+                match req["method"].as_str().unwrap_or_default() {
+                    // It opens these two and answers no other.
+                    "session/new" | "thread/start" => {
+                        if let Some(name) = sessions.pop() {
+                            let opened = json!({"sessionId": name, "thread": {"id": name}});
+                            out.push(answer(&id, opened));
+                        }
+                    }
+                    method @ ("session/prompt" | "turn/start") => {
+                        if method == "turn/start" {
+                            out.push(answer(&id, json!({})));
+                        }
+                        prompt = id;
+                        for (name, count) in [("slow", 100), ("healthy", 1)] {
+                            let text = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}});
+                            out.extend((0..count).map(|_| match kind {
+                                SessionKind::Acp => json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": name, "update": text}}),
+                                SessionKind::CodexThread => json!({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"threadId": name, "delta": "x"}}),
+                            }));
+                        }
+                    }
+                    // A CLI then answers for the prompt as if the turn was done.
+                    "session/close" | "thread/unsubscribe" => {
+                        out.push(answer(&prompt, json!({"stopReason": "cancelled"})));
+                        if let Some(ended) = ended_tx.take() {
+                            ended.send(req["params"].clone()).unwrap();
+                        }
+                    }
+                    _ => out.push(answer(&id, json!({}))),
+                }
+                for record in out {
+                    let line = format!("{record}\n");
+                    cli.write_all(line.as_bytes()).await.unwrap();
+                }
             }
-        }
-        let line = lines.next_line().await.unwrap().expect("the end of one");
-        let end: Value = serde_json::from_str(&line).expect("valid rpc");
-        (end, cli, lines)
-    });
-    let (slow, healthy) = (process.share(), process.share());
-    for peer in [&slow, &healthy] {
-        peer.open_session("session/new", &json!({}))
-            .await
-            .expect("opened");
-    }
-    // Its turn waits for a message when the client stops reading, and is not polled from then on.
-    let mut waiting = Box::pin(slow.next_inbound());
-    tokio::select! {
-        biased;
-        message = &mut waiting => panic!("nothing was sent yet: {message:?}"),
-        () = std::future::ready(()) => {}
-    }
-    let prompt = json!({"sessionId": "slow"});
-    let prompt = slow.start_request("session/prompt", &prompt).await.unwrap();
-    let message = healthy.next_inbound().await.expect("its own message");
-    assert_eq!(message.params["sessionId"], "healthy");
-    assert!(waiting.await.is_none(), "nothing is kept");
-    assert!(
-        prompt.await.unwrap().is_err(),
-        "a cut answer is no complete one"
-    );
-    assert!(slow.is_closed() && !healthy.is_closed());
-    let (end, _cli, _lines) = cli.await.unwrap();
-    assert_eq!(end["method"], "session/close");
-    assert_eq!(end["params"]["sessionId"], "slow");
+        });
+        let (slow, healthy) = (process.share(), process.share());
+        let input = StatefulTurnInput {
+            dialect,
+            model: String::new(),
+            effort: None,
+            system_instructions: None,
+            prompt_text: "ping".to_owned(),
+            images: Vec::new(),
+            cwd: PathBuf::from("."),
+            mcp_servers: Vec::new(),
+            dynamic_tools: Vec::new(),
+            base_url: None,
+        };
+        let init = json!({});
+        let slow_session = open_dialect_session(&slow, &init, &input, false, true).await;
+        let mut handle = slow_session.expect("opened");
+        let healthy_session = open_dialect_session(&healthy, &init, &input, false, true).await;
+        healthy_session.expect("opened");
 
-    // The CLI answers no more. A client that gives up soon proves nothing, a patient one does.
-    let params = json!({});
-    for (patience, takes_sessions) in [(9, true), (11, false)] {
-        let late = process.share();
-        let patience = std::time::Duration::from_secs(patience);
-        let open = late.open_session("session/new", &params);
-        assert!(tokio::time::timeout(patience, open).await.is_err());
-        assert_eq!(process.takes_sessions(), takes_sessions);
+        let (events, mut taken) = mpsc::channel(1);
+        let turn = tokio::spawn(async move {
+            let (_running, mut suspend) = watch::channel(false);
+            let done = execute_session_turn_step(
+                &slow,
+                &mut handle,
+                &HashSet::new(),
+                "",
+                None,
+                None,
+                "ping",
+                &[],
+                &events,
+                &mut suspend,
+                &mut |_, _| async { DynamicToolDisposition::SuspendToClient },
+            )
+            .await;
+            (slow, done.expect_err("a cut answer is no complete one"))
+        });
+        let message = healthy.next_inbound().await.expect("its own message");
+        assert!(message.params.to_string().contains("healthy"));
+        assert!(ended.await.unwrap().to_string().contains("slow"));
+        // Its client reads on at last.
+        let mut kept = 0;
+        while taken.recv().await.is_some() {
+            kept += 1;
+        }
+        assert!(kept < 5, "{kept} messages were kept");
+        let (slow, err) = turn.await.unwrap();
+        slow.blame(&err);
+        assert!(slow.is_closed() && !healthy.is_closed());
+
+        // The CLI opens no more. After ten seconds it is not asked again, also when nobody waits.
+        for takes_sessions in [true, false] {
+            assert!(process.takes_sessions());
+            let late = process.share();
+            let open = open_dialect_session(&late, &init, &input, false, true);
+            let patience = std::time::Duration::from_secs(6);
+            assert!(tokio::time::timeout(patience, open).await.is_err());
+            assert_eq!(process.takes_sessions(), takes_sessions);
+        }
     }
 }
 

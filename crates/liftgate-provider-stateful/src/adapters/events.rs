@@ -30,6 +30,7 @@ where
         };
 
         let Some(msg) = maybe_msg else {
+            peer.ensure_nothing_lost()?;
             if !suspended_calls.is_empty() {
                 let _ = events_tx
                     .send(Ok(StatefulStreamEvent::Completed {
@@ -345,6 +346,8 @@ where
                 while let Some(msg) = peer.try_next_inbound() {
                     forward_acp_notification(&msg.method, &msg.params, events_tx, codebuddy.as_deref_mut()).await;
                 }
+                // A session that was ended for its unread messages answers like a finished turn.
+                peer.ensure_nothing_lost()?;
                 let res_usage_val = prompt_res
                     .get("usage")
                     .or_else(|| prompt_res.get("_meta").and_then(|m| m.get("usage")))
