@@ -456,7 +456,7 @@ pub(crate) fn provider_upsert_body() -> Value {
         "required": ["profile"],
         "properties": {
             "profile": { "type": "object", "description": "The instance profile, as `providers_list` shows it." },
-            "api_key": { "type": "string", "description": "Write-only: absent keeps the stored key, except for another driver or another server of a Codex instance; empty removes it." },
+            "api_key": { "type": "string", "description": "Write-only: absent keeps the stored key, empty removes it." },
             "create": { "type": "boolean", "description": "Refuse when the id exists." }
         }
     })

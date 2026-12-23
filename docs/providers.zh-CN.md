@@ -293,7 +293,7 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
   -m claude-sonnet-5-5 --api-key-env CORP_LLM_KEY --proxy http://127.0.0.1:7890
 ```
 
-`codex-app-server` 实例也可以设置端点。Codex 会用你为它提供的 Key 把该实例的对话发到这个兼容 OpenAI 的服务。ChatGPT 登录只用于 OpenAI，不会发到那里。如果该服务不需要 Key，填写任意内容即可。更换端点后，旧 Key 会被清除。其他 CLI Provider 使用 CLI 自己的地址，设置端点会报错：
+`codex-app-server` 实例也可以设置端点。Codex 会用你为它提供的 Key 把该实例的对话发到这个兼容 OpenAI 的服务。ChatGPT 登录只用于 OpenAI，不会发到那里。如果该服务不需要 Key，填写任意内容即可。更换端点后，需要重新提供 Key 或环境变量。其他 CLI Provider 使用 CLI 自己的地址，设置端点会报错：
 
 ```bash
 lg provider add corp-codex --driver codex-app-server \

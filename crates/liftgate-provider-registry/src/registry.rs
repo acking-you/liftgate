@@ -1169,6 +1169,9 @@ impl ProviderRegistry {
 
     /// Inserts or replaces `profile`. `secret`: `None` keeps the vault, `Some("")` removes the
     /// stored key, anything else stores it (trimmed) in `credentials.json`.
+    ///
+    /// A key does not follow to another server ([`ProviderProfileConfig::keeps_key_of`]): with
+    /// `None` the stored one is removed, and a variable counts only if `profile` names a new one.
     pub fn upsert_provider(
         &self,
         profile: ProviderProfileConfig,
@@ -1245,6 +1248,13 @@ impl ProviderRegistry {
                 profile.endpoint = None;
             }
             let keeps_key = old.is_none_or(|old| profile.keeps_key_of(old));
+            if !keeps_key
+                && secret.is_none()
+                && matches!(profile.auth, ApiKeySource::Env { .. })
+                && old.is_some_and(|old| old.auth == profile.auth)
+            {
+                profile.auth = ApiKeySource::Stored;
+            }
             let prior_link = old.and_then(|p| p.local_account.as_ref());
             // General profile editors may change models and proxies, never
             // choose a native login, replace its command or overwrite its keys.

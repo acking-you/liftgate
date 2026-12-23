@@ -520,8 +520,9 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
 A `codex-app-server` instance takes an endpoint as well. Codex then sends the
 instance's conversations to that OpenAI-compatible server, with the key you give
 for it. A ChatGPT sign-in is for OpenAI only and never goes there. If the server
-needs no key, give any text as one. When you change the address, the old key is
-forgotten. The other CLI providers use the address of their CLI and refuse one:
+needs no key, give any text as one. When you change the address, give the key or
+its variable again. The other CLI providers use the address of their CLI and
+refuse one:
 
 ```bash
 lg provider add corp-codex --driver codex-app-server \

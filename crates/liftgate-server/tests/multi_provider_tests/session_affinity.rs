@@ -4,6 +4,7 @@ use super::*;
 async fn warm_codex_grok_and_pi_stateful_pools_reuse_single_child_process_across_tool_and_followup_turns()
  {
     use liftgate_server::mcp_bridge::LoopbackMcpServer;
+    use liftgate_types::telemetry::ProviderReadiness;
     use std::os::unix::fs::PermissionsExt;
 
     let tmp_dir = std::env::temp_dir().join(format!("lg-warm-stateful-{}", uuid::Uuid::new_v4()));
@@ -973,6 +974,22 @@ for raw in sys.stdin:
         "no key for another server signs in at OpenAI"
     );
     assert!(!registry.has_stored_key(&codex_id));
+    // A variable that was named for one server is not for the next, unless the edit says so.
+    let named = || ApiKeySource::Env {
+        var: "PATH".to_owned(),
+    };
+    for (endpoint, secret, readiness) in [
+        (corp, None, ProviderReadiness::Ready),
+        (
+            "http://127.0.0.1:9/v1",
+            None,
+            ProviderReadiness::MissingCredentials,
+        ),
+        (corp, None, ProviderReadiness::Ready),
+        ("http://127.0.0.1:9/v1", Some(""), ProviderReadiness::Ready),
+    ] {
+        assert_eq!(edit(endpoint, named(), secret), readiness);
+    }
     pool.evict_provider("codex-app-server");
 
     // The live ACP reader must reach the original batch via the reference

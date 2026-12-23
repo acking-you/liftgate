@@ -30,7 +30,7 @@ use liftgate_types::{
     provider::{
         ApiKeySource, ProviderDriverKind, ProviderId, ProviderProfileConfig, ProviderRegistryConfig,
     },
-    telemetry::{AcpProcessTelemetry, ProviderReadiness},
+    telemetry::AcpProcessTelemetry,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

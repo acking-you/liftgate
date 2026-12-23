@@ -93,11 +93,22 @@ const PASSTHROUGH: OptimizationPolicy = {
   media_retention: false,
 };
 
-/** Whether a Codex instance would be saved without the key for its server. The gateway forgets a stored key when that server changes. */
+/** Whether the draft sends a saved Codex instance to another server. Its key does not follow: the gateway forgets a stored one. */
+function changesServer(base: ProviderProfile | null, isNew: boolean, d: Draft): boolean {
+  return base !== null && !isNew && codexServer(d) !== codexServer(base);
+}
+
+/** Another endpoint for the draft. The saved variable was named for the saved server, so it is filled in for that one only. */
+function withEndpoint(base: ProviderProfile | null, isNew: boolean, d: Draft, endpoint: string): Partial<Draft> {
+  const saved = !isNew && base?.auth.kind === "env" ? base.auth.var : "";
+  const typed = d.envVar === saved ? "" : d.envVar;
+  return { endpoint, envVar: changesServer(base, isNew, { ...d, endpoint }) ? typed : typed || saved };
+}
+
+/** Whether a Codex instance would be saved without a key for its server. */
 function lacksServerKey(base: ProviderProfile | null, isNew: boolean, d: Draft): boolean {
-  const server = codexServer(d);
-  if (d.authKind === "none") return server !== "";
-  return d.authKind === "stored" && !isNew && !d.apiKey.trim() && base !== null && server !== codexServer(base);
+  if (d.authKind === "none") return codexServer(d) !== "";
+  return changesServer(base, isNew, d) && !(d.authKind === "stored" ? d.apiKey : d.envVar).trim();
 }
 
 /** Built-in model limits keyed by lower-cased id (empty on gateways without `default_catalog`). */
@@ -354,7 +365,8 @@ export function ProviderEditor({
         draft.authKind === "stored" && draft.apiKey.trim()
           ? draft.apiKey.trim()
           : draft.clearKey || draft.authKind !== "stored"
-            ? hasStoredKey
+            ? // Without a stored key to remove, it says that the variable is meant for the new server.
+              hasStoredKey || (draft.authKind === "env" && changesServer(base, isNew, draft))
               ? ""
               : undefined
             : undefined;
@@ -376,6 +388,7 @@ export function ProviderEditor({
         const detail = await client.providerDetail(profile.id).catch(() => null);
         if (detail) {
           const defaults = defaultsOf(detail.default_catalog);
+          setBase(detail.profile);
           setCatalog(detail.catalog);
           setLimitDefaults(defaults);
           setLimitDrafts(limitDraftsFrom(detail.catalog, defaults));
@@ -559,7 +572,7 @@ export function ProviderEditor({
                     value={draft.endpoint}
                     placeholder="https://api.openai.com/v1"
                     autoComplete="off"
-                    onChange={(ev) => patch({ endpoint: ev.target.value })}
+                    onChange={(ev) => patch(withEndpoint(base, isNew, draft, ev.target.value))}
                   />
                 </Field>
               )}
