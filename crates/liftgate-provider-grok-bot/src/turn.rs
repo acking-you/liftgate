@@ -835,6 +835,8 @@ impl Driver {
         if hashes.is_empty() {
             return;
         }
+        // A side question is not asked again.
+        let retry = retry && !hashes.ends_aside();
         let retry_input = retry.then(|| (hashes.len(), hashes.whole()));
         if !parts.is_empty() {
             hashes.push(&CanonicalMessage {

@@ -212,6 +212,10 @@ pub fn detect_harness_by_tools(client_tools: &[CanonicalToolSpec]) -> Option<Det
     let mut has_pi_file_schema = false;
     let mut pi_score: u32 = 0;
 
+    // WrongStack shares dsh's `plugin_manager` and its snake_case file tools.
+    let has_wrongstack_tools = client_tools
+        .iter()
+        .any(|spec| matches!(spec.name.as_str(), "tool_use" | "codebase-search"));
     let mut has_dsh_strong_identity = false;
     let mut has_dsh_file_schema = false;
     let mut has_dsh_distinct_companion = false;
@@ -565,6 +569,7 @@ pub fn detect_harness_by_tools(client_tools: &[CanonicalToolSpec]) -> Option<Det
         0
     };
     let dsh_effective = if !has_omp_identity
+        && !has_wrongstack_tools
         && !has_claude_strong_identity
         && (has_dsh_strong_identity
             || (has_dsh_file_schema && !has_pi_file_schema && has_dsh_distinct_companion))

@@ -2,6 +2,7 @@ pub use liftgate_codex_output::{ListingBatch as CodexListings, OutputLayout as C
 use serde::{Deserialize, Serialize};
 
 use crate::error::ValidationError;
+use crate::session_key::ResentHistory;
 
 /// Reasoning / thinking intensity requested by the API caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -808,7 +809,8 @@ pub fn detect_auxiliary_task(
     enable_native_web_search: bool,
     enable_native_web_fetch: bool,
 ) -> Option<AuxiliaryTaskKind> {
-    let last_user_text = last_user_plain_text(messages).unwrap_or_default();
+    let history = ResentHistory::of_instructions(system_instructions);
+    let last_user_text = last_user_plain_text(history, messages).unwrap_or_default();
     let trimmed_user = last_user_text.trim();
     let sys = system_instructions.unwrap_or_default();
     let conv_len = count_conversational_messages(messages);
@@ -1035,7 +1037,7 @@ fn is_auto_mode_classifier_prompt(sys: &str, user_text: &str) -> bool {
 /// for populating `server_tool_use` / `web_search_call` metadata when Gemini grounds directly.
 #[must_use]
 pub fn extract_search_query_hint(messages: &[CanonicalMessage]) -> Option<String> {
-    let raw = last_user_plain_text(messages)?;
+    let raw = last_user_plain_text(ResentHistory::of(messages), messages)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -1056,15 +1058,15 @@ pub fn extract_search_query_hint(messages: &[CanonicalMessage]) -> Option<String
     (!bounded.is_empty()).then_some(bounded)
 }
 
-fn last_user_plain_text(messages: &[CanonicalMessage]) -> Option<String> {
+fn last_user_plain_text(history: ResentHistory, messages: &[CanonicalMessage]) -> Option<String> {
     for skip_ephemeral in [true, false] {
         for msg in messages
             .iter()
             .rev()
             .filter(|m| m.role == CanonicalRole::User)
         {
-            let parts: Vec<&str> = msg
-                .parts
+            let parts: Vec<&str> = history
+                .lasting_parts(msg)
                 .iter()
                 .filter_map(|p| match p {
                     CanonicalPart::Text(t)

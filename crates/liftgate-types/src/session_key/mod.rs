@@ -4,6 +4,8 @@ mod codemode;
 mod codex_mail;
 pub use codex_mail::{CodexDelivery, CodexWait};
 mod prompt_plan;
+mod resent;
+pub use resent::ResentHistory;
 mod spill;
 mod system_append;
 #[cfg(test)]
@@ -80,6 +82,7 @@ pub fn compute_routing_plan(
     model: &ModelId,
     messages: &[CanonicalMessage],
 ) -> SessionRoutingPlan {
+    let history = ResentHistory::of(messages);
     let last_assistant_idx = messages
         .iter()
         .rposition(|m| m.role == CanonicalRole::Assistant);
@@ -100,7 +103,8 @@ pub fn compute_routing_plan(
         let trailing_substantive: Vec<usize> = (after_assistant..messages.len())
             .filter(|&i| {
                 messages.get(i).is_some_and(|m| {
-                    m.role == CanonicalRole::User && message_has_stable_hash_content(m, true)
+                    m.role == CanonicalRole::User
+                        && message_has_stable_hash_content(history, m, true)
                 })
             })
             .collect();
@@ -158,11 +162,12 @@ pub fn hash_conversation_with_reply(
     prior_messages: &[CanonicalMessage],
     assistant_reply: &CanonicalMessage,
 ) -> ConversationHash {
+    let history = ResentHistory::of(prior_messages);
     let mut hasher = init_base_hasher(system, tools, web_cfg, model);
     for msg in prior_messages {
-        feed_message_hash(&mut hasher, msg);
+        feed_message_hash(history, &mut hasher, msg);
     }
-    feed_message_hash(&mut hasher, assistant_reply);
+    feed_message_hash(history, &mut hasher, assistant_reply);
     hasher.finalize().into()
 }
 
@@ -174,9 +179,10 @@ pub fn hash_conversation_state(
     model: &ModelId,
     messages: &[CanonicalMessage],
 ) -> ConversationHash {
+    let history = ResentHistory::of(messages);
     let mut hasher = init_base_hasher(system, _tools, web_cfg, model);
     for msg in messages {
-        feed_message_hash(&mut hasher, msg);
+        feed_message_hash(history, &mut hasher, msg);
     }
     hasher.finalize().into()
 }
@@ -185,10 +191,20 @@ pub fn hash_conversation_state(
 /// `/compact` summarization requests (which swap `system`/`instructions` and clear `tools`)
 /// can still hit the warm pre-compaction ACP session with zero cold re-upload.
 #[must_use]
-pub fn hash_dialogue_state(_model: &ModelId, messages: &[CanonicalMessage]) -> ConversationHash {
+pub fn hash_dialogue_state(model: &ModelId, messages: &[CanonicalMessage]) -> ConversationHash {
+    hash_dialogue_excerpt(ResentHistory::of(messages), model, messages)
+}
+
+/// Like [`hash_dialogue_state`], for messages out of the middle of a conversation.
+#[must_use]
+pub fn hash_dialogue_excerpt(
+    history: ResentHistory,
+    _model: &ModelId,
+    messages: &[CanonicalMessage],
+) -> ConversationHash {
     let mut hasher = init_dialogue_hasher();
     for msg in messages {
-        feed_dialogue_message_hash(&mut hasher, msg);
+        feed_dialogue_message_hash(history, &mut hasher, msg);
     }
     hasher.finalize().into()
 }
@@ -199,11 +215,12 @@ pub fn hash_dialogue_with_reply(
     prior_messages: &[CanonicalMessage],
     assistant_reply: &CanonicalMessage,
 ) -> ConversationHash {
+    let history = ResentHistory::of(prior_messages);
     let mut hasher = init_dialogue_hasher();
     for msg in prior_messages {
-        feed_dialogue_message_hash(&mut hasher, msg);
+        feed_dialogue_message_hash(history, &mut hasher, msg);
     }
-    feed_dialogue_message_hash(&mut hasher, assistant_reply);
+    feed_dialogue_message_hash(history, &mut hasher, assistant_reply);
     hasher.finalize().into()
 }
 
@@ -233,18 +250,18 @@ fn init_base_hasher(
     hasher
 }
 
-fn feed_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
-    if !message_has_stable_hash_content(msg, false) {
+fn feed_message_hash(history: ResentHistory, hasher: &mut Sha256, msg: &CanonicalMessage) {
+    if !message_has_stable_hash_content(history, msg, false) {
         return;
     }
     match msg.role {
         CanonicalRole::User => hasher.update(b"\0role:user\0"),
         CanonicalRole::Assistant => hasher.update(b"\0role:assistant\0"),
     }
-    for part in &msg.parts {
+    for part in history.lasting_parts(msg) {
         match part {
             CanonicalPart::Text(text) => {
-                let cleaned = strip_unstable_harness_noise(text);
+                let cleaned = history.stable_text(msg.role, text);
                 let trimmed = cleaned.trim();
                 if !trimmed.is_empty() {
                     hasher.update(b"txt:");
@@ -293,21 +310,21 @@ fn feed_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
     }
 }
 
-fn feed_dialogue_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
-    if !message_has_stable_hash_content(msg, true) {
+fn feed_dialogue_message_hash(history: ResentHistory, hasher: &mut Sha256, msg: &CanonicalMessage) {
+    if !message_has_stable_hash_content(history, msg, true) {
         return;
     }
     match msg.role {
         CanonicalRole::User => hasher.update(b"\0role:user\0"),
         CanonicalRole::Assistant => hasher.update(b"\0role:assistant\0"),
     }
-    for part in &msg.parts {
+    for part in history.lasting_parts(msg) {
         match part {
             CanonicalPart::Text(text) => {
                 if is_developer_instructions_wrapper(text) {
                     continue;
                 }
-                let cleaned = strip_unstable_harness_noise(text);
+                let cleaned = history.stable_text(msg.role, text);
                 let trimmed = cleaned.trim();
                 if !trimmed.is_empty() {
                     hasher.update(b"txt:");
@@ -353,14 +370,18 @@ fn feed_dialogue_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
     }
 }
 
-fn message_has_stable_hash_content(msg: &CanonicalMessage, skip_developer_wrappers: bool) -> bool {
-    for part in &msg.parts {
+fn message_has_stable_hash_content(
+    history: ResentHistory,
+    msg: &CanonicalMessage,
+    skip_developer_wrappers: bool,
+) -> bool {
+    for part in history.lasting_parts(msg) {
         match part {
             CanonicalPart::Text(text) => {
                 if skip_developer_wrappers && is_developer_instructions_wrapper(text) {
                     continue;
                 }
-                if !strip_unstable_harness_noise(text).trim().is_empty() {
+                if !history.stable_text(msg.role, text).trim().is_empty() {
                     return true;
                 }
             }
@@ -630,7 +651,8 @@ pub fn request_resend_fingerprint(
             .to_le_bytes(),
     );
     if let Some(last) = messages.last() {
-        feed_message_hash(&mut hasher, last);
+        let history = ResentHistory::of(messages);
+        feed_message_hash(history, &mut hasher, last);
     }
     hasher.finalize().into()
 }

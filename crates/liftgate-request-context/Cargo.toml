@@ -1,0 +1,10 @@
+[package]
+name = "liftgate-request-context"
+description = "Text a harness sends with one request only, or takes out of a reply before it resends it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

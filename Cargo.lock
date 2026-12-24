@@ -2247,6 +2247,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-request-context"
+version = "0.3.62"
+
+[[package]]
 name = "liftgate-resource-budget"
 version = "0.3.62"
 dependencies = [
@@ -2419,6 +2423,7 @@ dependencies = [
  "liftgate-proxy-env",
  "liftgate-quota-groups",
  "liftgate-quota-ledger",
+ "liftgate-request-context",
  "liftgate-resource-budget",
  "liftgate-response-images",
  "liftgate-resumable-sessions",
@@ -2585,6 +2590,7 @@ dependencies = [
  "liftgate-codex-output",
  "liftgate-config-defaults",
  "liftgate-prompt-compact",
+ "liftgate-request-context",
  "liftgate-tool-parser",
  "liftgate-xml-tools",
  "serde",

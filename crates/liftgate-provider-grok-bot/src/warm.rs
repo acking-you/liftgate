@@ -99,14 +99,15 @@ impl WarmSession {
         previews: Previews,
         turns: u64,
     ) -> Self {
+        let (conversation_len, conversation_hash) = hashes.resent();
         Self {
             agent_id,
             session_id,
             bridge,
             fingerprint,
             tools_fingerprint,
-            conversation_len: hashes.len(),
-            conversation_hash: hashes.whole(),
+            conversation_len,
+            conversation_hash,
             retry_input: None,
             history_refs: Vec::new(),
             message_id,
@@ -152,26 +153,23 @@ impl WarmCache {
             .rev()
             .filter(|(_, e)| e.fingerprint == fingerprint)
             .filter_map(|(i, e)| {
-                let matches =
-                    |len, expected| (hashes.prefix(len) == Some(expected)).then_some((len, i));
-                if (messages.len() > e.conversation_len || e.retry_input.is_some())
-                    && (e.retry_input.is_none()
-                        || messages
-                            .get(e.conversation_len)
-                            .is_none_or(|m| m.role == CanonicalRole::User))
-                    && let Some(found) = matches(e.conversation_len, e.conversation_hash)
-                {
-                    return Some(found);
-                }
-                let (len, hash) = e.retry_input?;
                 // Never reuse a failed bot across a different assistant reply.
-                if messages
-                    .get(len)
-                    .is_some_and(|m| m.role != CanonicalRole::User)
-                {
-                    return None;
-                }
-                matches(len, hash)
+                let asked = |start: usize| {
+                    messages
+                        .get(start)
+                        .is_none_or(|m| m.role == CanonicalRole::User)
+                };
+                let start = hashes
+                    .after(e.conversation_len, e.conversation_hash)
+                    .filter(|&start| match e.retry_input {
+                        Some(_) => asked(start),
+                        None => start < messages.len(),
+                    })
+                    .or_else(|| {
+                        let (len, hash) = e.retry_input?;
+                        hashes.after(len, hash).filter(|&start| asked(start))
+                    })?;
+                Some((start, i))
             })
             .max();
         let taken = found.map(|(start, i)| (self.entries.remove(i), start));
