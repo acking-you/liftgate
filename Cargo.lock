@@ -1208,6 +1208,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-agy-catalogs"
+version = "0.3.61"
+dependencies = [
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+]
+
+[[package]]
 name = "liftgate-agy-home"
 version = "0.3.61"
 dependencies = [
@@ -2156,8 +2165,10 @@ name = "liftgate-provider-registry"
 version = "0.3.61"
 dependencies = [
  "dunce",
+ "liftgate-agy-catalogs",
  "liftgate-provider-instances",
  "liftgate-proxy-registry",
+ "liftgate-state-file",
  "liftgate-types",
  "serde",
  "serde_json",

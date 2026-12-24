@@ -12,8 +12,10 @@ default = []
 
 [dependencies]
 dunce = { workspace = true }
+liftgate-agy-catalogs = { workspace = true }
 liftgate-provider-instances = { workspace = true }
 liftgate-proxy-registry = { workspace = true }
+liftgate-state-file = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

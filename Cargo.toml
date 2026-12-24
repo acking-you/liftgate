@@ -75,6 +75,7 @@ members = [
     "crates/liftgate-provider-registry",
     "crates/liftgate-login-sessions",
     "crates/liftgate-login-runner",
+    "crates/liftgate-agy-catalogs",
     "crates/liftgate-agy-home",
     "crates/liftgate-provider-instances",
     "crates/liftgate-local-accounts",
@@ -207,6 +208,7 @@ liftgate-proxy-registry = { path = "crates/liftgate-proxy-registry", default-fea
 liftgate-provider-registry = { path = "crates/liftgate-provider-registry", default-features = false }
 liftgate-login-sessions = { path = "crates/liftgate-login-sessions" }
 liftgate-login-runner = { path = "crates/liftgate-login-runner" }
+liftgate-agy-catalogs = { path = "crates/liftgate-agy-catalogs", default-features = false }
 liftgate-agy-home = { path = "crates/liftgate-agy-home" }
 liftgate-provider-instances = { path = "crates/liftgate-provider-instances" }
 liftgate-local-accounts = { path = "crates/liftgate-local-accounts" }

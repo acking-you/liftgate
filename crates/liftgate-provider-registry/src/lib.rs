@@ -49,6 +49,8 @@ pub mod files {
     pub const LOCK: &str = "registry.lock";
     /// Bounded `previous_response_id` continuation history for native providers.
     pub const CONTINUATIONS: &str = "continuations.json";
+    /// The models each Antigravity instance last listed.
+    pub const AGY_CATALOGS: &str = liftgate_agy_catalogs::FILE;
     /// Sessions and their places in route graphs (written by `liftgate-routing`).
     pub const SESSION_AFFINITY: &str = "session-affinity.json";
 }

@@ -1,0 +1,13 @@
+[package]
+name = "liftgate-agy-catalogs"
+description = "The models each Antigravity instance last listed, kept over gateway restarts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }

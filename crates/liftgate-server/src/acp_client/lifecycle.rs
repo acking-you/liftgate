@@ -28,6 +28,12 @@ impl LiveAcpClient {
         Ok(client)
     }
 
+    /// The CLI without a process: the first turn or catalog read starts it.
+    #[must_use]
+    pub fn standby(cfg: LiveAcpConfig) -> Self {
+        Self::new(cfg, WorkerState::Standby)
+    }
+
     /// Register a second profile without starting a process or reserving a worker.
     #[must_use]
     pub fn add_workspace_peer(&mut self, session_cwd: PathBuf) -> Arc<Self> {

@@ -14,7 +14,10 @@ use liftgate_provider_registry::{
     persist::{PersistError, write_json_private},
 };
 use liftgate_scheduler::{Config, Edit, PERIOD_SECS, Policy, Scheduler, Spec};
-use liftgate_types::{provider::ProviderId, quota::QuotaFailureKind};
+use liftgate_types::{
+    provider::{ProviderDriverKind, ProviderId},
+    quota::QuotaFailureKind,
+};
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -354,6 +357,26 @@ fn specs<B: AcpBackend>(
     specs
 }
 
+/// Keeps what each running Antigravity instance lists: after a restart, or while the instance
+/// does not run, routing still knows which models it serves.
+fn note_agy_catalogs<B: AcpBackend>(state: &AppState<B>) {
+    let registry = state.telemetry.provider_registry();
+    for profile in registry.config_snapshot().providers {
+        if profile.driver != ProviderDriverKind::AgyAcp {
+            continue;
+        }
+        let generation = registry.catalog_generation(&profile.id);
+        let models = state
+            .agy_backends
+            .cached_for(&registry, &profile)
+            .map(|backend| backend.available_models())
+            .unwrap_or_default();
+        if !models.is_empty() {
+            registry.note_agy_catalog(&profile.id, generation, &models);
+        }
+    }
+}
+
 async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
     let ended = state
         .telemetry
@@ -525,6 +548,7 @@ pub async fn run<B: AcpBackend>(
     let mut next_reconcile = 0;
     while !*stop.borrow() {
         if service.now() >= next_reconcile {
+            note_agy_catalogs(&state);
             let mut specs = specs(&state, &ctx, *WARMUP && !service.invalid);
             if let Some(updater) = &updater {
                 service.inherit_update_period(updater).await;

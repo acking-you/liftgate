@@ -602,9 +602,9 @@ impl RequestScope {
     }
 }
 
-/// Keeps routing state: writes changed sessions and quota cooldowns every 2 seconds (off the
-/// async workers), drops expired sessions and drafts every minute, and writes once more when
-/// `stop` turns true.
+/// Keeps routing state: writes changed sessions, quota cooldowns and Antigravity model lists
+/// every 2 seconds (off the async workers), drops expired sessions and drafts every minute, and
+/// writes once more when `stop` turns true.
 pub async fn run_routing_maintenance(
     registry: Arc<ProviderRuntimeRegistry>,
     mut stop: watch::Receiver<bool>,
@@ -641,6 +641,9 @@ async fn flush_routing(registry: &Arc<ProviderRuntimeRegistry>) {
         }
         if let Err(err) = routing.flush_quota_cooldowns(crate::telemetry::unix_timestamp_ms()) {
             tracing::warn!(error = ?err, "failed to write quota cooldowns");
+        }
+        if let Err(err) = registry.flush_agy_catalogs() {
+            tracing::warn!(error = ?err, "failed to write Antigravity model lists");
         }
     })
     .await;
