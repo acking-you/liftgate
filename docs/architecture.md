@@ -149,19 +149,24 @@ on the gateway host, and agy's permission rules do not hold all of them. Its
 `browser` subagent reads the pages in the Chrome of the person there by itself,
 and several others send the model any picture there that a prompt names. So the
 gateway runs two main agents of its own, with only agy's web search and the
-client's tools. The general one, `--agent=liftgate`, is defined in the session
-folder (below). It keeps the part of agy's prompt that lists the MCP servers. A
+client's tools. Both are defined in the session folder (below). The general one,
+`--agent=liftgate`, keeps the part of agy's prompt that lists the MCP servers. A
 conversation stays with the agent it began with, so one from a gateway that used
 agy's own starts over from the client's history.
 
+agy says nothing when it does not find the agent that it is told to run, and
+takes its own. So each installed agy first has to name both agents in `agy
+agents`, asked for the session folder. Otherwise the gateway opens no session,
+reads no quota and draws nothing with it, and the error says to update agy. The
+gateway still starts, for the other providers and for that update. The folder
+and the agent come last on the command line, so an instance's own arguments
+cannot replace them.
+
 In `auto` mode the built-in account can run both. A new conversation with a
 declared shell and an editor or patch tool can start the
-`--agent=liftgate-client` worker on demand. The gateway asks each installed agy
-once, with `agy acp --help`, whether it has `--agent`. It does so in the slot
-reserved for the worker, and a busy process pool leaves the question open. The
-definition of the client agent lives in a temporary directory owned by the
-service and excludes agy's default components. If the empty catalog probe cannot
-connect, a new turn can fall back to the general agent before sending a prompt.
+`--agent=liftgate-client` worker on demand. This agent excludes agy's default
+components. If the empty catalog probe cannot connect, a new turn can fall back
+to the general agent before sending a prompt.
 Both workers share the process budget. Checkout, eviction and restoration track
 the agent that owns each session. The client agent's prompt lists no MCP server,
 so the first prompt of a session names the gateway's. In passthrough mode
@@ -192,11 +197,11 @@ in `agy-sessions/` under the state root, as `--gemini-dir`. There
 one that the user chose, so the settings, conversations and sign-in file stay.
 Instances on the same data share a folder. An empty `config/.migrated`
 keeps agy from copying what its older versions left there into `config`. The
-general agent is in `config/agents/`. An agy without `--agent` runs its own. The
-folder's rules then deny commands and file tools. agy tells the model so and the
-turn goes on. agy's workflows are Python scripts that these rules do not always
-cover, so `ANTIGRAVITY_PYTHON` also names an interpreter that does not exist.
-Plan quota reads and image drawing use the same folder.
+two agents are in `config/agents/`. The folder's rules deny commands and file
+tools to any other agent, such as the one that draws. agy tells the model so and
+the turn goes on. agy's workflows are Python scripts that these rules do not
+always cover, so in sessions `ANTIGRAVITY_PYTHON` also names an interpreter that
+does not exist. Plan quota reads and image drawing use the same folder.
 
 The gateway answers what agy still asks for. For an active prompt it selects
 `allow_once` for each call to the prompt's registered MCP server, which itself

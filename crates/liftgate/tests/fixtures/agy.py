@@ -8,15 +8,15 @@ import sys
 import uuid
 from pathlib import Path
 
-HELP = "  --agent   Agent for the ACP session"
 if "--version" in sys.argv:
     print("agy 1.6.1")
     sys.exit(0)
+if sys.argv[-1] == "agents":
+    folder = Path(sys.argv[1].removeprefix("--gemini_dir="))
+    print(*(agent.stem for agent in folder.glob("config/agents/*.md")), sep="\n")
+    sys.exit(0)
 if sys.argv[1:2] != ["acp"]:
     sys.exit(1)
-if "--help" in sys.argv:
-    print(HELP)
-    sys.exit(0)
 
 
 def send(**message):
@@ -24,15 +24,8 @@ def send(**message):
 
 
 assert not Path("AGENTS.md").exists()
-client_workspace = "--agent=liftgate-client" in sys.argv
-if client_workspace:
-    assert (Path.cwd() / ".agents/agents/liftgate-client.md").is_file()
-else:
-    # An agy that takes the option never runs its own main agent, whose tools
-    # and subagents work on this machine.
-    takes_agent = HELP.split()[0] == "--agent"
-    assert ("--agent=liftgate" in sys.argv) == takes_agent
-# Neither profile runs agy's own commands or what a person set up for agy. The
+client_workspace = sys.argv[-1] == "--agent=liftgate-client"
+# Neither agent has agy's own commands or what a person set up for agy. The
 # conversations and the sign-in of the home are still there.
 assert "--dangerously-skip-permissions" not in sys.argv
 assert shutil.which(os.environ["ANTIGRAVITY_PYTHON"]) is None
@@ -44,8 +37,10 @@ rules = json.loads((folder / "config/config.json").read_text())
 assert {"command(*)", "read_file(*)", "write_file(*)"} <= set(
     rules["userSettings"]["globalPermissionGrants"]["deny"]
 )
-agent = (folder / "config/agents/liftgate.md").read_text()
-assert "\ntools: [search_web, read_url_content]\n" in agent
+# When agy does not find the agent it runs its own, whose tools and subagents
+# work on this machine.
+agent = folder / "config/agents" / (sys.argv[-1].removeprefix("--agent=") + ".md")
+assert "\ntools: [search_web, read_url_content]\n" in agent.read_text()
 servers = {}
 
 

@@ -16,43 +16,32 @@ impl LiveAcpClient {
         };
         let client = Self::standby(cfg);
         if let Some(slot) = slot {
-            client.install(Arc::new(client.start_in(slot, 1).await?));
-            let _ = client.probe_catalog().await;
+            match LiveAcpGeneration::start(1, &client.cfg, slot).await {
+                Ok(worker) => {
+                    client.install(Arc::new(worker));
+                    let _ = client.probe_catalog().await;
+                }
+                // Each turn tries again and answers with this error. The other providers work, and
+                // an update of agy can still replace it.
+                Err(err) if err.refuses_agy() => {
+                    tracing::warn!(error = %format_error_chain(&err), "Antigravity cannot be used");
+                }
+                Err(err) => return Err(err),
+            }
         }
         Ok(client)
     }
 
     /// Register a second profile without starting a process or reserving a worker.
     #[must_use]
-    pub fn add_workspace_peer(&mut self, session_cwd: PathBuf) -> Arc<Self> {
+    pub fn add_workspace_peer(&mut self) -> Arc<Self> {
         let cfg = LiveAcpConfig {
             client_workspace: true,
-            session_cwd,
             ..self.cfg.clone()
         };
         let peer = Arc::new(Self::standby(cfg));
         self.workspace_peer = Some(Arc::clone(&peer));
         peer
-    }
-
-    pub(super) fn main_agent(&self) -> std::sync::MutexGuard<'_, Option<MainAgentSupport>> {
-        self.main_agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// When the executable was last changed. Others than the gateway update it too.
-    pub(super) fn installed_at(&self) -> Option<std::time::SystemTime> {
-        let meta = std::fs::metadata(&self.cfg.binary_path).ok()?;
-        meta.modified().ok()
-    }
-
-    pub(super) fn knows_main_agent(
-        &self,
-        installed: Option<std::time::SystemTime>,
-    ) -> Option<bool> {
-        let (at, supported) = (*self.main_agent())?;
-        (at == installed).then_some(supported)
     }
 
     /// The CLI without a process: the first turn or catalog read starts it.
@@ -64,7 +53,6 @@ impl LiveAcpClient {
         Self {
             cfg,
             workspace_peer: None,
-            main_agent: Mutex::new(None),
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(WorkerState::Standby),
@@ -409,6 +397,11 @@ impl LiveAcpClient {
                 *retry = None;
                 return Err(ErrorClass::UpstreamUnavailable);
             }
+            // The turn itself says what to do.
+            Ok(Err(err)) if err.refuses_agy() => {
+                *retry = None;
+                return Err(ErrorClass::Connection);
+            }
             Ok(Err(err)) => crate::error::acp_error_class(&err).unwrap_or(ErrorClass::Connection),
             Err(_) => ErrorClass::Timeout,
         };
@@ -543,10 +536,6 @@ impl AcpBackend for Arc<LiveAcpClient> {
         _permit: &liftgate_resource_budget::Permit,
     ) -> Result<QuotaSnapshot, QuotaFailure> {
         self.quota_session().await
-    }
-
-    fn takes_main_agent(&self) -> bool {
-        self.knows_main_agent(self.installed_at()).unwrap_or(true)
     }
 
     fn needs_worker(&self) -> bool {

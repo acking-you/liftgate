@@ -90,8 +90,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let peer = agy_backends
         .as_ref()
         .filter(|_| !is_ephemeral_aux)
-        .and_then(|p| p.client_workspace_for(&backend))
-        .filter(|client| client.takes_main_agent());
+        .and_then(|p| p.client_workspace_for(&backend));
     if !scoped_pi && let Some(plan) = &initial_routing {
         pool.wait_for_routing(plan).await;
     }
@@ -119,11 +118,9 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         .prepare_worker(selected, agy_backends.as_deref(), permit)
         .await;
     // Only fall back during the empty catalog probe, before any prompt.
-    // A downgraded CLI can no longer restore a persisted client session.
     let (backend, available) = match selected.live_catalog().await {
         Err(liftgate_route_graph::ErrorClass::Connection)
-            if !Arc::ptr_eq(selected, &backend)
-                && (owner.is_none() || !selected.takes_main_agent()) =>
+            if !Arc::ptr_eq(selected, &backend) && owner.is_none() =>
         {
             tracing::warn!(
                 "could not start the optional agy client agent, using the default agent"
@@ -160,7 +157,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let bridge_compatible = |config: ResumableSessionConfig| {
         config.is_compatible_with(
             backend.uses_client_workspace(),
-            backend.takes_main_agent(),
             mcp_enabled && cfg.mcp_server.is_some(),
             verbatim,
             optimization.tool_virtualization,
@@ -1175,11 +1171,9 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     );
     let msg_count = req.messages.len();
     let client_workspace = backend.uses_client_workspace();
-    let own_agent = backend.takes_main_agent();
     let compat_turn = |rec: &ResumableSessionRecord| {
         rec.config.is_compatible_with(
             client_workspace,
-            own_agent,
             want_mcp,
             passthrough,
             optimization.tool_virtualization,
@@ -1189,7 +1183,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     // Compaction sends no tools, but a resumed MCP append must still be valid
     // for its new endpoint. Passthrough sessions never received bridge rules.
     let compat_compaction = |rec: &ResumableSessionRecord| {
-        rec.config.fits_agent(client_workspace, own_agent)
+        rec.config.fits_agent(client_workspace)
             && (!rec.config.mcp_enabled
                 || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt)))
     };

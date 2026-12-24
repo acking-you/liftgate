@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_provider_instances::{AgySessionFolder, prepare};
 
 /// `agy` runs a workflow, a Python script, on this machine. With an API key no permission rule
 /// covers it, and the user's settings can answer every question of `agy` with yes, so its workflows
@@ -13,62 +14,11 @@ impl LiveAcpClient {
     ) -> Result<LiveAcpGeneration, AcpError> {
         let slot = gate
             .map_or_else(WorkerPermit::acquire, WorkerGate::take_slot)
-            .map_err(|source| self.spawn_error(source))?;
-        self.start_in(slot, id).await
-    }
-
-    /// Runs `--help` in the reserved worker slot first. Contention never populates the capability
-    /// cache or needs a second slot on a small host.
-    pub(super) async fn start_in(
-        &self,
-        slot: WorkerPermit,
-        id: u64,
-    ) -> Result<LiveAcpGeneration, AcpError> {
-        let installed = self.installed_at();
-        let supported = match self.knows_main_agent(installed) {
-            Some(value) => value,
-            None => match self.supports_main_agent().await {
-                Ok(value) => {
-                    *self.main_agent() = Some((installed, value));
-                    value
-                }
-                // No answer. Only an old `agy` does not take the option.
-                Err(_) => true,
-            },
-        };
-        if !supported && self.cfg.client_workspace {
-            return Err(self.spawn_error(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "this agy CLI does not support --agent",
-            )));
-        }
-        LiveAcpGeneration::start(id, &self.cfg, slot, supported).await
-    }
-
-    fn spawn_error(&self, source: std::io::Error) -> AcpError {
-        AcpError::SpawnProcess {
-            path: self.cfg.binary_path.clone(),
-            source,
-        }
-    }
-
-    async fn supports_main_agent(&self) -> std::io::Result<bool> {
-        let mut cmd = Command::new(&self.cfg.binary_path);
-        cmd.args(["acp", "--help"])
-            .current_dir(&self.cfg.session_cwd)
-            .stdin(Stdio::null());
-        configure_acp_child_env(&mut cmd, self.cfg.agy_proxy.as_ref());
-        configure_command_group(&mut cmd);
-        let output =
-            tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await??;
-        if !output.status.success() {
-            return Err(std::io::Error::other("agy acp --help failed"));
-        }
-        Ok([output.stdout, output.stderr].iter().any(|bytes| {
-            String::from_utf8_lossy(bytes)
-                .lines()
-                .any(|line| line.split_whitespace().next() == Some("--agent"))
-        }))
+            .map_err(|source| AcpError::SpawnProcess {
+                path: self.cfg.binary_path.clone(),
+                source,
+            })?;
+        LiveAcpGeneration::start(id, &self.cfg, slot).await
     }
 }
 
@@ -77,48 +27,41 @@ impl LiveAcpGeneration {
         id: u64,
         cfg: &LiveAcpConfig,
         slot: WorkerPermit,
-        takes_main_agent: bool,
     ) -> Result<Self, AcpError> {
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
-        if cfg.home.is_some() || cfg.folder.is_some() {
-            // Off the async workers: on macOS this unlocks the home's own keychain, which a
-            // restart locks.
-            let (home, folder) = (cfg.home.clone(), cfg.folder.clone());
-            tokio::task::spawn_blocking(move || {
-                if let Some(home) = home {
-                    home.prepare()?;
-                }
-                if let Some(folder) = folder {
-                    folder.prepare()?;
-                }
-                Ok::<_, liftgate_provider_instances::HomeError>(())
+        let mut agy = std::process::Command::new(&cfg.binary_path);
+        configure_acp_std_child_env(&mut agy, cfg.agy_proxy.as_ref());
+        let (home, folder) = (cfg.home.clone(), cfg.folder.clone());
+        // Off the async workers: on macOS this unlocks the home's own keychain, which a restart
+        // locks, and a new `agy` first has to name the folder's agents.
+        let agy = tokio::task::spawn_blocking(move || {
+            prepare(&mut agy, home.as_ref(), folder.as_ref()).map(|()| agy)
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|prepared| {
+            prepared.map_err(|err| {
+                let kind = if err.refuses_agy() {
+                    std::io::ErrorKind::Unsupported
+                } else {
+                    std::io::ErrorKind::Other
+                };
+                std::io::Error::new(kind, err)
             })
-            .await
-            .map_err(std::io::Error::other)
-            .and_then(|prepared| prepared.map_err(std::io::Error::other))
-            .map_err(|source| AcpError::SpawnProcess {
-                path: cfg.binary_path.clone(),
-                source,
-            })?;
-        }
+        })
+        .map_err(|source| AcpError::SpawnProcess {
+            path: cfg.binary_path.clone(),
+            source,
+        })?;
 
-        let mut cmd = Command::new(&cfg.binary_path);
+        let mut cmd = Command::from(agy);
         cmd.arg("acp");
         // The front process and its worker each load a Go runtime. In a small
         // budget, let the official CLI serve the single admitted turn directly.
         let policy = liftgate_resource_budget::limits();
         if policy.process_per_session {
             cmd.arg("--process-per-session");
-        }
-        if cfg.client_workspace {
-            cmd.arg(liftgate_provider_instances::AgyClientWorkspace::AGENT_ARG);
-        }
-        if let Some(folder) = &cfg.folder {
-            cmd.arg("--gemini-dir").arg(folder.path());
-            if takes_main_agent && !cfg.client_workspace {
-                cmd.arg(liftgate_provider_instances::AgySessionFolder::AGENT_ARG);
-            }
         }
         let overrides_customizations = cfg
             .extra_args
@@ -134,16 +77,22 @@ impl LiveAcpGeneration {
                 arg.as_str(),
                 "--process-per-session" | "--process-per-session=true"
             )
-        }))
-        .current_dir(&canonical_cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        configure_acp_child_env(&mut cmd, cfg.agy_proxy.as_ref());
-        cmd.env(NO_WORKFLOWS.0, NO_WORKFLOWS.1);
-        if let Some(home) = &cfg.home {
-            home.apply_env(cmd.as_std_mut());
+        }));
+        if let Some(folder) = &cfg.folder {
+            // Last, so that no argument of the instance replaces them.
+            cmd.arg("--gemini-dir")
+                .arg(folder.path())
+                .arg(if cfg.client_workspace {
+                    AgySessionFolder::CLIENT_AGENT_ARG
+                } else {
+                    AgySessionFolder::AGENT_ARG
+                });
         }
+        cmd.current_dir(&canonical_cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.env(NO_WORKFLOWS.0, NO_WORKFLOWS.1);
         configure_command_group(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|source| AcpError::SpawnProcess {

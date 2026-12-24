@@ -24,17 +24,6 @@ pub(crate) enum AgyBridgeRules {
     Passthrough,
 }
 
-/// The main agent that `agy` runs. It decides what the CLI itself brings to a session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgyAgent {
-    /// The one of the client workspace, without `agy`'s prompt sections.
-    Client,
-    /// The one of the gateway's folder, with some of them.
-    Gateway,
-    /// `agy`'s own: the CLI is too old for another.
-    Cli,
-}
-
 /// One `agy acp` turn, as [`agy_trace`] describes it.
 pub(crate) struct AgyTurn<'a> {
     /// Agent name and version `agy` reported at `initialize`.
@@ -49,29 +38,23 @@ pub(crate) struct AgyTurn<'a> {
     pub(crate) native_web_search: bool,
     /// `true` when the session's `systemPrompt.append` is not empty.
     pub(crate) has_session_prompt: bool,
-    /// `true` when `agy` runs with a folder of the gateway's own.
-    pub(crate) own_folder: bool,
-    pub(crate) agent: AgyAgent,
+    /// `true` for the client agent, without `agy`'s prompt sections. The general one has some.
+    pub(crate) client_agent: bool,
 }
 
-/// `agy acp` keeps the prompt and tools of its main agent and appends the session prompt after them.
+/// `agy acp` keeps the prompt and tools of its main agent, one of the gateway's two, and appends the
+/// session prompt after them.
 pub(crate) fn agy_trace(turn: AgyTurn<'_>) -> ProviderHostPromptTrace {
     let forbidden = AGY_FORBIDDEN_HOST_TOOLS.replace('`', "");
-    let few_tools = "search_web, call_mcp_tool, list_resources, read_resource, manage_task";
-    let (sections, tools) = match turn.agent {
-        AgyAgent::Client => ("none", few_tools.to_owned()),
-        AgyAgent::Gateway => (
-            "<user_information>, <mcp_servers>, <messaging>, <artifacts>, <skills>, <guidelines>, <communication_style>",
-            few_tools.to_owned(),
-        ),
-        AgyAgent::Cli => (
-            "<identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>",
-            format!("{forbidden}, call_mcp_tool, search_web"),
-        ),
+    let sections = if turn.client_agent {
+        "none"
+    } else {
+        "<user_information>, <mcp_servers>, <messaging>, <artifacts>, <skills>, <guidelines>, <communication_style>"
     };
     let mut host_components = vec![
         format!("Host prompt sections: {sections}"),
-        format!("Host built-in tools: {tools}"),
+        "Host built-in tools: search_web, call_mcp_tool, list_resources, read_resource, manage_task"
+            .to_owned(),
     ];
     if let Some(server) = turn.mcp_server {
         host_components.push(format!(
@@ -85,19 +68,10 @@ pub(crate) fn agy_trace(turn: AgyTurn<'_>) -> ProviderHostPromptTrace {
         AgyBridgeRules::Xml => Some("`call_mcp_tool` and every `mcp_*` tool"),
         AgyBridgeRules::Passthrough => None,
     };
-    let mut suppressed_or_neutralized = Vec::new();
-    if turn.own_folder {
-        suppressed_or_neutralized.push("MCP servers, plugins, rules, hooks and skills from the user's `~/.gemini/config` not loaded (`--gemini-dir`)".to_owned());
-        suppressed_or_neutralized.push(
-            match turn.agent {
-                AgyAgent::Client | AgyAgent::Gateway => {
-                    "Host commands, file tools, workflows and subagents left out (`--agent`)"
-                }
-                AgyAgent::Cli => "Host commands and file tools denied by `agy`'s permission rules",
-            }
-            .to_owned(),
-        );
-    }
+    let mut suppressed_or_neutralized = vec![
+        "MCP servers, plugins, rules, hooks and skills from the user's `~/.gemini/config` not loaded (`--gemini-dir`)".to_owned(),
+        "Host commands, file tools, workflows and subagents left out (`--agent`)".to_owned(),
+    ];
     if let Some(mcp_rule) = mcp_rule {
         suppressed_or_neutralized.push(format!(
             "Bridge rules forbid host tools {forbidden} and {mcp_rule}"

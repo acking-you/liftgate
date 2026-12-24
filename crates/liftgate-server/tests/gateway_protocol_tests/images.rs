@@ -20,7 +20,10 @@ set -eu
 case "$*" in *private-prompt*|*--dangerously-skip-permissions*) exit 11 ;; esac
 # The folder without the user's own MCP servers, for each command that takes one.
 case "$1" in "--gemini_dir=$HOME/agy-sessions/"*) ;; *) exit 14 ;; esac
-test "$2" != --version || exit 0
+if test "$2" = agents; then
+  test ! -f "$HOME/old" || exit 0
+  echo liftgate; echo liftgate-client; exit 0
+fi
 case "$*" in *--no-server*--input-format*stream-json*--settings*strict*) ;; *) exit 12 ;; esac
 IFS= read -r line
 case "$line" in *private-prompt*) ;; *) exit 13 ;; esac
@@ -174,6 +177,14 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         send(path, "Bearer invalid", basic.clone()).await.0,
         StatusCode::UNAUTHORIZED
     );
+    // An agy that does not find the gateway's agents would load the user's servers.
+    let old = home.0.join("old");
+    std::fs::write(&old, "")?;
+    let (status, bytes) = send(path, key, basic.clone()).await;
+    let refused = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert!(refused.contains("lg agy update"), "{refused}");
+    std::fs::remove_file(old)?;
     for options in [
         json!({"size":"512x512", "aspect_ratio":"16:9"}),
         json!({"n":0}),

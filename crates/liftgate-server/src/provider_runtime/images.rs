@@ -3,8 +3,9 @@
 
 use liftgate_images::{ImageModel, ImageProvider, ImageRequest, ImageResponse};
 use liftgate_provider_agy_images as agy;
-use liftgate_provider_instances::{AgySignIn, prepare_command};
+use liftgate_provider_instances::{AgySignIn, HomeError, prepare_command};
 use liftgate_resource_budget::{Permit, WorkerPermit};
+use liftgate_types::error::format_error_chain;
 use liftgate_types::provider::{ProviderDriverKind, ProviderProfileConfig};
 
 use super::{ProviderRegistry, ProviderRuntimeRegistry};
@@ -136,6 +137,8 @@ pub(crate) enum Error {
     Busy,
     #[error("Image generator unavailable for this instance")]
     Unavailable,
+    #[error(transparent)]
+    Agy(HomeError),
     #[error("Invalid image input")]
     Input(#[from] liftgate_images::InvalidRequest),
     #[error("Could not prepare the image worker")]
@@ -159,6 +162,15 @@ impl Error {
                     openai_code: "invalid_image_request",
                     anthropic_type: "invalid_request_error",
                     message: err.to_string(),
+                };
+            }
+            Self::Agy(err) => {
+                return GatewayError::UpstreamProviderHttp {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    openai_type: "server_error",
+                    openai_code: "image_provider_unavailable",
+                    anthropic_type: "api_error",
+                    message: format_error_chain(err),
                 };
             }
             Self::Unavailable => (
@@ -261,7 +273,13 @@ async fn agy_provider<B: AcpBackend>(
         prepare_command(&mut command, own.as_ref(), folder.as_ref()).map(|()| command)
     })
     .await?
-    .map_err(|_| Error::Unavailable)?;
+    .map_err(|err| {
+        if err.refuses_agy() {
+            Error::Agy(err)
+        } else {
+            Error::Unavailable
+        }
+    })?;
     let max_bytes = state.config.limits.max_body_bytes().get();
     tokio::task::spawn_blocking(move || {
         let references = request.options.take_reference_pngs()?;

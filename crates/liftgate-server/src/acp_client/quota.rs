@@ -30,6 +30,10 @@ pub(crate) fn acp_failure(error: &AcpError) -> QuotaFailure {
             kind: QuotaFailureKind::NotInstalled,
             message: AGY_NOT_INSTALLED.to_owned(),
         },
+        _ if error.refuses_agy() => QuotaFailure {
+            message: format_error_chain(error),
+            ..upstream()
+        },
         _ => upstream(),
     }
 }

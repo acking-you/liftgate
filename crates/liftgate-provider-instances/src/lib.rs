@@ -7,7 +7,7 @@ use liftgate_types::provider::{
 use std::path::{Path, PathBuf};
 
 pub use liftgate_agy_home::{
-    AgyHome, AgySessionFolder, HomeError, ISOLATES_SIGN_IN, KEYCHAIN as KEYCHAIN_PATH,
+    AgyHome, AgySessionFolder, HomeError, ISOLATES_SIGN_IN, KEYCHAIN as KEYCHAIN_PATH, prepare,
     prepare_command,
 };
 
@@ -584,40 +584,6 @@ pub fn agy_sign_in(
         AgySignIn::Unavailable
     } else {
         AgySignIn::Shared
-    }
-}
-
-/// A workspace-local main agent for the official CLI. The directory belongs to
-/// the supervised client so the profile survives worker recycling. Never write
-/// customizations into a caller's project or global Antigravity home.
-pub struct AgyClientWorkspace(tempfile::TempDir);
-
-impl AgyClientWorkspace {
-    pub const AGENT_ARG: &str = "--agent=liftgate-client";
-    /// How the name of every workspace starts.
-    pub const PREFIX: &str = "liftgate-client-";
-
-    pub fn create_in(parent: &Path) -> std::io::Result<Self> {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(Self::PREFIX);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let root = builder.tempdir_in(parent)?;
-        let agents = root.path().join(".agents/agents");
-        std::fs::create_dir_all(&agents)?;
-        std::fs::write(
-            agents.join("liftgate-client.md"),
-            include_str!("liftgate-client.md"),
-        )?;
-        Ok(Self(root))
-    }
-
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        self.0.path()
     }
 }
 

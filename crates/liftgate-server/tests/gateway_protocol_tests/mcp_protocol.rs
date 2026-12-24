@@ -1899,7 +1899,7 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
 #[cfg(unix)]
 #[tokio::test]
 async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std::error::Error>> {
-    use liftgate_provider_instances::{AgyClientWorkspace, AgySessionFolder};
+    use liftgate_provider_instances::AgySessionFolder;
     use liftgate_server::{
         acp_client::{BinarySwapGuard, LiveAcpClient, LiveAcpConfig},
         agy_instances::AgyBackendPool,
@@ -1907,14 +1907,14 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     use std::{fs, os::unix::fs::PermissionsExt};
 
     let dir = TestDir::new()?;
-    let workspace = AgyClientWorkspace::create_in(&dir.0)?;
     let data = dir.0.join(".gemini/antigravity-cli");
     fs::create_dir_all(&data)?;
     fs::write(data.join("kept"), "")?;
     let program = dir.0.join("agy");
     let current = include_str!("../../../liftgate/tests/fixtures/agy.py");
     let broken = "#!/bin/sh\nexit 1\n";
-    let legacy = current.replace("  --agent ", "  --agent-log ");
+    // It finds no agent of the gateway's, and would run its own without a word.
+    let legacy = current.replace("agent.stem for", "'' for");
     let install = |source: &str| {
         fs::write(&program, source)?;
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700))
@@ -1933,7 +1933,7 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         folder: Some(AgySessionFolder::new(&dir.0, data)),
     })
     .await?;
-    let peer = primary.add_workspace_peer(workspace.path().to_owned());
+    let peer = primary.add_workspace_peer();
     let primary = Arc::new(primary);
     let mut state = test_state_with_mcp(Arc::new(Arc::clone(&primary)), 30, None).await;
     state.agy_backends = Arc::new(
@@ -1942,11 +1942,12 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     );
     let pool = Arc::clone(&state.pool);
     let app = build_router(state);
+    let refusal = "this agy does not take Liftgate's agents";
     for (replacement, expected) in [
-        (None, "gateway-pong"),
+        (None, refusal),
         (Some(current), "client-pong"),
         (Some(broken), "client-pong"),
-        (Some(&legacy), "gateway-pong"),
+        (Some(&legacy), "client-pong"),
     ] {
         if let Some(source) = replacement {
             let swapped = primary
@@ -1963,10 +1964,10 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
                     },
                 )
                 .await;
-            if source == broken {
-                assert!(swapped.is_err());
-            } else {
+            if source == current {
                 assert!(swapped?.is_some());
+            } else {
+                assert!(swapped.is_err());
             }
         }
         let body = json!({
@@ -1979,8 +1980,13 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
             ]
         });
         // A verbatim prompt describes no tool. Only the usual agent names them all.
+        let verbatim = if expected == refusal {
+            refusal
+        } else {
+            "gateway-pong"
+        };
         for (path, expected) in [
-            ("/p/agy@passthrough/v1/chat/completions", "gateway-pong"),
+            ("/p/agy@passthrough/v1/chat/completions", verbatim),
             ("/v1/chat/completions", expected),
         ] {
             let res = app
@@ -1992,6 +1998,13 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
                 )
                 .await?;
             let json: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+            if expected == refusal {
+                let message = json["error"]["message"].as_str().unwrap_or_default();
+                assert!(message.contains(refusal), "{json}");
+                // No session started without the agent.
+                assert!(!dir.0.join("starts").exists());
+                continue;
+            }
             assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
         }
 

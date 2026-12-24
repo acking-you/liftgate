@@ -105,9 +105,8 @@ impl ResumableSessionConfig {
     /// Whether a process with this main agent may go on with the conversation, which keeps the
     /// agent it began with.
     #[must_use]
-    pub const fn fits_agent(self, client_workspace: bool, own_agent: bool) -> bool {
-        self.client_workspace == client_workspace
-            && (self.own_agent || client_workspace || !own_agent)
+    pub const fn fits_agent(self, client_workspace: bool) -> bool {
+        self.client_workspace == client_workspace && (self.own_agent || client_workspace)
     }
 
     /// Returns `true` when a persisted session created under `self` can safely serve a turn
@@ -116,7 +115,6 @@ impl ResumableSessionConfig {
     pub const fn is_compatible_with(
         self,
         client_workspace: bool,
-        own_agent: bool,
         want_mcp: bool,
         passthrough: bool,
         tool_virtualization: bool,
@@ -134,7 +132,7 @@ impl ResumableSessionConfig {
             // when rebuilding the session catalog, so it never invalidates the session.
             enable_context_spill_reader: _,
         } = self;
-        if !self.fits_agent(client_workspace, own_agent)
+        if !self.fits_agent(client_workspace)
             || mcp_enabled != want_mcp
             || recorded_passthrough != passthrough
         {

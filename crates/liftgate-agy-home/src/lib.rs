@@ -39,7 +39,7 @@ mod folder;
 #[cfg(target_os = "macos")]
 mod keychain;
 
-pub use folder::{AgySessionFolder, prepare_command};
+pub use folder::{AgySessionFolder, prepare, prepare_command};
 
 /// Whether running `agy` in a home of its own also gives it a sign-in of its own here.
 pub const ISOLATES_SIGN_IN: bool = cfg!(any(
@@ -123,6 +123,22 @@ pub enum HomeError {
     State(#[from] StateFileError),
     #[error(transparent)]
     Link(#[from] LinkError),
+    #[error("`agy agents` gave no answer")]
+    ListAgents(#[source] io::Error),
+    /// It would run its own main agent instead, and say nothing.
+    #[error(
+        "this agy does not take Liftgate's agents, so its own tools would work on the gateway host. Update it with `lg agy update`. If that does not help, update Liftgate"
+    )]
+    NoAgents,
+}
+
+impl HomeError {
+    /// Whether this `agy` did not show that it can keep its own tools out of a session. Another
+    /// one may.
+    #[must_use]
+    pub const fn refuses_agy(&self) -> bool {
+        matches!(self, Self::ListAgents(_) | Self::NoAgents)
+    }
 }
 
 fn exit_label(code: Option<i32>) -> String {

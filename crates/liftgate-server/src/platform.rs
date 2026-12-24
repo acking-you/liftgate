@@ -1,8 +1,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use liftgate_provider_instances::AgyClientWorkspace;
 use liftgate_types::config::ProxyUrl;
 use thiserror::Error;
 
@@ -89,12 +89,23 @@ fn default_isolated_cwd() -> Result<PathBuf, SessionCwdError> {
             if cfg!(target_os = "linux") {
                 let end = dir.join(REPOSITORY_END);
                 fs::write(&end, "").map_err(|source| error(&end, source))?;
+                keep(&dir);
             }
             return Ok(dir);
         }
     }
     let taken = io::Error::from(io::ErrorKind::DirectoryNotEmpty);
     Err(error(&parent.join(name), taken))
+}
+
+/// systemd cleans `/tmp` by age and skips a folder that someone holds a lock on (tmpfiles.d(5)).
+/// Without one the file above would go while the gateway runs, and later the folder itself.
+fn keep(dir: &Path) {
+    static KEPT: OnceLock<Option<fs::File>> = OnceLock::new();
+    KEPT.get_or_init(|| {
+        let folder = fs::File::open(dir).ok()?;
+        folder.lock_shared().ok().map(|()| folder)
+    });
 }
 
 fn private_dir_builder() -> fs::DirBuilder {
@@ -116,15 +127,8 @@ fn is_own_and_empty(path: &Path) -> io::Result<bool> {
     }
     for entry in fs::read_dir(path)? {
         let entry = entry?;
-        let name = entry.file_name();
-        let workspace = AgyClientWorkspace::PREFIX.as_bytes();
-        let ours = if name == REPOSITORY_END {
-            let meta = entry.metadata()?;
-            meta.is_file() && meta.len() == 0
-        } else {
-            name.as_encoded_bytes().starts_with(workspace)
-        };
-        if !ours {
+        let meta = entry.metadata()?;
+        if entry.file_name() != REPOSITORY_END || !meta.is_file() || meta.len() != 0 {
             return Ok(false);
         }
     }

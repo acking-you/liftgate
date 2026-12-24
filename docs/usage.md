@@ -661,8 +661,8 @@ tool in the client's declarations. It can use direct tools or explicit Code
 Mode bindings. If it finds both, a [custom main agent](https://antigravity.google/docs/subagents/)
 leaves file and shell operations to the client. The client enforces its
 permissions. Partial toolsets and passthrough mode use a general agent. Neither
-has tools of its own on the gateway host. An agy that does not know custom main
-agents keeps its own, whose commands and file tools are refused there.
+has tools of its own on the gateway host. An agy that is too old for these
+agents is not used. The error then says to run `lg agy update`.
 
 The two profiles can serve different clients on one gateway. A continuation
 keeps its original profile even when it omits the tools. Other `agy` instances
@@ -676,8 +676,8 @@ keep their launch settings. Code Mode remains an independent choice.
 
 An ordinary restart retains the saved choice, including older boolean settings.
 Run `lg restart --agy-client-workspace auto` to restore automatic selection.
-Switching to an incompatible profile starts a fresh ACP session. The temporary
-agent lives under the ACP working directory and leaves project and global agent
+Switching to an incompatible profile starts a fresh ACP session. The agents live
+in Liftgate's own `~/.liftgate/agy-sessions/` and leave project and global agent
 files untouched.
 
 ## Configure local or global client files (`liftgate config`)

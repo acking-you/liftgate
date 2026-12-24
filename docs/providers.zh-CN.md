@@ -43,7 +43,7 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 
 **agy 实例如何彼此隔开。** agy 把 Google 登录保存在系统钥匙串里，`--gemini-dir` 挪不走它。所以实例的每个 `agy` 进程（`acp`、`acp --login`、`usage`）都以实例目录作为 `HOME`（Windows 上同时设 `USERPROFILE`）运行，agy 把这个实例的数据（`.gemini`）和登录都放在那里。macOS 上这个目录里有一个只属于它的钥匙串 `Library/Keychains/liftgate-agy.keychain-db`，是这个 HOME 唯一且默认的钥匙串。它没有密码，靠目录「仅所有者可访问」的权限保护，和 agy 自己的令牌文件一样。Linux 上实例不连接 D-Bus 会话总线，agy 会把登录存进这个 `HOME` 下的文件。Windows 上实例将该目录设为 `USERPROFILE`、清除 `HOMEDRIVE`/`HOMEPATH` 并设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，让 agy 跳过 Windows 凭据管理器，把登录存进这个目录下的文件。你自己的 `agy`、内置的 `agy` 实例和它的 Fork 继续使用你的 `HOME`、数据和登录。登录前会先确认一个全新的空 HOME 处于未登录状态，登录后再确认一次；如果某个 agy 版本对所有 HOME 只保留一份登录，登录会被拒绝，而不会覆盖你的登录。无法按 HOME 隔开登录的情况（不支持的平台，或参数里指定了 `--gemini-dir` 的配置）下，实例不能单独登录：请 Fork `agy`，添加一个共用你账号的实例。此前添加的实例用的其实是你自己的登录，需要各自重新登录一次。
 
-**你为 agy 自己配置的内容。** Liftgate 的会话沿用你的 agy 设置、对话记录和登录，但不加载 `~/.gemini` 里的 MCP 服务、插件、规则、技能和钩子，只有 `~/.gemini/antigravity-cli/skills` 里的技能例外。要用哪个 MCP 服务，就在客户端里配置。agy 自带的命令、文件工具、工作流和子智能体也不会交给模型，因为它们会在网关主机上运行。模型能用的是 agy 的网页搜索和客户端的工具。用 `--data-dir` 或 `--gemini-dir` 自己指定目录的实例也一样。为此 Liftgate 会在 `~/.liftgate/agy-sessions/` 里保留自己的目录。
+**你为 agy 自己配置的内容。** Liftgate 的会话沿用你的 agy 设置、对话记录和登录，但不加载 `~/.gemini` 里的 MCP 服务、插件、规则、技能和钩子，只有 `~/.gemini/antigravity-cli/skills` 里的技能例外。要用哪个 MCP 服务，就在客户端里配置。agy 自带的命令、文件工具、工作流和子智能体也不会交给模型，因为它们会在网关主机上运行。模型能用的是 agy 的网页搜索和客户端的工具。用 `--data-dir` 或 `--gemini-dir` 自己指定目录的实例也一样。为此 Liftgate 会在 `~/.liftgate/agy-sessions/` 里保留自己的目录。如果 agy 太旧，做不到这一点，Liftgate 就不会使用它：对话、额度和生图都会报错，并提示运行 `lg agy update`。
 
 ## 同一个账号换个名字：Fork
 

@@ -153,6 +153,13 @@ impl From<liftgate_agy_instances::AgyBackendResolveError<Self>> for AcpError {
 }
 
 impl AcpError {
+    /// Whether the installed `agy` cannot keep its own tools out of a session, so none was opened.
+    #[must_use]
+    pub fn refuses_agy(&self) -> bool {
+        matches!(self, Self::SpawnProcess { source, .. }
+            if source.kind() == std::io::ErrorKind::Unsupported)
+    }
+
     /// The upstream refused only the served model, so routing cools that model alone.
     #[must_use]
     pub const fn model_only(&self) -> bool {

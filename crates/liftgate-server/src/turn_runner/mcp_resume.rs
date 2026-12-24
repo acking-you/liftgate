@@ -1,5 +1,5 @@
 use super::*;
-use crate::host_prompt_trace::{AgyAgent, AgyBridgeRules, AgyTurn, agy_trace};
+use crate::host_prompt_trace::{AgyBridgeRules, AgyTurn, agy_trace};
 use crate::mcp_bridge::AGY_MCP_INSTRUCTIONS;
 
 pub(super) const fn mcp_reply_limit(policy: &OptimizationPolicy) -> Option<usize> {
@@ -358,9 +358,6 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
         }
         _ => AgyBridgeRules::Xml,
     };
-    let own_folder = backend
-        .agy_launch()
-        .is_some_and(|launch| launch.folder.is_some());
     let agent = backend.process_telemetry("", "");
     task_guard.record_provider_host_prompt(
         agy_trace(AgyTurn {
@@ -372,14 +369,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
             session_reused,
             native_web_search: web_cfg.enable_native_web_search,
             has_session_prompt: !session_prompt.is_empty(),
-            own_folder,
-            agent: if backend.uses_client_workspace() {
-                AgyAgent::Client
-            } else if own_folder && backend.takes_main_agent() {
-                AgyAgent::Gateway
-            } else {
-                AgyAgent::Cli
-            },
+            client_agent: backend.uses_client_workspace(),
         }),
         session_prompt,
     );

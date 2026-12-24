@@ -95,7 +95,7 @@ impl<'a> ColdSessionPlan<'a> {
         let resumable_config = ResumableSessionConfig {
             // Filled when the session is opened on its selected backend.
             client_workspace: false,
-            own_agent: false,
+            own_agent: true,
             mcp_enabled: bridge.is_some(),
             relative_mcp_prompt: bridge.is_some(),
             passthrough: matches!(
@@ -224,7 +224,6 @@ impl<'a> ColdSessionPlan<'a> {
                 Arc::from(self.system_append.as_str()),
                 ResumableSessionConfig {
                     client_workspace: backend.uses_client_workspace(),
-                    own_agent: backend.takes_main_agent(),
                     ..self.resumable_config
                 },
             )
