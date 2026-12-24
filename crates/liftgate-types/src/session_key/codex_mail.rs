@@ -40,8 +40,9 @@ impl CodexWait {
             hash.update(field.len().to_le_bytes());
             hash.update(field.as_bytes());
         }
+        let history = super::ResentHistory::of(messages);
         for message in messages.iter().chain(visible) {
-            feed_message_hash(&mut hash, message);
+            feed_message_hash(history, &mut hash, message);
             // A fork may have identical prompts and outputs but different tool calls.
             for part in &message.parts {
                 if let CanonicalPart::ToolCall { call_id, .. }

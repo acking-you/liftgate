@@ -197,7 +197,7 @@ impl<B: AcpBackend> McpStep<B> {
                         &self.full_messages,
                         &assistant_msg,
                     );
-                    let alt_post_hash = compute_merged_text_alt_hash(
+                    let alt_post_hash = compute_alt_post_hash(
                         req_sys_inst.as_deref(),
                         &self.req.client_tools,
                         self.web_cfg,

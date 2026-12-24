@@ -912,6 +912,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     &step.full_messages,
                     &assistant_msg,
                 );
+                mcp_handle.remember_live_context(&step.full_messages);
                 step.full_messages.push(assistant_msg);
                 let pi_replay = liftgate_pi_replay::Replay::capture(&step.req, &step.full_messages);
                 let message_count = step.full_messages.len();

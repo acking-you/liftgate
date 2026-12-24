@@ -1294,8 +1294,7 @@ pub(super) async fn execute_stateful_dialect_turn(
             };
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
-            fin.session.conversation_len = conv_hashes.len();
-            fin.session.conversation_hash = conv_hashes.whole();
+            (fin.session.conversation_len, fin.session.conversation_hash) = conv_hashes.resent();
 
             let registry = telemetry_for_worker.provider_registry();
             if req.auxiliary_task.is_none()

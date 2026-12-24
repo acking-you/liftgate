@@ -27,6 +27,7 @@ use liftgate_provider_chat::{
 };
 use liftgate_provider_stateful::pool::{ConversationHashes, hash_system_instructions};
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
+use liftgate_types::session_key::ResentHistory;
 use serde_json::json;
 use tokio::sync::{OnceCell, watch};
 use tokio::time::Instant;
@@ -186,7 +187,11 @@ impl Worker {
         let (found, hashes) = if *ephemeral {
             (None, ConversationHashes::default())
         } else {
-            self.take_warm(fingerprint, messages)
+            self.take_warm(
+                fingerprint,
+                ResentHistory::of_instructions(system_instructions.as_deref()),
+                messages,
+            )
         };
         if let Some((session, start)) = found {
             let warm = ChatSession {
@@ -220,10 +225,11 @@ impl Worker {
     fn take_warm(
         &self,
         fingerprint: u64,
+        history: ResentHistory,
         messages: &[CanonicalMessage],
     ) -> (Option<(WarmSession, usize)>, ConversationHashes) {
         // A history can run to megabytes: read it before the cache is locked.
-        let hashes = ConversationHashes::new(messages);
+        let hashes = ConversationHashes::new(history, messages);
         let (found, expired) = lock(&self.warm).take(fingerprint, messages, &hashes);
         self.retire_sessions(expired);
         (found, hashes)

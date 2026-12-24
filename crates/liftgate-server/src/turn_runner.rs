@@ -18,7 +18,7 @@ use liftgate_types::{
     model::{resolve_model_id, select_fastest_gemini_model},
     provider::OptimizationPolicy,
     session_key::{
-        ConversationHash, MAX_ACP_PROMPT_TEXT_BYTES, WebToolBridgeConfig,
+        ConversationHash, MAX_ACP_PROMPT_TEXT_BYTES, ResentHistory, WebToolBridgeConfig,
         build_acp_prompt_plan_with_options, build_client_tools_delta_xml_with_spill,
         build_compaction_directive_xml_with_spill,
         build_mcp_virtualized_tools_delta_xml_with_spill,

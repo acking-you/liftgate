@@ -24,7 +24,7 @@ All notable changes to this project will be documented in this file.
 - In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor. It also tried agy's own tools first, which work on the gateway host.
 - In passthrough mode, Antigravity's model gets tool results of up to about 170 KB in full. agy keeps one over 10 KB in a file on the gateway host and shows only its beginning and end. When the client brought a shell and an editor, the model could not open that file.
 
-## [0.3.62] - 2026-12-24
+## [0.3.62] - 2026-12-25
 
 ### Fixed
 
@@ -32,6 +32,9 @@ All notable changes to this project will be documented in this file.
 - Used-up Gemini quota on an Antigravity account no longer holds back its Claude and GPT models, or the other way around. Pools with `select: quota` compare accounts by the quota that the requested model uses, and a cooldown covers only the models that share the used-up quota. ([#161](https://github.com/acking-you/liftgate/issues/161), [#162](https://github.com/acking-you/liftgate/issues/162))
 - After a gateway restart, requests reach every healthy Antigravity account again. Liftgate used to know only a few built-in models of an account until its CLI ran, so it passed the account over for all others and could answer 429 while accounts with quota sat idle. It now keeps the models that each account last listed. An Antigravity instance that you turned off no longer starts a process with the gateway. ([#160](https://github.com/acking-you/liftgate/issues/160))
 - Updates of Antigravity and of Liftgate itself finish on slow connections. A download was stopped after 10 minutes and began again from zero the next time. It may now take up to 2 hours while data keeps coming. When the connection breaks, or almost nothing arrives for a minute, it goes on from where it was, and it gives up after five such tries in a row that bring nothing new. This needs `curl`, which Windows, macOS and most Linux systems have. ([#163](https://github.com/acking-you/liftgate/issues/163))
+- [WrongStack](https://github.com/WrongStack/wrongstack) (`wstack`) keeps its session and prompt cache on `/v1/messages` and `/v1/responses`. It changes messages that it already sent: the live state at the end of your message is gone from the next request, and so are the suggested next steps of a finished reply. Liftgate took that for another conversation and sent everything again, about 26,000 uncached tokens for each tool call in the report. It now recognizes the conversation on Antigravity, Codex app-server, Grok, Grok Bot, CodeBuddy, Pi and Oh My Pi. On Antigravity, a tool result brings only the live state that changed. ([#165](https://github.com/acking-you/liftgate/issues/165))
+- Antigravity finds the client's tools when it lists them by name only, which it seems to do for a client with many tools. Such a call has to name Liftgate's tool server, and only Codex was told that name in a new conversation. The model of any other client had to guess it and could get "tool is not enabled for server". ([#165](https://github.com/acking-you/liftgate/issues/165))
+- WrongStack with all of its tools is no longer taken for DeepSeek Harness, whose instructions came before its own.
 
 ## [0.3.61] - 2026-12-24
 

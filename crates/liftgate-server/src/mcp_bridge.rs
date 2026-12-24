@@ -20,6 +20,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use liftgate_request_context::{LIVE_CONTEXT_MARKER, SentLiveContext};
 pub use liftgate_tool_virtualizer::{
     CALL_CLIENT_TOOL_MCP_NAME, CatalogDescription, ClaudeCodeToolProfile, CodexToolProfile,
     DetectedHarness, GenericToolProfile, HarnessToolProfile, LocalReplyKind, MAX_NATIVE_MCP_TOOLS,
@@ -34,7 +35,9 @@ pub use liftgate_tool_virtualizer::{
     sanitize_mcp_tool_name, strip_call_prefix, validate_apply_patch_preflight,
 };
 use liftgate_types::{
-    acp::McpServerConfig, canonical::CanonicalToolSpec, session_key::McpOrchestratorContract,
+    acp::McpServerConfig,
+    canonical::{CanonicalMessage, CanonicalPart, CanonicalToolSpec},
+    session_key::{McpOrchestratorContract, ResentHistory},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
@@ -190,6 +193,16 @@ pub struct McpSessionHandle {
     call_rx: tokio::sync::Mutex<mpsc::Receiver<IncomingMcpToolCall>>,
     registry: Arc<SessionRegistryMap>,
     bridge_rules: OnceLock<Box<str>>,
+    live_context: Mutex<SentLiveContext>,
+}
+
+const LIVE_CONTEXT_UNCHANGED: &str = "(Blocks that did not change are left out.)";
+
+fn part_text(part: &CanonicalPart) -> Option<&str> {
+    match part {
+        CanonicalPart::Text(text) => Some(text),
+        _ => None,
+    }
 }
 
 const BRIDGE_RULES_OPEN: &str = "<api_gateway_bridge_rules>";
@@ -364,10 +377,73 @@ impl McpSessionHandle {
         self.catalog.has_context_spill_reader
     }
 
-    /// A lazy MCP host can omit its server heading, as agy does for the client
-    /// agent, and a restored conversation still shows the previous name. Bind
-    /// this registration's public name in the first request of the session,
-    /// outside the reusable system prompt.
+    /// Remember the live state that the latest request sent to this session's model.
+    pub(crate) fn remember_live_context(&self, messages: &[CanonicalMessage]) {
+        let sent = messages
+            .last()
+            .map_or_else(SentLiveContext::default, |last| {
+                SentLiveContext::new(
+                    ResentHistory::of(messages)
+                        .split_live_context(last)
+                        .1
+                        .iter()
+                        .skip(1)
+                        .filter_map(part_text),
+                )
+            });
+        *self
+            .live_context
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sent;
+    }
+
+    /// Take the live state out of a tool result that the model read with the one before. It would
+    /// use up part of the limit on a tool result every time.
+    pub(crate) fn omit_sent_live_context(
+        &self,
+        history: ResentHistory,
+        delta: &mut Cow<'_, [CanonicalMessage]>,
+    ) {
+        let Some((lasting, live)) = delta.last().map(|last| history.split_live_context(last))
+        else {
+            return;
+        };
+        let state = live.get(1..).unwrap_or_default();
+        let unread = self
+            .live_context
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unread(state.iter().filter_map(part_text));
+        if unread.iter().all(|&unread| unread) {
+            return;
+        }
+        let mut changed: Vec<_> = state
+            .iter()
+            .zip(unread)
+            .filter(|&(_, unread)| unread)
+            .map(|(part, _)| part.clone())
+            .collect();
+        let keep = lasting.len();
+        let delta = delta.to_mut();
+        let Some(last) = delta.last_mut() else {
+            return;
+        };
+        last.parts.truncate(keep);
+        if !changed.is_empty() {
+            last.parts
+                .push(CanonicalPart::Text(LIVE_CONTEXT_MARKER.to_owned()));
+            last.parts.append(&mut changed);
+            last.parts
+                .push(CanonicalPart::Text(LIVE_CONTEXT_UNCHANGED.to_owned()));
+        } else if last.parts.is_empty() {
+            delta.pop();
+        }
+    }
+
+    /// A lazy MCP host can omit its server heading, as agy does for the client agent. Bind this
+    /// registration's public name in the first request, outside the reusable system prompt.
+    /// Without it the model guesses a name, and the host refuses the call.
+    /// After `session/resume` the restored calls still show the previous name.
     pub(crate) fn append_workspace(
         &self,
         directive: &mut Option<String>,
@@ -810,6 +886,7 @@ impl LoopbackMcpServer {
             call_rx: tokio::sync::Mutex::new(call_rx),
             registry: Arc::clone(&self.registry),
             bridge_rules: OnceLock::new(),
+            live_context: Mutex::default(),
         })
     }
 }

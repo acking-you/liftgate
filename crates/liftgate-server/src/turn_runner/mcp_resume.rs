@@ -44,7 +44,8 @@ pub(super) fn prepare_mcp_continuation(
     };
     let pending_calls = &entry.pending_calls;
     let last = pending_calls.last()?;
-    let delta = if let Some(reply) = mail_reply {
+    let history = ResentHistory::of(&req.messages);
+    let mut delta = if let Some(reply) = mail_reply {
         std::borrow::Cow::Owned(vec![reply])
     } else {
         let messages = req.messages.get(delta_start..)?;
@@ -54,6 +55,12 @@ pub(super) fn prepare_mcp_continuation(
         let harness = detect_harness_by_tools(&entry.declared_tools).or(req.detected_harness);
         req.render_messages_for_outbound(delta_start, harness)
     };
+    if !matches!(
+        optimization.mode(),
+        liftgate_types::provider::OptimizationMode::Passthrough
+    ) {
+        entry.mcp_handle.omit_sent_live_context(history, &mut delta);
+    }
     // Without a reader we cannot substitute a preview for the full result.
     let preview = if spill.is_some() && entry.mcp_handle.has_context_spill_reader() {
         AGY_ACP_MIN_CELL_PREVIEW_BYTES
@@ -99,7 +106,7 @@ pub(super) fn prepare_mcp_continuation(
     let last_bytes = received.get(last.nonce_suffix.as_str()).copied()??;
     let longest = received.into_values().try_fold(0, |a, b| Some(a.max(b?)))?;
     let extras = McpReplyExtras {
-        followup: mcp_followup(&delta, optimization),
+        followup: mcp_followup(history, &delta, optimization),
         xml_framing,
         tools_delta: build_mcp_tools_delta(
             &entry.mcp_handle,
