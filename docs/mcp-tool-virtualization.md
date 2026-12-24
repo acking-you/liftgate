@@ -403,14 +403,12 @@ Non-core `Function` tools are grouped deterministically:
 
 ### 4.3 Gateway-Local `search_client_tools` & Mixed Parallel Batches
 
-With tool virtualization off, the optimized agy bridge can still add
-`search_client_tools` in a free slot. It keeps the client's direct tools
-and leaves `call_client_tool` disabled. At the slot limit the signature
-index includes optional keys where space permits. A single full client
-name or direct MCP name takes priority over suffix and short action
-matches. With a unique match, `read_context_spill` can return the entire
-schema even when a similarly named tool exists. Raw passthrough leaves
-discovery unchanged.
+With tool virtualization off, the optimized agy bridge still adds
+`search_client_tools`. It keeps the client's direct tools and leaves
+`call_client_tool` disabled. A single full client name or direct MCP name
+takes priority over suffix and short action matches. With a unique match,
+`read_context_spill` can return the entire schema even when a similarly named
+tool exists. Raw passthrough leaves discovery unchanged.
 
 - `search_client_tools` supports `query` (multi-token lexical ranking across canonical name, action, namespace, parameter names, and description), `namespace` filtering, `names` exact schema lookup, and `limit` (`1..=20`, default `8`).
 - Inside `run_mcp_session_driver`'s `'substep_loop`:

@@ -3,8 +3,9 @@
 //!
 //! `agy` keeps its Google sign-in in the system credential store under one fixed entry (the
 //! macOS login keychain, the Linux Secret Service, the Windows Credential Manager) and falls
-//! back to a file under `~/.gemini/antigravity-cli`. `--gemini-dir` moves neither, so instances
-//! told apart only by it share the user's own sign-in, and signing one of them in replaces it.
+//! back to a file under `~/.gemini/antigravity-cli`. `--gemini-dir` does not move the entry, so
+//! instances told apart only by it share the user's own sign-in, and signing one of them in
+//! replaces it.
 //! An isolated instance therefore runs every `agy` process (`acp`, `acp --login`, `usage`) with
 //! its state directory as `HOME` (and `USERPROFILE` on Windows), where `agy` keeps its data
 //! (`.gemini`) and its sign-in:
@@ -24,12 +25,21 @@
 //!
 //! Nothing here reads, copies or inspects a credential: `agy` saves its own sign-in in the home
 //! it is given. The user's own `agy` keeps its `HOME`, its data and its sign-in.
+//!
+//! In any home, the gateway's sessions run with an [`AgySessionFolder`], which keeps what a person
+//! set up for `agy`, and `agy`'s own commands, out of them.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use liftgate_home_links::LinkError;
+use liftgate_state_file::StateFileError;
+
+mod folder;
 #[cfg(target_os = "macos")]
 mod keychain;
+
+pub use folder::{AgySessionFolder, prepare_command};
 
 /// Whether running `agy` in a home of its own also gives it a sign-in of its own here.
 pub const ISOLATES_SIGN_IN: bool = cfg!(any(
@@ -89,7 +99,7 @@ pub struct AgyHome {
     dir: PathBuf,
 }
 
-/// A home that could not be made ready for `agy`.
+/// A home or a session folder that could not be made ready for `agy`.
 #[derive(Debug, thiserror::Error)]
 pub enum HomeError {
     #[error("failed to create the agy home `{}`", path.display())]
@@ -109,6 +119,10 @@ pub enum HomeError {
         action: &'static str,
         code: Option<i32>,
     },
+    #[error(transparent)]
+    State(#[from] StateFileError),
+    #[error(transparent)]
+    Link(#[from] LinkError),
 }
 
 fn exit_label(code: Option<i32>) -> String {

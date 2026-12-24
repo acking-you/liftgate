@@ -1,7 +1,8 @@
 //! The CLI's own `agy` runs for an isolated instance: making its home ready, running `agy` in it,
 //! and asking the CLI whether a home is signed in.
 
-use liftgate_provider_instances::AgyHome;
+use liftgate_provider_instances::{AgyHome, AgySessionFolder, agy_session_folder};
+use liftgate_types::provider::{ProviderDriverKind, ProviderId, ProviderProfileConfig};
 
 use super::*;
 
@@ -16,6 +17,13 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn session_cwd() -> PathBuf {
     liftgate_server::platform::prepare_isolated_session_cwd(None)
         .map_or_else(|_| std::env::temp_dir(), |(_, canonical)| canonical)
+}
+
+/// The folder that keeps what the user set up for `agy` out of the built-in instance's sessions.
+#[must_use]
+pub fn builtin_session_folder(state_paths: &StatePaths) -> Option<AgySessionFolder> {
+    let agy = ProviderProfileConfig::builtin(ProviderId::agy(), ProviderDriverKind::AgyAcp);
+    agy_session_folder(&agy, None, Some(state_paths.root()))
 }
 
 /// Makes `home` ready off the async workers: on macOS its own keychain, unlocked.
@@ -122,7 +130,7 @@ pub async fn agy_usage_answers(
     home: Option<&AgyHome>,
 ) -> Result<bool, CliError> {
     if !liftgate_resource_budget::limits().agy_usage {
-        return match probe::standalone_models(agy_bin, proxy, home).await {
+        return match probe::standalone_models(agy_bin, proxy, home, None).await {
             Ok(models) if !models.is_empty() => Ok(true),
             Err(CliError::AcpInit {
                 source: liftgate_server::error::AcpError::Rpc { code: -32000, .. },

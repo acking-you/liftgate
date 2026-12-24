@@ -55,14 +55,9 @@ pub enum LinkError {
 /// harness wrote there. A link whose target is gone is removed, so the harness can create the
 /// entry again instead of failing on it.
 pub fn share_all(native: &Path, home: &Path, entries: &[(&str, Shared)]) -> Result<(), LinkError> {
-    for &(name, kind) in entries {
-        let target = native.join(name);
-        if kind == Shared::HistoryDir {
-            create_private_dir_all(&target)?;
-        }
-        share(&target, &home.join(name), kind)?;
-    }
-    Ok(())
+    entries
+        .iter()
+        .try_for_each(|&(name, kind)| share(&native.join(name), &home.join(name), kind))
 }
 
 /// Whether any of `paths` is a link, which a directory of Liftgate's own never is.
@@ -88,7 +83,11 @@ pub fn home_id(parts: &[&[u8]]) -> String {
     id
 }
 
-fn share(target: &Path, link: &Path, kind: Shared) -> Result<(), LinkError> {
+/// Shares the entry `target` as `link`, under the rules of [`share_all`].
+pub fn share(target: &Path, link: &Path, kind: Shared) -> Result<(), LinkError> {
+    if kind == Shared::HistoryDir {
+        create_private_dir_all(target)?;
+    }
     let io_error = |source| LinkError::Io {
         path: link.to_owned(),
         source,
@@ -108,10 +107,13 @@ fn share(target: &Path, link: &Path, kind: Shared) -> Result<(), LinkError> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(io_error(source)),
     }
-    if wanted {
-        create_link(target, link, kind).map_err(io_error)
-    } else {
-        Ok(())
+    if !wanted {
+        return Ok(());
+    }
+    match create_link(target, link, kind) {
+        // Another process was faster.
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists && links_to(link, target) => Ok(()),
+        made => made.map_err(io_error),
     }
 }
 

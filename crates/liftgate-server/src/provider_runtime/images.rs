@@ -3,7 +3,7 @@
 
 use liftgate_images::{ImageModel, ImageProvider, ImageRequest, ImageResponse};
 use liftgate_provider_agy_images as agy;
-use liftgate_provider_instances::AgySignIn;
+use liftgate_provider_instances::{AgySignIn, prepare_command};
 use liftgate_resource_budget::{Permit, WorkerPermit};
 use liftgate_types::provider::{ProviderDriverKind, ProviderProfileConfig};
 
@@ -237,17 +237,13 @@ async fn agy_provider<B: AcpBackend>(
         .map_err(|_| Error::Unavailable)?
         .agy_launch()
         .ok_or(Error::Unavailable)?;
-    let mut command = tokio::process::Command::new(launch.binary);
-    crate::platform::configure_acp_child_env(&mut command, launch.proxy.as_ref());
+    let mut command = std::process::Command::new(launch.binary);
+    crate::platform::configure_acp_std_child_env(&mut command, launch.proxy.as_ref());
     command.env_remove("LIFTGATE_API_KEY");
-    let home = match sign_in {
+    let (own, home) = match sign_in {
         AgySignIn::Own(home) => {
-            home.apply_env(command.as_std_mut());
             let dir = home.dir().to_owned();
-            tokio::task::spawn_blocking(move || home.prepare())
-                .await?
-                .map_err(|_| Error::Unavailable)?;
-            dir
+            (Some(home), dir)
         }
         AgySignIn::Shared => {
             let dir = launch
@@ -255,14 +251,21 @@ async fn agy_provider<B: AcpBackend>(
                 .or_else(std::env::home_dir)
                 .ok_or(Error::Unavailable)?;
             command.env("HOME", &dir);
-            dir
+            (None, dir)
         }
         AgySignIn::Unavailable => return Err(Error::Unavailable),
     };
+    // The model that draws would otherwise see the user's own MCP servers.
+    let folder = launch.folder;
+    let command = tokio::task::spawn_blocking(move || {
+        prepare_command(&mut command, own.as_ref(), folder.as_ref()).map(|()| command)
+    })
+    .await?
+    .map_err(|_| Error::Unavailable)?;
     let max_bytes = state.config.limits.max_body_bytes().get();
     tokio::task::spawn_blocking(move || {
         let references = request.options.take_reference_pngs()?;
-        let provider = agy::AgyImages::prepare(command, home, max_bytes, references)?;
+        let provider = agy::AgyImages::prepare(command.into(), home, max_bytes, references)?;
         Ok((provider, request, permit))
     })
     .await?

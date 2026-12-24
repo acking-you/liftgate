@@ -77,7 +77,7 @@ to include the new Node and Pi executables and restart it when idle.
 
 **How agy instances stay apart.** agy keeps its Google sign-in in the system keychain, which `--gemini-dir` does not move. Every `agy` process of an instance (`acp`, `acp --login`, `usage`) therefore runs with the instance's directory as `HOME` (and `USERPROFILE` on Windows), where agy keeps that instance's data (`.gemini`) and its sign-in. On macOS the directory holds a keychain of its own, `Library/Keychains/liftgate-agy.keychain-db`, as that home's only and default keychain. It has no password: the directory's owner-only permissions protect it, as they protect agy's own token file. On Linux an instance runs without the D-Bus session bus, so agy keeps the sign-in in its file under that `HOME`. On Windows an instance sets `USERPROFILE` to that directory, clears `HOMEDRIVE`/`HOMEPATH`, and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so agy skips Windows Credential Manager and keeps the sign-in in its file under that home. Your own `agy`, the built-in `agy` instance and forks of it keep your `HOME`, data and sign-in. Before a sign-in the run makes sure a new, empty home starts signed out, and it checks again afterwards, so an agy version that kept one sign-in for every home would be refused instead of replacing yours. Where no home keeps a sign-in apart (an unsupported platform, or a profile whose arguments set `--gemini-dir`), an instance cannot sign in on its own: fork `agy` to add one on your own sign-in. Instances added before this change used your own sign-in; sign each one in again.
 
-**What you set up for agy itself.** The MCP servers, plugins, rules, skills and hooks in your own `~/.gemini` also load in the sessions of the built-in `agy` instance. Liftgate tells the model not to use those servers, but agy does not enforce it. An instance with a sign-in of its own runs in a home of its own and loads none of them.
+**What you set up for agy itself.** Liftgate's sessions keep your agy settings, conversations and sign-in. The MCP servers, plugins, rules, skills and hooks in your `~/.gemini` stay out of them, except the skills in `~/.gemini/antigravity-cli/skills`. To use such a server, set it up in the client. agy's own commands, file tools and workflows do not run on the gateway host either. For a command or a file the model gets an error and goes on with the client's tools. A workflow ends the turn. This also holds for an instance on a directory that you chose with `--data-dir` or `--gemini-dir`. Liftgate keeps folders of its own in `~/.liftgate/agy-sessions/` for it.
 
 ## Share a local login
 
@@ -657,14 +657,13 @@ switches:
 | Spill | per provider | writes oversized tool output to `~/.liftgate/spills/` and keeps head and tail in context; automatic only where the provider has a per-turn limit (`agy`) |
 
 On agy ACP, a custom policy with tool virtualization off keeps direct tool
-names. Liftgate also offers read-only `search_client_tools` while a slot is
-available. Use `{"names":["edit"]}` to inspect an active tool's input schema
-without reading host files. At the slot limit, the prompt lists optional
-keys where space permits. The universal dispatcher stays off. Before
-forwarding calls, the bridge rejects definite schema violations such as
-invalid array items, enum values and string lengths, with the field path.
-The client remains authoritative for unsupported constraints. Raw
-passthrough adds neither the lookup nor the extra validation.
+names. Liftgate also offers read-only `search_client_tools`. Use
+`{"names":["edit"]}` to inspect an active tool's input schema without reading
+host files. The universal dispatcher stays off. Before forwarding calls, the
+bridge rejects definite schema violations such as invalid array items, enum
+values and string lengths, with the field path. The client remains
+authoritative for unsupported constraints. Raw passthrough adds neither the
+lookup nor the extra validation.
 
 `passthrough` turns everything off and forwards the harness context verbatim
 while still recording telemetry, which makes it easy to compare a harness's

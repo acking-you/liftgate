@@ -672,6 +672,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         && (wire_eligible_count > passthrough_max_tools
             || non_orch_wire_bytes > budget.direct_passthrough_max_non_orchestrator_bytes);
 
+    let max_name = target_mode.max_tool_name();
     let mut used_mcp_names: HashSet<String> =
         HashSet::with_capacity(budget.max_eager_tools.saturating_add(4));
     used_mcp_names.insert(SEARCH_CLIENT_TOOLS_MCP_NAME.to_owned());
@@ -693,25 +694,15 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         .then(build_read_context_spill_wire_tool);
 
     if !should_virtualize {
-        // Nothing else can reach a tool that is left out here. Only agy drops the ones beyond.
-        let direct_cap =
-            if config.disable_virtualization && target_mode == VirtualizationTargetMode::AgyAcp {
-                let aux_slots = usize::from(options.enable_context_spill_reader);
-                budget.max_eager_tools.saturating_sub(aux_slots)
-            } else {
-                usize::MAX
-            };
+        // Nothing else can reach a tool that is left out here.
         for c in eligible {
-            if wire_tools.len() >= direct_cap {
-                break;
-            }
             if matches!(c.kind, CandidateKind::FoldedIntoOrchestrator) {
                 continue;
             }
             let Some(spec) = client_tools.get(c.orig_idx) else {
                 continue;
             };
-            let mcp_name = sanitize_mcp_tool_name(&spec.name, &mut used_mcp_names);
+            let mcp_name = sanitize_mcp_tool_name(&spec.name, max_name, &mut used_mcp_names);
             if !config.disable_code_mode_enhancements
                 && orchestrator.is_none()
                 && let Some(contract) = profile.orchestrator_prompt_contract(
@@ -754,12 +745,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         if !config.disable_virtualization && target_mode.is_loopback() {
             wire_tools.push(call_tool_wire);
             wire_tools.push(search_tool_wire);
-        } else if config.enable_lazy_schemas
-            && !bridged_pairs.is_empty()
-            && wire_tools.len() < budget.max_eager_tools
-        {
-            // Never evict a caller tool for discovery. The prompt includes
-            // compact optional-key hints when no lookup slot is available.
+        } else if config.enable_lazy_schemas && !bridged_pairs.is_empty() {
             wire_tools.push(search_tool_wire);
         }
     } else {
@@ -868,7 +854,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         let mut hubs_wire_bytes: usize = 0;
         for grp in hub_order {
             let raw_hub_name = format!("{NAMESPACE_HUB_MCP_PREFIX}{}", grp.namespace);
-            let hub_mcp_name = sanitize_mcp_tool_name(&raw_hub_name, &mut used_mcp_names);
+            let hub_mcp_name = sanitize_mcp_tool_name(&raw_hub_name, max_name, &mut used_mcp_names);
             let wire_hub = build_namespace_hub_wire_tool(
                 &hub_mcp_name,
                 &grp.namespace,
@@ -920,7 +906,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
             let Some(spec) = client_tools.get(c.orig_idx) else {
                 continue;
             };
-            let mcp_name = sanitize_mcp_tool_name(&spec.name, &mut used_mcp_names);
+            let mcp_name = sanitize_mcp_tool_name(&spec.name, max_name, &mut used_mcp_names);
             if !config.disable_code_mode_enhancements
                 && orchestrator.is_none()
                 && let Some(contract) = profile.orchestrator_prompt_contract(

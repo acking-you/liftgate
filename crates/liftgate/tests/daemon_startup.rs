@@ -395,6 +395,18 @@ fn start_cold_gateway(args: &[&str]) -> Gateway {
     let peer = gateway.dir.join("agy");
     fs::write(&peer, include_bytes!("fixtures/agy.py")).unwrap();
     fs::set_permissions(&peer, fs::Permissions::from_mode(0o700)).unwrap();
+    // What the user set up for agy, with a server that no session may start.
+    let chosen = gateway.dir.join("chosen");
+    for folder in [&gateway.dir.join(".gemini"), &chosen] {
+        for (file, text) in [
+            ("antigravity-cli/kept", ""),
+            ("config/mcp_config.json", r#"{"mcpServers":{"mine":{}}}"#),
+        ] {
+            let file = folder.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+    }
     let run = |action, args: &[&str]| success(gateway.command(action).args(args).output().unwrap());
     run(
         "resources",
@@ -409,9 +421,12 @@ fn start_cold_gateway(args: &[&str]) -> Gateway {
             "min_start_mib=0",
         ],
     );
-    for id in ["second", "third"] {
-        run("provider", &["fork", "agy", id]);
-    }
+    run("provider", &["fork", "agy", "second"]);
+    let third = ["add", "third", "--driver", "agy-acp", "--data-dir"];
+    run(
+        "provider",
+        &[&third[..], &[chosen.to_str().unwrap()]].concat(),
+    );
     run("start", args);
     gateway
 }

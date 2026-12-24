@@ -43,7 +43,7 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 
 **agy 实例如何彼此隔开。** agy 把 Google 登录保存在系统钥匙串里，`--gemini-dir` 挪不走它。所以实例的每个 `agy` 进程（`acp`、`acp --login`、`usage`）都以实例目录作为 `HOME`（Windows 上同时设 `USERPROFILE`）运行，agy 把这个实例的数据（`.gemini`）和登录都放在那里。macOS 上这个目录里有一个只属于它的钥匙串 `Library/Keychains/liftgate-agy.keychain-db`，是这个 HOME 唯一且默认的钥匙串。它没有密码，靠目录「仅所有者可访问」的权限保护，和 agy 自己的令牌文件一样。Linux 上实例不连接 D-Bus 会话总线，agy 会把登录存进这个 `HOME` 下的文件。Windows 上实例将该目录设为 `USERPROFILE`、清除 `HOMEDRIVE`/`HOMEPATH` 并设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，让 agy 跳过 Windows 凭据管理器，把登录存进这个目录下的文件。你自己的 `agy`、内置的 `agy` 实例和它的 Fork 继续使用你的 `HOME`、数据和登录。登录前会先确认一个全新的空 HOME 处于未登录状态，登录后再确认一次；如果某个 agy 版本对所有 HOME 只保留一份登录，登录会被拒绝，而不会覆盖你的登录。无法按 HOME 隔开登录的情况（不支持的平台，或参数里指定了 `--gemini-dir` 的配置）下，实例不能单独登录：请 Fork `agy`，添加一个共用你账号的实例。此前添加的实例用的其实是你自己的登录，需要各自重新登录一次。
 
-**你为 agy 自己配置的内容。** 你自己 `~/.gemini` 里的 MCP 服务、插件、规则、技能和钩子，在内置 `agy` 实例的会话里也会加载。Liftgate 会告诉模型不要使用这些 MCP 服务，但 agy 不会强制拦截。单独登录的实例在自己的主目录里运行，不会加载这些内容。
+**你为 agy 自己配置的内容。** Liftgate 的会话沿用你的 agy 设置、对话记录和登录，但不加载 `~/.gemini` 里的 MCP 服务、插件、规则、技能和钩子，只有 `~/.gemini/antigravity-cli/skills` 里的技能例外。要用哪个 MCP 服务，就在客户端里配置。agy 自带的命令、文件工具和工作流也不会在网关主机上运行。对命令和文件，模型会收到错误，然后改用客户端的工具；对工作流，这一轮会直接结束。用 `--data-dir` 或 `--gemini-dir` 自己指定目录的实例也一样。为此 Liftgate 会在 `~/.liftgate/agy-sessions/` 里保留自己的目录。
 
 ## 同一个账号换个名字：Fork
 
@@ -367,9 +367,9 @@ Liftgate 在转发前会改写 Harness 的流量。优化策略包含五个开�
 | 清理计费噪声 | 开 | 去掉计费头与终端控制字符 |
 | 大输出落盘 | 按 Provider | 超长工具输出写入 `~/.liftgate/spills/`，上下文保留首尾；仅对有单轮上限的 Provider（`agy`）自动启用 |
 
-使用 agy ACP 时，自定义模式下关闭工具虚拟化仍会保留直接调用的工具名。有剩余工具槽位时，
+使用 agy ACP 时，自定义模式下关闭工具虚拟化仍会保留直接调用的工具名。
 Liftgate 会提供只读的 `search_client_tools`，例如用 `{"names":["edit"]}` 查询当前可用工具的
-参数定义，无需读取宿主机文件。槽位用尽时，提示词会在预算内列出可选字段。通用分发器仍保持关闭。
+参数定义，无需读取宿主机文件。通用分发器仍保持关闭。
 网关会在转发前拦截明确违反数组元素类型、枚举值、字符串长度等约束的调用，并指出字段路径。
 其他约束仍由客户端校验。完全透传模式不会添加这项查询能力或额外校验。
 

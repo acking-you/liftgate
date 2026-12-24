@@ -471,7 +471,7 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 
 ### 由客户端处理工作区操作
 
-内置 `agy` 实例默认使用 `--agy-client-workspace auto`。新建会话时，Liftgate 会检查客户端声明的工具。如果客户端同时提供终端和文件编辑或补丁工具，网关会通过[自定义主智能体](https://antigravity.google/docs/subagents/)把工作区操作交给客户端，由客户端执行权限检查。直连工具和 Code Mode 中明确声明的工具都可以。工具不全或 CLI 不支持时，沿用 Antigravity 默认智能体。
+内置 `agy` 实例默认使用 `--agy-client-workspace auto`。新建会话时，Liftgate 会检查客户端声明的工具。如果客户端同时提供终端和文件编辑或补丁工具，网关会通过[自定义主智能体](https://antigravity.google/docs/subagents/)把工作区操作交给客户端，由客户端执行权限检查。直连工具和 Code Mode 中明确声明的工具都可以。工具不全、使用透传模式或 CLI 不支持时，沿用 Antigravity 默认智能体，它自带的命令和文件工具在网关主机上会被拒绝。
 
 不同客户端可以共用同一网关。续轮即使省略工具列表，也会沿用原会话的选择。其他 `agy` 实例保留各自的启动设置。Code Mode 可独立开关。
 

@@ -434,7 +434,7 @@ fn append_codex_ui_rules(out: &mut String, spec: McpBridgePromptSpec<'_>) {
     out.push('\n');
 }
 
-fn append_signatures(out: &mut String, spec: McpBridgePromptSpec<'_>, has_lookup: bool) {
+fn append_signatures(out: &mut String, spec: McpBridgePromptSpec<'_>) {
     const MAX_INDEX_BYTES: usize = 1_200;
     let start = out.len();
     let exec = match spec.orchestrator {
@@ -496,51 +496,6 @@ fn append_signatures(out: &mut String, spec: McpBridgePromptSpec<'_>, has_lookup
             break;
         }
     }
-    // Preserve required signatures first. Spend any remaining space on
-    // optional keys when discovery could not fit in the direct catalog.
-    if !has_lookup && out.len() > start {
-        let optional_start = out.len();
-        'optional: for tool in spec.wire_tools {
-            if Some(tool.name.as_str()) == exec || !prompt_identifier(&tool.name) {
-                continue;
-            }
-            let Some(props) = tool
-                .input_schema
-                .get("properties")
-                .and_then(serde_json::Value::as_object)
-            else {
-                continue;
-            };
-            let required = tool
-                .input_schema
-                .get("required")
-                .and_then(serde_json::Value::as_array);
-            for key in props
-                .keys()
-                .filter(|key| {
-                    key.as_str() != "toolSummary"
-                        && prompt_identifier(key)
-                        && !required
-                            .is_some_and(|r| r.iter().any(|v| v.as_str() == Some(key.as_str())))
-                })
-                .take(8)
-            {
-                let before = out.len();
-                out.push_str(if before == optional_start {
-                    "\n- Optional keys by tool "
-                } else {
-                    ", "
-                });
-                out.push_str(&tool.name);
-                out.push('.');
-                out.push_str(key);
-                if out.len() - start > MAX_INDEX_BYTES {
-                    out.truncate(before);
-                    break 'optional;
-                }
-            }
-        }
-    }
     if out.len() > start {
         out.push('\n');
     }
@@ -587,7 +542,7 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
         .wire_tools
         .iter()
         .any(|tool| tool.name == "search_client_tools");
-    append_signatures(&mut header_rules, mcp_spec, has_lookup);
+    append_signatures(&mut header_rules, mcp_spec);
     if let Some((_, wire)) = mcp_spec.bridged_tools.iter().find(|(client, wire)| {
         crate::canonical::is_liftgate_image_tool(client) && prompt_identifier(wire)
     }) {

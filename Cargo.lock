@@ -1211,6 +1211,9 @@ dependencies = [
 name = "liftgate-agy-home"
 version = "0.3.61"
 dependencies = [
+ "liftgate-home-links",
+ "liftgate-state-file",
+ "serde_json",
  "thiserror",
 ]
 

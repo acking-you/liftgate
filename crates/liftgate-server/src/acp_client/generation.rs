@@ -1,5 +1,9 @@
 use super::*;
 
+/// `agy` runs a workflow, a Python script, on this machine, and no permission rule covers it. The
+/// user's settings can answer every question of `agy` with yes, so its workflows find no Python.
+const NO_WORKFLOWS: (&str, &str) = ("ANTIGRAVITY_PYTHON", "liftgate-runs-no-workflows");
+
 impl LiveAcpClient {
     pub(super) async fn spawn_and_handshake(
         &self,
@@ -61,18 +65,26 @@ impl LiveAcpGeneration {
     ) -> Result<Self, AcpError> {
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
-        if let Some(home) = &cfg.home {
+        if cfg.home.is_some() || cfg.folder.is_some() {
             // Off the async workers: on macOS this unlocks the home's own keychain, which a
             // restart locks.
-            let ready = home.clone();
-            tokio::task::spawn_blocking(move || ready.prepare())
-                .await
-                .map_err(std::io::Error::other)
-                .and_then(|prepared| prepared.map_err(std::io::Error::other))
-                .map_err(|source| AcpError::SpawnProcess {
-                    path: home.dir().to_path_buf(),
-                    source,
-                })?;
+            let (home, folder) = (cfg.home.clone(), cfg.folder.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Some(home) = home {
+                    home.prepare()?;
+                }
+                if let Some(folder) = folder {
+                    folder.prepare()?;
+                }
+                Ok::<_, liftgate_provider_instances::HomeError>(())
+            })
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|prepared| prepared.map_err(std::io::Error::other))
+            .map_err(|source| AcpError::SpawnProcess {
+                path: cfg.binary_path.clone(),
+                source,
+            })?;
         }
 
         let mut cmd = Command::new(&cfg.binary_path);
@@ -85,8 +97,9 @@ impl LiveAcpGeneration {
         }
         if cfg.client_workspace {
             cmd.arg(liftgate_provider_instances::AgyClientWorkspace::AGENT_ARG);
-        } else {
-            cmd.arg("--dangerously-skip-permissions");
+        }
+        if let Some(folder) = &cfg.folder {
+            cmd.arg("--gemini-dir").arg(folder.path());
         }
         let overrides_customizations = cfg
             .extra_args
@@ -108,6 +121,7 @@ impl LiveAcpGeneration {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
         configure_acp_child_env(&mut cmd, cfg.agy_proxy.as_ref());
+        cmd.env(NO_WORKFLOWS.0, NO_WORKFLOWS.1);
         if let Some(home) = &cfg.home {
             home.apply_env(cmd.as_std_mut());
         }
@@ -165,10 +179,7 @@ impl LiveAcpGeneration {
             let reader_pending = Arc::clone(&pending);
             let reader_streams = Arc::clone(&session_streams);
             let reader_stats = Arc::clone(&rpc_stats);
-            let permissions = PermissionResponder {
-                stdin: stdin_tx.clone(),
-                auto_approve: !cfg.client_workspace,
-            };
+            let replies = stdin_tx.clone();
             let max_line = cfg.limits.max_line_bytes().get();
             tasks.spawn(run_stdout_reader(
                 stdout,
@@ -176,7 +187,7 @@ impl LiveAcpGeneration {
                 reader_pending,
                 reader_streams,
                 reader_stats,
-                permissions,
+                replies,
                 reader_cancel,
             ));
         }

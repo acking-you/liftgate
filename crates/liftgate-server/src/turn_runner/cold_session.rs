@@ -50,7 +50,7 @@ impl AgyMcpRegistration {
                 spill_store,
             )
         };
-        let handle = server.register_agy_session(catalog);
+        let handle = server.register_agy_session(catalog, config.passthrough);
         Self {
             handle,
             system_append,

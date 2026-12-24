@@ -38,6 +38,8 @@ pub(crate) struct AgyTurn<'a> {
     pub(crate) native_web_search: bool,
     /// `true` when the session's `systemPrompt.append` is not empty.
     pub(crate) has_session_prompt: bool,
+    /// `true` when `agy` runs with a folder of the gateway's own.
+    pub(crate) own_folder: bool,
 }
 
 /// `agy acp` keeps its own host prompt and tools and appends the session prompt after them.
@@ -60,6 +62,12 @@ pub(crate) fn agy_trace(turn: AgyTurn<'_>) -> ProviderHostPromptTrace {
         AgyBridgeRules::Passthrough => None,
     };
     let mut suppressed_or_neutralized = Vec::new();
+    if turn.own_folder {
+        suppressed_or_neutralized.extend([
+            "MCP servers, plugins, rules, hooks and skills from the user's `~/.gemini/config` not loaded (`--gemini-dir`)".to_owned(),
+            "Host commands, file tools and browser denied by `agy`'s permission rules".to_owned(),
+        ]);
+    }
     if let Some(mcp_rule) = mcp_rule {
         suppressed_or_neutralized.push(format!(
             "Bridge rules forbid host tools {forbidden} and {mcp_rule}"

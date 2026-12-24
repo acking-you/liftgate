@@ -285,8 +285,11 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
 
 /// agy sends the calls of one model step in separate responses. The later ones
 /// consumed nothing, yet each client must still see how full the context is.
+/// A picture in a result goes on in a prompt, and so does a long text that the
+/// gateway may not shorten: agy keeps the ones in MCP results on this machine,
+/// out of the model's reach.
 #[tokio::test]
-async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
+async fn mcp_siblings_report_the_context_and_deliver_pictures()
 -> Result<(), Box<dyn std::error::Error>> {
     let step = |usage_used, path: &str| McpMockStep::CallTool {
         usage_used,
@@ -296,22 +299,42 @@ async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
         arguments: json!({"file_path":path}),
         expect_reply_substrings: vec!["contents"],
     };
-    let wires = ["/v1/responses", "/v1/chat/completions", "/v1/messages"];
-    let backend = Arc::new(MockAcpBackend::new(
-        wires
-            .iter()
-            .map(|_| MockScript::McpInteractive {
-                steps: vec![step(9_800, "a.rs"), step(0, "b.rs")],
-                cancelled_usage: AcpUsage::default(),
-            })
-            .collect(),
-    ));
-    let app = build_router(test_state_with_mcp(backend, 30, None).await);
+    const VERBATIM: &str = "/p/agy@passthrough";
+    let paths = [
+        "/p/agy@passthrough/v1/messages",
+        "/v1/responses",
+        "/v1/chat/completions",
+        "/v1/messages",
+    ];
+    let backend = Arc::new(MockAcpBackend::new(Vec::new()));
+    backend.soft_cancel_enabled.store(true, Ordering::SeqCst);
+    let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
     let schema = json!({"type":"object","properties":{"file_path":{"type":"string"}}});
-    for wire in wires {
+    let long = vec!["contents"; 1_200].join(" ");
+    for path in paths {
+        let script = MockScript::McpInteractive {
+            steps: vec![step(9_800, "a.rs"), step(0, "b.rs")],
+            cancelled_usage: AcpUsage::default(),
+        };
+        backend.scripts.lock().unwrap().push_back(script);
+        let wire = path.trim_start_matches(VERBATIM);
         let mut turns = vec![json!({"role":"user","content":"Compare a.rs and b.rs"})];
         let mut usage = Vec::new();
-        for _ in 0..2 {
+        let rounds = if wire == "/v1/messages" { 3 } else { 2 };
+        for round in 0..rounds {
+            if round == 2 {
+                let last = turns.last_mut().ok_or("missing result")?;
+                last["content"][0]["content"] = if path == wire {
+                    json!([
+                        {"type":"text", "text":"contents"},
+                        {"type":"image", "source":{
+                            "type":"base64", "media_type":"image/png", "data":"iVBORw0KGgo="
+                        }}
+                    ])
+                } else {
+                    json!(long)
+                };
+            }
             let mut body = json!({"model":"gemini-4-carbon-high","max_tokens":1024});
             let (history, tool) = match wire {
                 "/v1/responses" => (
@@ -329,7 +352,7 @@ async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
             let response = app
                 .clone()
                 .oneshot(
-                    Request::post(wire)
+                    Request::post(path)
                         .header("content-type", "application/json")
                         .body(Body::from(body.to_string()))?,
                 )
@@ -382,6 +405,31 @@ async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
         assert_ne!(usage[0], expected, "{wire}");
         assert_eq!(usage[1], expected, "{wire}");
     }
+    // A verbatim prompt describes no tool, so agy has to declare each in full.
+    for (listed, path) in backend.listed_tools.lock().unwrap().iter().zip(paths) {
+        let tool = &listed.as_array().ok_or("missing tools")?[0];
+        let declared = tool["_meta"]["antigravity/alwaysLoad"] == true;
+        assert_eq!(declared, path.starts_with(VERBATIM), "{path} {tool}");
+    }
+    let prompts = backend.recorded_prompts.lock().unwrap();
+    let [_, resent, .., asked, seen] = prompts.as_slice() else {
+        panic!("expected a prompt with the long text and one with the picture");
+    };
+    assert!(resent.text_joined.contains(&long));
+    assert!(asked.images.is_empty());
+    assert_eq!(asked.session_id, seen.session_id);
+    assert_eq!(
+        seen.images,
+        [("image/png".to_owned(), "iVBORw0KGgo=".to_owned())]
+    );
+    // The client agent lists no server, so the prompt has to name it.
+    let servers = backend.session_mcp_servers.lock().unwrap();
+    let (_, servers) = servers
+        .iter()
+        .find(|(id, _)| *id == asked.session_id)
+        .ok_or("missing server")?;
+    let named = format!("ServerName=`{}`", servers[0].name);
+    assert!(asked.text_joined.contains(&named));
     Ok(())
 }
 
@@ -1838,7 +1886,7 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
 #[cfg(unix)]
 #[tokio::test]
 async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std::error::Error>> {
-    use liftgate_provider_instances::AgyClientWorkspace;
+    use liftgate_provider_instances::{AgyClientWorkspace, AgySessionFolder};
     use liftgate_server::{
         acp_client::{BinarySwapGuard, LiveAcpClient, LiveAcpConfig},
         agy_instances::AgyBackendPool,
@@ -1847,6 +1895,9 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
 
     let dir = TestDir::new()?;
     let workspace = AgyClientWorkspace::create_in(&dir.0)?;
+    let data = dir.0.join(".gemini/antigravity-cli");
+    fs::create_dir_all(&data)?;
+    fs::write(data.join("kept"), "")?;
     let program = dir.0.join("agy");
     let current = include_str!("../../../liftgate/tests/fixtures/agy.py");
     let broken = "#!/bin/sh\nexit 1\n";
@@ -1866,6 +1917,7 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         agy_proxy: None,
         auto_update_enabled: false,
         home: None,
+        folder: Some(AgySessionFolder::new(&dir.0, data)),
     })
     .await?;
     let peer = primary.add_workspace_peer(workspace.path().to_owned());
@@ -1913,16 +1965,22 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
                 {"type":"function","function":{"name":"write","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}}}
             ]
         });
-        let res = app
-            .clone()
-            .oneshot(
-                Request::post("/v1/chat/completions")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))?,
-            )
-            .await?;
-        let json: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
-        assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
+        // A verbatim prompt describes no tool. Only the usual agent names them all.
+        for (path, expected) in [
+            ("/p/agy@passthrough/v1/chat/completions", "gateway-pong"),
+            ("/v1/chat/completions", expected),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::post(path)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))?,
+                )
+                .await?;
+            let json: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+            assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
+        }
 
         if replacement != Some(current) {
             continue;

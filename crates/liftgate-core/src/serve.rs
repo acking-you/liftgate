@@ -1,4 +1,6 @@
-use liftgate_provider_instances::{AgyClientWorkspace, build_agy_extra_args, ensure_instance_dir};
+use liftgate_provider_instances::{
+    AgyClientWorkspace, agy_home, agy_session_args, agy_session_folder, ensure_instance_dir,
+};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -361,6 +363,7 @@ async fn serve_inner(
                 agy_proxy: builtin_agy_proxy.clone(),
                 auto_update_enabled,
                 home: None,
+                folder: crate::agy_manager::builtin_session_folder(state_paths),
             })
             .await?;
             if !forced && let Some(workspace) = &client_workspace {
@@ -488,13 +491,12 @@ async fn serve_inner(
                         ),
                     })?;
                 let root = Some(state_root.as_path());
-                let extra_args = build_agy_extra_args(&profile, data_dir.as_deref(), root);
                 // An isolated instance runs in its own home, with its own sign-in.
-                let home =
-                    liftgate_provider_instances::agy_home(&profile, data_dir.as_deref(), root);
+                let home = agy_home(&profile, data_dir.as_deref(), root);
+                let folder = agy_session_folder(&profile, data_dir.as_deref(), root);
                 let client = LiveAcpClient::spawn_and_init(LiveAcpConfig {
                     binary_path,
-                    extra_args,
+                    extra_args: agy_session_args(&profile),
                     client_workspace: false,
                     session_cwd,
                     spill_dir: Some(spill_dir),
@@ -502,6 +504,7 @@ async fn serve_inner(
                     agy_proxy: proxy,
                     auto_update_enabled: false,
                     home,
+                    folder,
                 })
                 .await?;
                 Ok(Arc::new(Some(Arc::new(client))))

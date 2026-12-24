@@ -82,6 +82,11 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     // and idle checkouts, unless a response ID supplies more history below.
     let initial_routing = (!is_ephemeral_aux && req.previous_response_id.is_none())
         .then(|| routing_plan(&req, &cfg.default_model.get()));
+    // Without the gateway's prompt only the usual agent names every tool to the model.
+    let verbatim = matches!(
+        optimization.mode(),
+        liftgate_types::provider::OptimizationMode::Passthrough
+    );
     let peer = agy_backends
         .as_ref()
         .filter(|_| !is_ephemeral_aux)
@@ -95,7 +100,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let selected = peer
         .filter(|_| {
             owner.unwrap_or_else(|| {
-                liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
+                !verbatim
+                    && liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
             })
         })
         .unwrap_or(&backend);
@@ -155,10 +161,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         config.is_compatible_with(
             backend.uses_client_workspace(),
             mcp_enabled && cfg.mcp_server.is_some(),
-            matches!(
-                optimization.mode(),
-                liftgate_types::provider::OptimizationMode::Passthrough
-            ),
+            verbatim,
             optimization.tool_virtualization,
             optimization.code_mode_enhancements,
         )
@@ -238,14 +241,12 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     backend,
                     promoted,
                     step_lease,
-                    vision_offload_enabled,
                     task_guard,
                     continuation,
                     delta_start_index,
                     req,
                     web_cfg,
                     resolved_model,
-                    cfg.acp_mode.clone(),
                     response_id,
                     deadline,
                     timeout_secs,
@@ -470,14 +471,12 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             backend,
                             promoted,
                             step_lease,
-                            vision_offload_enabled,
                             task_guard,
                             continuation,
                             delta_start,
                             req,
                             web_cfg,
                             resolved_model,
-                            cfg.acp_mode.clone(),
                             response_id,
                             deadline,
                             timeout_secs,

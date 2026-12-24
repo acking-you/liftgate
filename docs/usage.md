@@ -660,7 +660,8 @@ new conversation, Liftgate looks for both a shell and a file editor or patch
 tool in the client's declarations. It can use direct tools or explicit Code
 Mode bindings. If it finds both, a [custom main agent](https://antigravity.google/docs/subagents/)
 leaves file and shell operations to the client. The client enforces its
-permissions. Partial toolsets and older CLIs keep the usual agent.
+permissions. Partial toolsets, passthrough mode and older CLIs keep the usual
+agent. Its own commands and file tools are refused on the gateway host.
 
 The two profiles can serve different clients on one gateway. A continuation
 keeps its original profile even when it omits the tools. Other `agy` instances

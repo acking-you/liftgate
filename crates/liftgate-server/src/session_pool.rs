@@ -129,7 +129,6 @@ pub(crate) struct McpResumedStepInput {
     pub outbound_diag_blocks: Arc<[liftgate_types::acp::AcpPromptBlock]>,
     pub response_id: String,
     pub tool_replies: Vec<(String, McpToolCallReply)>,
-    pub vision_offload_usage: AcpUsage,
     pub events_tx: tokio::sync::mpsc::Sender<crate::turn_runner::TurnEvent>,
     pub step_cancel: tokio_util::sync::CancellationToken,
     pub spill_store: Option<crate::spill_store::SpillStore>,

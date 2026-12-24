@@ -562,14 +562,6 @@ pub struct AcpChunkContent {
     pub text: String,
 }
 
-/// `session/request_permission` incoming request parameters (in case agent requests approval).
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestPermissionParams {
-    #[serde(default)]
-    pub options: Vec<PermissionOption>,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOption {

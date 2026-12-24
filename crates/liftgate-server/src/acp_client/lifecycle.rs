@@ -561,6 +561,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
             binary: self.cfg.binary_path.clone(),
             proxy: self.cfg.agy_proxy.clone(),
             home: self.cfg.home.as_ref().map(|home| home.dir().to_owned()),
+            folder: self.cfg.folder.clone(),
         })
     }
 
@@ -647,8 +648,14 @@ impl AcpBackend for Arc<LiveAcpClient> {
         session_id: &SessionId,
         prompt: &[AcpPromptBlock],
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
-        tools: PromptTools,
+        mut tools: PromptTools,
     ) -> Result<PromptTurnResult, AcpError> {
+        // The provider searches and reads the web, not this machine. Only the client agent waits
+        // for a client that asks for it.
+        if !self.cfg.client_workspace {
+            tools.web.enable_native_web_search = true;
+            tools.web.enable_native_web_fetch = true;
+        }
         let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
         active
             .inner

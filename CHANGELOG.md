@@ -6,7 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ### Security
 
-- The MCP servers that you set up for Codex, Grok or Oh My Pi stay out of Liftgate's sessions, and these CLIs no longer start them there. This includes the servers of Codex and Grok plugins. Until now the model saw them next to the client's tools. On Oh My Pi it could run their tools and on Codex those marked as read-only, and the client did not see it. On Grok it could read their resources. To use such a server, set it up in the client. A new Grok conversation takes about 0.1 seconds longer, because Grok is asked each time which servers there are.
+- The MCP servers that you set up for Antigravity, Codex, Grok or Oh My Pi stay out of Liftgate's sessions, and these CLIs no longer start them there. This includes the servers of Antigravity, Codex and Grok plugins. Until now the model saw them next to the client's tools. On Antigravity and Oh My Pi it could run their tools and on Codex those marked as read-only, and the client did not see it. On Grok it could read their resources. To use such a server, set it up in the client. A new Grok conversation takes about 0.1 seconds longer, because Grok is asked each time which servers there are.
+- Antigravity's model can no longer run commands, workflows or file tools of its own on the gateway host. This was open to requests without a shell and an editor among their tools, and to every request on another instance than the built-in one. The client did not see it. For a command or a file the model now gets an error and goes on with the client's tools. A workflow ends the turn. The rules, plugins, hooks and skills that you set up for agy no longer load in Liftgate's sessions either, except the skills in `~/.gemini/antigravity-cli/skills`. Your agy settings, conversations and sign-in stay.
+
+### Fixed
+
+- Pictures in tool results reach the model on Antigravity from every client, such as an image that Claude Code reads. Until now that worked only for Codex. For other clients agy saved any picture over about 10 KB on the gateway host and told the model just the path.
+- On the built-in Antigravity instance, the model is told the name of the MCP server that holds the client's tools in every client, not just in Codex. Since v0.3.56 it could only guess it in clients that bring a shell and an editor, such as Claude Code, and a call with the wrong name fails.
+- Antigravity's model gets client tools with very long names, as some MCP servers have. agy silently dropped a tool with 52 or more characters once the gateway had opened about 15 sessions. Liftgate now shortens such names further.
+- In passthrough mode and with tool virtualization off, Antigravity's model gets all of the client's tools. Beyond about 40, they were left out without notice.
+- In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor.
+- In passthrough mode, Antigravity's model gets tool results of up to about 170 KB in full. agy keeps one over 10 KB in a file on the gateway host and shows only its beginning and end. When the client brought a shell and an editor, the model could not open that file.
 
 ## [0.3.61] - 2026-12-24
 

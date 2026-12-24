@@ -219,6 +219,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 env: env.set,
                 env_remove: env.remove,
                 home: None,
+                folder: None,
                 login: ProbeLogin::Cli,
                 limits: QuotaLimits::default(),
             };
@@ -344,6 +345,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 env: env.set,
                 env_remove: env.remove,
                 home: None,
+                folder: None,
                 login: ProbeLogin::Cli,
                 // An instance signed in to an aggregator lists thousands of models.
                 limits: QuotaLimits {

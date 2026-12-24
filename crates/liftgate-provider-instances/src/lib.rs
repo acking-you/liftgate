@@ -6,7 +6,10 @@ use liftgate_types::provider::{
 };
 use std::path::{Path, PathBuf};
 
-pub use liftgate_agy_home::{AgyHome, HomeError, ISOLATES_SIGN_IN, KEYCHAIN as KEYCHAIN_PATH};
+pub use liftgate_agy_home::{
+    AgyHome, AgySessionFolder, HomeError, ISOLATES_SIGN_IN, KEYCHAIN as KEYCHAIN_PATH,
+    prepare_command,
+};
 
 /// Returns the isolated per-instance state directory under `state_root` for `id`.
 #[must_use]
@@ -208,33 +211,42 @@ pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) 
     }
 }
 
-enum DirArg<'a> {
-    Next,
-    Inline(&'a str),
+fn flag_name(flag: &str) -> Option<&str> {
+    flag.strip_prefix("--").or_else(|| flag.strip_prefix('-'))
+}
+
+fn is_gemini_dir(flag: &str) -> bool {
+    matches!(flag_name(flag), Some("gemini-dir" | "gemini_dir"))
+}
+
+fn is_app_data_dir(flag: &str) -> bool {
+    matches!(flag_name(flag), Some("app-data-dir" | "app_data_dir"))
 }
 
 /// Recognize directory overrides in both legacy and current CLI spellings.
 #[must_use]
 pub fn agy_state_dir_flag(flag: &str) -> bool {
-    let Some(name) = flag.strip_prefix("--").or_else(|| flag.strip_prefix('-')) else {
-        return false;
-    };
-    matches!(
-        name,
-        "gemini-dir"
-            | "gemini_dir"
-            | "app-data-dir"
-            | "app_data_dir"
-            | "cli_dir_name"
-            | "cli-dir-name"
-    )
+    is_gemini_dir(flag)
+        || is_app_data_dir(flag)
+        || matches!(flag_name(flag), Some("cli_dir_name" | "cli-dir-name"))
 }
 
-fn dir_arg(arg: &str) -> Option<DirArg<'_>> {
-    let (flag, value) = arg
-        .split_once('=')
-        .map_or((arg, None), |(flag, value)| (flag, Some(value)));
-    agy_state_dir_flag(flag).then(|| value.map_or(DirArg::Next, DirArg::Inline))
+/// The values of the arguments whose flag `takes`, and the other arguments.
+fn split_args(args: &[String], takes: fn(&str) -> bool) -> (Vec<&str>, Vec<&str>) {
+    let (mut values, mut rest) = (Vec::new(), Vec::new());
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg, None),
+        };
+        if takes(flag) {
+            values.extend(value.or_else(|| args.next()));
+        } else {
+            rest.push(arg);
+        }
+    }
+    (values, rest)
 }
 
 /// Whether the CLI arguments override the login directory, including relative paths.
@@ -243,29 +255,18 @@ pub fn has_agy_state_dir_arg(profile: &ProviderProfileConfig) -> bool {
     profile
         .command_args
         .iter()
-        .any(|arg| dir_arg(arg).is_some())
+        .any(|arg| agy_state_dir_flag(arg.split_once('=').map_or(arg, |(flag, _)| flag)))
 }
 
 /// Absolute state directories explicitly selected in AGY arguments. The working directory
 /// for a relative argument belongs to the child and cannot be inferred from the registry.
 pub fn absolute_agy_state_dirs(profile: &ProviderProfileConfig) -> impl Iterator<Item = &Path> {
-    let mut args = profile.command_args.iter();
-    std::iter::from_fn(move || {
-        if profile.driver != ProviderDriverKind::AgyAcp {
-            return None;
-        }
-        while let Some(arg) = args.next() {
-            let dir = match dir_arg(arg) {
-                Some(DirArg::Next) => args.next().map(String::as_str),
-                Some(DirArg::Inline(path)) => Some(path),
-                None => None,
-            };
-            if let Some(path) = dir.map(Path::new).filter(|p| p.is_absolute()) {
-                return Some(path);
-            }
-        }
-        None
-    })
+    (profile.driver == ProviderDriverKind::AgyAcp)
+        .then(|| split_args(&profile.command_args, agy_state_dir_flag).0)
+        .into_iter()
+        .flatten()
+        .map(Path::new)
+        .filter(|dir| dir.is_absolute())
 }
 
 /// An explicitly cloned profile can inherit model and transport preferences, but never an
@@ -274,16 +275,11 @@ pub fn detach_state_dir(profile: &mut ProviderProfileConfig) {
     profile.data_dir = None;
     profile.local_account = None;
     if profile.driver == ProviderDriverKind::AgyAcp {
-        let mut args = std::mem::take(&mut profile.command_args).into_iter();
-        while let Some(arg) = args.next() {
-            match dir_arg(&arg) {
-                Some(DirArg::Next) => {
-                    let _ = args.next();
-                }
-                Some(DirArg::Inline(_)) => {}
-                None => profile.command_args.push(arg),
-            }
-        }
+        profile.command_args = split_args(&profile.command_args, agy_state_dir_flag)
+            .1
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
     }
 }
 /// Keeps a cloned profile's model and transport settings but not its sign-in: the clone gets its
@@ -531,6 +527,44 @@ pub fn agy_home(
     .then(|| AgyHome::new(dir))
 }
 
+/// The Gemini folder of the gateway's own that the sessions of an Antigravity `profile` run with.
+/// It links to the data in the Gemini folder of the instance's home, or in the one that the person
+/// chose. `None` for other drivers, and without a home directory.
+#[must_use]
+pub fn agy_session_folder(
+    profile: &ProviderProfileConfig,
+    data_dir: Option<&Path>,
+    state_root: Option<&Path>,
+) -> Option<AgySessionFolder> {
+    if profile.driver != ProviderDriverKind::AgyAcp {
+        return None;
+    }
+    // The same choice as in `build_agy_extra_args`.
+    let gemini = match (agy_home(profile, data_dir, state_root), data_dir) {
+        (Some(home), _) => home.dir().join(".gemini"),
+        (None, Some(dir)) if !has_agy_state_dir_arg(profile) => dir.to_owned(),
+        (None, _) => {
+            let (chosen, _) = split_args(&profile.command_args, is_gemini_dir);
+            std::env::home_dir()?.join(chosen.last().unwrap_or(&".gemini"))
+        }
+    };
+    // `agy` takes any value as a path below its Gemini folder.
+    let (data, _) = split_args(&profile.command_args, is_app_data_dir);
+    let data = data
+        .last()
+        .map_or("antigravity-cli", |dir| dir.trim_start_matches('/'));
+    Some(AgySessionFolder::new(state_root?, gemini.join(data)))
+}
+
+/// The arguments of an Antigravity `profile` for its sessions, which find their data through
+/// [`agy_session_folder`].
+#[must_use]
+pub fn agy_session_args(profile: &ProviderProfileConfig) -> Vec<String> {
+    let found = |flag: &str| is_gemini_dir(flag) || is_app_data_dir(flag);
+    let (_, args) = split_args(&profile.command_args, found);
+    args.into_iter().map(str::to_owned).collect()
+}
+
 /// How `profile`, whose state resolves to `data_dir`, signs in.
 #[must_use]
 pub fn agy_sign_in(
@@ -585,10 +619,10 @@ impl AgyClientWorkspace {
     }
 }
 
-/// Builds `agy acp` extra CLI arguments. An instance with a home of its own ([`agy_home`]) keeps
-/// its files in that home's `.gemini`, where every `agy` command finds them, `agy usage` too;
-/// otherwise `--gemini-dir <dir>` is prepended when `data_dir` is set and the arguments name no
-/// directory.
+/// Builds the `agy acp` extra CLI arguments of a sign-in. An instance with a home of its own
+/// ([`agy_home`]) keeps its files in that home's `.gemini`, where every `agy` command finds them,
+/// `agy usage` too; otherwise `--gemini-dir <dir>` is prepended when `data_dir` is set and the
+/// arguments name no directory.
 #[must_use]
 pub fn build_agy_extra_args(
     profile: &ProviderProfileConfig,

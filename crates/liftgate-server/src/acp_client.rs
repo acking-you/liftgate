@@ -16,10 +16,10 @@ use liftgate_types::{
         ClientCapabilities, ClientInfo, FsCapabilities, IncomingRpcFrame, InitializeParams,
         InitializeResult, JsonRpcErrorPayload, JsonRpcNotification, JsonRpcRequest,
         JsonRpcResponseOut, McpServerConfig, PermissionOutcome, PromptTurnResult,
-        RequestPermissionParams, RequestPermissionResult, SessionCancelParams, SessionCloseParams,
-        SessionNewMeta, SessionNewParams, SessionNewResult, SessionPromptParams,
-        SessionResumeParams, SessionSetModeParams, SessionSetModelParams,
-        SessionUpdateNotification, SessionUpdatePayload, SystemPromptAppendMeta,
+        RequestPermissionResult, SessionCancelParams, SessionCloseParams, SessionNewMeta,
+        SessionNewParams, SessionNewResult, SessionPromptParams, SessionResumeParams,
+        SessionSetModeParams, SessionSetModelParams, SessionUpdateNotification,
+        SessionUpdatePayload, SystemPromptAppendMeta,
     },
     config::{AcpModeId, GatewayLimits, ModelId, ProxyUrl, SessionId},
     quota::{QuotaFailure, QuotaFailureKind, QuotaSnapshot},
@@ -58,6 +58,7 @@ pub struct AgyLaunch {
     pub binary: PathBuf,
     pub proxy: Option<ProxyUrl>,
     pub home: Option<PathBuf>,
+    pub folder: Option<liftgate_provider_instances::AgySessionFolder>,
 }
 
 /// Static-dispatch trait abstracting ACP agent operations so HTTP handlers & session pooling
@@ -536,6 +537,9 @@ pub struct LiveAcpConfig {
     /// The home an isolated instance runs in, with its own sign-in: made ready before every
     /// (re)start and set as `HOME`. `None` keeps the user's own `agy` state.
     pub home: Option<liftgate_provider_instances::AgyHome>,
+    /// The Gemini folder of the gateway's own, also made ready before every (re)start. `None` for
+    /// a sign-in check, which runs no turn.
+    pub folder: Option<liftgate_provider_instances::AgySessionFolder>,
 }
 
 #[derive(Clone, Debug, Default)]

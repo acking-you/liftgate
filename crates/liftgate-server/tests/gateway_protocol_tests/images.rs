@@ -1,5 +1,6 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use liftgate_provider_instances::AgySessionFolder;
 use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
@@ -16,6 +17,9 @@ async fn images_and_mcp_share_the_selected_cli_without_accepting_paths_from_mode
         r#"#!/bin/sh
 set -eu
 case "$*" in *private-prompt*|*--dangerously-skip-permissions*) exit 11 ;; esac
+# The folder without the user's own MCP servers, for each command that takes one.
+case "$1" in "--gemini_dir=$HOME/agy-sessions/"*) ;; *) exit 14 ;; esac
+test "$2" != --version || exit 0
 case "$*" in *--no-server*--input-format*stream-json*--settings*strict*) ;; *) exit 12 ;; esac
 IFS= read -r line
 case "$line" in *private-prompt*) ;; *) exit 13 ;; esac
@@ -71,6 +75,10 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         binary,
         proxy: None,
         home: Some(home.0.clone()),
+        folder: Some(AgySessionFolder::new(
+            &home.0,
+            home.0.join(".gemini/antigravity-cli"),
+        )),
     });
     let mut state = mcp_protocol::test_state_with_mcp(Arc::new(backend), 30, None).await;
     state.config.api_key = Some(Arc::from("test-key"));
@@ -151,7 +159,7 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
             "{options}"
         );
     }
-    assert!(!home.0.join(".gemini").exists());
+    assert!(!home.0.join(".gemini/antigravity-cli/brain").exists());
     let (status, bytes) = send(
         path,
         key,

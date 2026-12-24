@@ -678,6 +678,11 @@ fn build_probe(
         Some(AgySignIn::Own(home)) => Some(home),
         Some(AgySignIn::Shared | AgySignIn::Unavailable) | None => None,
     };
+    let folder = liftgate_provider_instances::agy_session_folder(
+        profile,
+        data_dir,
+        ctx.state_root.as_deref(),
+    );
     // Oh My Pi is found where a turn finds it: on `PATH`, else where its installers put it.
     let installed_at = if matches!(driver, QuotaDriver::Omp(_)) && profile.command.is_none() {
         liftgate_executable_path::omp_install_paths()
@@ -693,6 +698,7 @@ fn build_probe(
         env: env_set,
         env_remove,
         home,
+        folder,
         limits: ctx.limits,
     }
 }
