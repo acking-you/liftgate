@@ -149,18 +149,19 @@ fn tightest<'a>(groups: impl Iterator<Item = &'a QuotaGroup>) -> Option<f64> {
 /// among the used-up meters of its groups, or of the only group.
 ///
 /// When several groups do not tell which one the model draws on, a used-up one may not be its
-/// own: only the soonest reset counts then, and none more than a day away.
+/// own: a reset more than a day away then counts only when the whole account is blocked and none
+/// comes sooner.
 #[must_use]
 pub fn resets_at(snapshot: &QuotaSnapshot, model: Option<&str>, now_ms: u64) -> Option<u64> {
     if let Some(drawn) = model.and_then(|model| drawn_on(snapshot, model)) {
         return used_up_until(drawn, now_ms).max();
     }
-    let resets = used_up_until(snapshot.groups.iter(), now_ms);
+    let resets = || used_up_until(snapshot.groups.iter(), now_ms);
     if snapshot.groups.len() <= 1 {
-        resets.max()
-    } else {
-        resets.min().filter(|at| at - now_ms <= DAY_MS)
+        return resets().max();
     }
+    let within_a_day = resets().filter(|at| at - now_ms <= DAY_MS).max();
+    within_a_day.or_else(|| resets().max().filter(|_| snapshot.blocked))
 }
 
 /// The resets after `now_ms` of the used-up meters in `groups`.

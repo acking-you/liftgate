@@ -287,12 +287,12 @@ fn a_used_up_quota_group_holds_back_only_its_own_models() {
     }
 
     // An account blocked as a whole, or a group that does not say which models it holds, cools
-    // every model, and a reset days away that may be another group's does not count.
+    // every model. A reset days away that may be another group's does not count.
     let mut blocked = agy_quota(0.0, NOW + 73 * HOUR);
     blocked.blocked = true;
     let mut silent = agy_quota(0.0, NOW + 73 * HOUR);
     silent.groups[1].label = "Other".to_owned();
-    for quota in [blocked, silent] {
+    for (quota, cooled_ms) in [(blocked, 24 * HOUR), (silent, 300_000)] {
         let dir = dir.clone().with_quota(&pid("agy"), quota);
         let health = Health::new();
         let mut plan = Plan::new(
@@ -305,6 +305,6 @@ fn a_used_up_quota_group_holds_back_only_its_own_models() {
         plan.failed(used_up, 1, NOW, &health, &dir).unwrap();
         let cooled = health.list(NOW);
         assert_eq!(cooled[0].quota_group, None);
-        assert_eq!(cooled[0].until_ms, NOW + 300_000);
+        assert_eq!(cooled[0].until_ms, NOW + cooled_ms);
     }
 }

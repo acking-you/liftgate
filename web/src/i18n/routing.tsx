@@ -124,7 +124,7 @@ const zh = {
   precedence: "请求选图的顺序：启动器 -P 或 /p/ 显式指定 > 会话特调或改图 > harness 绑定 > 全局默认图。",
   classes: classesZh,
   classHint: {
-    quota_exhausted: "计划或余额用完；自动冷却到额度重置（不知道时 5 分钟）",
+    quota_exhausted: "计划或余额用完；自动冷却到额度重置，最长一天（不知道时 5 分钟）",
     rate_limited: "429 或请求过多；按 Retry-After 冷却（不知道时 30 秒）",
     auth_failed: "密钥或登录被拒；冷却到手动解除",
     model_unavailable: "实例不提供这个模型；该模型冷却 10 分钟",
@@ -605,7 +605,7 @@ const en: RoutingMessages = {
   precedence: "How a request picks its graph: -P or /p/ names one > the session's tuned or chosen graph > the harness binding > the default graph.",
   classes: classesEn,
   classHint: {
-    quota_exhausted: "Plan or credit used up; cools until the quota resets (5 min when unknown)",
+    quota_exhausted: "Plan or credit used up; cools until the quota resets, a day at most (5 min when unknown)",
     rate_limited: "429 / too many requests; cools by Retry-After (30 s when unknown)",
     auth_failed: "Key or sign-in refused; cools until cleared",
     model_unavailable: "The instance does not offer the model; that model cools 10 min",
