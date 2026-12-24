@@ -4,10 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Requests to Antigravity take about 14,000 fewer input tokens each, because agy's own agent no longer adds its long prompt and 18 tools. This does not change requests that bring a shell and an editor to the built-in instance, which went without them before. The other conversations start over once from the client's history after the update.
+
 ### Security
 
 - The MCP servers that you set up for Antigravity, Codex, Grok or Oh My Pi stay out of Liftgate's sessions, and these CLIs no longer start them there. This includes the servers of Antigravity, Codex and Grok plugins. Until now the model saw them next to the client's tools. On Antigravity and Oh My Pi it could run their tools and on Codex those marked as read-only, and the client did not see it. On Grok it could read their resources. To use such a server, set it up in the client. A new Grok conversation takes about 0.1 seconds longer, because Grok is asked each time which servers there are.
-- Antigravity's model can no longer run commands, workflows or file tools of its own on the gateway host. This was open to requests without a shell and an editor among their tools, and to every request on another instance than the built-in one. The client did not see it. For a command or a file the model now gets an error and goes on with the client's tools. A workflow ends the turn. The rules, plugins, hooks and skills that you set up for agy no longer load in Liftgate's sessions either, except the skills in `~/.gemini/antigravity-cli/skills`. Your agy settings, conversations and sign-in stay.
+- Antigravity's model no longer has tools of its own on the gateway host. It could run commands and workflows there, change files, and start agy's subagents, one of which works in the Chrome that is open there. This was open to requests without a shell and an editor among their tools, and to every request on another instance than the built-in one. The client did not see it. Sessions now run with an agent of Liftgate's own, which has agy's web search and the client's tools. An agy that is too old for that refuses its commands and file tools instead. The rules, plugins, hooks and skills that you set up for agy no longer load in Liftgate's sessions either, except the skills in `~/.gemini/antigravity-cli/skills`. Your agy settings, conversations and sign-in stay.
+- Drawing with Antigravity uses only the pictures that come with the request. agy also opened any picture on the gateway host that a prompt named, and the result showed it.
+- Sessions no longer start in a folder that has something left in it. Antigravity's model could write to the folder that all sessions run in, and agy loads instructions, hooks and MCP servers from there. On Linux, other users of the computer could also put such files in `/tmp` for it.
 
 ### Fixed
 
@@ -15,7 +21,7 @@ All notable changes to this project will be documented in this file.
 - On the built-in Antigravity instance, the model is told the name of the MCP server that holds the client's tools in every client, not just in Codex. Since v0.3.56 it could only guess it in clients that bring a shell and an editor, such as Claude Code, and a call with the wrong name fails.
 - Antigravity's model gets client tools with very long names, as some MCP servers have. agy silently dropped a tool with 52 or more characters once the gateway had opened about 15 sessions. Liftgate now shortens such names further.
 - In passthrough mode and with tool virtualization off, Antigravity's model gets all of the client's tools. Beyond about 40, they were left out without notice.
-- In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor.
+- In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor. It also tried agy's own tools first, which work on the gateway host.
 - In passthrough mode, Antigravity's model gets tool results of up to about 170 KB in full. agy keeps one over 10 KB in a file on the gateway host and shows only its beginning and end. When the client brought a shell and an editor, the model could not open that file.
 
 ## [0.3.61] - 2026-12-24

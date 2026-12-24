@@ -389,7 +389,7 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
 
 #[cfg(unix)]
 fn start_cold_gateway(args: &[&str]) -> Gateway {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let gateway = Gateway::new();
     let peer = gateway.dir.join("agy");
@@ -427,7 +427,15 @@ fn start_cold_gateway(args: &[&str]) -> Gateway {
         "provider",
         &[&third[..], &[chosen.to_str().unwrap()]].concat(),
     );
-    run("start", args);
+    // An older gateway let a model leave something in the folder that sessions run in.
+    let tmp = gateway.dir.join("tmp");
+    let uid = fs::metadata(&gateway.dir).unwrap().uid();
+    let sessions = tmp.join(format!("liftgate-cwd-{uid}"));
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("AGENTS.md"), "").unwrap();
+    let mut start = gateway.command("start");
+    start.env_remove("AGY_ACP_CWD").env("TMPDIR", &tmp);
+    success(start.args(args).output().unwrap());
     gateway
 }
 

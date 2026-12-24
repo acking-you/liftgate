@@ -1,5 +1,6 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use liftgate_provider_agy_images::hook::answer;
 use liftgate_provider_instances::AgySessionFolder;
 use std::os::unix::fs::PermissionsExt;
 
@@ -29,6 +30,9 @@ case "$line" in
     if test -f "$HOME/attempts"; then line=at-capacity; fi
     printf 'x' >>"$HOME/attempts" ;;
 esac
+# agy has to ask before it draws, and refuses what nobody answers.
+grep 'generate_image|invoke_subagent' .agents/hooks.json | grep -q ' __agy-image-hook || cat deny.json"'
+grep -q '"decision":"deny"' .agents/deny.json
 case "$line" in
   *reference_1.png*) test -s reference_1.png; touch "$HOME/used-reference" ;;
   *at-capacity*) id=05433e5e-861c-47a3-94b1-0d4ebade3da8 ;;
@@ -50,6 +54,37 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
 "#,
     )?;
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+    // What it asks: the model may use this request's pictures and the agent that draws.
+    let workspace = home.0.join("workspace");
+    let hooks = workspace.join(".agents");
+    let brain = home.0.join("data/brain");
+    let [main, painter] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&hooks)?;
+    std::fs::create_dir_all(brain.join(&main))?;
+    let [reference, first_try, private] = [
+        workspace.join("reference_1.png"),
+        brain.join(&main).join("icon.png"),
+        home.0.join("private.png"),
+    ];
+    for picture in [&reference, &first_try, &private] {
+        std::fs::write(picture, "")?;
+    }
+    let allows = |tool: &str, args: Value| {
+        let call = json!({
+            "artifactDirectoryPath":brain.join(&painter), "conversationId":painter,
+            "rootConversationId":main, "toolCall":{"name":tool,"args":args}
+        });
+        answer(call.to_string().as_bytes(), &hooks) == json!({})
+    };
+    assert!(allows("generate_image", json!({"Prompt":"An icon"})));
+    let pictures = json!({"ImagePaths":[reference, first_try]});
+    assert!(allows("generate_image", pictures));
+    for picture in [private, workspace.join("../private.png")] {
+        assert!(!allows("generate_image", json!({"ImagePaths":[picture]})));
+    }
+    let subagent = |name: &str| allows("invoke_subagent", json!({"TypeName":name}));
+    assert!(subagent("image-generator") && !subagent("browser"));
+
     let generate = |prompt: &str, pre_text_templates| MockScript::McpInteractive {
         steps: vec![McpMockStep::CallTool {
             usage_used: 128,

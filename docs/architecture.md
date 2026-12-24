@@ -132,23 +132,39 @@ The client executes forwarded tools under its own permissions. Liftgate
 serves `web_search` and `web_fetch` directly. The fetcher blocks private,
 loopback and link-local addresses.
 
-In `auto` mode the built-in account can run two main agents. A new conversation
-with a declared shell and an editor or patch tool can start the
-`--agent=liftgate-client` worker on demand. The gateway checks `agy acp --help`
-for `--agent` in the first reserved slot for that worker. A busy process pool
-leaves the check pending. The agent definition lives in a temporary directory owned by
-the service. It excludes default components and keeps hosted web tools.
-If the empty catalog probe cannot connect, a new turn can fall back before
-sending a prompt. Both workers share the process budget. Checkout, eviction
-and restoration track the agent that owns each session. The client agent's
-prompt lists no MCP server, so the first prompt of a session names the
-gateway's. In passthrough mode nothing in the prompt describes the client's
-tools. These requests go to the usual agent, which lists them all, and the
-gateway marks up to 48 KB of them for agy to declare with their full schemas.
-A client agent forced with `--agy-client-workspace true` shows only those.
-Nothing shortens a tool result to agy's limit there either. agy keeps one over
-10 KB in a file on the gateway, so the step is cancelled and the result goes on
-in a prompt, as a picture does.
+The CLIs load instructions, hooks and MCP servers from the directory they run
+in. The default one is therefore the first `liftgate-cwd-<uid>[-n]` in the
+temporary directory that belongs to the user and has nothing left in it (on
+Windows `liftgate-empty-cwd[-n]`). On Linux an empty `.git` file there keeps agy
+from also loading what anyone puts into `/tmp`.
+
+agy's own main agent has commands, file tools, workflows and subagents that work
+on the gateway host, and agy's permission rules do not hold all of them. Its
+`browser` subagent reads the pages in the Chrome of the person there by itself,
+and several others send the model any picture there that a prompt names. So the
+gateway runs two main agents of its own, with only agy's web search and the
+client's tools. The general one, `--agent=liftgate`, is defined in the session
+folder (below). It keeps the part of agy's prompt that lists the MCP servers. A
+conversation stays with the agent it began with, so one from a gateway that used
+agy's own starts over from the client's history.
+
+In `auto` mode the built-in account can run both. A new conversation with a
+declared shell and an editor or patch tool can start the
+`--agent=liftgate-client` worker on demand. The gateway asks each installed agy
+once, with `agy acp --help`, whether it has `--agent`. It does so in the slot
+reserved for the worker, and a busy process pool leaves the question open. The
+definition of the client agent lives in a temporary directory owned by the
+service and excludes agy's default components. If the empty catalog probe cannot
+connect, a new turn can fall back to the general agent before sending a prompt.
+Both workers share the process budget. Checkout, eviction and restoration track
+the agent that owns each session. The client agent's prompt lists no MCP server,
+so the first prompt of a session names the gateway's. In passthrough mode
+nothing in the prompt describes the client's tools. These requests go to the
+general agent, which lists them all, and the gateway marks up to 48 KB of them
+for agy to declare with their full schemas. A client agent forced with
+`--agy-client-workspace true` shows only those. Nothing shortens a tool result
+to agy's limit there either. agy keeps one over 10 KB in a file on the gateway,
+so the step is cancelled and the result goes on in a prompt, as a picture does.
 
 Grok sessions run in `grok-sessions/` under the state root. Grok reads
 permission rules from the folder a session runs in, and these deny its own
@@ -170,11 +186,11 @@ in `agy-sessions/` under the state root, as `--gemini-dir`. There
 one that the user chose, so the settings, conversations and sign-in file stay.
 Instances on the same data share a folder. An empty `config/.migrated`
 keeps agy from copying what its older versions left there into `config`. The
-folder's own rules deny agy's commands, file tools and browser. agy tells the
-model so and the turn goes on. No rule covers agy's workflows, which are Python
-scripts. agy asks about them unless the user's settings turn that off, so
-`ANTIGRAVITY_PYTHON` also names an interpreter that does not exist. Plan quota
-reads and image drawing use the same folder.
+general agent is in `config/agents/`. An agy without `--agent` runs its own. The
+folder's rules then deny commands and file tools. agy tells the model so and the
+turn goes on. agy's workflows are Python scripts that these rules do not always
+cover, so `ANTIGRAVITY_PYTHON` also names an interpreter that does not exist.
+Plan quota reads and image drawing use the same folder.
 
 The gateway answers what agy still asks for. For an active prompt it selects
 `allow_once` for each call to the prompt's registered MCP server, which itself
@@ -380,8 +396,12 @@ Liftgate does not depend on the app bundle or its UI protocol.
 With agy, the official [headless CLI](https://antigravity.google/docs/cli/headless/)
 receives the prompt on stdin in a private workspace. Only newly written
 raster files under the conversation identified by both structured CLI
-events are eligible. Model text never identifies a file to read. The stdio
-client independently chooses the local result filename.
+events are eligible. Model text never identifies a file to read. agy's drawing
+tool would open any picture on the host that a prompt names. A hook in the
+workspace therefore asks the gateway's binary about each call. It allows the
+request's references, the pictures that agy drew for it and the
+`image-generator` subagent. The stdio client independently chooses the local
+result filename.
 
 ## Provider activity and transcript delivery
 

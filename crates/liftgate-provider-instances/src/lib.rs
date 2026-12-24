@@ -594,10 +594,12 @@ pub struct AgyClientWorkspace(tempfile::TempDir);
 
 impl AgyClientWorkspace {
     pub const AGENT_ARG: &str = "--agent=liftgate-client";
+    /// How the name of every workspace starts.
+    pub const PREFIX: &str = "liftgate-client-";
 
     pub fn create_in(parent: &Path) -> std::io::Result<Self> {
         let mut builder = tempfile::Builder::new();
-        builder.prefix("liftgate-client-");
+        builder.prefix(Self::PREFIX);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

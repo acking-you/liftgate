@@ -77,7 +77,7 @@ to include the new Node and Pi executables and restart it when idle.
 
 **How agy instances stay apart.** agy keeps its Google sign-in in the system keychain, which `--gemini-dir` does not move. Every `agy` process of an instance (`acp`, `acp --login`, `usage`) therefore runs with the instance's directory as `HOME` (and `USERPROFILE` on Windows), where agy keeps that instance's data (`.gemini`) and its sign-in. On macOS the directory holds a keychain of its own, `Library/Keychains/liftgate-agy.keychain-db`, as that home's only and default keychain. It has no password: the directory's owner-only permissions protect it, as they protect agy's own token file. On Linux an instance runs without the D-Bus session bus, so agy keeps the sign-in in its file under that `HOME`. On Windows an instance sets `USERPROFILE` to that directory, clears `HOMEDRIVE`/`HOMEPATH`, and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so agy skips Windows Credential Manager and keeps the sign-in in its file under that home. Your own `agy`, the built-in `agy` instance and forks of it keep your `HOME`, data and sign-in. Before a sign-in the run makes sure a new, empty home starts signed out, and it checks again afterwards, so an agy version that kept one sign-in for every home would be refused instead of replacing yours. Where no home keeps a sign-in apart (an unsupported platform, or a profile whose arguments set `--gemini-dir`), an instance cannot sign in on its own: fork `agy` to add one on your own sign-in. Instances added before this change used your own sign-in; sign each one in again.
 
-**What you set up for agy itself.** Liftgate's sessions keep your agy settings, conversations and sign-in. The MCP servers, plugins, rules, skills and hooks in your `~/.gemini` stay out of them, except the skills in `~/.gemini/antigravity-cli/skills`. To use such a server, set it up in the client. agy's own commands, file tools and workflows do not run on the gateway host either. For a command or a file the model gets an error and goes on with the client's tools. A workflow ends the turn. This also holds for an instance on a directory that you chose with `--data-dir` or `--gemini-dir`. Liftgate keeps folders of its own in `~/.liftgate/agy-sessions/` for it.
+**What you set up for agy itself.** Liftgate's sessions keep your agy settings, conversations and sign-in. The MCP servers, plugins, rules, skills and hooks in your `~/.gemini` stay out of them, except the skills in `~/.gemini/antigravity-cli/skills`. To use such a server, set it up in the client. The model does not get agy's own commands, file tools, workflows and subagents either, because they would work on the gateway host. It has agy's web search and the client's tools. This also holds for an instance on a directory that you chose with `--data-dir` or `--gemini-dir`. Liftgate keeps folders of its own in `~/.liftgate/agy-sessions/` for it.
 
 ## Share a local login
 
@@ -217,7 +217,8 @@ The [image generator](api.md#images) uses the official
 instance's sign-in and proxy. It supports the normal agy home and isolated
 homes managed by Liftgate. Profiles with extra ACP arguments or a custom
 `--gemini-dir` cannot share that sign-in reliably and are excluded from
-image discovery. Verify account access in agy and check image quota if an
+image discovery. Attach a picture that you want to edit. A path in the prompt
+is not opened. Verify account access in agy and check image quota if an
 otherwise available route fails.
 
 ### Codex (`codex app-server`)

@@ -2540,6 +2540,7 @@ dependencies = [
  "liftgate-cli-args",
  "liftgate-cli-ui",
  "liftgate-core",
+ "liftgate-provider-agy-images",
  "liftgate-routing",
  "liftgate-routing-cli",
  "liftgate-server",

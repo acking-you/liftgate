@@ -14,15 +14,9 @@ impl LiveAcpClient {
                 source,
             })?
         };
-        let initial_gen = match slot {
-            Some(slot) => {
-                WorkerState::Running(Arc::new(LiveAcpGeneration::start(1, &cfg, slot).await?))
-            }
-            None => WorkerState::Standby,
-        };
-        let started = matches!(initial_gen, WorkerState::Running(_));
-        let client = Self::new(cfg, initial_gen);
-        if started {
+        let client = Self::new(cfg);
+        if let Some(slot) = slot {
+            client.install(Arc::new(client.start_in(slot, 1).await?));
             let _ = client.probe_catalog().await;
         }
         Ok(client)
@@ -36,30 +30,42 @@ impl LiveAcpClient {
             session_cwd,
             ..self.cfg.clone()
         };
-        let mut peer = Self::new(cfg, WorkerState::Standby);
-        peer.workspace_enabled = Mutex::new(None);
-        let peer = Arc::new(peer);
+        let peer = Arc::new(Self::new(cfg));
         self.workspace_peer = Some(Arc::clone(&peer));
         peer
     }
 
-    pub(super) fn workspace_enabled(&self) -> std::sync::MutexGuard<'_, Option<bool>> {
-        self.workspace_enabled
+    pub(super) fn main_agent(&self) -> std::sync::MutexGuard<'_, Option<MainAgentSupport>> {
+        self.main_agent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn new(cfg: LiveAcpConfig, initial_gen: WorkerState) -> Self {
+    /// When the executable was last changed. Others than the gateway update it too.
+    pub(super) fn installed_at(&self) -> Option<std::time::SystemTime> {
+        let meta = std::fs::metadata(&self.cfg.binary_path).ok()?;
+        meta.modified().ok()
+    }
+
+    pub(super) fn knows_main_agent(
+        &self,
+        installed: Option<std::time::SystemTime>,
+    ) -> Option<bool> {
+        let (at, supported) = (*self.main_agent())?;
+        (at == installed).then_some(supported)
+    }
+
+    fn new(cfg: LiveAcpConfig) -> Self {
         let (models_tx, models_rx) = watch::channel::<Arc<[AvailableModel]>>(Arc::from([]));
         let initial_auto_update = cfg.auto_update_enabled;
 
         Self {
             cfg,
             workspace_peer: None,
-            workspace_enabled: Mutex::new(Some(true)),
+            main_agent: Mutex::new(None),
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
-            generation: std::sync::RwLock::new(initial_gen),
+            generation: std::sync::RwLock::new(WorkerState::Standby),
             worker_gate: (liftgate_resource_budget::limits().max_workers != 0)
                 .then(Default::default),
             respawn_lock: tokio::sync::Mutex::new(()),
@@ -234,7 +240,6 @@ impl LiveAcpClient {
                 if let Some((peer, retry, _)) = &mut peer_state {
                     **retry = None;
                     peer.models_tx.send_replace(Arc::from([]));
-                    *peer.workspace_enabled() = None;
                 }
                 let fresh = Arc::new(fresh_raw);
                 if !liftgate_resource_budget::limits().lazy_workers
@@ -524,8 +529,8 @@ impl AcpBackend for Arc<LiveAcpClient> {
         self.quota_session().await
     }
 
-    fn workspace_supported(&self) -> bool {
-        *self.workspace_enabled() != Some(false)
+    fn takes_main_agent(&self) -> bool {
+        self.knows_main_agent(self.installed_at()).unwrap_or(true)
     }
 
     fn needs_worker(&self) -> bool {

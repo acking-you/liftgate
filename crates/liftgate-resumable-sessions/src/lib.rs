@@ -81,6 +81,10 @@ pub struct ResumableSessionConfig {
     /// A persisted conversation must resume under the same agy main agent.
     #[serde(default)]
     pub client_workspace: bool,
+    /// Whether the main agent is one of the gateway's. Older conversations outside the client
+    /// workspace have the one of `agy`, with tools that work on the gateway host.
+    #[serde(default)]
+    pub own_agent: bool,
     #[serde(default)]
     pub mcp_enabled: bool,
     /// Older optimized MCP appends permanently bound the server name to `lg`.
@@ -98,19 +102,29 @@ pub struct ResumableSessionConfig {
 }
 
 impl ResumableSessionConfig {
+    /// Whether a process with this main agent may go on with the conversation, which keeps the
+    /// agent it began with.
+    #[must_use]
+    pub const fn fits_agent(self, client_workspace: bool, own_agent: bool) -> bool {
+        self.client_workspace == client_workspace
+            && (self.own_agent || client_workspace || !own_agent)
+    }
+
     /// Returns `true` when a persisted session created under `self` can safely serve a turn
     /// under the requested agent and bridge configuration.
     #[must_use]
     pub const fn is_compatible_with(
         self,
         client_workspace: bool,
+        own_agent: bool,
         want_mcp: bool,
         passthrough: bool,
         tool_virtualization: bool,
         code_mode_enhancements: bool,
     ) -> bool {
         let Self {
-            client_workspace: recorded_workspace,
+            client_workspace: _,
+            own_agent: _,
             mcp_enabled,
             relative_mcp_prompt,
             passthrough: recorded_passthrough,
@@ -120,7 +134,7 @@ impl ResumableSessionConfig {
             // when rebuilding the session catalog, so it never invalidates the session.
             enable_context_spill_reader: _,
         } = self;
-        if recorded_workspace != client_workspace
+        if !self.fits_agent(client_workspace, own_agent)
             || mcp_enabled != want_mcp
             || recorded_passthrough != passthrough
         {

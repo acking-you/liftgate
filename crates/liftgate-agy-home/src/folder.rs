@@ -4,9 +4,9 @@
 //! permission rules) from `config` in its Gemini folder, `~/.gemini`. It keeps its settings,
 //! conversations and sign-in file in `antigravity-cli` there. A gateway session works for a client
 //! that may run on another machine, so it must not start the user's servers, nor let a model run
-//! `agy`'s own commands here. Its folder therefore has a `config` of its own, whose rules deny
-//! those commands, and a link to `antigravity-cli`: the sign-in, the settings and the
-//! conversations stay the ones of the instance.
+//! `agy`'s own tools here. Its folder therefore has a `config` of its own with a main agent that has
+//! none of them, rules that deny them to any other agent, and a link to `antigravity-cli`: the
+//! sign-in, the settings and the conversations stay the ones of the instance.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -30,6 +30,10 @@ const DENIED: [&str; 4] = [
     "write_file(*)",
     "execute_url(*)",
 ];
+/// The main agent of the gateway's sessions. The one of `agy` can start others, and the rules do not
+/// hold all of what those do: one works in the browser of the person at this machine, and several
+/// send the model any picture here that a prompt names.
+const AGENT: &str = include_str!("liftgate.md");
 /// Where `agy` reads the rules of [`DENIED`] in its `config.json`.
 const RULES: &str = "/userSettings/globalPermissionGrants/deny";
 /// How long `agy --version` may take.
@@ -43,6 +47,9 @@ pub struct AgySessionFolder {
 }
 
 impl AgySessionFolder {
+    /// Has `agy acp` run its sessions with the main agent in the folder.
+    pub const AGENT_ARG: &str = "--agent=liftgate";
+
     /// The folder for sessions on `data`, the directory that an instance has as
     /// `antigravity-cli` in its own Gemini folder.
     #[must_use]
@@ -74,6 +81,12 @@ impl AgySessionFolder {
         }
         let link = self.dir.join("antigravity-cli");
         share(&self.data, &link, Shared::HistoryDir)?;
+        let agents = config.join("agents");
+        create_private_dir_all(&agents)?;
+        let agent = agents.join("liftgate.md");
+        if std::fs::read(&agent).ok().as_deref() != Some(AGENT.as_bytes()) {
+            write_private(&agent, AGENT.as_bytes())?;
+        }
         // Only the gateway and its `agy` write to this file, and `agy` keeps what it finds.
         let config = config.join("config.json");
         let denied = json!(DENIED);

@@ -71,8 +71,8 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         false
     }
 
-    /// An optional main agent may be unavailable on older CLIs.
-    fn workspace_supported(&self) -> bool {
+    /// An older CLI runs its own main agent only.
+    fn takes_main_agent(&self) -> bool {
         true
     }
 
@@ -253,8 +253,8 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         self.as_ref().is_some_and(AcpBackend::uses_client_workspace)
     }
 
-    fn workspace_supported(&self) -> bool {
-        self.as_ref().is_some_and(AcpBackend::workspace_supported)
+    fn takes_main_agent(&self) -> bool {
+        self.as_ref().is_some_and(AcpBackend::takes_main_agent)
     }
 
     fn available_models(&self) -> Vec<AvailableModel> {
@@ -527,7 +527,8 @@ struct SessionStreamMap {
 pub struct LiveAcpConfig {
     pub binary_path: PathBuf,
     pub extra_args: Vec<String>,
-    /// Use a workspace-local custom main agent without host file and shell tools.
+    /// Use the main agent of the workspace instead of the one in `folder`. Neither has file and
+    /// shell tools of the host.
     pub client_workspace: bool,
     pub session_cwd: PathBuf,
     pub spill_dir: Option<PathBuf>,
@@ -600,14 +601,15 @@ impl Drop for BinarySwapGuard {
     }
 }
 
+/// Whether an `agy` takes `--agent`, and when that file was last changed.
+type MainAgentSupport = (Option<std::time::SystemTime>, bool);
+
 /// Supervised `agy acp` client. Small hosts start the process on first use.
 pub struct LiveAcpClient {
     cfg: LiveAcpConfig,
     /// Both main agents must release the same executable for an idle update.
     workspace_peer: Option<Arc<Self>>,
-    /// Explicit profiles are always enabled. Only the automatic peer starts
-    /// unchecked and caches its answer until the executable is replaced.
-    workspace_enabled: Mutex<Option<bool>>,
+    main_agent: Mutex<Option<MainAgentSupport>>,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     generation: std::sync::RwLock<WorkerState>,

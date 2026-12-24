@@ -660,8 +660,9 @@ new conversation, Liftgate looks for both a shell and a file editor or patch
 tool in the client's declarations. It can use direct tools or explicit Code
 Mode bindings. If it finds both, a [custom main agent](https://antigravity.google/docs/subagents/)
 leaves file and shell operations to the client. The client enforces its
-permissions. Partial toolsets, passthrough mode and older CLIs keep the usual
-agent. Its own commands and file tools are refused on the gateway host.
+permissions. Partial toolsets and passthrough mode use a general agent. Neither
+has tools of its own on the gateway host. An agy that does not know custom main
+agents keeps its own, whose commands and file tools are refused there.
 
 The two profiles can serve different clients on one gateway. A continuation
 keeps its original profile even when it omits the tools. Other `agy` instances
@@ -671,7 +672,7 @@ keep their launch settings. Code Mode remains an independent choice.
 | --- | --- |
 | `--agy-client-workspace auto` | Choose from the tools for each new session. |
 | `--agy-client-workspace true` or the bare flag | Require the client profile for all sessions. |
-| `--agy-client-workspace false` | Always use the default Antigravity agent. |
+| `--agy-client-workspace false` | Always use the general agent. |
 
 An ordinary restart retains the saved choice, including older boolean settings.
 Run `lg restart --agy-client-workspace auto` to restore automatic selection.
@@ -1113,7 +1114,7 @@ UI port with `--ui-listen <addr>` or override assets on disk with `--ui-dir <dir
 | `--default-model` (used for unknown or generic model names) | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode` (`auto`, `accept-edits`, `default`, `plan`) | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | an isolated empty directory under the system temp dir |
-| `--agy-client-workspace` | — | `auto` selects from declared tools, `true` forces client tools, `false` keeps the default agent |
+| `--agy-client-workspace` | — | `auto` selects from declared tools, `true` forces client tools, `false` keeps the general agent |
 | `--api-key` (required as `Authorization: Bearer` or `x-api-key`) | `AGY_GATEWAY_API_KEY` | optional on loopback, required on other listeners |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | disabled by default. Use an HTTPS origin with a [TLS proxy](remote.md) |
 | `--ui-dir` | `AGY_UI_DIR` | embedded `web/dist` bundle |

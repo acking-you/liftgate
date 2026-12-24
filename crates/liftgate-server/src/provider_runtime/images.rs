@@ -179,7 +179,7 @@ impl Error {
             Self::Prepare(_) | Self::Antigravity(_) => (
                 StatusCode::BAD_GATEWAY,
                 "image_generation_failed",
-                "Image generation did not return a usable artifact. Check agy version, sign-in and image quota before trying again.",
+                "Image generation did not return a usable artifact. A picture to edit has to come with the request. Otherwise check agy version, sign-in and image quota before trying again.",
             ),
             Self::Render(liftgate_images::RenderError::Opaque) => (
                 StatusCode::BAD_GATEWAY,
@@ -265,7 +265,9 @@ async fn agy_provider<B: AcpBackend>(
     let max_bytes = state.config.limits.max_body_bytes().get();
     tokio::task::spawn_blocking(move || {
         let references = request.options.take_reference_pngs()?;
-        let provider = agy::AgyImages::prepare(command.into(), home, max_bytes, references)?;
+        let helper = std::env::current_exe().map_err(agy::Error::Io)?;
+        let provider =
+            agy::AgyImages::prepare(command.into(), home, max_bytes, references, &helper)?;
         Ok((provider, request, permit))
     })
     .await?

@@ -1,7 +1,8 @@
 use super::*;
 
-/// `agy` runs a workflow, a Python script, on this machine, and no permission rule covers it. The
-/// user's settings can answer every question of `agy` with yes, so its workflows find no Python.
+/// `agy` runs a workflow, a Python script, on this machine. With an API key no permission rule
+/// covers it, and the user's settings can answer every question of `agy` with yes, so its workflows
+/// find no Python.
 const NO_WORKFLOWS: (&str, &str) = ("ANTIGRAVITY_PYTHON", "liftgate-runs-no-workflows");
 
 impl LiveAcpClient {
@@ -10,31 +11,45 @@ impl LiveAcpClient {
         id: u64,
         gate: Option<&WorkerGate>,
     ) -> Result<LiveAcpGeneration, AcpError> {
-        let spawn_error = |source| AcpError::SpawnProcess {
-            path: self.cfg.binary_path.clone(),
-            source,
-        };
         let slot = gate
             .map_or_else(WorkerPermit::acquire, WorkerGate::take_slot)
-            .map_err(spawn_error)?;
-        // Run --help in the reserved worker slot. Contention never populates
-        // the capability cache or needs a second slot on a small host.
-        let enabled = *self.workspace_enabled();
-        let supported = match enabled {
+            .map_err(|source| self.spawn_error(source))?;
+        self.start_in(slot, id).await
+    }
+
+    /// Runs `--help` in the reserved worker slot first. Contention never populates the capability
+    /// cache or needs a second slot on a small host.
+    pub(super) async fn start_in(
+        &self,
+        slot: WorkerPermit,
+        id: u64,
+    ) -> Result<LiveAcpGeneration, AcpError> {
+        let installed = self.installed_at();
+        let supported = match self.knows_main_agent(installed) {
             Some(value) => value,
-            None => {
-                let value = self.supports_main_agent().await.map_err(spawn_error)?;
-                *self.workspace_enabled() = Some(value);
-                value
-            }
+            None => match self.supports_main_agent().await {
+                Ok(value) => {
+                    *self.main_agent() = Some((installed, value));
+                    value
+                }
+                // No answer. Only an old `agy` does not take the option.
+                Err(_) => true,
+            },
         };
-        if !supported {
-            return Err(spawn_error(std::io::Error::new(
+        if !supported && self.cfg.client_workspace {
+            return Err(self.spawn_error(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "this agy CLI does not support --agent",
             )));
         }
-        LiveAcpGeneration::start(id, &self.cfg, slot).await
+        LiveAcpGeneration::start(id, &self.cfg, slot, supported).await
+    }
+
+    fn spawn_error(&self, source: std::io::Error) -> AcpError {
+        AcpError::SpawnProcess {
+            path: self.cfg.binary_path.clone(),
+            source,
+        }
     }
 
     async fn supports_main_agent(&self) -> std::io::Result<bool> {
@@ -45,7 +60,7 @@ impl LiveAcpClient {
         configure_acp_child_env(&mut cmd, self.cfg.agy_proxy.as_ref());
         configure_command_group(&mut cmd);
         let output =
-            tokio::time::timeout(std::time::Duration::from_secs(2), cmd.output()).await??;
+            tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await??;
         if !output.status.success() {
             return Err(std::io::Error::other("agy acp --help failed"));
         }
@@ -62,6 +77,7 @@ impl LiveAcpGeneration {
         id: u64,
         cfg: &LiveAcpConfig,
         slot: WorkerPermit,
+        takes_main_agent: bool,
     ) -> Result<Self, AcpError> {
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
@@ -100,6 +116,9 @@ impl LiveAcpGeneration {
         }
         if let Some(folder) = &cfg.folder {
             cmd.arg("--gemini-dir").arg(folder.path());
+            if takes_main_agent && !cfg.client_workspace {
+                cmd.arg(liftgate_provider_instances::AgySessionFolder::AGENT_ARG);
+            }
         }
         let overrides_customizations = cfg
             .extra_args

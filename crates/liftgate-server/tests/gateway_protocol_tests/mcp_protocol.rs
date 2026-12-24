@@ -145,9 +145,11 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
     use liftgate_resumable_sessions::ResumableSessionLedger;
     use liftgate_types::{provider::ProviderId, telemetry::ClientToolTransport};
 
+    #[derive(PartialEq)]
     enum Before {
         Nothing,
         Restart,
+        Upgrade,
         SignIn,
     }
     let tool = |name: &str, properties: Value| {
@@ -198,7 +200,11 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
                -> Result<_, Box<dyn std::error::Error>> {
             match before {
                 Before::Nothing => {}
-                Before::Restart => {
+                Before::Restart | Before::Upgrade => {
+                    if before == Before::Upgrade {
+                        let saved = std::fs::read_to_string(&path)?;
+                        std::fs::write(&path, saved.replace("own_agent", "unknown"))?;
+                    }
                     state.pool = Arc::new(SessionPool::with_resumable_store_path(
                         state.config.limits,
                         path.clone(),
@@ -249,6 +255,12 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
                 StatusCode::OK
             );
             assert!(!ResumableSessionLedger::open(path.clone())?.is_empty());
+            // A conversation of an older gateway keeps agy's own main agent, so it starts over.
+            messages.extend([ok.clone(), json!({"role":"user","content":"Go on"})]);
+            assert_eq!(
+                send(&messages, choice, Before::Upgrade).await?,
+                StatusCode::OK
+            );
             // A session can stay live across a sign-in, but must not outlive its worker.
             messages.extend([ok, json!({"role":"user","content":"Once more"})]);
             assert_eq!(
@@ -278,7 +290,8 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         assert!(restored.contains(&format!("ServerName=`{live}`")));
         assert_eq!(restored.contains("Inline limit"), codex, "{tools:?}");
         assert!(!prompts[2].text_joined.contains("<caller_workspace>"));
-        assert_eq!(prompts[3].session_id, prompts[2].session_id);
+        assert_ne!(prompts[3].session_id, prompts[2].session_id);
+        assert_eq!(prompts[4].session_id, prompts[3].session_id);
     }
     Ok(())
 }
