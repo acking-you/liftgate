@@ -14,7 +14,7 @@ use liftgate_state_file::{StateFileError, read_json_bounded, write_json_private}
 use liftgate_types::acp::AvailableModel;
 use liftgate_types::provider::{
     LocalAccountId, ProviderDriverKind, ProviderModelEntry, ProviderProfileConfig,
-    context_limits_for_driver,
+    context_limits_for_driver, default_max_output_tokens,
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +116,7 @@ pub fn entries(models: &[AvailableModel]) -> Vec<ProviderModelEntry> {
                 display_name: model.name.clone(),
                 context_window_tokens: window,
                 auto_compact_token_limit: compact,
-                max_output_tokens: 65_536,
+                max_output_tokens: default_max_output_tokens(),
                 supports_reasoning: true,
                 native_efforts: None,
                 supports_vision: true,

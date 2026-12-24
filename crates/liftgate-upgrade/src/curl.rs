@@ -251,9 +251,10 @@ impl HttpsRequest<'_> {
             })
         })?;
         let stderr = stderr_task.await.unwrap_or_default();
-        if !exit_status.success() {
-            let http_status = parse_http_headers_file(&header_path).status_code;
-            return Err(self.classify(deadline, exit_status, http_status, &stderr));
+        // `--fail` can miss an error answer, so success needs its status checked too.
+        let refused = refused_status(parse_http_headers_file(&header_path).status_code, offset);
+        if refused.is_some() || !exit_status.success() {
+            return Err(self.classify(deadline, exit_status, refused, &stderr));
         }
         let rate = tracker.record(Instant::now(), partial.received - offset);
         partial.total = partial.total.or(Some(partial.received));
@@ -324,13 +325,10 @@ impl HttpsRequest<'_> {
         &self,
         deadline: Instant,
         exit_status: std::process::ExitStatus,
-        http_status: Option<u16>,
+        refused: Option<u16>,
         stderr: &[u8],
     ) -> AttemptError {
-        if http_status == Some(416) {
-            return AttemptError::NoRanges;
-        }
-        if let Some(status) = http_status.filter(|status| *status >= 400) {
+        if let Some(status) = refused {
             let err = self.network(TransferError::HttpStatus { status });
             return match status {
                 408 | 429 | 500 | 502..=504 => AttemptError::Interrupted(err),
@@ -387,6 +385,12 @@ impl HttpsRequest<'_> {
     }
 }
 
+/// The status of an answer that holds no file. Asked to go on from `offset`, 416 means that
+/// nothing was left to send.
+fn refused_status(status: Option<u16>, offset: u64) -> Option<u16> {
+    status.filter(|status| *status >= 400 && !(*status == 416 && offset > 0))
+}
+
 /// 1, 2, 4… seconds plus up to a second of jitter, which keeps the gateways an outage cut off
 /// from all coming back at once.
 fn resume_delay(idle_resumes: u32) -> Duration {
@@ -406,4 +410,27 @@ fn curl_config_escape(value: &str) -> String {
 /// never show on the command line.
 pub(super) fn curl_proxy_config(proxy: &str) -> String {
     format!("proxy = \"{}\"\n", curl_config_escape(proxy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_answer_never_counts_as_a_finished_download() {
+        let refused = |headers: &str, offset| {
+            refused_status(parse_http_headers_text(headers).status_code, offset)
+        };
+        let moved = "HTTP/1.1 302 Found\r\nLocation: /b\r\n\r\n";
+        for status in [401, 407, 503] {
+            let headers = format!("{moved}HTTP/2 {status}\r\ncontent-length: 5\r\n\r\n");
+            assert_eq!(refused(&headers, 0), Some(status));
+            assert_eq!(refused(&headers, 7), Some(status));
+        }
+        assert_eq!(refused(&format!("{moved}HTTP/2 200\r\n\r\n"), 0), None);
+        assert_eq!(refused("HTTP/1.1 206 Partial Content\r\n\r\n", 7), None);
+        // Only a file that is already whole has nothing left to send.
+        assert_eq!(refused("HTTP/1.1 416 Range\r\n\r\n", 7), None);
+        assert_eq!(refused("HTTP/1.1 416 Range\r\n\r\n", 0), Some(416));
+    }
 }
