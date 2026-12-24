@@ -13,7 +13,7 @@ pub(super) fn extract_last_user_preview(messages: &[CanonicalMessage]) -> String
     for skip_ephemeral in [true, false] {
         for msg in messages.iter().rev() {
             if msg.role == CanonicalRole::User {
-                for part in msg.parts.iter().rev() {
+                for part in msg.lasting_parts().iter().rev() {
                     match part {
                         CanonicalPart::Text(t)
                             if !t.trim().is_empty()

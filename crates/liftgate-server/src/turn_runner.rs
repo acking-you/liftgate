@@ -26,7 +26,8 @@ use liftgate_types::{
         build_session_system_append_with_spill_sink, compute_routing_plan,
         format_conversation_hash_hex, hash_conversation_state, hash_conversation_with_reply,
         hash_dialogue_state, hash_dialogue_with_reply, is_code_mode_orchestrator_tool,
-        scrub_terminal_control_noise, strip_billing_noise, truncate_head_tail_lines_with_spill,
+        scrub_terminal_control_noise, side_question_start, strip_billing_noise,
+        truncate_head_tail_lines_with_spill,
     },
     telemetry::{
         ClientToolTransport, LowCacheRoutingStrategy, TaskProtocol, ToolCallErrorKind,

@@ -237,6 +237,29 @@ impl CanonicalMessage {
             acc.saturating_add(part.estimated_heap_bytes())
         })
     }
+
+    /// The parts that come back when the harness resends the conversation, and the live state it
+    /// sent with this one request ([`liftgate_request_context::LIVE_CONTEXT_MARKER`]).
+    #[must_use]
+    pub fn split_live_context(&self) -> (&[CanonicalPart], &[CanonicalPart]) {
+        let start = (self.role == CanonicalRole::User)
+            .then(|| {
+                liftgate_request_context::live_context_start(self.parts.iter().map(
+                    |part| match part {
+                        CanonicalPart::Text(text) => Some(text.as_str()),
+                        _ => None,
+                    },
+                ))
+            })
+            .flatten();
+        self.parts.split_at(start.unwrap_or(self.parts.len()))
+    }
+
+    /// The message's own parts, without live state.
+    #[must_use]
+    pub fn lasting_parts(&self) -> &[CanonicalPart] {
+        self.split_live_context().0
+    }
 }
 
 /// Kind of client-declared tool.
@@ -990,7 +1013,7 @@ fn count_conversational_messages(messages: &[CanonicalMessage]) -> usize {
     messages
         .iter()
         .filter(|m| {
-            !m.parts.iter().all(
+            !m.lasting_parts().iter().all(
                 |p| matches!(p, CanonicalPart::Text(t) if is_ephemeral_harness_context_text(t)),
             )
         })
@@ -1064,7 +1087,7 @@ fn last_user_plain_text(messages: &[CanonicalMessage]) -> Option<String> {
             .filter(|m| m.role == CanonicalRole::User)
         {
             let parts: Vec<&str> = msg
-                .parts
+                .lasting_parts()
                 .iter()
                 .filter_map(|p| match p {
                     CanonicalPart::Text(t)

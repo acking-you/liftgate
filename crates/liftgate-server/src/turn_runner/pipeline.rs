@@ -853,7 +853,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 &full_messages,
                 &assistant_msg,
             );
-            let alt_post_hash = compute_merged_text_alt_hash(
+            let alt_post_hash = compute_alt_post_hash(
                 req_sys_inst.as_deref(),
                 &req.client_tools,
                 web_cfg,

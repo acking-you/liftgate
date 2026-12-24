@@ -70,7 +70,9 @@ pub(super) fn ends_at_commentary_boundary(text: &str) -> bool {
     core.ends_with(['.', '。', '!', '！', '?', '？', '…', ';', '；', ':', '：'])
 }
 
-pub(super) fn compute_merged_text_alt_hash(
+/// A second key for the session after this turn, where the client may resend the conversation
+/// another way than it stands.
+pub(super) fn compute_alt_post_hash(
     system: Option<&str>,
     tools: &[CanonicalToolSpec],
     web_cfg: WebToolBridgeConfig,
@@ -78,6 +80,17 @@ pub(super) fn compute_merged_text_alt_hash(
     prior_messages: &[CanonicalMessage],
     assistant_msg: &CanonicalMessage,
 ) -> Option<ConversationHash> {
+    if let Some(conversation) =
+        side_question_start(prior_messages).and_then(|len| prior_messages.get(..len))
+    {
+        return Some(hash_conversation_state(
+            system,
+            tools,
+            web_cfg,
+            model,
+            conversation,
+        ));
+    }
     // Some callers join the message items of a text-only reply when replaying it.
     let parts = &assistant_msg.parts;
     let text = parts.iter().filter_map(|part| match part {

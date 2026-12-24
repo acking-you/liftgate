@@ -1,0 +1,125 @@
+//! What a harness changes in messages it already sent, so that a resent conversation is still
+//! recognized as the same one.
+//!
+//! WrongStack (`wstack`) does it in two places:
+//!
+//! - It ends the latest user message with a text part [`LIVE_CONTEXT_MARKER`] and further parts of
+//!   live state: plan, mission, gates, decisions, memory, mail. The next request has that message
+//!   without them and ends with new ones.
+//! - It takes the `<nextsteps>` suggestions out of a reply once the person has seen them.
+
+use std::{
+    borrow::Cow,
+    hash::{DefaultHasher, Hash, Hasher},
+};
+
+/// The text part that opens the live state. Everything after it in the message belongs to it.
+pub const LIVE_CONTEXT_MARKER: &str = "[live_context]";
+
+const NEXT_STEPS_OPEN: &str = "<nextsteps";
+const NEXT_STEPS_CLOSE: &str = "</nextsteps>";
+const NEXT_STEPS_COMPLETE: &str = "-complete";
+/// Stands in for a reply that held nothing but suggestions.
+const NEXT_STEPS_DELIVERED: &str = "[nextsteps suggestions were delivered to the user]";
+/// Opens the message that asks for the suggestions a reply left out.
+const NEXT_STEPS_REQUIRED: &str = "[nextsteps_required]";
+
+/// Where the live state of a user message starts, given each part's text and `None` for a part
+/// that is not text. Only text can follow the marker.
+#[must_use]
+pub fn live_context_start<'a>(
+    parts: impl DoubleEndedIterator<Item = Option<&'a str>> + ExactSizeIterator,
+) -> Option<usize> {
+    let mut start = None;
+    for (index, part) in parts.enumerate().rev() {
+        let Some(text) = part else { break };
+        if text.trim() == LIVE_CONTEXT_MARKER {
+            start = Some(index);
+        }
+    }
+    start
+}
+
+/// The live state a session's model has already read, by the hash of each part.
+#[derive(Clone, Debug, Default)]
+pub struct SentLiveContext(Vec<u64>);
+
+impl SentLiveContext {
+    #[must_use]
+    pub fn new<'a>(parts: impl Iterator<Item = &'a str>) -> Self {
+        Self(parts.map(hash_part).collect())
+    }
+
+    #[must_use]
+    pub fn contains(&self, part: &str) -> bool {
+        self.0.contains(&hash_part(part))
+    }
+}
+
+fn hash_part(part: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    part.trim().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A reply as WrongStack resends it: without `<nextsteps>` blocks and `<nextsteps-complete/>`.
+#[must_use]
+pub fn without_next_steps(reply: &str) -> Cow<'_, str> {
+    if reply.trim() == NEXT_STEPS_DELIVERED {
+        return Cow::Borrowed("");
+    }
+    if !reply.contains(NEXT_STEPS_OPEN) {
+        return Cow::Borrowed(reply);
+    }
+    let mut out = String::with_capacity(reply.len());
+    let mut rest = reply;
+    while let Some(at) = find_ignore_case(rest, NEXT_STEPS_OPEN) {
+        let (before, tag) = rest.split_at(at);
+        out.push_str(before);
+        if let Some(after) = after_next_steps(tag) {
+            let after = after.trim_start_matches([' ', '\t']);
+            rest = after.strip_prefix('\n').unwrap_or(after);
+        } else {
+            let (open, after) = tag.split_at(NEXT_STEPS_OPEN.len());
+            out.push_str(open);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// What follows the block or marker that `tag` starts with. `None` when it is neither, or when the
+/// block is never closed.
+fn after_next_steps(tag: &str) -> Option<&str> {
+    let name_end = tag.get(NEXT_STEPS_OPEN.len()..)?;
+    if let Some(head) = name_end.get(..NEXT_STEPS_COMPLETE.len())
+        && head.eq_ignore_ascii_case(NEXT_STEPS_COMPLETE)
+    {
+        return name_end
+            .get(NEXT_STEPS_COMPLETE.len()..)?
+            .trim_start()
+            .strip_prefix("/>");
+    }
+    if name_end.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let body = name_end.get(name_end.find('>')? + 1..)?;
+    let close = find_ignore_case(body, NEXT_STEPS_CLOSE)?;
+    body.get(close + NEXT_STEPS_CLOSE.len()..)
+}
+
+/// `needle` is ASCII, so a match starts and ends on char boundaries.
+fn find_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Whether a user message asks for the suggestions that the reply before it left out. WrongStack
+/// sends it on the side: neither the message nor its answer comes back with the next request.
+#[must_use]
+pub fn asks_for_next_steps(message: &str) -> bool {
+    message.trim_start().starts_with(NEXT_STEPS_REQUIRED)
+}

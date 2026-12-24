@@ -42,6 +42,7 @@ members = [
     "crates/liftgate-prompt-compact",
     "crates/liftgate-tool-parser",
     "crates/liftgate-xml-tools",
+    "crates/liftgate-request-context",
     "crates/liftgate-types",
     "crates/liftgate-chat-completions",
     "crates/liftgate-desktop-catalog",
@@ -192,6 +193,7 @@ liftgate-session-registry = { path = "crates/liftgate-session-registry", default
 liftgate-routing-store = { path = "crates/liftgate-routing-store", default-features = false }
 liftgate-routing = { path = "crates/liftgate-routing", default-features = false }
 liftgate-usage-ledger = { path = "crates/liftgate-usage-ledger", default-features = false }
+liftgate-request-context = { path = "crates/liftgate-request-context", default-features = false }
 liftgate-quota-groups = { path = "crates/liftgate-quota-groups", default-features = false }
 liftgate-quota-ledger = { path = "crates/liftgate-quota-ledger", default-features = false }
 liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }

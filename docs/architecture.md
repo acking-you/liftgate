@@ -108,7 +108,10 @@ into the prompt as `<developer_instructions>` blocks rather than ACP's
 system-prompt extension, which avoids upstream `429`s on large harness prompts
 and keeps session hashes stable. Billing headers (`cch=...`) are stripped from prompts, while volatile
 reminders (timestamps, token budgets, context-window counters) are preserved for
-the model and normalized only during session hashing. Tool outputs scrub ANSI
+the model and normalized only during session hashing. The same goes for what
+WrongStack changes in messages it already sent: the `[live_context]` blocks at
+the end of the latest user message, and the `<nextsteps>` in a reply. In an MCP
+continuation the model gets only the blocks that changed. Tool outputs scrub ANSI
 escape sequences and carriage-return progress-bar overwrites on the wire while
 persisting raw unmodified bytes on spill, and schema-aware argument coercion
 unwraps JSON-stringified `array` / `object` tool fields and `null` envelopes.
@@ -495,6 +498,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-xml-tools` | shared XML instructions, call validation, delivery and recovery policy, and per-turn counters |
 | `crates/liftgate-tool-parser` | streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer |
 | `crates/liftgate-types` | protocol, wire, provider and config types (`ProviderCapabilities`, `OptimizationPolicy`, route specs): no async runtime, HTTP or I/O |
+| `crates/liftgate-request-context` | what a harness sends with one request only, or takes out of a reply before it resends it (WrongStack's `[live_context]` and `<nextsteps>`); no dependencies |
 | `crates/liftgate-tool-input` | bounded, read-only checks for nested client-tool arguments |
 | `crates/liftgate-pi-replay` | branch-scoped recognition and exact replay checks for Pi context notices |
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (session-scoped names for agy) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
@@ -642,7 +646,8 @@ liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-regist
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
                               liftgate-prompt-compact, liftgate-codemode-js,
-                              liftgate-codex-output
+                              liftgate-codex-output, liftgate-request-context
+liftgate-server            -> liftgate-request-context
 ```
 
 Leaf crates compile in parallel; heavy dependencies (`axum`, `clap`,

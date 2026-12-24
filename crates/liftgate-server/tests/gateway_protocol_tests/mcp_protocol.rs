@@ -1971,3 +1971,107 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     primary.shutdown().await;
     Ok(())
 }
+
+/// WrongStack changes messages that it already sent: live state leaves the message it came with,
+/// suggested next steps leave the reply, and a question on the side leaves no trace.
+#[tokio::test]
+async fn a_wrongstack_conversation_stays_in_one_agy_session()
+-> Result<(), Box<dyn std::error::Error>> {
+    let read = |expected| McpMockStep::CallTool {
+        usage_used: 9_000,
+        thoughts: vec![],
+        pre_text_templates: vec![],
+        mcp_name: "read".to_owned(),
+        arguments: json!({"path":"src/lib.rs"}),
+        expect_reply_substrings: expected,
+    };
+    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
+        steps: vec![
+            read(vec![
+                "file 1",
+                "[live_context]\n\n[completed_work]\n- file 1\n\n(Blocks that did not change",
+            ]),
+            read(vec!["file 2", "- file 2"]),
+            McpMockStep::FinalReply {
+                usage_used: 9_500,
+                thoughts: vec![],
+                chunks_template: vec![
+                    "Fixed.\n\n<nextsteps>\n1. Run the tests\n</nextsteps>".to_owned(),
+                ],
+                final_usage: AcpUsage::default(),
+            },
+        ],
+        cancelled_usage: AcpUsage::default(),
+    }]));
+    let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let app = build_router(state.clone());
+    let text = |text: &str| json!({"type":"text","text":text});
+    let gate = text("[nextsteps_gate]\nopen todos = 0\n[/nextsteps_gate]");
+    // The history stays as it is. Only the request carries the live state.
+    let send = async |history: &[Value], live: &[Value]| -> Result<Value, axum::Error> {
+        let mut messages = history.to_vec();
+        if let Some(parts) = messages
+            .last_mut()
+            .and_then(|m| m["content"].as_array_mut())
+        {
+            parts.push(text("[live_context]"));
+            parts.extend_from_slice(live);
+        }
+        let body = json!({
+            "model":"gemini-4-carbon-high", "max_tokens":8192, "messages":messages,
+            "system":"After [live_context], the blocks contain live session state.",
+            "tools":[{"name":"read","input_schema":{
+                "type":"object","properties":{"path":{"type":"string"}}
+            }}]
+        });
+        let request = Request::post("/v1/messages")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .map_err(axum::Error::new)?;
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await?.to_bytes();
+        serde_json::from_slice(&bytes).map_err(axum::Error::new)
+    };
+
+    let mut history = vec![json!({"role":"user","content":[text("Fix the bug")]})];
+    let mut live = vec![gate.clone()];
+    let mut reply = send(&history, &live).await?;
+    for n in 1..=2 {
+        let id = &reply["content"][0]["id"];
+        assert!(id.is_string(), "{reply}");
+        history.push(json!({"role":"assistant","content":reply["content"]}));
+        history.push(json!({"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":format!("file {n}")}
+        ]}));
+        live = vec![text(&format!("[completed_work]\n- file {n}")), gate.clone()];
+        reply = send(&history, &live).await?;
+        assert_eq!(state.pool.snapshot().mcp_continuations, n);
+    }
+    assert!(
+        reply["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<nextsteps>")
+    );
+
+    history.push(json!({"role":"assistant","content":[text("Fixed.")]}));
+    history.push(json!({"role":"user","content":[text("Now the docs")]}));
+    reply = send(&history, &live).await?;
+    history.push(json!({"role":"assistant","content":reply["content"]}));
+    let mut aside = history.clone();
+    aside.push(json!({"role":"user","content":[text("[nextsteps_required]\nReply with one of:")]}));
+    send(&aside, &[]).await?;
+    history.push(json!({"role":"user","content":[text("Thanks")]}));
+    send(&history, &live).await?;
+
+    let prompts = backend.recorded_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 4);
+    assert!(
+        prompts
+            .iter()
+            .all(|p| p.session_id == prompts[0].session_id)
+    );
+    assert!(!prompts[3].text_joined.contains("Now the docs"));
+    Ok(())
+}

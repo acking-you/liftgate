@@ -18,6 +18,7 @@ base64.workspace = true
 liftgate-config-defaults.workspace = true
 liftgate-codemode-js = { workspace = true }
 liftgate-prompt-compact = { workspace = true }
+liftgate-request-context = { workspace = true }
 liftgate-tool-parser = { workspace = true }
 serde = { workspace = true }
 liftgate-xml-tools.workspace = true

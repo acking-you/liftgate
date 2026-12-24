@@ -532,16 +532,19 @@ impl ConversationHashes {
 }
 
 /// Tool results and images count in full: two branches can hold different ones of equal length.
-/// Only text loses the clocks and counters a harness stamps on it again with every request. In a
-/// tool result they are data.
+/// Only text loses the clocks and counters a harness stamps on it again with every request, and
+/// what it does not resend. In a tool result they are data.
 fn hash_message(message: &CanonicalMessage, hasher: &mut DefaultHasher) {
     message.role.hash(hasher);
-    for part in &message.parts {
+    for part in message.lasting_parts() {
         match part {
             CanonicalPart::Text(t) => {
-                let stable = liftgate_types::session_key::strip_unstable_harness_noise(t);
-                10u8.hash(hasher);
-                stable.trim().hash(hasher);
+                let stable = liftgate_types::session_key::stable_text(message.role, t);
+                // A harness drops a part that it leaves nothing of.
+                if !stable.trim().is_empty() {
+                    10u8.hash(hasher);
+                    stable.trim().hash(hasher);
+                }
             }
             CanonicalPart::ImageBase64 {
                 media_type, data, ..

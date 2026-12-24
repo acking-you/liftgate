@@ -147,6 +147,20 @@ pub fn compute_routing_plan(
     }
 }
 
+/// How many messages the conversation goes on from when the last one is a side question, which the
+/// harness leaves out of the next request together with its answer.
+#[must_use]
+pub fn side_question_start(messages: &[CanonicalMessage]) -> Option<usize> {
+    let (question, conversation) = messages.split_last()?;
+    let [CanonicalPart::Text(text)] = question.lasting_parts() else {
+        return None;
+    };
+    (question.role == CanonicalRole::User
+        && conversation.last()?.role == CanonicalRole::Assistant
+        && liftgate_request_context::asks_for_next_steps(text))
+    .then_some(conversation.len())
+}
+
 /// Extends an existing conversation hash with the newly generated assistant message so the
 /// idle session pool can index the updated state for the next turn.
 #[must_use]
@@ -241,10 +255,10 @@ fn feed_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
         CanonicalRole::User => hasher.update(b"\0role:user\0"),
         CanonicalRole::Assistant => hasher.update(b"\0role:assistant\0"),
     }
-    for part in &msg.parts {
+    for part in msg.lasting_parts() {
         match part {
             CanonicalPart::Text(text) => {
-                let cleaned = strip_unstable_harness_noise(text);
+                let cleaned = stable_text(msg.role, text);
                 let trimmed = cleaned.trim();
                 if !trimmed.is_empty() {
                     hasher.update(b"txt:");
@@ -301,13 +315,13 @@ fn feed_dialogue_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
         CanonicalRole::User => hasher.update(b"\0role:user\0"),
         CanonicalRole::Assistant => hasher.update(b"\0role:assistant\0"),
     }
-    for part in &msg.parts {
+    for part in msg.lasting_parts() {
         match part {
             CanonicalPart::Text(text) => {
                 if is_developer_instructions_wrapper(text) {
                     continue;
                 }
-                let cleaned = strip_unstable_harness_noise(text);
+                let cleaned = stable_text(msg.role, text);
                 let trimmed = cleaned.trim();
                 if !trimmed.is_empty() {
                     hasher.update(b"txt:");
@@ -354,13 +368,13 @@ fn feed_dialogue_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
 }
 
 fn message_has_stable_hash_content(msg: &CanonicalMessage, skip_developer_wrappers: bool) -> bool {
-    for part in &msg.parts {
+    for part in msg.lasting_parts() {
         match part {
             CanonicalPart::Text(text) => {
                 if skip_developer_wrappers && is_developer_instructions_wrapper(text) {
                     continue;
                 }
-                if !strip_unstable_harness_noise(text).trim().is_empty() {
+                if !stable_text(msg.role, text).trim().is_empty() {
                     return true;
                 }
             }
@@ -729,6 +743,18 @@ pub fn strip_unstable_harness_noise(input: &str) -> String {
         "<developer_instructions>",
         "</developer_instructions>",
     )
+}
+
+/// A text part as the harness resends it, without what [`strip_unstable_harness_noise`] removes.
+/// Two texts with the same stable text name the same point of a conversation.
+#[must_use]
+pub fn stable_text(role: CanonicalRole, text: &str) -> String {
+    match role {
+        CanonicalRole::User => strip_unstable_harness_noise(text),
+        CanonicalRole::Assistant => {
+            strip_unstable_harness_noise(&liftgate_request_context::without_next_steps(text))
+        }
+    }
 }
 
 fn strip_dsh_sampled_time_lines(input: &str) -> std::borrow::Cow<'_, str> {

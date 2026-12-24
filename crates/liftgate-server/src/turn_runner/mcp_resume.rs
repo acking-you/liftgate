@@ -42,7 +42,7 @@ pub(super) fn prepare_mcp_continuation(
     use liftgate_types::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES;
     let pending_calls = &entry.pending_calls;
     let last = pending_calls.last()?;
-    let delta = if let Some(reply) = mail_reply {
+    let mut delta = if let Some(reply) = mail_reply {
         std::borrow::Cow::Owned(vec![reply])
     } else {
         let messages = req.messages.get(delta_start..)?;
@@ -52,6 +52,12 @@ pub(super) fn prepare_mcp_continuation(
         let harness = detect_harness_by_tools(&entry.declared_tools).or(req.detected_harness);
         req.render_messages_for_outbound(delta_start, harness)
     };
+    if !matches!(
+        optimization.mode(),
+        liftgate_types::provider::OptimizationMode::Passthrough
+    ) {
+        entry.mcp_handle.omit_sent_live_context(&mut delta);
+    }
     // Without a reader we cannot substitute a preview for the full result.
     let preview = if spill.is_some() && entry.mcp_handle.has_context_spill_reader() {
         AGY_ACP_MIN_CELL_PREVIEW_BYTES

@@ -1293,8 +1293,15 @@ pub(super) async fn execute_stateful_dialect_turn(
             };
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
-            fin.session.conversation_len = conv_hashes.len();
-            fin.session.conversation_hash = conv_hashes.whole();
+            // The next request brings back neither a side question nor its answer.
+            let resent_len = side_question_start(&req.messages)
+                .filter(|_| reply.is_some() && fin.session.pending_tool_call_ids.is_empty())
+                .and_then(|_| conv_hashes.len().checked_sub(2));
+            let conversation_len = resent_len.unwrap_or(conv_hashes.len());
+            fin.session.conversation_len = conversation_len;
+            fin.session.conversation_hash = conv_hashes
+                .prefix(conversation_len)
+                .unwrap_or_else(|| conv_hashes.whole());
 
             let registry = telemetry_for_worker.provider_registry();
             if req.auxiliary_task.is_none()
