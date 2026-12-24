@@ -146,6 +146,15 @@ shell, file and web tools and every MCP server but `lg`. The gateway writes them
 before each session, and refuses to open one if it cannot. What no rule covers
 is asked for, and only a tool of `lg` is allowed.
 
+The MCP servers that the user set up for a CLI stay out of the gateway's
+sessions, and the CLI does not start them. Pi, Oh My Pi and CodeBuddy have an
+option for that. Codex names its servers in `config/read`, and the thread's
+settings switch each off, together with plugins. `grok inspect --json` names
+Grok's, and the session's folder switches each off. Both are asked again for
+every new session, because the settings can change while the process runs.
+agy is the exception. It has no such option and loads the user's servers, and
+only the bridge rules tell the model not to use them.
+
 With the client profile, the gateway can select `allow_once` only for
 an active prompt's registered MCP server and tool, or for a web operation
 enabled on that prompt. Other requests are cancelled. The client still

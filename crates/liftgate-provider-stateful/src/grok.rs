@@ -5,14 +5,23 @@
 //! mode it runs in. It reads them from the folder a session runs in, so Liftgate gives its Grok
 //! sessions folders of their own.
 
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
 use serde_json::Value;
+
+use crate::stdio_rpc::StdioSpawnConfig;
 
 /// The longest tool result Grok passes on. It puts a longer one into a file, and the rules keep
 /// files from the model.
 pub const MAX_RESULT_BYTES: usize = 40_000;
 
+/// How long Grok may take to list the user's MCP servers. It takes a tenth of a second.
+const LISTS_WITHIN: Duration = Duration::from_secs(5);
+
 /// What every Grok process is started with.
-pub const ENV: [(&str, &str); 17] = [
+pub const ENV: [(&str, &str); 19] = [
     // The rules count, whatever folders the user trusts.
     ("GROK_FOLDER_TRUST", "0"),
     // Tools that only Grok itself would use.
@@ -22,6 +31,9 @@ pub const ENV: [(&str, &str); 17] = [
     ("GROK_GOAL", "0"),
     ("GROK_MEMORY", "0"),
     ("GROK_DAEMON_FEEDBACK_DRAFTS", "0"),
+    // The connectors of the account.
+    ("GROK_MANAGED_MCPS_ENABLED", "0"),
+    ("GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED", "0"),
     // What the user set up for other agents.
     ("GROK_CLAUDE_AGENTS_ENABLED", "0"),
     ("GROK_CLAUDE_HOOKS_ENABLED", "0"),
@@ -35,11 +47,29 @@ pub const ENV: [(&str, &str); 17] = [
     ("GROK_CURSOR_SKILLS_ENABLED", "0"),
 ];
 
+/// The names of the MCP servers that the user set up for Grok, in its settings or with plugins.
+/// `None` when this Grok cannot tell. `folder` must not hide any with settings of its own.
+pub async fn own_servers(launch: &StdioSpawnConfig, folder: &Path) -> Option<Vec<String>> {
+    let mut list = launch.command();
+    list.args(["inspect", "--json"])
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let listed = tokio::time::timeout(LISTS_WITHIN, list.output()).await;
+    let report: Value = serde_json::from_slice(&listed.ok()?.ok()?.stdout).ok()?;
+    let servers = report.get("mcpServers")?.as_array()?;
+    let names = servers
+        .iter()
+        .filter_map(|server| server.get("name")?.as_str());
+    Some(names.map(str::to_owned).collect())
+}
+
 /// The `.grok/config.toml` of a session's folder. A tool that it denies returns an error, and the
 /// model goes on. Without `lg` the gateway's server is not in the session, and a server of that
-/// name is one of the user's own.
+/// name is one of the user's own. The `own_servers` are left out of the session.
 #[must_use]
-pub fn session_rules(web: bool, lg: bool) -> String {
+pub fn session_rules(web: bool, lg: bool, own_servers: &[String]) -> String {
     const WEB: [&str; 2] = ["WebSearch", "WebFetch"];
     let mut allow = Vec::new();
     let mut deny = vec!["Bash", "Read", "Edit", "Grep"];
@@ -52,10 +82,22 @@ pub fn session_rules(web: bool, lg: bool) -> String {
         deny.push("MCPTool(*)");
     }
     if web { &mut allow } else { &mut deny }.extend(WEB);
-    format!(
+    let mut rules = format!(
         "# Written by Liftgate for its Grok sessions. Only the client's tools may run.\n\
          [permission]\nallow = {allow:?}\ndeny = {deny:?}\n"
-    )
+    );
+    for name in own_servers {
+        // The entry of that name would also switch the gateway's server off, which takes the place
+        // of the user's anyway.
+        if lg && name == "lg" {
+            continue;
+        }
+        // Grok ignores an entry that does not say how to reach the server. A string is written
+        // like in JSON.
+        let name = Value::from(name.as_str());
+        rules += &format!("[mcp_servers.{name}]\nenabled = false\ncommand = \"none\"\n");
+    }
+    rules
 }
 
 /// Whether an ACP agent asks to call one of the client's tools. Everything else would run on the

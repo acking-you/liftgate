@@ -651,6 +651,8 @@ for raw in sys.stdin:
                    supportedReasoningEfforts=[dict(reasoningEffort=k) for k in ["low","ultra","persistent"]])
         page = dict(data=[row,dict(id="private",hidden=True)],nextCursor="second" if first else None)
         print(json.dumps(dict(jsonrpc="2.0",id=mid,result=page)),flush=True)
+    elif method == "config/read":
+        print(json.dumps(dict(jsonrpc="2.0",id=mid,result=dict(config={{}},origins={{}}))),flush=True)
     elif method == "thread/start":
         dyn_tools = [t["name"] for t in (msg["params"].get("dynamicTools") or [])]
         with open(log_file, "a") as f:

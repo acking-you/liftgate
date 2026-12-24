@@ -151,11 +151,20 @@ impl Listener {
     }
 }
 
+/// What a request has to do with a session that opens.
+pub(crate) enum Opening {
+    /// Nothing.
+    No,
+    /// Its answer is needed first.
+    Prepares,
+    /// It opens the session, whose messages go to this listener.
+    For(Listener),
+}
+
 /// Someone waiting for the answer to a request.
 struct Waiter {
     reply: oneshot::Sender<Outcome>,
-    /// Set for a request that opens a session.
-    opens_for: Option<Listener>,
+    opening: Opening,
     since: Instant,
 }
 
@@ -190,20 +199,15 @@ impl Routes {
         self.max_unread = max_unread;
     }
 
-    /// Registers request `id`, or returns `None` when no answer can come. The session it opens
-    /// goes to `opens_for`.
-    pub(crate) fn wait(
-        &mut self,
-        id: u64,
-        opens_for: Option<Listener>,
-    ) -> Option<oneshot::Receiver<Outcome>> {
+    /// Registers request `id`, or returns `None` when no answer can come.
+    pub(crate) fn wait(&mut self, id: u64, opening: Opening) -> Option<oneshot::Receiver<Outcome>> {
         if self.reader_gone {
             return None;
         }
         let (reply, answer) = oneshot::channel();
         let waiter = Waiter {
             reply,
-            opens_for,
+            opening,
             since: Instant::now(),
         };
         self.waiters.insert(id, waiter);
@@ -212,9 +216,9 @@ impl Routes {
 
     /// Whether a session should have opened by now, also when nobody waits for it anymore.
     pub(crate) fn is_slow_to_open(&self) -> bool {
-        self.waiters
-            .values()
-            .any(|waiter| waiter.opens_for.is_some() && waiter.since.elapsed() >= SLOW_TO_OPEN)
+        self.waiters.values().any(|waiter| {
+            !matches!(waiter.opening, Opening::No) && waiter.since.elapsed() >= SLOW_TO_OPEN
+        })
     }
 
     /// Hands out the answer to request `id`. Returns what ends a session nobody waits for anymore.
@@ -223,10 +227,8 @@ impl Routes {
         let Some(waiter) = self.waiters.remove(&id) else {
             return unwanted;
         };
-        let Waiter {
-            reply, opens_for, ..
-        } = waiter;
-        if let (Some(listener), Some(kind)) = (opens_for, self.kind) {
+        let Waiter { reply, opening, .. } = waiter;
+        if let (Opening::For(listener), Some(kind)) = (opening, self.kind) {
             match outcome.as_ref().map(|result| kind.opened(result)) {
                 Ok(Some(session)) if listener.sender.is_closed() => unwanted = kind.end(session),
                 Ok(Some(session)) => {
@@ -266,7 +268,7 @@ impl Routes {
     /// Lets `peer` go. Returns what ends the session it had.
     pub(crate) fn leave(&mut self, peer: u64) -> Requests {
         for waiter in self.waiters.values_mut() {
-            if let Some(listener) = &mut waiter.opens_for
+            if let Opening::For(listener) = &mut waiter.opening
                 && listener.peer == peer
             {
                 // Nobody receives from this one: the session ends as soon as it is open.

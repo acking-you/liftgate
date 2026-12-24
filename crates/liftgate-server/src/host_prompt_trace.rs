@@ -109,9 +109,10 @@ pub(crate) struct CodexTurn<'a> {
 /// takes the session prompt as developer instructions.
 pub(crate) fn codex_trace(turn: CodexTurn<'_>) -> ProviderHostPromptTrace {
     let context_off = CODEX_SUPPRESSED_THREAD_CONTEXT.join("=false, ");
-    let mut suppressed_or_neutralized = vec![format!(
-        "`thread/start.config` context off: {context_off}=false"
-    )];
+    let mut suppressed_or_neutralized = vec![
+        format!("`thread/start.config` context off: {context_off}=false"),
+        "MCP servers from the user's settings off (`thread/start.config.mcp_servers`)".to_owned(),
+    ];
     let features_off = codex_disabled_features(turn.args);
     if !features_off.is_empty() {
         suppressed_or_neutralized.push(format!("Features off: {}", features_off.join(", ")));
@@ -233,6 +234,12 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
         "Rules in the session's folder deny commands, file access and MCP servers other than `lg`{}",
         if turn.native_web_search { "" } else { ", WebSearch and WebFetch" }
     ));
+    if turn.native {
+        suppressed_or_neutralized.push(
+            "MCP servers from the user's settings off (`.grok/config.toml` in the session's folder)"
+                .to_owned(),
+        );
+    }
     suppressed_or_neutralized
         .push("`_meta.agentProfile` requests discoverSkills=false, agentsMd=false".to_owned());
     suppressed_or_neutralized.push(format!(
@@ -318,7 +325,7 @@ pub(crate) fn pi_trace(turn: PiTurn) -> ProviderHostPromptTrace {
 pub(crate) fn omp_trace(turn: PiTurn) -> ProviderHostPromptTrace {
     let mut suppressed_or_neutralized = vec![
         "CLI flags off: --no-session, --tools \"\", --no-lsp, --no-pty, --no-extensions, --no-skills, --no-rules, --no-context-files, --no-title, --no-prewalk, PI_AUTO_QA=0".to_owned(),
-        "Settings off for the run (`--config`): magic keywords, retries and model fallback, cache warming, idle compaction".to_owned(),
+        "Settings off for the run (`--config`): magic keywords, retries and model fallback, cache warming, idle compaction, MCP servers from the user's settings".to_owned(),
         "Prompt text escaped: no slash command runs, no `@path` is read into the prompt".to_owned(),
     ];
     if turn.has_session_prompt {

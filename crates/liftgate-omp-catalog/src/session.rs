@@ -36,7 +36,9 @@ export default function liftgateOmpRpcBridge(omp) {
 /// The settings a gateway session overrides for its run alone (the user's `config.yml` is never
 /// written): a turn is the caller's prompt and nothing more, and a failure comes back at once.
 /// No hidden notice for a keyword in the prompt, no retry or other model in place of the one
-/// asked for, and no model call nobody asked for (cache warming, compaction while idle).
+/// asked for, and no model call nobody asked for (cache warming, compaction while idle). The
+/// user's own MCP servers stay out: only a name that none has is allowed, since an empty list
+/// allows all.
 pub const LIFTGATE_OMP_RPC_CONFIG_YML: &str = r#"# Liftgate's settings for `omp --mode rpc`. Written by the gateway; edits are replaced.
 magicKeywords:
   enabled: false
@@ -47,4 +49,6 @@ providers:
   cacheWarming: "off"
 compaction:
   idleEnabled: false
+mcp:
+  allowedServers: ["liftgate-allows-none"]
 "#;

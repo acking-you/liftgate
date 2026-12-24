@@ -173,10 +173,11 @@ pub(super) async fn execute_stateful_dialect_turn(
     let (cwd, session_cwd) = if is_grok {
         let root = telemetry.provider_registry().state_root();
         let root = root.unwrap_or_else(isolated_cwd);
+        let id = resolved.profile.id.as_str();
         // Only the session's folder depends on the request, so that one process serves both kinds.
         (
-            grok::session_folder(&root, false, true)?,
-            grok::session_folder(&root, effective_native_web_search, use_loopback_mcp)?,
+            grok::session_folder(&root, id, false, true)?,
+            grok::session_folder(&root, id, effective_native_web_search, use_loopback_mcp)?,
         )
     } else {
         (isolated_cwd(), isolated_cwd())

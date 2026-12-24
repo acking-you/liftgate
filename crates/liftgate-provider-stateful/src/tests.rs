@@ -32,6 +32,14 @@ async fn codex_app_server_dialect_streams_reasoning_text_and_usage() {
                         .await
                         .unwrap();
                 }
+                // An older Codex does not know the request.
+                "config/read" => {
+                    let resp = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unknown"}});
+                    server_write
+                        .write_all(format!("{resp}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
                 "thread/start" => {
                     let resp =
                         json!({"jsonrpc": "2.0", "id": id, "result": {"thread": {"id": "thr_1"}}});
@@ -280,6 +288,7 @@ async fn a_session_that_stops_reading_does_not_hold_up_another() {
                 let answer = |id: &Value, result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
                 match req["method"].as_str().unwrap_or_default() {
                     // It opens these two and answers no other.
+                    "config/read" if sessions.is_empty() => {}
                     "session/new" | "thread/start" => {
                         if let Some(name) = sessions.pop() {
                             let opened = json!({"sessionId": name, "thread": {"id": name}});

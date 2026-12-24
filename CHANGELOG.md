@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- The MCP servers that you set up for Codex, Grok or Oh My Pi stay out of Liftgate's sessions, and these CLIs no longer start them there. This includes the servers of Codex and Grok plugins. Until now the model saw them next to the client's tools. On Oh My Pi it could run their tools and on Codex those marked as read-only, and the client did not see it. On Grok it could read their resources. To use such a server, set it up in the client. A new Grok conversation takes about 0.1 seconds longer, because Grok is asked each time which servers there are.
+
 ## [0.3.61] - 2026-12-24
 
 ### Added

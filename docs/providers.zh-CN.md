@@ -43,6 +43,8 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 
 **agy 实例如何彼此隔开。** agy 把 Google 登录保存在系统钥匙串里，`--gemini-dir` 挪不走它。所以实例的每个 `agy` 进程（`acp`、`acp --login`、`usage`）都以实例目录作为 `HOME`（Windows 上同时设 `USERPROFILE`）运行，agy 把这个实例的数据（`.gemini`）和登录都放在那里。macOS 上这个目录里有一个只属于它的钥匙串 `Library/Keychains/liftgate-agy.keychain-db`，是这个 HOME 唯一且默认的钥匙串。它没有密码，靠目录「仅所有者可访问」的权限保护，和 agy 自己的令牌文件一样。Linux 上实例不连接 D-Bus 会话总线，agy 会把登录存进这个 `HOME` 下的文件。Windows 上实例将该目录设为 `USERPROFILE`、清除 `HOMEDRIVE`/`HOMEPATH` 并设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，让 agy 跳过 Windows 凭据管理器，把登录存进这个目录下的文件。你自己的 `agy`、内置的 `agy` 实例和它的 Fork 继续使用你的 `HOME`、数据和登录。登录前会先确认一个全新的空 HOME 处于未登录状态，登录后再确认一次；如果某个 agy 版本对所有 HOME 只保留一份登录，登录会被拒绝，而不会覆盖你的登录。无法按 HOME 隔开登录的情况（不支持的平台，或参数里指定了 `--gemini-dir` 的配置）下，实例不能单独登录：请 Fork `agy`，添加一个共用你账号的实例。此前添加的实例用的其实是你自己的登录，需要各自重新登录一次。
 
+**你为 agy 自己配置的内容。** 你自己 `~/.gemini` 里的 MCP 服务、插件、规则、技能和钩子，在内置 `agy` 实例的会话里也会加载。Liftgate 会告诉模型不要使用这些 MCP 服务，但 agy 不会强制拦截。单独登录的实例在自己的主目录里运行，不会加载这些内容。
+
 ## 同一个账号换个名字：Fork
 
 添加的实例总是单独登录：本地 CLI（Antigravity、Codex、Grok）在新目录里登录一个账号，API 实例（OpenAI、Anthropic、Gemini 或自定义地址）需要填写自己的地址和密钥，不再读取内置实例的环境变量。想让**同一个**账号以另一个 ID 出现，例如再来一个默认模型更快或使用透传模式的 `agy`，就对实例使用 Fork：在它的详情面板点 **Fork**，或者
@@ -102,10 +104,14 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 [生图接口](api.md#images)通过[官方无界面 CLI](https://antigravity.google/docs/cli/headless/) 使用所选实例的登录状态及代理。支持 agy 默认目录和 Liftgate 管理的独立主目录。带有额外 ACP 启动参数或自定义 `--gemini-dir` 的实例无法保证使用同一账号，因此不会出现在生图目录里。已列出的路由如果调用失败，请检查 agy 账号的权限和图片额度。
 
+### Codex（`codex app-server`）
+
+你为 Codex 配置的 MCP 服务和插件不会出现在这些会话里，要用哪个 MCP 服务，就在 Harness 里配置。Codex 主目录（`~/.codex`）里的 `AGENTS.md` 仍会进入提示，你在 Codex 里信任过的钩子也仍会在网关上运行。
+
 ### Grok（`grok agent stdio`）
 
-- **工具。** 只有 Harness 自己的工具会运行，经由网关的 MCP 服务 `lg`。Grok 2 还会给模型提供 Shell、文件工具和你自己配置的 MCP 服务。Liftgate 让 Grok 会话运行在 `~/.liftgate/grok-sessions/` 里，那里的 `.grok/config.toml` 会拒绝上述工具。模型调用时会收到错误，然后继续。只有请求允许使用托管联网时，`WebSearch` 和 `WebFetch` 才会运行。
-- **你自己的设置。** Grok 还会读取你为 Claude Code 和 Cursor 准备的说明、规则、技能、钩子和 MCP 服务，Liftgate 会关掉这些。你为 Grok 自己设置的内容仍然有效：说明和技能会进入提示，钩子在网关上运行，模型能列出那里的 MCP 服务并读取其中的资源。
+- **工具。** 只有 Harness 自己的工具会运行，经由网关的 MCP 服务 `lg`。Grok 2 还会给模型提供 Shell 和文件工具。Liftgate 让 Grok 会话运行在 `~/.liftgate/grok-sessions/` 里，那里的 `.grok/config.toml` 会拒绝这些工具。模型调用时会收到错误，然后继续。只有请求允许使用托管联网时，`WebSearch` 和 `WebFetch` 才会运行。
+- **你自己的设置。** 你为 Grok 配置的 MCP 服务不会出现在这些会话里，插件带来的也一样；要用哪个，就在 Harness 里配置。Grok 还会读取你为 Claude Code 和 Cursor 准备的说明、规则、技能、钩子和 MCP 服务，Liftgate 会关掉这些。Grok 自己的说明、技能和钩子仍然有效：前两者会进入提示，钩子在网关上运行。
 - **长内容。** Grok 一次最多接收 40,000 字节的工具结果和约 100,000 字节的提示。更长的内容由 Liftgate 缩短，模型用 `read_context_spill` 读取其余部分。直通模式下同样如此。
 
 ### CodeBuddy（WorkBuddy 套餐）
@@ -171,7 +177,7 @@ lg cx -P omp                                     # 用 Oh My Pi 的模型跑 Cod
   `PI_CODING_AGENT_DIR` 中登录，不带你的 profile、凭据代理和网关环境里的各家密钥变量。
 - **模型与额度。** 模型目录是 `omp models` 为实例已登录的提供方列出的模型，命名和选择规则与 Pi 相同。**套餐额度**显示
   `omp usage` 为每个账号报告的用量，账号名已打码；用密钥登录的提供方没有用量可报。
-- **工具与提示词。** Oh My Pi 自己的工具、LSP、PTY、扩展、技能、规则、上下文文件、标题生成和 prewalk 全部关闭；
+- **工具与提示词。** Oh My Pi 自己的工具、LSP、PTY、扩展、MCP 服务、技能、规则、上下文文件、标题生成和 prewalk 全部关闭；
   它的重试与模型回退、魔法关键词、缓存预热和空闲压缩也只在本次运行中关闭（不会写你的 `config.yml`）。Harness 的工具通过
   RPC 本身注册（`set_host_tools`），工具调用会在 Oh My Pi 中等待 Harness 执行完毕；Liftgate 写入的桥接扩展
   （`~/.liftgate/omp/liftgate-bridge.mjs`）替换系统提示词。提示词只作为文本到达模型：Oh My Pi 不会把它当作斜杠命令执行；

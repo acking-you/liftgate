@@ -893,6 +893,11 @@ where
             .find_map(|(k, v)| (k == CODEX_KEY_ENV).then_some(v.as_str()))
             .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey),
     };
+    if dialect == StatefulDialect::GrokAcp && is_grok_native {
+        let has_lg = !turn_input.mcp_servers.is_empty();
+        let web = enable_native_web_search;
+        super::grok::hide_own_servers(&spawn_cfg, session_cwd, web, has_lg).await;
+    }
     // A process that ran before this request can have died, hang, or hold a sign-in that was
     // replaced meanwhile. Then the conversation gets a second try in a new one.
     let mut second_try = false;

@@ -63,6 +63,18 @@ impl ProviderRuntimeRegistry {
         })
     }
 
+    /// `omp --mode rpc` with the files that a turn starts it with, so that it loads no more.
+    async fn omp_rpc_command(
+        &self,
+        profile: &ProviderProfileConfig,
+        api_key: Option<&str>,
+        proxy: Option<&ProxyUrl>,
+    ) -> Result<StdioSpawnConfig, ProviderProbeError> {
+        let mut args = StatefulDialect::OmpRpc.default_args();
+        args.extend(session_args(self.core.state_root().as_deref()));
+        self.omp_command(profile, api_key, proxy, args).await
+    }
+
     /// The chat models an Oh My Pi instance's sign-ins serve (Liftgate's own left out), as
     /// `omp models --json --no-extensions` lists them. A signed-out `omp --mode rpc` exits as it
     /// starts, so the listing is not asked of it.
@@ -139,14 +151,7 @@ impl ProviderRuntimeRegistry {
     ) -> Result<(), ProviderProbeError> {
         // The RPC catalog also carries defaultLevel. A signed-out or old
         // CLI can close its RPC pipe on startup, so retain the list fallback.
-        let mut spawn = self
-            .omp_command(
-                profile,
-                api_key,
-                proxy,
-                StatefulDialect::OmpRpc.default_args(),
-            )
-            .await?;
+        let mut spawn = self.omp_rpc_command(profile, api_key, proxy).await?;
         spawn.max_line_bytes = usize::try_from(OMP_LIST_MAX_BYTES).unwrap_or(usize::MAX);
         let (program, models) = match super::pi::rpc_models(&spawn).await {
             Ok(models) => (spawn.program, routable_models(models)),
@@ -207,9 +212,8 @@ impl ProviderRuntimeRegistry {
         if !is_valid_pi_provider_slug(omp_provider) {
             return Err(ProviderProbeError::InvalidOmpProvider { provider_id: id() });
         }
-        let args = StatefulDialect::OmpRpc.default_args();
         let spawn = self
-            .omp_command(&profile, api_key.as_deref(), proxy.as_ref(), args)
+            .omp_rpc_command(&profile, api_key.as_deref(), proxy.as_ref())
             .await?;
         let omp_error = |source| ProviderProbeError::Omp {
             provider_id: id(),
