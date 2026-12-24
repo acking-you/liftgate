@@ -100,7 +100,7 @@ pub enum AcpError {
         detail: String,
         /// The upstream refused only this model, not the account: routing cools only it.
         model_only: bool,
-        /// For a refusal of only this model, how long until its quota resets, when it said.
+        /// How long until the quota resets, when the refusal said.
         retry_after_ms: Option<u64>,
     },
 

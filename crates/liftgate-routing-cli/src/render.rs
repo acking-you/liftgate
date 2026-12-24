@@ -1193,7 +1193,11 @@ pub async fn run_cooldown(state_paths: &StatePaths, args: CooldownArgs) -> Resul
             for c in &report.cooldowns {
                 table.add_row(vec![
                     ui::accent_cell(c.instance.to_string()),
-                    Cell::new(c.model.clone().unwrap_or_else(|| "every model".to_owned())),
+                    Cell::new(match (&c.model, &c.quota_group) {
+                        (Some(model), _) => model.as_str(),
+                        (None, Some(group)) => group.label.as_str(),
+                        (None, None) => "every model",
+                    }),
                     Cell::new(c.error.as_str()),
                     Cell::new(ui::format_duration_secs(
                         c.until_ms.saturating_sub(now) / 1_000,

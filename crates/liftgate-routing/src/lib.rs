@@ -17,7 +17,7 @@ mod request;
 mod views;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -66,6 +66,10 @@ pub const CHANGESET_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 pub const ACTIVE_WINDOW_MS: u64 = 60_000;
 /// Where sessions are kept, under the state root.
 pub const SESSIONS_FILE: &str = "session-affinity.json";
+/// Where the cooldowns that wait for a plan quota are kept, under the state root.
+pub const QUOTA_COOLDOWNS_FILE: &str = "quota-cooldowns.json";
+/// More than the most cooldowns kept at once take up.
+const MAX_QUOTA_COOLDOWNS_BYTES: u64 = 4 * 1024 * 1024;
 
 /// One configuration and its compiled graphs.
 #[derive(Clone, Debug)]
@@ -93,6 +97,8 @@ pub struct Routing {
     pub(crate) live: RwLock<Live>,
     pub(crate) sessions: SessionRegistry,
     pub(crate) health: Health,
+    /// Where the quota cooldowns go, and what was last written there.
+    quota_cooldowns: Option<Mutex<SavedCooldowns>>,
     traces: Mutex<TraceLog>,
     pub(crate) changesets: Mutex<BTreeMap<String, changeset::Entry>>,
     pub(crate) singles: Mutex<HashMap<ProviderId, Arc<CompiledGraph>>>,
@@ -174,6 +180,12 @@ fn append_spill(steps: &mut Vec<TraceStep>, instance: &str, event: SpillEvent) {
     });
 }
 
+#[derive(Debug)]
+struct SavedCooldowns {
+    path: PathBuf,
+    written: Vec<Cooldown>,
+}
+
 /// Kept only in the bounded in-memory ring. The launch scope is never
 /// serialized or included in the trace event stream.
 #[derive(Debug)]
@@ -249,6 +261,20 @@ impl Routing {
             config: Arc::new(loaded.config),
             immediate: false,
         };
+        let health = Health::new();
+        let quota_cooldowns = state_root.map(|root| {
+            let path = root.join(QUOTA_COOLDOWNS_FILE);
+            // Unreadable, they are gone: a used-up instance is tried once more, then cools again.
+            let saved = liftgate_state_file::read_json_bounded(&path, MAX_QUOTA_COOLDOWNS_BYTES)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            health.restore(saved, now_ms);
+            Mutex::new(SavedCooldowns {
+                path,
+                written: health.waiting_for_quota(now_ms),
+            })
+        });
         let routing = Self {
             store,
             live: RwLock::new(Live {
@@ -258,7 +284,8 @@ impl Routing {
                 compiled_for,
             }),
             sessions,
-            health: Health::new(),
+            health,
+            quota_cooldowns,
             traces: Mutex::default(),
             changesets: Mutex::new(BTreeMap::new()),
             singles: Mutex::new(HashMap::new()),
@@ -387,6 +414,32 @@ impl Routing {
             }
             None => Ok(false),
         }
+    }
+
+    /// Writes the cooldowns that wait for a plan quota when they changed (atomically,
+    /// owner-only), so a restart does not try used-up accounts again; whether it wrote. Blocks:
+    /// call it off the async workers.
+    pub fn flush_quota_cooldowns(
+        &self,
+        now_ms: u64,
+    ) -> Result<bool, liftgate_state_file::StateFileError> {
+        let Some(saved) = &self.quota_cooldowns else {
+            return Ok(false);
+        };
+        let mut saved = lock(saved);
+        let now = self.health.waiting_for_quota(now_ms);
+        if saved.written == now {
+            return Ok(false);
+        }
+        liftgate_state_file::write_json_private(&saved.path, &now)?;
+        saved.written = now;
+        Ok(true)
+    }
+
+    /// `instance` signed in, maybe to another account: its used-up quota holds it back no more.
+    pub fn signed_in(&self, instance: &ProviderId) {
+        self.health
+            .clear_class(instance, ErrorClass::QuotaExhausted);
     }
 
     /// Calls `listener` with every trace kept from now on.

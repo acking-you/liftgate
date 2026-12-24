@@ -16,12 +16,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+pub use liftgate_quota_groups::GroupModels;
 pub use liftgate_types::pricing::Spend;
 use liftgate_types::quota::{InstanceQuotaEstimate, MeterStatus, QuotaGroup, QuotaSnapshot};
 use serde::{Deserialize, Serialize};
 
 mod estimate;
-pub use estimate::{GroupModels, confidence_of};
+pub use estimate::confidence_of;
 
 /// Most meters kept across all instances; the one sampled least recently goes first.
 pub const MAX_METERS: usize = 64;
@@ -474,7 +475,7 @@ impl QuotaLedger {
         let layout = self.layouts.get(instance)?;
         let mut meters = Vec::new();
         for group in layout {
-            let Some(models) = GroupModels::new(layout, &group.id) else {
+            let Some(models) = estimate::group_models(layout, &group.id) else {
                 continue;
             };
             let tracks = group.meters.iter().filter_map(|meter| {

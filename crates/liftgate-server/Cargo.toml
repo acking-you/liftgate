@@ -71,6 +71,7 @@ liftgate-tool-virtualizer = { workspace = true }
 liftgate-types = { workspace = true }
 liftgate-chat-completions.workspace = true
 liftgate-usage-ledger = { workspace = true }
+liftgate-quota-groups = { workspace = true }
 liftgate-quota-ledger = { workspace = true }
 liftgate-v4a.workspace = true
 axum = { workspace = true, features = ["query"] }

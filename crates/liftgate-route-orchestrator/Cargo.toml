@@ -12,6 +12,7 @@ default = []
 
 [dependencies]
 liftgate-route-graph = { workspace = true }
+liftgate-quota-groups = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

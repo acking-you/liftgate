@@ -5,6 +5,7 @@ use liftgate_route_graph::{
     StaticDirectory, TraceStep,
 };
 use liftgate_types::provider::ProviderId;
+use liftgate_types::quota::QuotaSnapshot;
 use serde_json::json;
 
 use super::*;
@@ -197,4 +198,91 @@ fn attempts_stop_at_the_chain_budget() {
         .is_none()
     );
     assert_eq!(plan.attempts(), 2);
+}
+
+/// An Antigravity account: the share of its Gemini week left (used up until `resets_at_ms` at
+/// 0), next to a Claude and GPT group with half of its week left.
+fn agy_quota(gemini: f64, resets_at_ms: u64) -> QuotaSnapshot {
+    let group = |label: &str, remaining: f64, resets: u64| {
+        json!({ "id": label, "label": label, "meters": [
+            { "id": "weekly", "remaining": remaining, "resets_at_unix_ms": resets,
+              "status": if remaining > 0.0 { "active" } else { "exhausted" } }
+        ]})
+    };
+    serde_json::from_value(json!({ "groups": [
+        group("Gemini Models", gemini, resets_at_ms),
+        group("Claude and GPT models", 0.5, NOW + 1),
+    ]}))
+    .unwrap()
+}
+
+#[test]
+fn a_used_up_quota_group_holds_back_only_its_own_models() {
+    const HOUR: u64 = 60 * 60 * 1_000;
+    let models = [
+        "gemini-4-carbon-high",
+        "claude-opus-5-5-high",
+        "gemini-4-neon-high",
+    ];
+    let dir = StaticDirectory::default()
+        .with(pid("agy"), &models)
+        .with(pid("agy-2"), &models)
+        .with_quota(&pid("agy"), agy_quota(0.0, NOW + 73 * HOUR))
+        .with_quota(&pid("agy-2"), agy_quota(0.4, NOW + 73 * HOUR));
+    let pool = |select: &str| {
+        graph(json!({
+            "id": "lane", "root": { "id": "p", "kind": "pool", "select": select,
+                "failover": { "errors": ["quota_exhausted"] }, "members": [
+                    { "id": "a", "kind": "instance", "instance": "agy" },
+                    { "id": "b", "kind": "instance", "instance": "agy-2" }
+                ]}
+        }))
+    };
+    let first = |graph: &Arc<CompiledGraph>, model, health: &Health| {
+        let mut plan = Plan::new(
+            Arc::clone(graph),
+            request(model, SessionRoute::default(), 1),
+            &dir,
+        );
+        let pick = plan.first(health, &dir).unwrap();
+        (plan, pick.instance)
+    };
+
+    // Ranked by the requested model's group: equal for Claude, so the first member keeps it.
+    let health = Health::new();
+    let by_quota = pool("quota");
+    assert_eq!(
+        first(&by_quota, "gemini-4-carbon-high", &health).1,
+        pid("agy-2")
+    );
+    assert_eq!(
+        first(&by_quota, "claude-opus-5-5-high", &health).1,
+        pid("agy")
+    );
+
+    // A reset days away cools for a day instead of the 300 s of an unknown one, and only the
+    // group's models. What the refusal says of the reset wins over the last quota read.
+    let by_priority = pool("priority");
+    for (retry_after_ms, cooled_ms) in [(None, 24 * HOUR), (Some(5 * HOUR), 5 * HOUR)] {
+        let health = Health::new();
+        let (mut plan, instance) = first(&by_priority, "gemini-4-carbon-high", &health);
+        assert_eq!(instance, pid("agy"));
+        let used_up = Failure {
+            retry_after_ms,
+            ..Failure::new(ErrorClass::QuotaExhausted)
+        };
+        let next = plan.failed(used_up, 1, NOW, &health, &dir).unwrap();
+        assert_eq!(next.instance, pid("agy-2"));
+        let cooled = health.list(NOW);
+        assert_eq!(cooled.len(), 1);
+        assert_eq!(cooled[0].until_ms, NOW + cooled_ms);
+        assert_eq!(
+            first(&by_priority, "gemini-4-neon-high", &health).1,
+            pid("agy-2")
+        );
+        assert_eq!(
+            first(&by_priority, "claude-opus-5-5-high", &health).1,
+            pid("agy")
+        );
+    }
 }

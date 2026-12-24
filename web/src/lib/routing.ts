@@ -309,7 +309,7 @@ export interface NodeTarget {
 /** How an instance card reads: ready, cooling down, unavailable, or no such instance. */
 export type InstanceStatus = "ready" | "cooling" | "unavailable" | "missing";
 
-/** The status of `instance`, and until when it cools; a cooldown of one model only does not count. */
+/** The status of `instance`, and until when it cools; a cooldown of only some of its models does not count. */
 export function statusOf(
   instance: string | undefined,
   instances: readonly InstanceView[],
@@ -317,7 +317,7 @@ export function statusOf(
 ): { status: InstanceStatus; until?: number } {
   const view = instances.find((i) => i.id === instance);
   if (!view) return { status: "missing" };
-  const cooling = view.cooldowns.filter((c) => c.until_ms > now && !c.model);
+  const cooling = view.cooldowns.filter((c) => c.until_ms > now && !c.model && !c.quota_group);
   if (cooling.length > 0) return { status: "cooling", until: Math.max(...cooling.map((c) => c.until_ms)) };
   return { status: view.ready ? "ready" : "unavailable" };
 }

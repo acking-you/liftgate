@@ -1,0 +1,12 @@
+[package]
+name = "liftgate-quota-groups"
+description = "Which models draw on which plan-quota group, and what a group's meters say of one model's requests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-types = { workspace = true }
+serde = { workspace = true }

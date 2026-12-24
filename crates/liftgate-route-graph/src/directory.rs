@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
+use liftgate_quota_groups::QuotaScope;
 use liftgate_types::provider::ProviderId;
+#[cfg(any(test, feature = "test-support"))]
+use liftgate_types::quota::QuotaSnapshot;
 
 /// The instances a graph orchestrates, as the gateway sees them right now.
 pub trait InstanceDirectory {
@@ -41,13 +44,21 @@ pub trait InstanceDirectory {
         0
     }
 
-    /// The share of plan quota left (`0..=1`), when a quota read knows it.
-    fn quota_remaining(&self, _id: &ProviderId) -> Option<f64> {
+    /// The share of plan quota left (`0..=1`) for `model`, or for the whole instance without
+    /// one, when a quota read knows it.
+    fn quota_remaining(&self, _id: &ProviderId, _model: Option<&str>) -> Option<f64> {
         None
     }
 
-    /// When the exhausted plan quota resets (Unix ms), when a quota read knows it.
-    fn quota_resets_at_ms(&self, _id: &ProviderId) -> Option<u64> {
+    /// When the exhausted plan quota `model` draws on, or any of the instance's without one,
+    /// resets (Unix ms), when a quota read knows it.
+    fn quota_resets_at_ms(&self, _id: &ProviderId, _model: Option<&str>) -> Option<u64> {
+        None
+    }
+
+    /// The quota group `model` draws on when the instance meters its models in several; `None`
+    /// when a used-up quota stops the whole instance.
+    fn quota_group(&self, _id: &ProviderId, _model: &str) -> Option<QuotaScope> {
         None
     }
 
@@ -79,6 +90,7 @@ pub struct StaticInstance {
     pub stateful: bool,
     pub models: Arc<[String]>,
     pub verified_ms: Option<u64>,
+    pub quota: Option<QuotaSnapshot>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -92,7 +104,17 @@ impl StaticDirectory {
             stateful: false,
             models: models.iter().map(|m| (*m).to_owned()).collect(),
             verified_ms: None,
+            quota: None,
         });
+        self
+    }
+
+    /// Gives instance `id` a plan quota.
+    #[must_use]
+    pub fn with_quota(mut self, id: &ProviderId, quota: QuotaSnapshot) -> Self {
+        if let Some(entry) = self.entries.iter_mut().find(|e| &e.id == id) {
+            entry.quota = Some(quota);
+        }
         self
     }
 
@@ -119,6 +141,18 @@ impl InstanceDirectory for StaticDirectory {
         self.entry(id)
             .map(|e| Arc::clone(&e.models))
             .unwrap_or_default()
+    }
+
+    fn quota_remaining(&self, id: &ProviderId, model: Option<&str>) -> Option<f64> {
+        liftgate_quota_groups::remaining_share(self.entry(id)?.quota.as_ref()?, model)
+    }
+
+    fn quota_resets_at_ms(&self, id: &ProviderId, model: Option<&str>) -> Option<u64> {
+        liftgate_quota_groups::resets_at(self.entry(id)?.quota.as_ref()?, model)
+    }
+
+    fn quota_group(&self, id: &ProviderId, model: &str) -> Option<QuotaScope> {
+        QuotaScope::of(self.entry(id)?.quota.as_ref()?, model)
     }
 
     fn default_preferred(&self) -> Option<ProviderId> {
