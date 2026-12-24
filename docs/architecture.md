@@ -513,6 +513,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-provider-instances` | Shared instance defaults, managed state paths, how each Antigravity instance signs in (`AgySignIn`: the user's own sign-in, one of its own in its home, or none) and official Antigravity argument policy. No registry, terminal, HTTP or async dependencies. |
 | `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus; on Windows `USERPROFILE` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Windows Credential Manager is bypassed. agy then keeps the instance's sign-in apart from the user's. No async runtime or HTTP. |
 | `crates/liftgate-agy-instances` | Revisioned, cancel-safe lifecycle pool for AGY backends. |
+| `crates/liftgate-agy-catalogs` | the models each Antigravity instance last listed (`agy-catalogs.json`), which routing goes by until the instance runs again; no async runtime or HTTP |
 | `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, instance resolution (with each instance's outbound proxy), which instances automatic pools take in, and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
 | `crates/liftgate-proxy-registry` | `proxies.json` (`0600`): saved outbound proxies, the default one, IDs made from names, edits that keep stored credentials, and the seed from the earlier single `agy_proxy` setting; no async runtime or HTTP |
 | `crates/liftgate-route-graph` | the route graph model: instance leaves, pools, chains, transitions and error classes; compile, validation, diff, edit operations, fragments and route traces; no async runtime, HTTP or I/O |
@@ -636,7 +637,8 @@ liftgate-prompt-compact -> liftgate-ts-sdk-compact
 liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, JSON-RPC),
                               liftgate-agy-home
 liftgate-provider-instances -> liftgate-agy-home
-liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry
+liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry,
+                              liftgate-agy-catalogs
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
                               liftgate-prompt-compact, liftgate-codemode-js,

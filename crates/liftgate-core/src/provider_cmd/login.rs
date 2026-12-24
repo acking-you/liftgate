@@ -111,13 +111,15 @@ impl SignInHost for CliHost<'_> {
 
     async fn sync(&self, id: &ProviderId) -> GatewaySync {
         if matches!(self.link, GatewayLink::Offline) {
-            // No gateway forgets the previous account's used-up quota: the next one to start
-            // must not take it back from the file.
+            // No gateway forgets the previous account's used-up quota and models: the next one to
+            // start must not take them back from the files.
             let routing = self.reg.routing();
             for instance in self.reg.signed_in_instances(id) {
                 routing.signed_in(&instance);
+                self.reg.invalidate_catalog(&instance);
             }
             let _ = routing.flush_quota_cooldowns(liftgate_server::telemetry::unix_timestamp_ms());
+            let _ = self.reg.flush_agy_catalogs();
         }
         self.link.sync_providers(Some(id)).await
     }

@@ -1,5 +1,15 @@
 use super::*;
 
+/// The most a transfer may take where nothing notices that it stalled.
+const UNWATCHED_TIMEOUT: Duration = Duration::from_secs(600);
+
+enum Transfer {
+    /// A small answer, wanted soon.
+    Answer,
+    /// A file, which takes as long as the link needs.
+    File,
+}
+
 pub(super) async fn fetch_bytes_bounded(
     url: &str,
     max_bytes: u64,
@@ -34,17 +44,16 @@ pub async fn fetch_bytes_with_policy(
         std::process::id(),
         Uuid::new_v4().simple()
     ));
-    let res = download_https_via_system_tool(
+    let request = HttpsRequest {
         url,
-        &temp_file,
+        dest: &temp_file,
         max_bytes,
-        max_duration,
         proxy,
         force_direct_when_no_proxy,
         accept_github_json,
-        None,
-    )
-    .await;
+        progress: None,
+    };
+    let res = run_https(request, max_duration, Transfer::Answer).await;
     if let Err(err) = res {
         let _ = fs::remove_file(&temp_file);
         return Err(err);
@@ -74,6 +83,8 @@ pub(super) async fn download_url_to_path_with_progress(
     .await
 }
 
+/// Downloads a file. Over HTTPS it may take up to `max_duration` as long as bytes keep coming,
+/// and goes on where it stopped when the connection breaks.
 pub async fn download_url_with_policy_and_progress(
     url: &str,
     dest: &Path,
@@ -84,330 +95,52 @@ pub async fn download_url_with_policy_and_progress(
     progress: Option<&DownloadProgressContext<'_>>,
 ) -> Result<(), Error> {
     if let Some(loopback) = parse_loopback_http_url(url) {
+        let max_duration = max_duration.min(UNWATCHED_TIMEOUT);
         return download_loopback_http_to_path(&loopback, dest, max_bytes, max_duration, progress)
             .await;
     }
-    download_https_via_system_tool(
+    let request = HttpsRequest {
         url,
         dest,
         max_bytes,
-        max_duration,
         proxy,
         force_direct_when_no_proxy,
-        false,
+        accept_github_json: false,
         progress,
-    )
-    .await
+    };
+    run_https(request, max_duration, Transfer::File).await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal transport helper carries explicit download bounds, proxy policy, and optional progress sink"
-)]
-async fn download_https_via_system_tool(
-    url: &str,
-    dest: &Path,
-    max_bytes: u64,
+async fn run_https(
+    request: HttpsRequest<'_>,
     max_duration: Duration,
-    proxy: Option<&str>,
-    force_direct_when_no_proxy: bool,
-    accept_github_json: bool,
-    progress: Option<&DownloadProgressContext<'_>>,
+    transfer: Transfer,
 ) -> Result<(), Error> {
-    if !url.starts_with("https://") {
+    if !request.url.starts_with("https://") {
         return Err(Error::InvalidInput {
             source: UpgradeInputError::NonHttpsUrl {
-                url: url.to_owned(),
+                url: request.url.to_owned(),
             },
         });
     }
-
-    let header_path = dest.with_file_name(format!(
-        "liftgate-hdr-{}-{}.tmp",
-        std::process::id(),
-        Uuid::new_v4().simple()
-    ));
-    let _header_guard = TempFileGuard {
-        path: header_path.clone(),
+    let result = match transfer {
+        Transfer::Answer => request.fetch(max_duration).await,
+        Transfer::File => request.download(max_duration).await,
     };
-
-    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let mut cmd = Command::new(curl_bin);
-    let max_secs = max_duration.as_secs().max(10).to_string();
-    let max_size_str = max_bytes.to_string();
-    cmd.args([
-        "-sSL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-redirs",
-        "8",
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        &max_secs,
-        "--max-filesize",
-        &max_size_str,
-        "--config",
-        "-",
-        "-D",
-    ])
-    .arg(&header_path)
-    .arg(url)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
-
-    suppress_windows_console(&mut cmd);
-
-    let mut curl_cfg = String::from("user-agent = \"Liftgate-CLI-Updater\"\n");
-    match proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(proxy) => curl_cfg.push_str(&curl_proxy_config(proxy)),
-        None if force_direct_when_no_proxy => curl_cfg.push_str("noproxy = \"*\"\n"),
-        None => {}
-    }
-    if accept_github_json {
-        curl_cfg.push_str("header = \"Accept: application/vnd.github+json\"\n");
-    }
-    if is_official_github_host(url)
-        && let Some(tok) = github_auth_token()
-    {
-        let _ = writeln!(
-            curl_cfg,
-            "header = \"Authorization: Bearer {}\"",
-            curl_config_escape(&tok)
-        );
-    }
-
-    match cmd.spawn() {
-        Ok(mut child) => {
-            if let Some(mut stdin_pipe) = child.stdin.take() {
-                let _ = stdin_pipe.write_all(curl_cfg.as_bytes()).await;
-                let _ = stdin_pipe.shutdown().await;
-            }
-
-            let Some(mut stdout_pipe) = child.stdout.take() else {
-                let _ = child.kill().await;
-                return Err(Error::Network {
-                    url: url.to_owned(),
-                    source: TransferError::MissingStdoutPipe { tool: "curl" },
-                });
-            };
-            let stderr_pipe = child.stderr.take();
-            let stderr_task = tokio::spawn(async move {
-                let Some(pipe) = stderr_pipe else {
-                    return Vec::new();
-                };
-                let mut out = Vec::new();
-                let mut limited = pipe.take(MAX_CURL_STDERR_BYTES as u64);
-                let _ = limited.read_to_end(&mut out).await;
-                out
-            });
-            let stderr_abort = stderr_task.abort_handle();
-
-            let stream_res = timeout(max_duration.saturating_add(Duration::from_secs(5)), async {
-                let file =
-                    tokio::fs::File::create(dest)
-                        .await
-                        .map_err(|source| Error::StateIo {
-                            path: dest.to_path_buf(),
-                            source,
-                        })?;
-                let mut writer = BufWriter::with_capacity(64 * 1024, file);
-                let mut buf = vec![0u8; 32 * 1024];
-                let mut downloaded: u64 = 0;
-                let mut total_bytes = progress.and_then(|p| p.known_total_bytes);
-                let mut header_checked = false;
-                let mut tracker = SpeedTracker::new(Instant::now());
-                let mut last_emit = Instant::now();
-
-                if let Some(p) = progress {
-                    let _ = p.tx.send_replace(TransferProgress {
-                        stage: TransferStage::Downloading,
-                        message: format!("Downloading {}…", p.asset_name),
-                        asset_name: Some(p.asset_name.clone()),
-                        target_version: p.target_version.clone(),
-                        downloaded_bytes: 0,
-                        total_bytes,
-                        bytes_per_sec: 0.0,
-                        eta_secs: None,
-                    });
-                }
-
-                loop {
-                    let n = stdout_pipe
-                        .read(&mut buf)
-                        .await
-                        .map_err(|err| Error::Network {
-                            url: url.to_owned(),
-                            source: TransferError::ToolIo {
-                                tool: "curl",
-                                source: err,
-                            },
-                        })?;
-                    if n == 0 {
-                        break;
-                    }
-
-                    if !header_checked || total_bytes.is_none() {
-                        let meta = parse_http_headers_file(&header_path);
-                        if let Some(code) = meta.status_code {
-                            header_checked = true;
-                            if code >= 400 {
-                                let _ = child.kill().await;
-                                let _ = child.wait().await;
-                                return Err(Error::Network {
-                                    url: url.to_owned(),
-                                    source: TransferError::HttpStatus { status: code },
-                                });
-                            }
-                        }
-                        if total_bytes.is_none() && meta.content_length.is_some() {
-                            total_bytes = meta.content_length;
-                        }
-                    }
-
-                    downloaded = downloaded.saturating_add(n as u64);
-                    if downloaded > max_bytes {
-                        let _ = child.kill().await;
-                        let _ = child.wait().await;
-                        return Err(Error::Network {
-                            url: url.to_owned(),
-                            source: TransferError::PayloadTooLarge {
-                                limit_mib: (max_bytes / (1024 * 1024)).max(1),
-                            },
-                        });
-                    }
-
-                    if let Some(chunk) = buf.get(..n) {
-                        writer
-                            .write_all(chunk)
-                            .await
-                            .map_err(|source| Error::StateIo {
-                                path: dest.to_path_buf(),
-                                source,
-                            })?;
-                    }
-
-                    if let Some(p) = progress {
-                        let now = Instant::now();
-                        let rate = tracker.record(now, downloaded);
-                        if now.duration_since(last_emit) >= PROGRESS_EMIT_INTERVAL
-                            || downloaded == n as u64
-                        {
-                            last_emit = now;
-                            let _ = p.tx.send_replace(TransferProgress {
-                                stage: TransferStage::Downloading,
-                                message: format!("Downloading {}…", p.asset_name),
-                                asset_name: Some(p.asset_name.clone()),
-                                target_version: p.target_version.clone(),
-                                downloaded_bytes: downloaded,
-                                total_bytes,
-                                bytes_per_sec: rate,
-                                eta_secs: estimate_eta_secs(downloaded, total_bytes, rate),
-                            });
-                        }
-                    }
-                }
-
-                writer.flush().await.map_err(|source| Error::StateIo {
-                    path: dest.to_path_buf(),
-                    source,
-                })?;
-                drop(writer);
-
-                let exit_status = child.wait().await.map_err(|err| Error::Network {
-                    url: url.to_owned(),
-                    source: TransferError::ToolIo {
-                        tool: "curl",
-                        source: err,
-                    },
-                })?;
-                let stderr_bytes = stderr_task.await.unwrap_or_default();
-
-                let meta = parse_http_headers_file(&header_path);
-                if let Some(code) = meta.status_code
-                    && code >= 400
-                {
-                    return Err(Error::Network {
-                        url: url.to_owned(),
-                        source: TransferError::HttpStatus { status: code },
-                    });
-                }
-                if !exit_status.success() {
-                    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
-                    return Err(Error::Network {
-                        url: url.to_owned(),
-                        source: if stderr.is_empty() {
-                            TransferError::ToolExitStatus {
-                                tool: "curl",
-                                status: exit_status,
-                            }
-                        } else {
-                            TransferError::ToolStderr {
-                                tool: "curl",
-                                stderr,
-                            }
-                        },
-                    });
-                }
-
-                if let Some(p) = progress {
-                    let now = Instant::now();
-                    let rate = tracker.record(now, downloaded);
-                    let final_total = total_bytes.or(meta.content_length).or(Some(downloaded));
-                    let _ = p.tx.send_replace(TransferProgress {
-                        stage: TransferStage::Downloading,
-                        message: format!("Downloaded {}", p.asset_name),
-                        asset_name: Some(p.asset_name.clone()),
-                        target_version: p.target_version.clone(),
-                        downloaded_bytes: downloaded,
-                        total_bytes: final_total,
-                        bytes_per_sec: rate,
-                        eta_secs: Some(0),
-                    });
-                }
-                Ok(())
-            })
-            .await;
-
-            match stream_res {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(err)) => {
-                    stderr_abort.abort();
-                    let _ = fs::remove_file(dest);
-                    Err(err)
-                }
-                Err(_) => {
-                    stderr_abort.abort();
-                    let _ = fs::remove_file(dest);
-                    Err(Error::Network {
-                        url: url.to_owned(),
-                        source: TransferError::TimedOut,
-                    })
-                }
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+    match result {
+        Ok(()) => Ok(()),
+        Err(CurlError::Failed(err)) => Err(err),
+        Err(CurlError::Missing) => {
             download_https_fallback(
-                url,
-                dest,
-                max_duration,
-                proxy,
-                force_direct_when_no_proxy,
-                progress,
+                request.url,
+                request.dest,
+                max_duration.min(UNWATCHED_TIMEOUT),
+                request.proxy,
+                request.force_direct_when_no_proxy,
+                request.progress,
             )
             .await
         }
-        Err(err) => Err(Error::Network {
-            url: url.to_owned(),
-            source: TransferError::SpawnTool {
-                tool: "curl",
-                source: err,
-            },
-        }),
     }
 }
 
@@ -418,7 +151,7 @@ pub(super) struct HttpHeaderMeta {
 }
 
 /// Parses `curl -D` response headers and returns the final non-1xx, non-CONNECT HTTP block.
-fn parse_http_headers_file(path: &Path) -> HttpHeaderMeta {
+pub(super) fn parse_http_headers_file(path: &Path) -> HttpHeaderMeta {
     let Ok(bytes) = read_file_bounded(path, "", MAX_HTTP_HEADER_FILE_BYTES) else {
         return HttpHeaderMeta::default();
     };
@@ -649,15 +382,4 @@ async fn download_https_fallback(
             source: TransferError::NoHttpsDownloadTool,
         })
     }
-}
-
-/// A value quoted for a curl `--config` file.
-fn curl_config_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// The `proxy` line of a curl config read from stdin: a proxy may hold a password, which must
-/// never show on the command line.
-pub(super) fn curl_proxy_config(proxy: &str) -> String {
-    format!("proxy = \"{}\"\n", curl_config_escape(proxy))
 }

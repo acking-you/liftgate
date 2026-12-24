@@ -41,7 +41,8 @@ const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BINARY_EXTRACT_BYTES: u64 = 512 * 1024 * 1024;
 const FETCH_METADATA_TIMEOUT: Duration = Duration::from_secs(25);
-const FETCH_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(600);
+/// A slow link needs longer than minutes; a stalled one is noticed much sooner.
+const FETCH_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const BACKUP_MARKER: &str = ".old-upgrade";
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(60);
 const MAX_CURL_STDERR_BYTES: usize = 64 * 1024;
@@ -280,6 +281,9 @@ pub use install::*;
 
 mod release_plan;
 use release_plan::*;
+
+mod curl;
+use curl::*;
 
 mod transfer;
 pub use transfer::*;

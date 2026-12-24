@@ -5,7 +5,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use liftgate_agy_catalogs::AgyCatalogs;
 use liftgate_proxy_registry::{ProxyRegistryConfig, ProxyRegistryError, ProxyView};
+use liftgate_state_file::StateFileError;
 use liftgate_types::acp::AvailableModel;
 use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
@@ -544,8 +546,11 @@ pub struct ProviderRegistry {
     inner: RwLock<RegistryInner>,
     /// Orders snapshot persistence and reload across writers without blocking read-only routing.
     file_mutation: Mutex<()>,
-    /// Model lists discovered live from providers' model endpoints (not persisted).
+    /// Model lists discovered live from providers' model endpoints. Only Antigravity's are
+    /// kept over a restart ([`Self::flush_agy_catalogs`]).
     discovered: RwLock<HashMap<ProviderId, Vec<ProviderModelEntry>>>,
+    /// The Antigravity lists as the state file has them.
+    saved_agy_catalogs: Mutex<AgyCatalogs>,
     continuations: Mutex<ResponseContinuationStore>,
     conversations: Mutex<ConversationTracker>,
     thought_signatures: Mutex<ThoughtSignatureCache>,
@@ -593,6 +598,7 @@ impl ProviderRegistry {
                 startup_proxy: default_proxy.map(Some),
             }),
             discovered: RwLock::new(HashMap::new()),
+            saved_agy_catalogs: Mutex::default(),
             continuations: Mutex::new(ResponseContinuationStore::default()),
             conversations: Mutex::new(ConversationTracker::default()),
             thought_signatures: Mutex::new(ThoughtSignatureCache::default()),
@@ -635,6 +641,12 @@ impl ProviderRegistry {
             Some(cfg) => cfg.normalized(),
             None => ProxyRegistryConfig::from_legacy(legacy_proxy)?,
         };
+        let saved = AgyCatalogs::load(&state_dir.join(files::AGY_CATALOGS));
+        let discovered = config
+            .providers
+            .iter()
+            .filter_map(|profile| Some((profile.id.clone(), saved.models(profile)?)))
+            .collect();
         Ok(Self {
             file_mutation: Mutex::default(),
             inner: RwLock::new(RegistryInner {
@@ -648,7 +660,8 @@ impl ProviderRegistry {
                 proxies_path: Some(proxies_path),
                 startup_proxy: None,
             }),
-            discovered: RwLock::new(HashMap::new()),
+            discovered: RwLock::new(discovered),
+            saved_agy_catalogs: Mutex::new(saved),
             continuations: Mutex::new(ResponseContinuationStore::load_from_path(
                 state_dir.join(files::CONTINUATIONS),
             )),
@@ -1663,6 +1676,49 @@ impl ProviderRegistry {
         }
     }
 
+    /// Keeps `models`, what the running Antigravity instance `id` lists, for when it does not
+    /// run: read while `generation` was current, dropped if it signed in or changed since.
+    pub fn note_agy_catalog(&self, id: &ProviderId, generation: u64, models: &[AvailableModel]) {
+        let models = liftgate_agy_catalogs::entries(models);
+        let known = self
+            .discovered
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .is_some_and(|known| *known == models);
+        if !known {
+            self.publish_catalog(id, generation, models);
+        }
+    }
+
+    /// Writes the Antigravity instances' lists when they changed (atomically, owner-only);
+    /// whether it wrote. Blocks: call it off the async workers.
+    pub fn flush_agy_catalogs(&self) -> Result<bool, StateFileError> {
+        let mut saved = lock(&self.saved_agy_catalogs);
+        let mut now = AgyCatalogs::default();
+        let root = {
+            let state = self.read_guard();
+            let discovered = self
+                .discovered
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for profile in &state.config.providers {
+                if profile.driver == ProviderDriverKind::AgyAcp
+                    && let Some(models) = discovered.get(&profile.id)
+                {
+                    now.insert(profile, models);
+                }
+            }
+            state.state_root()
+        };
+        let Some(root) = root.filter(|_| *saved != now) else {
+            return Ok(false);
+        };
+        now.save(&root.join(files::AGY_CATALOGS))?;
+        *saved = now;
+        Ok(true)
+    }
+
     /// The live-merged catalog of `id` (see [`ProviderProfileConfig::merged_models`]).
     #[must_use]
     pub fn catalog_for(&self, id: &ProviderId) -> Option<Vec<ProviderModelEntry>> {
@@ -2272,6 +2328,39 @@ mod tests {
 
     fn agy_instance(id: &str) -> ProviderProfileConfig {
         ProviderProfileConfig::builtin(ProviderId::try_new(id).unwrap(), ProviderDriverKind::AgyAcp)
+    }
+
+    #[test]
+    fn an_antigravity_instance_serves_its_last_models_before_it_runs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("lg-agy-lists-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let load = || ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None);
+        let id = ProviderId::agy();
+        let lists = |reg: &ProviderRegistry| {
+            reg.catalog_for(&id)
+                .is_some_and(|models| models.iter().any(|m| m.id == "claude-next"))
+        };
+        let models = [AvailableModel {
+            model_id: "claude-next".into(),
+            name: "Claude Next".into(),
+        }];
+
+        let reg = load()?;
+        assert!(!lists(&reg));
+        reg.note_agy_catalog(&id, reg.catalog_generation(&id), &models);
+        assert!(reg.flush_agy_catalogs()? && !reg.flush_agy_catalogs()?);
+        // After a restart routing knows them before the CLI runs.
+        let reg = load()?;
+        assert!(lists(&reg));
+        // A list read before another account signed in is not taken, and none is left to load.
+        let before = reg.catalog_generation(&id);
+        reg.invalidate_catalog(&id);
+        reg.note_agy_catalog(&id, before, &models);
+        assert!(!lists(&reg) && reg.flush_agy_catalogs()?);
+        assert!(!lists(&load()?));
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[test]

@@ -63,7 +63,8 @@ const MAX_PAYLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_EXTRACTED_BINARY_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_CLI_CAPTURE_BYTES: usize = 128 * 1024;
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
-const PAYLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+/// Hundreds of megabytes over a slow link; a stalled download is noticed much sooner.
+const PAYLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const AGY_BACKUP_SUFFIX: &str = ".old-agy";
 
 const DEFAULT_AUTO_UPDATE_INITIAL_DELAY_SECS: u64 = 45;

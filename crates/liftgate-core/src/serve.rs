@@ -347,7 +347,7 @@ async fn serve_inner(
     let mut workspace_backend = None;
     let live_client = match &maybe_binary_path {
         Some(binary_path) => {
-            let mut client = LiveAcpClient::spawn_and_init(LiveAcpConfig {
+            let config = LiveAcpConfig {
                 binary_path: binary_path.clone(),
                 extra_args: Vec::new(),
                 client_workspace: forced,
@@ -361,8 +361,16 @@ async fn serve_inner(
                 agy_proxy: builtin_agy_proxy.clone(),
                 auto_update_enabled,
                 home: None,
-            })
-            .await?;
+            };
+            // A built-in instance the person turned off starts no process of its own.
+            let enabled = provider_registry
+                .profile(&liftgate_types::provider::ProviderId::agy())
+                .is_none_or(|profile| profile.enabled);
+            let mut client = if enabled {
+                LiveAcpClient::spawn_and_init(config).await?
+            } else {
+                LiveAcpClient::standby(config)
+            };
             if !forced && let Some(workspace) = &client_workspace {
                 workspace_backend = Some(Arc::new(Some(
                     client.add_workspace_peer(workspace.path().to_owned()),
