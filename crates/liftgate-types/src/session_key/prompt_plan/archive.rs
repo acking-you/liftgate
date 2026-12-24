@@ -457,7 +457,7 @@ pub fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {
     if msg.role != CanonicalRole::User {
         return false;
     }
-    for part in msg.lasting_parts() {
+    for part in &msg.parts {
         match part {
             CanonicalPart::ImageBase64 {
                 in_tool_result: false,

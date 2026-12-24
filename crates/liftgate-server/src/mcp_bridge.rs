@@ -37,7 +37,7 @@ pub use liftgate_tool_virtualizer::{
 use liftgate_types::{
     acp::McpServerConfig,
     canonical::{CanonicalMessage, CanonicalPart, CanonicalToolSpec},
-    session_key::McpOrchestratorContract,
+    session_key::{McpOrchestratorContract, ResentHistory},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
@@ -378,7 +378,8 @@ impl McpSessionHandle {
             .last()
             .map_or_else(SentLiveContext::default, |last| {
                 SentLiveContext::new(
-                    last.split_live_context()
+                    ResentHistory::of(messages)
+                        .split_live_context(last)
                         .1
                         .iter()
                         .skip(1)
@@ -393,8 +394,13 @@ impl McpSessionHandle {
 
     /// Take the live state out of a tool result that the model read with the one before. It would
     /// use up part of the limit on a tool result every time.
-    pub(crate) fn omit_sent_live_context(&self, delta: &mut Cow<'_, [CanonicalMessage]>) {
-        let Some((lasting, live)) = delta.last().map(CanonicalMessage::split_live_context) else {
+    pub(crate) fn omit_sent_live_context(
+        &self,
+        history: ResentHistory,
+        delta: &mut Cow<'_, [CanonicalMessage]>,
+    ) {
+        let Some((lasting, live)) = delta.last().map(|last| history.split_live_context(last))
+        else {
             return;
         };
         let state = live.get(1..).unwrap_or_default();

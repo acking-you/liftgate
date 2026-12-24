@@ -264,6 +264,7 @@ struct TurnAttempts<'a, B: AcpBackend> {
     client_keys: Vec<String>,
     /// A stateless harness's first user message, to remember its session by once turn 1 ends.
     first_user: Option<(
+        ResentHistory,
         Option<liftgate_types::harness_prompt::DetectedHarness>,
         CanonicalMessage,
     )>,
@@ -504,7 +505,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
     fn anchor(&self) -> Option<Turn1AnchorState> {
         self.first_user
             .clone()
-            .map(|(harness, first_user)| Turn1AnchorState {
+            .map(|(history, harness, first_user)| Turn1AnchorState {
+                history,
                 harness,
                 first_user,
                 remember: None,
@@ -609,6 +611,7 @@ impl RouteObserver {
 }
 
 struct Turn1AnchorState {
+    history: ResentHistory,
     harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
     first_user: CanonicalMessage,
     /// What to remember the session by, once its first exchange gives it a key.
@@ -652,6 +655,7 @@ impl Turn1AnchorState {
                 if !parts.is_empty()
                     && (self.session.is_some() || self.remember.is_some())
                     && let Some(anchor) = compute_conversation_anchor_from_pair(
+                        self.history,
                         self.harness,
                         &self.first_user,
                         &CanonicalMessage {
@@ -773,7 +777,13 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
     let first_user = (!caller_keys && !anchored && req.auxiliary_task.is_none())
         .then(|| first_conversational_user_message(&req.messages).cloned())
         .flatten()
-        .map(|first_user| (req.detected_harness, first_user));
+        .map(|first_user| {
+            (
+                ResentHistory::of(&req.messages),
+                req.detected_harness,
+                first_user,
+            )
+        });
     let attempts = TurnAttempts {
         agy_backends,
         pool,
@@ -954,10 +964,16 @@ pub fn compute_conversation_anchor_key(
         .get(u0_idx + 1..)?
         .iter()
         .find(|m| m.role == CanonicalRole::Assistant && !m.parts.is_empty())?;
-    compute_conversation_anchor_from_pair(harness, first_user, first_assistant)
+    compute_conversation_anchor_from_pair(
+        ResentHistory::of(messages),
+        harness,
+        first_user,
+        first_assistant,
+    )
 }
 
 fn compute_conversation_anchor_from_pair(
+    history: ResentHistory,
     harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
     first_user: &CanonicalMessage,
     first_assistant: &CanonicalMessage,
@@ -973,7 +989,7 @@ fn compute_conversation_anchor_from_pair(
     };
     let tag_model = ModelId::try_new(harness_tag).ok()?;
     let pair = [first_user.clone(), first_assistant.clone()];
-    let digest = liftgate_types::session_key::hash_dialogue_state(&tag_model, &pair);
+    let digest = hash_dialogue_excerpt(history, &tag_model, &pair);
     Some(format!(
         "conv:{}",
         liftgate_types::session_key::format_conversation_hash_hex(&digest)
@@ -992,8 +1008,11 @@ fn first_message_anchor(
         None => "generic",
     })
     .ok()?;
-    let digest =
-        liftgate_types::session_key::hash_dialogue_state(&tag, std::slice::from_ref(first_user));
+    let digest = hash_dialogue_excerpt(
+        ResentHistory::of(messages),
+        &tag,
+        std::slice::from_ref(first_user),
+    );
     Some(format!("first:{}", format_conversation_hash_hex(&digest)))
 }
 
@@ -1016,7 +1035,7 @@ fn is_conversational_anchor_user_message(msg: &CanonicalMessage) -> bool {
     if msg.role != CanonicalRole::User {
         return false;
     }
-    msg.lasting_parts().iter().any(|p| match p {
+    msg.parts.iter().any(|p| match p {
         CanonicalPart::Text(t) => {
             let trimmed = t.trim();
             !trimmed.is_empty() && extract_pure_developer_block(trimmed).is_none()

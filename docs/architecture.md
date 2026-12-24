@@ -109,8 +109,9 @@ system-prompt extension, which avoids upstream `429`s on large harness prompts
 and keeps session hashes stable. Billing headers (`cch=...`) are stripped from prompts, while volatile
 reminders (timestamps, token budgets, context-window counters) are preserved for
 the model and normalized only during session hashing. The same goes for what
-WrongStack changes in messages it already sent: the `[live_context]` blocks at
-the end of the latest user message, and the `<nextsteps>` in a reply. In an MCP
+WrongStack, known by its system prompt, changes in messages it already sent: the
+`[live_context]` blocks at the end of the latest user message, and the
+`<nextsteps>` in a reply. In any other conversation they are ordinary text. In an MCP
 continuation the model gets only the blocks that changed, or all of them when
 one is gone. Tool outputs scrub ANSI
 escape sequences and carriage-return progress-bar overwrites on the wire while

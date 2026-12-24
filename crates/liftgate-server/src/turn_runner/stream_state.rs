@@ -81,7 +81,7 @@ pub(super) fn compute_alt_post_hash(
     assistant_msg: &CanonicalMessage,
 ) -> Option<ConversationHash> {
     if let Some(conversation) =
-        side_question_start(prior_messages).and_then(|len| prior_messages.get(..len))
+        ResentHistory::of(prior_messages).before_side_question(prior_messages)
     {
         return Some(hash_conversation_state(
             system,

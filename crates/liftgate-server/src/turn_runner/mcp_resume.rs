@@ -42,6 +42,7 @@ pub(super) fn prepare_mcp_continuation(
     use liftgate_types::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES;
     let pending_calls = &entry.pending_calls;
     let last = pending_calls.last()?;
+    let history = ResentHistory::of(&req.messages);
     let mut delta = if let Some(reply) = mail_reply {
         std::borrow::Cow::Owned(vec![reply])
     } else {
@@ -56,7 +57,7 @@ pub(super) fn prepare_mcp_continuation(
         optimization.mode(),
         liftgate_types::provider::OptimizationMode::Passthrough
     ) {
-        entry.mcp_handle.omit_sent_live_context(&mut delta);
+        entry.mcp_handle.omit_sent_live_context(history, &mut delta);
     }
     // Without a reader we cannot substitute a preview for the full result.
     let preview = if spill.is_some() && entry.mcp_handle.has_context_spill_reader() {
@@ -117,7 +118,7 @@ pub(super) fn prepare_mcp_continuation(
         return None;
     }
     let extras = McpReplyExtras {
-        followup: mcp_followup(&delta, optimization),
+        followup: mcp_followup(history, &delta, optimization),
         xml_framing,
         tools_delta: build_mcp_tools_delta(
             &entry.mcp_handle,
@@ -503,7 +504,11 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
                     vision_offload_usage = usage;
                     task_guard.record_vision_offload(image_count);
                     replace_delta_images_with_vision_text(&mut delta_for_reply, &text_blocks);
-                    extras.followup = mcp_followup(&delta_for_reply, &optimization);
+                    extras.followup = mcp_followup(
+                        ResentHistory::of(&full_messages),
+                        &delta_for_reply,
+                        &optimization,
+                    );
                 }
                 VisionOffloadOutcome::FallbackOriginal => {}
                 VisionOffloadOutcome::RateLimited(err) => {

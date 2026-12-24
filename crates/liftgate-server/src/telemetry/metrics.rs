@@ -10,10 +10,11 @@ pub(super) fn push_recent(deque: &mut VecDeque<TaskSnapshot>, mut task: TaskSnap
 }
 
 pub(super) fn extract_last_user_preview(messages: &[CanonicalMessage]) -> String {
+    let history = liftgate_types::session_key::ResentHistory::of(messages);
     for skip_ephemeral in [true, false] {
         for msg in messages.iter().rev() {
             if msg.role == CanonicalRole::User {
-                for part in msg.lasting_parts().iter().rev() {
+                for part in history.lasting_parts(msg).iter().rev() {
                     match part {
                         CanonicalPart::Text(t)
                             if !t.trim().is_empty()

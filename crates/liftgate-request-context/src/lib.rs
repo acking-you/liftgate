@@ -5,7 +5,7 @@
 //!
 //! - It ends the latest user message with a text part [`LIVE_CONTEXT_MARKER`] and further parts of
 //!   live state: plan, mission, gates, decisions, memory, mail. The next request has that message
-//!   without them and ends with new ones.
+//!   without them and ends with new ones. After a reply they are a message of their own.
 //! - It takes the `<nextsteps>` suggestions out of a reply once the person has seen them.
 
 use std::{
@@ -23,6 +23,16 @@ const NEXT_STEPS_COMPLETE: &str = "-complete";
 const NEXT_STEPS_DELIVERED: &str = "[nextsteps suggestions were delivered to the user]";
 /// Opens the message that asks for the suggestions a reply left out.
 const NEXT_STEPS_REQUIRED: &str = "[nextsteps_required]";
+
+/// How WrongStack's system prompt explains the live state. It is in every request.
+const LIVE_CONTEXT_RULE: &str = "After [live_context], the blocks contain live session state";
+
+/// Whether a system prompt is WrongStack's. Its messages may only be read as described here when
+/// it is, because in another conversation the same text is the person's own.
+#[must_use]
+pub fn explains_live_context(system: &str) -> bool {
+    system.contains(LIVE_CONTEXT_RULE)
+}
 
 /// Where the live state of a user message starts, given each part's text and `None` for a part
 /// that is not text. Only text can follow the marker.
@@ -100,10 +110,11 @@ pub fn without_next_steps(reply: &str) -> Cow<'_, str> {
     let mut rest = reply;
     // Once no block closes any more, a search from the next one would read the same rest again.
     let last_close = rfind_ignore_case(reply, NEXT_STEPS_CLOSE);
+    let last_open = last_close.and_then(|close| reply.get(..close)?.rfind('>'));
     while let Some(at) = find_ignore_case(rest, NEXT_STEPS_OPEN) {
         let (before, tag) = rest.split_at(at);
         out.push_str(before);
-        let closes = last_close.is_some_and(|close| reply.len() - tag.len() < close);
+        let closes = last_open.is_some_and(|open| reply.len() - tag.len() < open);
         if let Some(after) = after_next_steps(tag, closes) {
             let after = after.trim_start_matches([' ', '\t']);
             rest = after.strip_prefix('\n').unwrap_or(after);

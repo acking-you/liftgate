@@ -18,7 +18,7 @@ use liftgate_types::{
     model::{resolve_model_id, select_fastest_gemini_model},
     provider::OptimizationPolicy,
     session_key::{
-        ConversationHash, MAX_ACP_PROMPT_TEXT_BYTES, WebToolBridgeConfig,
+        ConversationHash, MAX_ACP_PROMPT_TEXT_BYTES, ResentHistory, WebToolBridgeConfig,
         build_acp_prompt_plan_with_options, build_client_tools_delta_xml_with_spill,
         build_compaction_directive_xml_with_spill,
         build_mcp_virtualized_tools_delta_xml_with_spill,
@@ -26,8 +26,7 @@ use liftgate_types::{
         build_session_system_append_with_spill_sink, compute_routing_plan,
         format_conversation_hash_hex, hash_conversation_state, hash_conversation_with_reply,
         hash_dialogue_state, hash_dialogue_with_reply, is_code_mode_orchestrator_tool,
-        scrub_terminal_control_noise, side_question_start, strip_billing_noise,
-        truncate_head_tail_lines_with_spill,
+        scrub_terminal_control_noise, strip_billing_noise, truncate_head_tail_lines_with_spill,
     },
     telemetry::{
         ClientToolTransport, LowCacheRoutingStrategy, TaskProtocol, ToolCallErrorKind,

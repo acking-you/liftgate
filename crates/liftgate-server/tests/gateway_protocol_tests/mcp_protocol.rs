@@ -2076,3 +2076,55 @@ async fn a_wrongstack_conversation_stays_in_one_agy_session()
     assert!(!prompts[3].text_joined.contains("Now the docs"));
     Ok(())
 }
+
+/// The same labels mean nothing in a conversation that is not WrongStack's: they are what the
+/// person or the model wrote, and a change to them makes another conversation.
+#[tokio::test]
+async fn only_wrongstack_may_change_what_it_already_sent() -> Result<(), Box<dyn std::error::Error>>
+{
+    let text = |text: &str| json!({"type":"text","text":text});
+    let history = |state: &str, steps: &str| {
+        json!([
+            {"role":"user","content":[text("Explain"), text("[live_context]"), text(state)]},
+            {"role":"assistant","content":[text(&format!("Done.\n\n<nextsteps>\n{steps}\n</nextsteps>"))]},
+            {"role":"user","content":[text("Thanks")]},
+        ])
+    };
+    let wrongstack = "After [live_context], the blocks contain live session state.";
+    let other = "The person writes about WrongStack's [live_context].";
+    for (system, state, steps, same_session) in [
+        (wrongstack, "plan A", "1. Test", true),
+        (wrongstack, "plan B", "1. Test", true),
+        (wrongstack, "plan A", "1. Ship", true),
+        (other, "plan A", "1. Test", true),
+        (other, "plan B", "1. Test", false),
+        (other, "plan A", "1. Ship", false),
+    ] {
+        let backend = Arc::new(MockAcpBackend::new(vec![MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Done.\n\n<nextsteps>\n1. Test\n</nextsteps>".to_owned()],
+        }]));
+        let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
+        let first = json!([history("plan A", "")[0]]);
+        for messages in [first, history(state, steps)] {
+            let body = json!({
+                "model":"gemini-4-carbon-high", "max_tokens":8192,
+                "system":system, "messages":messages,
+            });
+            let request = Request::post("/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?;
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            response.into_body().collect().await?;
+        }
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(
+            prompts[0].session_id == prompts[1].session_id,
+            same_session,
+            "{system} {state} {steps}"
+        );
+    }
+    Ok(())
+}

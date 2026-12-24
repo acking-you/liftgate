@@ -121,8 +121,9 @@ enhancements retains declarations embedded in `exec`.
 On a fresh or resumed ACP registration, the first prompt identifies the
 current public server name for lazy calls, and for Codex also the available
 argument shapes. Without the name the model guesses one, and agy refuses
-the call. The hint stays out of the reusable system instructions. Named tool choices, passthrough and
-compaction skip it.
+the call. The hint stays out of the reusable system instructions. Named tool
+choices and passthrough skip it, and so does a restored session that only
+compacts.
 
 Grok ACP shows the model its own shell and file tools beside the caller's.
 The bridge names the active MCP namespace and tool names in the first

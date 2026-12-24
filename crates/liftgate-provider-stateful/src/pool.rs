@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
 };
-use liftgate_types::session_key::{CodexWait, McpWireTool};
+use liftgate_types::session_key::{CodexWait, McpWireTool, ResentHistory};
 
 use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
@@ -242,7 +242,10 @@ impl StatefulSessionPool {
     #[must_use]
     pub fn checkout(&self, lookup: StatefulLookup<'_>) -> (StatefulCheckout, ConversationHashes) {
         // A history can run to megabytes: read it before the pool is locked.
-        let hashes = ConversationHashes::new(lookup.conv_msgs);
+        let hashes = ConversationHashes::new(
+            ResentHistory::of(&lookup.request.messages),
+            lookup.conv_msgs,
+        );
         (self.take(lookup, &hashes), hashes)
     }
 
@@ -491,14 +494,18 @@ pub struct ConversationHashes {
     hasher: DefaultHasher,
     /// Item `n` covers the first `n + 1` messages.
     prefixes: Vec<u64>,
+    history: ResentHistory,
     /// Where a side question stands that nothing but its answer follows.
     side_question: Option<usize>,
 }
 
 impl ConversationHashes {
     #[must_use]
-    pub fn new(messages: &[CanonicalMessage]) -> Self {
-        let mut hashes = Self::default();
+    pub fn new(history: ResentHistory, messages: &[CanonicalMessage]) -> Self {
+        let mut hashes = Self {
+            history,
+            ..Self::default()
+        };
         for message in messages {
             hashes.push(message);
         }
@@ -517,10 +524,9 @@ impl ConversationHashes {
                 .iter()
                 .any(|part| matches!(part, CanonicalPart::ToolCall { .. }));
         if !answers {
-            self.side_question =
-                (at > 0 && liftgate_types::session_key::is_side_question(message)).then_some(at);
+            self.side_question = (at > 0 && self.history.is_side_question(message)).then_some(at);
         }
-        hash_message(message, &mut self.hasher);
+        hash_message(self.history, message, &mut self.hasher);
         self.prefixes.push(self.hasher.finish());
     }
 
@@ -546,7 +552,6 @@ impl ConversationHashes {
     #[must_use]
     pub fn resent(&self) -> (usize, u64) {
         self.side_question
-            .filter(|&at| at + 2 == self.len())
             .and_then(|at| Some((at, self.prefix(at)?)))
             .unwrap_or_else(|| (self.len(), self.whole()))
     }
@@ -561,12 +566,12 @@ impl ConversationHashes {
 /// Tool results and images count in full: two branches can hold different ones of equal length.
 /// Only text loses the clocks and counters a harness stamps on it again with every request, and
 /// what it does not resend. In a tool result they are data.
-fn hash_message(message: &CanonicalMessage, hasher: &mut DefaultHasher) {
+fn hash_message(history: ResentHistory, message: &CanonicalMessage, hasher: &mut DefaultHasher) {
     message.role.hash(hasher);
-    for part in message.lasting_parts() {
+    for part in history.lasting_parts(message) {
         match part {
             CanonicalPart::Text(t) => {
-                let stable = liftgate_types::session_key::stable_text(message.role, t);
+                let stable = history.stable_text(message.role, t);
                 // A harness drops a part that it leaves nothing of.
                 if !stable.trim().is_empty() {
                     10u8.hash(hasher);

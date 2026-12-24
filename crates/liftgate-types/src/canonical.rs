@@ -2,6 +2,7 @@ pub use liftgate_codex_output::{ListingBatch as CodexListings, OutputLayout as C
 use serde::{Deserialize, Serialize};
 
 use crate::error::ValidationError;
+use crate::session_key::ResentHistory;
 
 /// Reasoning / thinking intensity requested by the API caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -236,29 +237,6 @@ impl CanonicalMessage {
         self.parts.iter().fold(base, |acc, part| {
             acc.saturating_add(part.estimated_heap_bytes())
         })
-    }
-
-    /// The parts that come back when the harness resends the conversation, and the live state it
-    /// sent with this one request ([`liftgate_request_context::LIVE_CONTEXT_MARKER`]).
-    #[must_use]
-    pub fn split_live_context(&self) -> (&[CanonicalPart], &[CanonicalPart]) {
-        let start = (self.role == CanonicalRole::User)
-            .then(|| {
-                liftgate_request_context::live_context_start(self.parts.iter().map(
-                    |part| match part {
-                        CanonicalPart::Text(text) => Some(text.as_str()),
-                        _ => None,
-                    },
-                ))
-            })
-            .flatten();
-        self.parts.split_at(start.unwrap_or(self.parts.len()))
-    }
-
-    /// The message's own parts, without live state.
-    #[must_use]
-    pub fn lasting_parts(&self) -> &[CanonicalPart] {
-        self.split_live_context().0
     }
 }
 
@@ -831,7 +809,8 @@ pub fn detect_auxiliary_task(
     enable_native_web_search: bool,
     enable_native_web_fetch: bool,
 ) -> Option<AuxiliaryTaskKind> {
-    let last_user_text = last_user_plain_text(messages).unwrap_or_default();
+    let history = ResentHistory::of_instructions(system_instructions);
+    let last_user_text = last_user_plain_text(history, messages).unwrap_or_default();
     let trimmed_user = last_user_text.trim();
     let sys = system_instructions.unwrap_or_default();
     let conv_len = count_conversational_messages(messages);
@@ -1013,7 +992,7 @@ fn count_conversational_messages(messages: &[CanonicalMessage]) -> usize {
     messages
         .iter()
         .filter(|m| {
-            !m.lasting_parts().iter().all(
+            !m.parts.iter().all(
                 |p| matches!(p, CanonicalPart::Text(t) if is_ephemeral_harness_context_text(t)),
             )
         })
@@ -1058,7 +1037,7 @@ fn is_auto_mode_classifier_prompt(sys: &str, user_text: &str) -> bool {
 /// for populating `server_tool_use` / `web_search_call` metadata when Gemini grounds directly.
 #[must_use]
 pub fn extract_search_query_hint(messages: &[CanonicalMessage]) -> Option<String> {
-    let raw = last_user_plain_text(messages)?;
+    let raw = last_user_plain_text(ResentHistory::of(messages), messages)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -1079,15 +1058,15 @@ pub fn extract_search_query_hint(messages: &[CanonicalMessage]) -> Option<String
     (!bounded.is_empty()).then_some(bounded)
 }
 
-fn last_user_plain_text(messages: &[CanonicalMessage]) -> Option<String> {
+fn last_user_plain_text(history: ResentHistory, messages: &[CanonicalMessage]) -> Option<String> {
     for skip_ephemeral in [true, false] {
         for msg in messages
             .iter()
             .rev()
             .filter(|m| m.role == CanonicalRole::User)
         {
-            let parts: Vec<&str> = msg
-                .lasting_parts()
+            let parts: Vec<&str> = history
+                .lasting_parts(msg)
                 .iter()
                 .filter_map(|p| match p {
                     CanonicalPart::Text(t)

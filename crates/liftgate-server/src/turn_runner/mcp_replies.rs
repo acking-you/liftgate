@@ -57,11 +57,12 @@ pub(super) fn replace_delta_images_with_vision_text(
 }
 
 pub(super) fn mcp_followup(
+    history: ResentHistory,
     messages: &[CanonicalMessage],
     optimization: &OptimizationPolicy,
 ) -> Option<String> {
     let mut followup = String::new();
-    for part in messages.iter().flat_map(CanonicalMessage::lasting_parts) {
+    for part in messages.iter().flat_map(|msg| history.lasting_parts(msg)) {
         let CanonicalPart::Text(text) = part else {
             continue;
         };
@@ -88,7 +89,10 @@ pub(super) fn mcp_followup(
         followup.push_str("\n</user_followup_message>");
     }
     // The client writes its live state, not the person.
-    for part in messages.iter().flat_map(|msg| msg.split_live_context().1) {
+    for part in messages
+        .iter()
+        .flat_map(|msg| history.split_live_context(msg).1)
+    {
         if let CanonicalPart::Text(text) = part {
             if !followup.is_empty() {
                 followup.push_str("\n\n");
