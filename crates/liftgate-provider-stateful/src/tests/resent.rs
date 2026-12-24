@@ -40,9 +40,15 @@ fn a_session_is_kept_by_what_wrongstack_sends_again() {
             vec![&ask, &done, &state, &more],
             vec![&ask, &done, &state, &more],
         ),
+        // Before a side question, with and without its answer.
         (
             vec![&ask, &state, &done, &aside, &steps],
             vec![&ask, &state, &done],
+        ),
+        (vec![&ask, &state, &done, &aside, &steps], vec![&ask, &done]),
+        (
+            vec![&ask, &done, &state, &more, &aside],
+            vec![&ask, &done, &more],
         ),
     ] {
         let (len, hash) = hashes(wrongstack, &read).resent();
