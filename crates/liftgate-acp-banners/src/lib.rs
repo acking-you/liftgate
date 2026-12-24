@@ -98,6 +98,41 @@ pub fn classify_upstream_error_text(text: &str) -> Option<UpstreamBannerSignal> 
     None
 }
 
+/// How long until the used-up quota of `text` comes back, when it says ("Resets in 73h3m40s.",
+/// "will reset after 2 hours 5 minutes").
+#[must_use]
+pub fn quota_resets_in_ms(text: &str) -> Option<u64> {
+    const SECOND: u64 = 1_000;
+    let lower = text.to_ascii_lowercase();
+    let (_, mut rest) = ["resets in ", "reset in ", "resets after ", "reset after "]
+        .iter()
+        .find_map(|marker| lower.split_once(marker))?;
+    let mut total: u64 = 0;
+    loop {
+        rest = rest.trim_start_matches([' ', ',']);
+        rest = rest.strip_prefix("and ").unwrap_or(rest).trim_start();
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (count, tail) = rest.split_at_checked(digits)?;
+        let Ok(count) = count.parse::<u64>() else {
+            break;
+        };
+        let tail = tail.trim_start();
+        let letters = tail.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let (unit, tail) = tail.split_at_checked(letters)?;
+        let unit = match unit {
+            "w" | "week" | "weeks" => 7 * 24 * 60 * 60 * SECOND,
+            "d" | "day" | "days" => 24 * 60 * 60 * SECOND,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 60 * 60 * SECOND,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60 * SECOND,
+            "s" | "sec" | "secs" | "second" | "seconds" => SECOND,
+            _ => break,
+        };
+        total = total.saturating_add(count.saturating_mul(unit));
+        rest = tail;
+    }
+    (total > 0).then_some(total)
+}
+
 pub fn is_malformed_function_call_banner(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.contains("Your previous response contained an improperly formatted function call")

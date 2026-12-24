@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- An Antigravity account that used up its weekly quota is no longer tried again every 5 minutes. Liftgate now reads the reset time from Antigravity's message ("Resets in 73h3m40s"), and a reset more than a day away no longer falls back to 5 minutes. The account is passed over until its quota resets; when that is days away, it is tried again once a day. The wait also survives a gateway restart and ends when you sign in to the account again. ([#161](https://github.com/acking-you/liftgate/issues/161))
+- Used-up Gemini quota on an Antigravity account no longer holds back its Claude and GPT models, or the other way around. Pools with `select: quota` compare accounts by the quota that the requested model uses, and a cooldown covers only the models that share the used-up quota. ([#161](https://github.com/acking-you/liftgate/issues/161), [#162](https://github.com/acking-you/liftgate/issues/162))
+
 ## [0.3.61] - 2026-12-24
 
 ### Added

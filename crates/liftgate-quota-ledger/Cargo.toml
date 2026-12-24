@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+liftgate-quota-groups = { workspace = true }
 liftgate-state-file = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }

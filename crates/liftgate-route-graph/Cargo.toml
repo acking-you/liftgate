@@ -13,6 +13,7 @@ default = []
 test-support = []
 
 [dependencies]
+liftgate-quota-groups = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

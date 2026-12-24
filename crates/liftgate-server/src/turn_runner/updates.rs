@@ -627,9 +627,9 @@ pub(super) fn signal_to_acp_error(
     match sig {
         UpstreamBannerSignal::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model: model.as_str().to_owned(),
+            retry_after_ms: liftgate_acp_banners::quota_resets_in_ms(&detail),
             detail,
             model_only: false,
-            retry_after_ms: None,
         },
         UpstreamBannerSignal::ContextLengthExceeded => AcpError::ContextLengthExceeded {
             model: model.as_str().to_owned(),

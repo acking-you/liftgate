@@ -52,7 +52,7 @@ At most 64 nodes, 4 levels of nesting and 8 stages per chain; at most 64 graphs.
 
 A pool offers the union of its members' models; a model several members serve is **one** model, shared out by weight (a request can still name an instance: `gpt-5.4@codex`).
 
-- `select`: `weighted` (default, random by weight), `priority` (first in order), `least_busy` (fewest requests in flight), `quota` (most plan quota left, as the gateway's quota cache last read it: an instance's tightest meter; an answer older than 15 minutes counts as unknown).
+- `select`: `weighted` (default, random by weight), `priority` (first in order), `least_busy` (fewest requests in flight), `quota` (most plan quota left, as the gateway's quota cache last read it: the tightest meter of the quota group the requested model draws on, as Antigravity's Gemini and Claude/GPT groups, or of the whole instance when no group names the model; an answer older than 15 minutes counts as unknown).
 - `stick`: `session` (default: a session keeps the member it got) or `request` (pick for every request; a stateful instance there loses its warm context — validation warns).
 - `failover`: a transition (below) that moves a failed request to **another member of the same pool**.
 - `when_all_cooling`: `soonest` (default: use the member recovering first) or `fail` (take nothing, leaving the request to the next stage).
@@ -105,7 +105,7 @@ Model groups are always listed, by their name, first. `GET /api/routes/{id}/cata
 
 | class | meaning | automatic cooldown |
 |---|---|---|
-| `quota_exhausted` | plan or credit quota used up | until the quota resets (else 300 s) |
+| `quota_exhausted` | plan or credit quota used up | until the quota resets, a day at most before one request tries again (else 300 s) |
 | `rate_limited` | 429 / too many requests | `Retry-After` (else 30 s) |
 | `auth_failed` | key or sign-in refused | until cleared |
 | `model_unavailable` | the instance does not offer the model | 600 s, that model only |
@@ -118,7 +118,7 @@ Model groups are always listed, by their name, first. `GET /api/routes/{id}/cata
 | `slow_start` | no first byte within `slow_start_ms` | none |
 | `any` | every class above (`invalid_request` too — validation warns) | — |
 
-`cooldown`: `auto` (the table), `none`, or seconds. `cooldown_scope`: `instance` (default) or `instance_model`. `quota_exhausted`, `rate_limited` and `auth_failed` cool the instance even when nothing takes the request over, so new sessions start elsewhere.
+`cooldown`: `auto` (the table), `none`, or seconds. `cooldown_scope`: `instance` (default) or `instance_model`. With `instance`, a used-up quota group (Antigravity's Gemini models, or its Claude and GPT models) cools only the models that draw on it. `quota_exhausted` cooldowns survive a gateway restart and end when the instance signs in again. `quota_exhausted`, `rate_limited` and `auth_failed` cool the instance even when nothing takes the request over, so new sessions start elsewhere.
 
 There is no silent failover: without a transition naming the class, the error reaches the client (a `429` stays a `429`).
 

@@ -105,6 +105,8 @@ export interface Fragment {
 export interface Cooldown {
   instance: string;
   model?: string;
+  /** Only the models that draw on this quota group ("Gemini Models"). */
+  quota_group?: { label: string; families: string[] };
   error: ErrorClass;
   until_ms: number;
   trace?: string;

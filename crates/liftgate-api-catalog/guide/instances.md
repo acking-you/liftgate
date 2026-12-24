@@ -10,7 +10,7 @@ After a failure (topic `routing`, error classes), an instance — or one of its 
 
 ## Quota
 
-`GET /api/telemetry/quota` reads plan quota through each CLI's official interface (`agy usage`, Codex `account/rateLimits/read`, `grok usage`). A pool with `select: quota` prefers the member with the most left, as the gateway's quota cache last read it (an instance's tightest meter; an answer older than 15 minutes counts as unknown), and a `quota_exhausted` cooldown lasts until the reset time the CLI reported.
+`GET /api/telemetry/quota` reads plan quota through each CLI's official interface (`agy usage`, Codex `account/rateLimits/read`, `grok usage`). A pool with `select: quota` prefers the member with the most left, as the gateway's quota cache last read it (the tightest meter of the quota group the requested model draws on, or of the whole instance when no group names it; an answer older than 15 minutes counts as unknown), and a `quota_exhausted` cooldown lasts until the reset time the refusal or the CLI reported, for a day at most before one request tries again.
 
 `GET /api/telemetry/quota/estimates` (`?provider=`, `?lookback_hours=` 1–336) compares quota samples with usage at API prices. By default it looks back 7 days. A meter can use up to 14 days if that supplies an estimate or avoids partial pricing. Setting `lookback_hours` fixes the range. Each meter reports its own `lookback_ms` and the report gives the longest range.
 

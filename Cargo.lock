@@ -2202,9 +2202,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-quota-groups"
+version = "0.3.61"
+dependencies = [
+ "liftgate-types",
+ "serde",
+]
+
+[[package]]
 name = "liftgate-quota-ledger"
 version = "0.3.61"
 dependencies = [
+ "liftgate-quota-groups",
  "liftgate-state-file",
  "liftgate-types",
  "serde",
@@ -2268,6 +2277,7 @@ dependencies = [
 name = "liftgate-route-graph"
 version = "0.3.61"
 dependencies = [
+ "liftgate-quota-groups",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -2278,6 +2288,7 @@ dependencies = [
 name = "liftgate-route-orchestrator"
 version = "0.3.61"
 dependencies = [
+ "liftgate-quota-groups",
  "liftgate-route-graph",
  "liftgate-types",
  "serde",
@@ -2395,6 +2406,7 @@ dependencies = [
  "liftgate-provider-registry",
  "liftgate-provider-stateful",
  "liftgate-proxy-env",
+ "liftgate-quota-groups",
  "liftgate-quota-ledger",
  "liftgate-resource-budget",
  "liftgate-response-images",

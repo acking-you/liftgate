@@ -245,6 +245,8 @@ impl<B: AcpBackend> AppState<B> {
                 self.evict_agy_sessions(instance, &backend);
             }
             self.pool.forget_provider_resumable_sessions(instance);
+            // After its sessions ended: their last failures were the previous account's.
+            registry.routing().signed_in(id);
         }
         registry.forget_removed_quota(&profiles);
         for instance in affected
