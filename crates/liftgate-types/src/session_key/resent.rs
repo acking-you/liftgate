@@ -10,8 +10,6 @@ use crate::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResentHistory {
     wrongstack: bool,
-    /// Whether live state in a message of its own comes back.
-    repeats_live: bool,
 }
 
 impl ResentHistory {
@@ -37,10 +35,8 @@ impl ResentHistory {
 
     #[must_use]
     pub fn of_instructions(system: Option<&str>) -> Self {
-        let wrongstack = system.filter(|text| context::explains_live_context(text));
         Self {
-            wrongstack: wrongstack.is_some(),
-            repeats_live: wrongstack.is_some_and(context::repeats_live_context),
+            wrongstack: system.is_some_and(context::explains_live_context),
         }
     }
 
@@ -67,11 +63,11 @@ impl ResentHistory {
         self.split_live_context(message).0
     }
 
-    /// Whether `message` holds nothing but live state and does not come back.
+    /// Whether `message` holds nothing but live state. It may come back or not.
     #[must_use]
-    pub fn is_sent_once(self, message: &CanonicalMessage) -> bool {
+    pub fn is_live_only(self, message: &CanonicalMessage) -> bool {
         let (lasting, live) = self.split_live_context(message);
-        !self.repeats_live && lasting.is_empty() && !live.is_empty()
+        lasting.is_empty() && !live.is_empty()
     }
 
     /// A text part as the client resends it, without what [`strip_unstable_harness_noise`]

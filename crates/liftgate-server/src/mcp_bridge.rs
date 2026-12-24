@@ -372,19 +372,16 @@ impl McpSessionHandle {
         self.catalog.has_context_spill_reader
     }
 
-    /// Remember the live state that the latest request sent to this session's model.
+    /// Remember the live state that this session's model read last.
     pub(crate) fn remember_live_context(&self, messages: &[CanonicalMessage]) {
+        let history = ResentHistory::of(messages);
         let sent = messages
-            .last()
-            .map_or_else(SentLiveContext::default, |last| {
-                SentLiveContext::new(
-                    ResentHistory::of(messages)
-                        .split_live_context(last)
-                        .1
-                        .iter()
-                        .skip(1)
-                        .filter_map(part_text),
-                )
+            .iter()
+            .rev()
+            .map(|message| history.split_live_context(message).1)
+            .find(|live| !live.is_empty())
+            .map_or_else(SentLiveContext::default, |live| {
+                SentLiveContext::new(live.iter().skip(1).filter_map(part_text))
             });
         *self
             .live_context

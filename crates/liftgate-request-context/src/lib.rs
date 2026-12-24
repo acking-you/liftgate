@@ -29,15 +29,6 @@ const NEXT_STEPS_REQUIRED: &str = "[nextsteps_required]";
 /// How WrongStack's system prompt explains the live state. It is in every request.
 const LIVE_CONTEXT_RULE: &str = "After [live_context], the blocks contain live session state";
 
-/// What it adds to that where every request repeats the live state of the ones before.
-const REPLAY_RULE: &str = "Only the latest [live_context] snapshot describes current live state";
-
-/// Whether live state in a message of its own comes back with the next requests.
-#[must_use]
-pub fn repeats_live_context(system: &str) -> bool {
-    system.contains(REPLAY_RULE)
-}
-
 /// Whether a system prompt is WrongStack's. Its messages may only be read as described here when
 /// it is, because in another conversation the same text is the person's own.
 #[must_use]

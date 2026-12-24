@@ -21,48 +21,40 @@ fn a_session_is_kept_by_what_wrongstack_sends_again() {
     let steps = message(Assistant, &["<nextsteps>1</nextsteps>"]);
     let more = message(Assistant, &["More."]);
 
-    let rule = "After [live_context], the blocks contain live session state.";
-    let repeat = "Only the latest [live_context] snapshot describes current live state;";
-    let sends_once = ResentHistory::of_instructions(Some(rule));
-    let repeats = ResentHistory::of_instructions(Some(&format!("{rule}\n\n{repeat}")));
-    for (history, sent, comes_back) in [
-        (sends_once, vec![&ask, &done], vec![&ask, &done]),
-        (sends_once, vec![&ask, &done, &aside], vec![&ask, &done]),
+    let wrongstack = ResentHistory::of_instructions(Some(
+        "After [live_context], the blocks contain live session state.",
+    ));
+    let hashes = |history, messages: &[&CanonicalMessage]| {
+        let messages: Vec<_> = messages.iter().copied().cloned().collect();
+        ConversationHashes::new(history, &messages)
+    };
+    let next = message(User, &["Go on"]);
+    // What the session has read, and what comes back of it.
+    for (read, back) in [
+        (vec![&ask, &done], vec![&ask, &done]),
+        (vec![&ask, &done, &aside], vec![&ask, &done]),
+        (vec![&ask, &done, &aside, &steps], vec![&ask, &done]),
+        // Sent once, or repeated where it was.
+        (vec![&ask, &done, &state, &more], vec![&ask, &done, &more]),
         (
-            sends_once,
-            vec![&ask, &done, &aside, &steps],
-            vec![&ask, &done],
-        ),
-        (
-            sends_once,
             vec![&ask, &done, &state, &more],
-            vec![&ask, &done, &more],
+            vec![&ask, &done, &state, &more],
         ),
         (
-            sends_once,
-            vec![&ask, &done, &state, &more, &aside, &steps],
-            vec![&ask, &done, &more],
-        ),
-        (
-            repeats,
-            vec![&ask, &state, &done],
-            vec![&ask, &state, &done],
-        ),
-        (
-            repeats,
             vec![&ask, &state, &done, &aside, &steps],
             vec![&ask, &state, &done],
         ),
     ] {
-        let hashes = |history, messages: &[&CanonicalMessage]| {
-            let messages: Vec<_> = messages.iter().copied().cloned().collect();
-            ConversationHashes::new(history, &messages)
-        };
-        let next = hashes(history, &comes_back);
-        let (len, hash) = hashes(history, &sent).resent();
-        assert_eq!((len, Some(hash)), (comes_back.len(), next.prefix(len)));
+        let (len, hash) = hashes(wrongstack, &read).resent();
+        for new in [vec![&next], vec![&state], vec![&aside]] {
+            let request = [back.as_slice(), &new].concat();
+            assert_eq!(
+                hashes(wrongstack, &request).after(len, hash),
+                Some(back.len())
+            );
+        }
 
-        let other = hashes(ResentHistory::default(), &sent);
-        assert_eq!(other.resent(), (sent.len(), other.whole()));
+        let other = hashes(ResentHistory::default(), &read);
+        assert_eq!(other.resent(), (read.len(), other.whole()));
     }
 }

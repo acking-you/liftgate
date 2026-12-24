@@ -45,6 +45,7 @@ pub struct PooledDialectSession {
     pub system_fingerprint: u64,
     pub tools_fingerprint: u64,
     pub custom_tool_names: HashSet<String>,
+    /// How many messages the session holds, as [`ConversationHashes`] counts them.
     pub conversation_len: usize,
     pub conversation_hash: u64,
     pub turn_count: u64,
@@ -297,7 +298,7 @@ impl StatefulSessionPool {
             fits,
         ) && fits(&session)
         {
-            let delta_start = session.conversation_len.min(conv_msgs.len());
+            let delta_start = conv_hashes.end(session.conversation_len);
             return StatefulCheckout::ResumedSuspended {
                 session,
                 delta_start,
@@ -338,7 +339,7 @@ impl StatefulSessionPool {
                 && matches_idle_prefix(entry, previous_response_id, conv_hashes)
         }) && let Some(session) = guard.entries.remove(idx)
         {
-            let delta_start = session.conversation_len;
+            let delta_start = conv_hashes.end(session.conversation_len);
             return StatefulCheckout::WarmIdle {
                 session,
                 delta_start,
@@ -440,10 +441,12 @@ fn matches_suspended_entry(
     conv_msgs: &[CanonicalMessage],
     conv_hashes: &ConversationHashes,
 ) -> bool {
-    if entry.pending_tool_call_ids.is_empty() || conv_msgs.len() <= entry.conversation_len {
+    if entry.pending_tool_call_ids.is_empty() {
         return false;
     }
-    let delta_slice = conv_msgs.get(entry.conversation_len..).unwrap_or(&[]);
+    let delta_slice = conv_msgs
+        .get(conv_hashes.end(entry.conversation_len)..)
+        .unwrap_or(&[]);
     let supplied_results: Vec<&str> = delta_slice
         .iter()
         .flat_map(|m| m.parts.iter())
@@ -465,7 +468,9 @@ fn matches_suspended_entry(
     if let Some(prev_id) = previous_response_id {
         return entry.last_response_id.as_deref() == Some(prev_id);
     }
-    conv_hashes.prefix(entry.conversation_len) == Some(entry.conversation_hash)
+    conv_hashes
+        .after(entry.conversation_len, entry.conversation_hash)
+        .is_some()
 }
 
 fn matches_idle_prefix(
@@ -473,7 +478,9 @@ fn matches_idle_prefix(
     previous_response_id: Option<&str>,
     conv_hashes: &ConversationHashes,
 ) -> bool {
-    if entry.conversation_len == 0 || conv_hashes.len() <= entry.conversation_len {
+    if entry.conversation_len == 0
+        || conv_hashes.end(entry.conversation_len) == conv_hashes.messages
+    {
         return false;
     }
     if let Some(prev_id) = previous_response_id
@@ -481,7 +488,9 @@ fn matches_idle_prefix(
     {
         return true;
     }
-    conv_hashes.prefix(entry.conversation_len) == Some(entry.conversation_hash)
+    conv_hashes
+        .after(entry.conversation_len, entry.conversation_hash)
+        .is_some()
 }
 
 /// The hash of every prefix of a conversation, by which a request finds the session it continues.
@@ -489,16 +498,19 @@ fn matches_idle_prefix(
 /// Each message is read once: comparing another session is a lookup, and the reply that ends the
 /// turn only adds to what is already hashed. Sessions keep these hashes in memory alone, so how
 /// they are computed may change between versions.
+///
+/// A message that holds nothing but live state is not counted: the harness may repeat it in the
+/// next request or not.
 #[derive(Clone, Debug, Default)]
 pub struct ConversationHashes {
     hasher: DefaultHasher,
-    /// Item `n` covers the first `n + 1` messages.
-    prefixes: Vec<u64>,
+    /// Item `n` covers the first `n + 1` counted messages, and says where they end.
+    prefixes: Vec<(u64, usize)>,
+    /// How many messages there are, counted or not.
+    messages: usize,
     history: ResentHistory,
     /// Where a side question stands that nothing but its answer follows.
     side_question: Option<usize>,
-    /// How many messages do not come back because they hold nothing but live state.
-    sent_once: usize,
 }
 
 impl ConversationHashes {
@@ -516,6 +528,10 @@ impl ConversationHashes {
 
     /// Adds the conversation's next message.
     pub fn push(&mut self, message: &CanonicalMessage) {
+        self.messages += 1;
+        if self.history.is_live_only(message) {
+            return;
+        }
         let at = self.len();
         let answers = message.role == CanonicalRole::Assistant
             && self
@@ -528,15 +544,11 @@ impl ConversationHashes {
         if !answers {
             self.side_question = (at > 0 && self.history.is_side_question(message)).then_some(at);
         }
-        if self.history.is_sent_once(message) {
-            self.sent_once += 1;
-        } else {
-            hash_message(self.history, message, &mut self.hasher);
-        }
-        self.prefixes.push(self.hasher.finish());
+        hash_message(self.history, message, &mut self.hasher);
+        self.prefixes.push((self.hasher.finish(), self.messages));
     }
 
-    /// How many messages are hashed.
+    /// How many messages are counted.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.prefixes.len()
@@ -547,21 +559,29 @@ impl ConversationHashes {
         self.prefixes.is_empty()
     }
 
-    /// The hash of the first `len` messages, or `None` when `len` is zero or past the end.
+    /// The index of the message after the first `len` counted ones, when `hash` is theirs.
     #[must_use]
-    pub fn prefix(&self, len: usize) -> Option<u64> {
-        self.prefixes.get(len.checked_sub(1)?).copied()
+    pub fn after(&self, len: usize, hash: u64) -> Option<usize> {
+        let &(prefix, end) = self.prefixes.get(len.checked_sub(1)?)?;
+        (prefix == hash).then_some(end)
     }
 
-    /// How much of the conversation the harness resends, and its hash: all of it, except live
-    /// state in a message of its own, and a side question and its answer.
+    /// The index of the message after the first `len` counted ones, whatever they are.
+    fn end(&self, len: usize) -> usize {
+        len.checked_sub(1).map_or(0, |last| {
+            self.prefixes
+                .get(last)
+                .map_or(self.messages, |&(_, end)| end)
+        })
+    }
+
+    /// How much of the conversation the harness resends, and its hash: all of it, except a side
+    /// question and its answer.
     #[must_use]
     pub fn resent(&self) -> (usize, u64) {
-        let (len, hash) = self
-            .side_question
-            .and_then(|at| Some((at, self.prefix(at)?)))
-            .unwrap_or_else(|| (self.len(), self.whole()));
-        (len - self.sent_once, hash)
+        self.side_question
+            .and_then(|at| Some((at, self.prefixes.get(at.checked_sub(1)?)?.0)))
+            .unwrap_or_else(|| (self.len(), self.whole()))
     }
 
     /// Whether the conversation stands at a side question, or at its answer.

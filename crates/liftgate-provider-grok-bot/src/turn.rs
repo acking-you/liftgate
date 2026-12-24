@@ -837,7 +837,7 @@ impl Driver {
         }
         // A side question is not asked again.
         let retry = retry && !hashes.ends_aside();
-        let retry_input = retry.then(|| hashes.resent());
+        let retry_input = retry.then(|| (hashes.len(), hashes.whole()));
         if !parts.is_empty() {
             hashes.push(&CanonicalMessage {
                 role: CanonicalRole::Assistant,
