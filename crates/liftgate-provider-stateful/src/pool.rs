@@ -497,8 +497,8 @@ pub struct ConversationHashes {
     history: ResentHistory,
     /// Where a side question stands that nothing but its answer follows.
     side_question: Option<usize>,
-    /// How many messages held nothing but live state.
-    live_only: usize,
+    /// How many messages do not come back because they hold nothing but live state.
+    sent_once: usize,
 }
 
 impl ConversationHashes {
@@ -528,8 +528,8 @@ impl ConversationHashes {
         if !answers {
             self.side_question = (at > 0 && self.history.is_side_question(message)).then_some(at);
         }
-        if self.history.is_live_only(message) {
-            self.live_only += 1;
+        if self.history.is_sent_once(message) {
+            self.sent_once += 1;
         } else {
             hash_message(self.history, message, &mut self.hasher);
         }
@@ -557,9 +557,17 @@ impl ConversationHashes {
     /// state in a message of its own, and a side question and its answer.
     #[must_use]
     pub fn resent(&self) -> (usize, u64) {
-        self.side_question
+        let (len, hash) = self
+            .side_question
             .and_then(|at| Some((at, self.prefix(at)?)))
-            .unwrap_or_else(|| (self.len() - self.live_only, self.whole()))
+            .unwrap_or_else(|| (self.len(), self.whole()));
+        (len - self.sent_once, hash)
+    }
+
+    /// Whether the conversation stands at a side question, or at its answer.
+    #[must_use]
+    pub const fn ends_aside(&self) -> bool {
+        self.side_question.is_some()
     }
 
     /// The hash of all of them.

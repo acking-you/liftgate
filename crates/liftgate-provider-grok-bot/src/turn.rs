@@ -835,9 +835,9 @@ impl Driver {
         if hashes.is_empty() {
             return;
         }
-        // What does not come back is not asked again.
-        let retry = retry && hashes.resent().0 == hashes.len();
-        let retry_input = retry.then(|| (hashes.len(), hashes.whole()));
+        // A side question is not asked again.
+        let retry = retry && !hashes.ends_aside();
+        let retry_input = retry.then(|| hashes.resent());
         if !parts.is_empty() {
             hashes.push(&CanonicalMessage {
                 role: CanonicalRole::Assistant,

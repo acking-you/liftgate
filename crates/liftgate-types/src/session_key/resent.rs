@@ -10,27 +10,37 @@ use crate::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResentHistory {
     wrongstack: bool,
+    /// Whether live state in a message of its own comes back.
+    repeats_live: bool,
 }
 
 impl ResentHistory {
     /// `messages` starts where the conversation starts, with the instructions if it has any.
     #[must_use]
     pub fn of(messages: &[CanonicalMessage]) -> Self {
-        let wrongstack = messages.first().is_some_and(|first| {
-            first.role == CanonicalRole::User
-                && first.parts.iter().any(|part| {
-                    matches!(part, CanonicalPart::Text(text)
-                        if is_developer_instructions_wrapper(text)
-                            && context::explains_live_context(text))
-                })
-        });
-        Self { wrongstack }
+        let instructions = messages
+            .first()
+            .filter(|first| first.role == CanonicalRole::User)
+            .into_iter()
+            .flat_map(|first| &first.parts)
+            .find_map(|part| match part {
+                CanonicalPart::Text(text)
+                    if is_developer_instructions_wrapper(text)
+                        && context::explains_live_context(text) =>
+                {
+                    Some(text.as_str())
+                }
+                _ => None,
+            });
+        Self::of_instructions(instructions)
     }
 
     #[must_use]
     pub fn of_instructions(system: Option<&str>) -> Self {
+        let wrongstack = system.filter(|text| context::explains_live_context(text));
         Self {
-            wrongstack: system.is_some_and(context::explains_live_context),
+            wrongstack: wrongstack.is_some(),
+            repeats_live: wrongstack.is_some_and(context::repeats_live_context),
         }
     }
 
@@ -57,12 +67,11 @@ impl ResentHistory {
         self.split_live_context(message).0
     }
 
-    /// Whether nothing of `message` comes back. The client sends live state in a message of its own
-    /// when the history ends with a reply.
+    /// Whether `message` holds nothing but live state and does not come back.
     #[must_use]
-    pub fn is_live_only(self, message: &CanonicalMessage) -> bool {
+    pub fn is_sent_once(self, message: &CanonicalMessage) -> bool {
         let (lasting, live) = self.split_live_context(message);
-        lasting.is_empty() && !live.is_empty()
+        !self.repeats_live && lasting.is_empty() && !live.is_empty()
     }
 
     /// A text part as the client resends it, without what [`strip_unstable_harness_noise`]
