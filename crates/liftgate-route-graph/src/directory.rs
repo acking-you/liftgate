@@ -50,9 +50,14 @@ pub trait InstanceDirectory {
         None
     }
 
-    /// When the exhausted plan quota `model` draws on, or any of the instance's without one,
-    /// resets (Unix ms), when a quota read knows it.
-    fn quota_resets_at_ms(&self, _id: &ProviderId, _model: Option<&str>) -> Option<u64> {
+    /// When the exhausted plan quota `model` draws on, or the instance's without one, resets
+    /// after `now_ms` (Unix ms), when a quota read knows it.
+    fn quota_resets_at_ms(
+        &self,
+        _id: &ProviderId,
+        _model: Option<&str>,
+        _now_ms: u64,
+    ) -> Option<u64> {
         None
     }
 
@@ -147,8 +152,8 @@ impl InstanceDirectory for StaticDirectory {
         liftgate_quota_groups::remaining_share(self.entry(id)?.quota.as_ref()?, model)
     }
 
-    fn quota_resets_at_ms(&self, id: &ProviderId, model: Option<&str>) -> Option<u64> {
-        liftgate_quota_groups::resets_at(self.entry(id)?.quota.as_ref()?, model)
+    fn quota_resets_at_ms(&self, id: &ProviderId, model: Option<&str>, now_ms: u64) -> Option<u64> {
+        liftgate_quota_groups::resets_at(self.entry(id)?.quota.as_ref()?, model, now_ms)
     }
 
     fn quota_group(&self, id: &ProviderId, model: &str) -> Option<QuotaScope> {

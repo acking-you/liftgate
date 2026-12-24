@@ -109,8 +109,17 @@ impl SignInHost for CliHost<'_> {
         crate::agy_manager::prepare_local_agy_login(self.state_paths).await
     }
 
-    fn sync(&self, id: &ProviderId) -> impl Future<Output = GatewaySync> + Send {
-        self.link.sync_providers(Some(id))
+    async fn sync(&self, id: &ProviderId) -> GatewaySync {
+        if matches!(self.link, GatewayLink::Offline) {
+            // No gateway forgets the previous account's used-up quota: the next one to start
+            // must not take it back from the file.
+            let routing = self.reg.routing();
+            for instance in self.reg.signed_in_instances(id) {
+                routing.signed_in(&instance);
+            }
+            let _ = routing.flush_quota_cooldowns(liftgate_server::telemetry::unix_timestamp_ms());
+        }
+        self.link.sync_providers(Some(id)).await
     }
 
     fn test(&self, id: &ProviderId) -> impl Future<Output = ProviderTestRow> + Send {

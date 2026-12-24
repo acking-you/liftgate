@@ -1038,7 +1038,7 @@ impl Plan {
             .map(|ms| self.now_ms.saturating_add(ms))
             .or_else(|| {
                 (!model_only)
-                    .then(|| dir.quota_resets_at_ms(&current.instance, served))
+                    .then(|| dir.quota_resets_at_ms(&current.instance, served, self.now_ms))
                     .flatten()
             });
         let until = cooldown_until(spec, class, self.now_ms, retry_after_ms, quota_resets_at_ms)?;

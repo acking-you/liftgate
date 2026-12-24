@@ -3,17 +3,18 @@
 //!
 //! Antigravity meters its Gemini models apart from its Claude and GPT models. A used-up Gemini
 //! week says nothing of a Claude request, so routing ranks and cools an instance by the group
-//! the requested model draws on, and by the whole instance only when no group names the model.
+//! the requested model draws on, and by the whole instance only when the groups do not tell.
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
 
-use liftgate_types::quota::{MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot};
+use liftgate_types::quota::{MeterStatus, QuotaGroup, QuotaSnapshot};
 use serde::{Deserialize, Serialize};
 
 /// How Antigravity groups its models, until a quota read of the instance tells.
 const ANTIGRAVITY_GROUPS: [&str; 2] = ["Gemini Models", "Claude and GPT models"];
+const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// Which models draw from one quota group of an instance.
 ///
@@ -76,49 +77,66 @@ impl QuotaScope {
         names(&self.families, model_id)
     }
 
-    /// The one group of several in `snapshot` that `model_id` draws on. `None` when the instance
-    /// has a single group, or when none or more than one names the model.
+    /// The one group of several in `snapshot` that `model_id` draws on. `None` when a used-up
+    /// quota says nothing of a group: the account is blocked, has a single group or one that does
+    /// not say which models it holds, or none or more than one names the model.
     #[must_use]
     pub fn of(snapshot: &QuotaSnapshot, model_id: &str) -> Option<Self> {
-        if snapshot.groups.len() <= 1 {
+        let mut drawn = drawn_on(snapshot, model_id)?;
+        let group = drawn.next()?;
+        if drawn.next().is_some() {
             return None;
         }
-        only(
-            snapshot
-                .groups
-                .iter()
-                .filter_map(|g| Self::new(&g.label, g.models.as_deref())),
-            model_id,
-        )
+        Self::new(&group.label, group.models.as_deref())
     }
 
     /// The Antigravity group `model_id` draws on, for an instance whose quota was not read yet.
     #[must_use]
     pub fn antigravity(model_id: &str) -> Option<Self> {
-        only(
-            ANTIGRAVITY_GROUPS
-                .iter()
-                .filter_map(|label| Self::new(label, None)),
-            model_id,
-        )
+        ANTIGRAVITY_GROUPS
+            .iter()
+            .filter_map(|label| Self::new(label, None))
+            .find(|scope| scope.takes(model_id))
     }
 }
 
-fn only(scopes: impl Iterator<Item = QuotaScope>, model_id: &str) -> Option<QuotaScope> {
-    let mut taking = scopes.filter(|scope| scope.takes(model_id));
-    let first = taking.next()?;
-    taking.next().is_none().then_some(first)
+/// The groups `model_id` draws on, of an account that meters its models in several and says for
+/// each group which. `None` when that cannot be told: the whole account counts then.
+fn drawn_on<'a>(
+    snapshot: &'a QuotaSnapshot,
+    model_id: &str,
+) -> Option<impl Iterator<Item = &'a QuotaGroup>> {
+    if snapshot.blocked || snapshot.groups.len() <= 1 {
+        return None;
+    }
+    let mut drawn = Vec::new();
+    for group in &snapshot.groups {
+        // One silent group may be the one the model draws on, whatever the others name.
+        if GroupModels::beside_others(&group.label, group.models.as_deref())?.takes(model_id) {
+            drawn.push(group);
+        }
+    }
+    (!drawn.is_empty()).then(|| drawn.into_iter())
 }
 
 /// The share of plan quota left for `model` (0 when the provider says usage is blocked or a
 /// meter is used up): the tightest meter of the groups it draws on, or of the whole instance
-/// without a model or when no group names it. `None` when no meter tells.
+/// without a model or when the groups do not tell. `None` when no meter tells.
 #[must_use]
 pub fn remaining_share(snapshot: &QuotaSnapshot, model: Option<&str>) -> Option<f64> {
     if snapshot.blocked {
         return Some(0.0);
     }
-    meters(snapshot, model)
+    match model.and_then(|model| drawn_on(snapshot, model)) {
+        Some(drawn) => tightest(drawn),
+        None => tightest(snapshot.groups.iter()),
+    }
+}
+
+/// The least share left among the meters in `groups` that apply now.
+fn tightest<'a>(groups: impl Iterator<Item = &'a QuotaGroup>) -> Option<f64> {
+    groups
+        .flat_map(|g| &g.meters)
         .filter(|m| m.status != MeterStatus::Paused)
         .filter_map(|m| match m.status {
             MeterStatus::Exhausted => Some(0.0),
@@ -127,35 +145,36 @@ pub fn remaining_share(snapshot: &QuotaSnapshot, model: Option<&str>) -> Option<
         .reduce(f64::min)
 }
 
-/// When the used-up plan quota `model` draws on comes back: the latest reset among the meters
-/// that are used up, of the same groups as [`remaining_share`].
+/// When, after `now_ms`, the used-up plan quota `model` draws on comes back: the latest reset
+/// among the used-up meters of its groups, or of the only group.
+///
+/// When several groups do not tell which one the model draws on, a used-up one may not be its
+/// own: only the soonest reset counts then, and none more than a day away.
 #[must_use]
-pub fn resets_at(snapshot: &QuotaSnapshot, model: Option<&str>) -> Option<u64> {
-    meters(snapshot, model)
+pub fn resets_at(snapshot: &QuotaSnapshot, model: Option<&str>, now_ms: u64) -> Option<u64> {
+    if let Some(drawn) = model.and_then(|model| drawn_on(snapshot, model)) {
+        return used_up_until(drawn, now_ms).max();
+    }
+    let resets = used_up_until(snapshot.groups.iter(), now_ms);
+    if snapshot.groups.len() <= 1 {
+        resets.max()
+    } else {
+        resets.min().filter(|at| at - now_ms <= DAY_MS)
+    }
+}
+
+/// The resets after `now_ms` of the used-up meters in `groups`.
+fn used_up_until<'a>(
+    groups: impl Iterator<Item = &'a QuotaGroup>,
+    now_ms: u64,
+) -> impl Iterator<Item = u64> {
+    groups
+        .flat_map(|g| &g.meters)
         .filter(|m| {
             m.status == MeterStatus::Exhausted || m.remaining.is_some_and(|r| f64::from(r) <= 0.0)
         })
         .filter_map(|m| m.resets_at_unix_ms)
-        .max()
-}
-
-/// The meters that count for `model`: its groups', or every group's when none names it.
-fn meters<'a>(
-    snapshot: &'a QuotaSnapshot,
-    model: Option<&'a str>,
-) -> impl Iterator<Item = &'a QuotaMeter> {
-    let draws = move |group: &QuotaGroup| {
-        model.is_some_and(|model| {
-            GroupModels::beside_others(&group.label, group.models.as_deref())
-                .is_some_and(|models| models.takes(model))
-        })
-    };
-    let named = snapshot.groups.iter().any(draws);
-    snapshot
-        .groups
-        .iter()
-        .filter(move |group| !named || draws(group))
-        .flat_map(|group| &group.meters)
+        .filter(move |&at| at > now_ms)
 }
 
 /// The words a group beside others names its models with; `None` when it does not name any.

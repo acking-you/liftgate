@@ -491,10 +491,9 @@ impl InstanceDirectory for GatewayDirectory<'_> {
             .flatten()
     }
 
-    fn quota_resets_at_ms(&self, id: &ProviderId, model: Option<&str>) -> Option<u64> {
-        let now = crate::telemetry::unix_timestamp_ms();
+    fn quota_resets_at_ms(&self, id: &ProviderId, model: Option<&str>, now_ms: u64) -> Option<u64> {
         let good = self.quota?.latest(id.as_str())?;
-        liftgate_quota_groups::resets_at(&good.snapshot, model).filter(|at| *at > now)
+        liftgate_quota_groups::resets_at(&good.snapshot, model, now_ms)
     }
 
     fn quota_group(&self, id: &ProviderId, model: &str) -> Option<QuotaScope> {
