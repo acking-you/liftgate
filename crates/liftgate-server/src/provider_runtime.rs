@@ -62,8 +62,7 @@ use liftgate_types::{
     },
     session_key::{
         NoopSpillSink, WebToolBridgeConfig, format_conversation_hash_hex, hash_conversation_state,
-        is_code_mode_orchestrator_tool, scrub_terminal_control_noise, side_question_start,
-        strip_billing_noise,
+        is_code_mode_orchestrator_tool, scrub_terminal_control_noise, strip_billing_noise,
     },
     telemetry::{
         CapturedForwardedTool, CatalogWireRole, ForwardedToolKind, LowCacheRoutingStrategy,

@@ -111,7 +111,8 @@ reminders (timestamps, token budgets, context-window counters) are preserved for
 the model and normalized only during session hashing. The same goes for what
 WrongStack changes in messages it already sent: the `[live_context]` blocks at
 the end of the latest user message, and the `<nextsteps>` in a reply. In an MCP
-continuation the model gets only the blocks that changed. Tool outputs scrub ANSI
+continuation the model gets only the blocks that changed, or all of them when
+one is gone. Tool outputs scrub ANSI
 escape sequences and carriage-return progress-bar overwrites on the wire while
 persisting raw unmodified bytes on spill, and schema-aware argument coercion
 unwraps JSON-stringified `array` / `object` tool fields and `null` envelopes.

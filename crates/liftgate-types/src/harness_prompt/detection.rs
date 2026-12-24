@@ -215,7 +215,7 @@ pub fn detect_harness_by_tools(client_tools: &[CanonicalToolSpec]) -> Option<Det
     // WrongStack shares dsh's `plugin_manager` and its snake_case file tools.
     let has_wrongstack_tools = client_tools
         .iter()
-        .any(|spec| spec.name.starts_with("codebase-"));
+        .any(|spec| matches!(spec.name.as_str(), "tool_use" | "codebase-search"));
     let mut has_dsh_strong_identity = false;
     let mut has_dsh_file_schema = false;
     let mut has_dsh_distinct_companion = false;

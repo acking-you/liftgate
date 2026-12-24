@@ -1016,7 +1016,7 @@ fn is_conversational_anchor_user_message(msg: &CanonicalMessage) -> bool {
     if msg.role != CanonicalRole::User {
         return false;
     }
-    msg.parts.iter().any(|p| match p {
+    msg.lasting_parts().iter().any(|p| match p {
         CanonicalPart::Text(t) => {
             let trimmed = t.trim();
             !trimmed.is_empty() && extract_pure_developer_block(trimmed).is_none()

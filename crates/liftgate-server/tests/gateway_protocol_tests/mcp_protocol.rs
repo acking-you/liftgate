@@ -2010,9 +2010,10 @@ async fn a_wrongstack_conversation_stays_in_one_agy_session()
     // The history stays as it is. Only the request carries the live state.
     let send = async |history: &[Value], live: &[Value]| -> Result<Value, axum::Error> {
         let mut messages = history.to_vec();
-        if let Some(parts) = messages
-            .last_mut()
-            .and_then(|m| m["content"].as_array_mut())
+        if !live.is_empty()
+            && let Some(parts) = messages
+                .last_mut()
+                .and_then(|m| m["content"].as_array_mut())
         {
             parts.push(text("[live_context]"));
             parts.extend_from_slice(live);

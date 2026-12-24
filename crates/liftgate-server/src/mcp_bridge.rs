@@ -377,7 +377,13 @@ impl McpSessionHandle {
         let sent = messages
             .last()
             .map_or_else(SentLiveContext::default, |last| {
-                SentLiveContext::new(last.split_live_context().1.iter().filter_map(part_text))
+                SentLiveContext::new(
+                    last.split_live_context()
+                        .1
+                        .iter()
+                        .skip(1)
+                        .filter_map(part_text),
+                )
             });
         *self
             .live_context
@@ -391,20 +397,21 @@ impl McpSessionHandle {
         let Some((lasting, live)) = delta.last().map(CanonicalMessage::split_live_context) else {
             return;
         };
-        let sent = self
+        let state = live.get(1..).unwrap_or_default();
+        let unread = self
             .live_context
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = live.get(1..).unwrap_or_default();
-        let mut changed: Vec<_> = state
-            .iter()
-            .filter(|part| part_text(part).is_none_or(|text| !sent.contains(text)))
-            .cloned()
-            .collect();
-        drop(sent);
-        if changed.len() == state.len() {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unread(state.iter().filter_map(part_text));
+        if unread.iter().all(|&unread| unread) {
             return;
         }
+        let mut changed: Vec<_> = state
+            .iter()
+            .zip(unread)
+            .filter(|&(_, unread)| unread)
+            .map(|(part, _)| part.clone())
+            .collect();
         let keep = lasting.len();
         let delta = delta.to_mut();
         let Some(last) = delta.last_mut() else {

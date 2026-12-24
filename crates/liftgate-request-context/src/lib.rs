@@ -40,25 +40,50 @@ pub fn live_context_start<'a>(
     start
 }
 
-/// The live state a session's model has already read, by the hash of each part.
+/// The live state a session's model read last. A block is known by its first line, which names it.
 #[derive(Clone, Debug, Default)]
-pub struct SentLiveContext(Vec<u64>);
+pub struct SentLiveContext(Vec<Block>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Block {
+    name: u64,
+    text: u64,
+}
+
+impl Block {
+    fn new(text: &str) -> Self {
+        let text = text.trim();
+        Self {
+            name: hash(text.lines().next().unwrap_or_default()),
+            text: hash(text),
+        }
+    }
+}
 
 impl SentLiveContext {
     #[must_use]
     pub fn new<'a>(parts: impl Iterator<Item = &'a str>) -> Self {
-        Self(parts.map(hash_part).collect())
+        Self(parts.map(Block::new).collect())
     }
 
+    /// Which parts of the next live state are new to the model. All of them when a block is gone,
+    /// because only the full state shows that.
     #[must_use]
-    pub fn contains(&self, part: &str) -> bool {
-        self.0.contains(&hash_part(part))
+    pub fn unread<'a>(&self, parts: impl Iterator<Item = &'a str>) -> Vec<bool> {
+        let next: Vec<_> = parts.map(Block::new).collect();
+        let gone = self
+            .0
+            .iter()
+            .any(|sent| next.iter().all(|block| block.name != sent.name));
+        next.iter()
+            .map(|block| gone || !self.0.contains(block))
+            .collect()
     }
 }
 
-fn hash_part(part: &str) -> u64 {
+fn hash(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
-    part.trim().hash(&mut hasher);
+    text.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -73,10 +98,13 @@ pub fn without_next_steps(reply: &str) -> Cow<'_, str> {
     }
     let mut out = String::with_capacity(reply.len());
     let mut rest = reply;
+    // Once no block closes any more, a search from the next one would read the same rest again.
+    let last_close = rfind_ignore_case(reply, NEXT_STEPS_CLOSE);
     while let Some(at) = find_ignore_case(rest, NEXT_STEPS_OPEN) {
         let (before, tag) = rest.split_at(at);
         out.push_str(before);
-        if let Some(after) = after_next_steps(tag) {
+        let closes = last_close.is_some_and(|close| reply.len() - tag.len() < close);
+        if let Some(after) = after_next_steps(tag, closes) {
             let after = after.trim_start_matches([' ', '\t']);
             rest = after.strip_prefix('\n').unwrap_or(after);
         } else {
@@ -91,7 +119,7 @@ pub fn without_next_steps(reply: &str) -> Cow<'_, str> {
 
 /// What follows the block or marker that `tag` starts with. `None` when it is neither, or when the
 /// block is never closed.
-fn after_next_steps(tag: &str) -> Option<&str> {
+fn after_next_steps(tag: &str, closes: bool) -> Option<&str> {
     let name_end = tag.get(NEXT_STEPS_OPEN.len()..)?;
     if let Some(head) = name_end.get(..NEXT_STEPS_COMPLETE.len())
         && head.eq_ignore_ascii_case(NEXT_STEPS_COMPLETE)
@@ -101,7 +129,7 @@ fn after_next_steps(tag: &str) -> Option<&str> {
             .trim_start()
             .strip_prefix("/>");
     }
-    if name_end.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+    if !closes || name_end.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
     let body = name_end.get(name_end.find('>')? + 1..)?;
@@ -115,6 +143,13 @@ fn find_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
         .as_bytes()
         .windows(needle.len())
         .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn rfind_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .rposition(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// Whether a user message asks for the suggestions that the reply before it left out. WrongStack

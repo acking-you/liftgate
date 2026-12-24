@@ -12,7 +12,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, NormalizedTurnRequest};
+use liftgate_types::canonical::{
+    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
+};
 use liftgate_types::session_key::{CodexWait, McpWireTool};
 
 use crate::adapters::{
@@ -489,6 +491,8 @@ pub struct ConversationHashes {
     hasher: DefaultHasher,
     /// Item `n` covers the first `n + 1` messages.
     prefixes: Vec<u64>,
+    /// Where a side question stands that nothing but its answer follows.
+    side_question: Option<usize>,
 }
 
 impl ConversationHashes {
@@ -503,6 +507,19 @@ impl ConversationHashes {
 
     /// Adds the conversation's next message.
     pub fn push(&mut self, message: &CanonicalMessage) {
+        let at = self.len();
+        let answers = message.role == CanonicalRole::Assistant
+            && self
+                .side_question
+                .is_some_and(|question| question + 1 == at)
+            && !message
+                .parts
+                .iter()
+                .any(|part| matches!(part, CanonicalPart::ToolCall { .. }));
+        if !answers {
+            self.side_question =
+                (at > 0 && liftgate_types::session_key::is_side_question(message)).then_some(at);
+        }
         hash_message(message, &mut self.hasher);
         self.prefixes.push(self.hasher.finish());
     }
@@ -522,6 +539,16 @@ impl ConversationHashes {
     #[must_use]
     pub fn prefix(&self, len: usize) -> Option<u64> {
         self.prefixes.get(len.checked_sub(1)?).copied()
+    }
+
+    /// How much of the conversation the harness resends, and its hash: all of it, except a side
+    /// question and its answer.
+    #[must_use]
+    pub fn resent(&self) -> (usize, u64) {
+        self.side_question
+            .filter(|&at| at + 2 == self.len())
+            .and_then(|at| Some((at, self.prefix(at)?)))
+            .unwrap_or_else(|| (self.len(), self.whole()))
     }
 
     /// The hash of all of them.

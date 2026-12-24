@@ -99,14 +99,15 @@ impl WarmSession {
         previews: Previews,
         turns: u64,
     ) -> Self {
+        let (conversation_len, conversation_hash) = hashes.resent();
         Self {
             agent_id,
             session_id,
             bridge,
             fingerprint,
             tools_fingerprint,
-            conversation_len: hashes.len(),
-            conversation_hash: hashes.whole(),
+            conversation_len,
+            conversation_hash,
             retry_input: None,
             history_refs: Vec::new(),
             message_id,

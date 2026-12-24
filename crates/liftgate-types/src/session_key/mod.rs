@@ -152,13 +152,16 @@ pub fn compute_routing_plan(
 #[must_use]
 pub fn side_question_start(messages: &[CanonicalMessage]) -> Option<usize> {
     let (question, conversation) = messages.split_last()?;
-    let [CanonicalPart::Text(text)] = question.lasting_parts() else {
-        return None;
-    };
-    (question.role == CanonicalRole::User
-        && conversation.last()?.role == CanonicalRole::Assistant
-        && liftgate_request_context::asks_for_next_steps(text))
-    .then_some(conversation.len())
+    (is_side_question(question) && conversation.last()?.role == CanonicalRole::Assistant)
+        .then_some(conversation.len())
+}
+
+/// Whether `message` holds nothing but a side question.
+#[must_use]
+pub fn is_side_question(message: &CanonicalMessage) -> bool {
+    message.role == CanonicalRole::User
+        && matches!(message.lasting_parts(), [CanonicalPart::Text(text)]
+            if liftgate_request_context::asks_for_next_steps(text))
 }
 
 /// Extends an existing conversation hash with the newly generated assistant message so the
