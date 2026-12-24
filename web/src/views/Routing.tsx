@@ -196,9 +196,9 @@ function CooldownsCard({ api, overview, now, onChange }: { api: RoutingApi; over
     <Card title={t.cooldowns} flush>
       <ul className="m-0 list-none p-0">
         {live.map((c) => (
-          <li key={`${c.instance}:${c.model ?? ""}`} className="flex items-center gap-3 border-t border-line px-5 py-2.5 first:border-t-0 text-[12.5px]">
+          <li key={`${c.instance}:${c.model ?? ""}:${c.quota_group?.label ?? ""}`} className="flex items-center gap-3 border-t border-line px-5 py-2.5 first:border-t-0 text-[12.5px]">
             <Dot tone="warn" />
-            <span className="lg-num font-medium text-fg">{c.instance}{c.model ? `:${c.model}` : ""}</span>
+            <span className="lg-num font-medium text-fg">{c.instance}{c.model ? `:${c.model}` : c.quota_group ? ` · ${c.quota_group.label}` : ""}</span>
             <span className="text-fg-3">{classLabel(m, c.error)}</span>
             <span className="lg-num ml-auto text-fg-3">{remaining(c.until_ms, now)}</span>
             <button
@@ -206,7 +206,7 @@ function CooldownsCard({ api, overview, now, onChange }: { api: RoutingApi; over
               className="lg-btn"
               data-size="sm"
               data-variant="ghost"
-              onClick={() => void api.clearCooldowns(c.instance, c.model).then(onChange)}
+              onClick={() => void api.clearCooldowns(c.instance, c.model ?? c.quota_group?.label).then(onChange)}
             >
               {t.clear}
             </button>

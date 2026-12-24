@@ -124,7 +124,7 @@
 | `weighted`（默认） | 按权重随机；`model_weights` 可以单独设定某个模型下的权重；权重为 0 的成员不接新会话（用来排空） |
 | `priority` | 按成员顺序取第一个候选 |
 | `least_busy` | 取进行中请求最少的候选，相同时按权重 |
-| `quota` | 取剩余计划额度最多的候选（读 QuotaCache 的最新结果：实例最紧的那个额度，超过 15 分钟的结果视为未知；只对有计划额度的实例有效） |
+| `quota` | 取剩余计划额度最多的候选（读 QuotaCache 的最新结果：请求的模型所在额度组里最紧的那个额度，没有额度组提到这个模型时取整个实例最紧的；超过 15 分钟的结果视为未知；只对有计划额度的实例有效） |
 
 **粘性 `stick`**：
 
@@ -175,7 +175,7 @@
 
 | 类别 | 含义 | 来自（现有类型） | `auto` 冷却 |
 |---|---|---|---|
-| `quota_exhausted` | 额度或计划用尽 | `UpstreamQuotaExhausted`，HTTP `QuotaExhausted` | 到计划额度的重置时间（QuotaCache），未知时 5 分钟 |
+| `quota_exhausted` | 额度或计划用尽 | `UpstreamQuotaExhausted`，HTTP `QuotaExhausted` | 到计划额度的重置时间（拒绝信息里写的，或 QuotaCache），最长一天，之后放一个请求再试；未知时 5 分钟。额度分组时（Antigravity 的 Gemini 组、Claude 和 GPT 组）只冷却同组的模型 |
 | `rate_limited` | 限流 | `UpstreamRateLimited`，HTTP `RateLimited` | `Retry-After`，没有时 30 秒 |
 | `auth_failed` | 未登录、密钥无效、缺少凭据 | HTTP `AuthenticationFailed`、`MissingCredentials` | 直到凭据变化或手动解除 |
 | `model_unavailable` | 模型不存在或不可用 | HTTP `NotFound` | 10 分钟，只冷却该实例的这个模型 |
@@ -291,7 +291,7 @@ Harness 的识别：启动器显式声明最可靠（§4.1）；其次是请求�
 ### 4.5 生命周期
 
 - 会话在最后一次活动 7 天后过期（与亲和一致），也可以手动结束；结束时它的特调和会话变更集一并丢弃。
-- 网关重启后，会话和绑定从 `session-affinity.json` 恢复；特调、会话变更集、冷却和轨迹不恢复。
+- 网关重启后，会话和绑定从 `session-affinity.json` 恢复；等待额度重置的冷却从 `quota-cooldowns.json` 恢复；Antigravity 实例上次列出的模型从 `agy-catalogs.json` 恢复，实例启动后以新列表为准；特调、会话变更集、其他冷却和轨迹不恢复。
 - 内存中最多 2,048 个会话（最久未用的先淘汰），每个会话最多一份特调。
 
 ## 5. 变更集与提交
@@ -669,7 +669,9 @@ Content-Type: application/json
 | `~/.liftgate/routing/settings.json` | 路由设置（`agent_commits`） | 是，`0600`，原子写 | — |
 | `~/.liftgate/session-affinity.json` | 会话、别名、绑定、所处的层 | 是，7 天 | 2,048 个会话 |
 | 内存 | 会话特调、会话变更集、会话时间线 | 否 | 每个会话 1 份，时间线 16 条 |
-| 内存 | 实例健康与冷却 | 否 | 每个实例每个模型 1 条 |
+| `~/.liftgate/quota-cooldowns.json` | 等待额度重置的冷却 | 是，到冷却结束，`0600`，原子写 | 1,024 条 |
+| `~/.liftgate/agy-catalogs.json` | 每个 Antigravity 实例上次列出的模型 | 是，到换账号或改启动设置，`0600`，原子写 | 4 MiB |
+| 内存 | 实例健康与其他冷却 | 否 | 每个实例每个模型或额度组 1 条 |
 | 内存 | 轨迹 | 否 | 最近 2,048 条，每个会话最近 64 条 |
 | 内存 | 编译后的快照 | 否 | 最近 8 个修订 |
 

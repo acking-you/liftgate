@@ -83,7 +83,9 @@ pub fn harness_context_limits(
     (window, compact)
 }
 
-pub(super) const fn default_max_output_tokens() -> u64 {
+/// The output limit of a model whose own is not known.
+#[must_use]
+pub const fn default_max_output_tokens() -> u64 {
     32_768
 }
 

@@ -34,8 +34,8 @@ pub struct PlanRequest<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub class: ErrorClass,
-    /// How long the upstream asked to be left alone (`Retry-After`), or, for a refusal of
-    /// only the served model, until that model's quota resets.
+    /// How long the upstream asked to be left alone (`Retry-After`), or, for a used-up quota,
+    /// until it resets.
     pub retry_after_ms: Option<u64>,
     /// The upstream refused only the served model: the cooldown spares the instance's other
     /// models, whatever scope the graph sets.
@@ -783,8 +783,15 @@ impl Plan {
             Select::Quota => eligible
                 .iter()
                 .map(|&(m, _)| {
-                    let left = leaf_instances(m)
-                        .filter_map(|i| dir.quota_remaining(i))
+                    // Each instance by the quota of the model it would serve.
+                    let left = graph
+                        .leaves_under(m)
+                        .into_iter()
+                        .filter_map(|l| {
+                            let leaf = graph.node(l)?;
+                            let model = self.served(leaf, dir)?.or(self.model.as_deref());
+                            dir.quota_remaining(leaf.instance()?, model)
+                        })
                         .fold(-1.0_f64, f64::max);
                     (m, left)
                 })
@@ -1015,22 +1022,31 @@ impl Plan {
         } = failure;
         let spec = when.map_or(CooldownSpec::Auto, |w| w.cooldown);
         let scope = when.map_or(CooldownScope::Instance, |w| w.cooldown_scope);
+        let served = current.served.as_deref().or(self.model.as_deref());
         let model = (model_only
             || class == ErrorClass::ModelUnavailable
             || scope == CooldownScope::InstanceModel)
-            .then(|| current.served.clone().or_else(|| self.model.clone()))
+            .then(|| served.map(str::to_owned))
             .flatten();
-        // The instance's quota reset speaks for the whole account, not for one refused model.
-        let quota_resets_at_ms = if model_only {
-            retry_after_ms.map(|ms| self.now_ms.saturating_add(ms))
-        } else {
-            dir.quota_resets_at_ms(&current.instance)
-        };
+        // A used-up quota group leaves the instance's other models their own quota.
+        let quota_group = served
+            .filter(|_| class == ErrorClass::QuotaExhausted && model.is_none())
+            .and_then(|served| dir.quota_group(&current.instance, served));
+        // What the refusal itself said wins over the last quota read, which speaks for the whole
+        // account and not for one refused model.
+        let quota_resets_at_ms = retry_after_ms
+            .map(|ms| self.now_ms.saturating_add(ms))
+            .or_else(|| {
+                (!model_only)
+                    .then(|| dir.quota_resets_at_ms(&current.instance, served, self.now_ms))
+                    .flatten()
+            });
         let until = cooldown_until(spec, class, self.now_ms, retry_after_ms, quota_resets_at_ms)?;
         health.cool_down(
             Cooldown {
                 instance: current.instance.clone(),
                 model,
+                quota_group,
                 error: class,
                 until_ms: until,
                 trace: self.trace_id.clone(),

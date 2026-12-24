@@ -1135,7 +1135,11 @@ static OPERATIONS: &[Operation] = &[
         ),
         &[
             path("instance_id", "Instance id."),
-            query("model", ParamType::String, "Only this model's cooldown."),
+            query(
+                "model",
+                ParamType::String,
+                "Only the cooldowns of this model and of the quota group it draws on.",
+            ),
         ],
     ),
     with_params(

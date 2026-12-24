@@ -14,7 +14,7 @@ impl LiveAcpClient {
                 source,
             })?
         };
-        let client = Self::new(cfg);
+        let client = Self::standby(cfg);
         if let Some(slot) = slot {
             client.install(Arc::new(client.start_in(slot, 1).await?));
             let _ = client.probe_catalog().await;
@@ -30,7 +30,7 @@ impl LiveAcpClient {
             session_cwd,
             ..self.cfg.clone()
         };
-        let peer = Arc::new(Self::new(cfg));
+        let peer = Arc::new(Self::standby(cfg));
         self.workspace_peer = Some(Arc::clone(&peer));
         peer
     }
@@ -55,7 +55,9 @@ impl LiveAcpClient {
         (at == installed).then_some(supported)
     }
 
-    fn new(cfg: LiveAcpConfig) -> Self {
+    /// The CLI without a process: the first turn or catalog read starts it.
+    #[must_use]
+    pub fn standby(cfg: LiveAcpConfig) -> Self {
         let (models_tx, models_rx) = watch::channel::<Arc<[AvailableModel]>>(Arc::from([]));
         let initial_auto_update = cfg.auto_update_enabled;
 
@@ -102,8 +104,11 @@ impl LiveAcpClient {
     /// Returns the `agentInfo.version` reported by the active `agy acp` handshake, if available.
     #[must_use]
     pub fn current_agent_version(&self) -> Option<String> {
-        let active = self.active_gen()?;
-        let guard = match active.inner.agent_meta.lock() {
+        Self::agent_version(self.active_gen()?.as_ref())
+    }
+
+    fn agent_version(generation: &LiveAcpGeneration) -> Option<String> {
+        let guard = match generation.inner.agent_meta.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
@@ -212,6 +217,7 @@ impl LiveAcpClient {
             return Ok(None);
         }
 
+        let standby = matches!(self.worker_state(), WorkerState::Standby);
         if let Some(peer) = &self.workspace_peer {
             peer.stop_generation().await;
         }
@@ -220,10 +226,7 @@ impl LiveAcpClient {
         let swap_guard = match swap_binary(&self.cfg.binary_path) {
             Ok(g) => g,
             Err(source) => {
-                let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-                if let Ok(recovered) = self.spawn_and_handshake(recovery_id, None).await {
-                    self.install(Arc::new(recovered));
-                }
+                self.recover_generation(standby).await;
                 return Err(AcpError::SpawnProcess {
                     path: self.cfg.binary_path.clone(),
                     source,
@@ -258,20 +261,33 @@ impl LiveAcpClient {
                 if let Some((previous_version, new_version, note)) = auto_update_record {
                     self.record_auto_update_applied(previous_version, new_version, note);
                 }
-                self.install(fresh);
-                Ok(Some(
-                    self.current_agent_version()
-                        .unwrap_or_else(|| "updated".to_owned()),
-                ))
+                let version = Self::agent_version(&fresh).unwrap_or_else(|| "updated".to_owned());
+                if standby {
+                    // It only proved the new version: nothing ran before.
+                    fresh.shutdown().await;
+                    self.replace_worker(WorkerState::Standby);
+                } else {
+                    self.install(fresh);
+                }
+                Ok(Some(version))
             }
             Err(spawn_err) => {
                 drop(swap_guard);
-                let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-                if let Ok(recovered) = self.spawn_and_handshake(recovery_id, None).await {
-                    self.install(Arc::new(recovered));
-                }
+                self.recover_generation(standby).await;
                 Err(spawn_err)
             }
+        }
+    }
+
+    /// Puts back what ran before a failed swap: a fresh process, or none in `standby`.
+    async fn recover_generation(&self, standby: bool) {
+        if standby {
+            self.replace_worker(WorkerState::Standby);
+            return;
+        }
+        let id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(recovered) = self.spawn_and_handshake(id, None).await {
+            self.install(Arc::new(recovered));
         }
     }
 

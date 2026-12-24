@@ -245,13 +245,12 @@ impl<B: AcpBackend> AppState<B> {
                 self.evict_agy_sessions(instance, &backend);
             }
             self.pool.forget_provider_resumable_sessions(instance);
+            // After its sessions ended: their last failures were the previous account's.
+            registry.routing().signed_in(id);
         }
         registry.forget_removed_quota(&profiles);
-        for instance in affected
-            .iter()
-            .map(liftgate_types::provider::ProviderId::as_str)
-        {
-            if let Some(backend) = self.agy_backends.cached_backend(instance) {
+        for id in &affected {
+            if let Some(backend) = self.agy_backends.cached_backend(id.as_str()) {
                 for worker in std::iter::once(&backend)
                     .chain(self.agy_backends.client_workspace_for(&backend))
                 {
@@ -260,6 +259,8 @@ impl<B: AcpBackend> AppState<B> {
                     }
                     worker.clear_login_catalog().await;
                 }
+                // The previous account's list may have been read again before it was cleared.
+                registry.invalidate_catalog(id);
             }
         }
         let refresh = Arc::clone(&registry);

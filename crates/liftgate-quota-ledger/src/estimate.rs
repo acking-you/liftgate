@@ -1,7 +1,6 @@
 //! The window estimate of one meter, and which models draw from a quota group.
 
-use std::collections::BTreeSet;
-
+use liftgate_quota_groups::GroupModels;
 use liftgate_types::pricing::{HISTORY_BUCKET_MS, Spend};
 use liftgate_types::quota::{EstimateConfidence, QuotaMeterEstimate, RemainingFraction};
 
@@ -16,57 +15,15 @@ pub(crate) const RESET_TOLERANCE_MS: u64 = 10 * 60 * 1000;
 pub(crate) const MIN_OBSERVED_FRACTION: f64 = 0.03;
 pub(crate) const HOUR_MS: u64 = 60 * 60 * 1000;
 
-/// Which models draw from one quota group of an instance.
-///
-/// An instance with one group spends all of its usage there. With several, a group has to say
-/// which models it holds, in a model list or a label about models (Antigravity's "Gemini
-/// Models" and "Claude and GPT models"): a model then belongs to the group that names its
-/// family, the leading word of its id (`gemini`, `claude`, `gpt`), and a model whose family no
-/// group names counts toward none.
-#[derive(Clone, Debug, Default)]
-pub struct GroupModels {
-    /// `None`: every model.
-    families: Option<BTreeSet<String>>,
-}
-
-impl GroupModels {
-    /// `None` for a group beside others that does not say which models it holds (Codex's
-    /// limits by id): its share of the instance's usage is unknown, so it gets no estimate.
-    pub(crate) fn new(layout: &[GroupLayout], group_id: &str) -> Option<Self> {
-        if layout.len() <= 1 {
-            return Some(Self { families: None });
-        }
-        let group = layout.iter().find(|g| g.id == group_id)?;
-        let says = group.models.is_some() || words(&group.label).any(|w| w.starts_with("model"));
-        says.then(|| Self {
-            families: Some(
-                words(&group.label)
-                    .chain(group.models.as_deref().into_iter().flat_map(words))
-                    .collect(),
-            ),
-        })
+/// Which models draw from group `group_id`. `None` for a group beside others that does not say
+/// which models it holds (Codex's limits by id): its share of the instance's usage is unknown,
+/// so it gets no estimate.
+pub(crate) fn group_models(layout: &[GroupLayout], group_id: &str) -> Option<GroupModels> {
+    if layout.len() <= 1 {
+        return Some(GroupModels::every());
     }
-
-    /// Whether `model_id`'s usage draws from this group.
-    #[must_use]
-    pub fn takes(&self, model_id: &str) -> bool {
-        let Some(families) = &self.families else {
-            return true;
-        };
-        family(model_id).is_some_and(|family| families.contains(&family))
-    }
-}
-
-/// The lowercase alphabetic words of `text`.
-fn words(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|w| w.len() >= 2)
-        .map(str::to_ascii_lowercase)
-}
-
-/// The leading word of a model id (`claude-opus-5-5` → `claude`).
-fn family(model_id: &str) -> Option<String> {
-    words(model_id.rsplit('/').next().unwrap_or(model_id)).next()
+    let group = layout.iter().find(|g| g.id == group_id)?;
+    GroupModels::beside_others(&group.label, group.models.as_deref())
 }
 
 /// Confidence in the spans used for the estimate. Mixed pricing yields a conservative

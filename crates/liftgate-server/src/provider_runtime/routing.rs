@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use liftgate_quota_groups::QuotaScope;
 use liftgate_route_graph::{InstanceDirectory, RouteSource};
 use liftgate_routing::{Pick, RouteRequest, Routed, Target};
 use liftgate_types::harness_prompt::DetectedHarness;
@@ -482,18 +483,26 @@ impl InstanceDirectory for GatewayDirectory<'_> {
         self.telemetry.map_or(0, |t| t.active_turns_on(id.as_str()))
     }
 
-    fn quota_remaining(&self, id: &ProviderId) -> Option<f64> {
+    fn quota_remaining(&self, id: &ProviderId, model: Option<&str>) -> Option<f64> {
         let now = crate::telemetry::unix_timestamp_ms();
         let good = self.quota?.latest(id.as_str())?;
         (now.saturating_sub(good.fetched_at_unix_ms) <= QUOTA_FRESH_MS)
-            .then(|| remaining_share(&good.snapshot))
+            .then(|| liftgate_quota_groups::remaining_share(&good.snapshot, model))
             .flatten()
     }
 
-    fn quota_resets_at_ms(&self, id: &ProviderId) -> Option<u64> {
-        let now = crate::telemetry::unix_timestamp_ms();
+    fn quota_resets_at_ms(&self, id: &ProviderId, model: Option<&str>, now_ms: u64) -> Option<u64> {
         let good = self.quota?.latest(id.as_str())?;
-        resets_at(&good.snapshot).filter(|at| *at > now)
+        liftgate_quota_groups::resets_at(&good.snapshot, model, now_ms)
+    }
+
+    fn quota_group(&self, id: &ProviderId, model: &str) -> Option<QuotaScope> {
+        match self.quota.and_then(|quota| quota.latest(id.as_str())) {
+            Some(good) => QuotaScope::of(&good.snapshot, model),
+            None => (self.registry.driver(id) == Some(ProviderDriverKind::AgyAcp))
+                .then(|| QuotaScope::antigravity(model))
+                .flatten(),
+        }
     }
 
     fn default_preferred(&self) -> Option<ProviderId> {
@@ -507,41 +516,6 @@ impl InstanceDirectory for GatewayDirectory<'_> {
 
 /// A plan-quota answer older than this does not rank instances.
 const QUOTA_FRESH_MS: u64 = 15 * 60 * 1_000;
-
-/// The share of plan quota an instance has left: its tightest meter (0 when the provider says
-/// usage is blocked or a meter is used up). `None` when no meter tells.
-fn remaining_share(snapshot: &liftgate_types::quota::QuotaSnapshot) -> Option<f64> {
-    use liftgate_types::quota::MeterStatus;
-
-    if snapshot.blocked {
-        return Some(0.0);
-    }
-    snapshot
-        .groups
-        .iter()
-        .flat_map(|g| &g.meters)
-        .filter(|m| m.status != MeterStatus::Paused)
-        .filter_map(|m| match m.status {
-            MeterStatus::Exhausted => Some(0.0),
-            _ => m.remaining.map(f64::from),
-        })
-        .reduce(f64::min)
-}
-
-/// When a used-up plan quota comes back: the latest reset among the meters that are used up.
-fn resets_at(snapshot: &liftgate_types::quota::QuotaSnapshot) -> Option<u64> {
-    use liftgate_types::quota::MeterStatus;
-
-    snapshot
-        .groups
-        .iter()
-        .flat_map(|g| &g.meters)
-        .filter(|m| {
-            m.status == MeterStatus::Exhausted || m.remaining.is_some_and(|r| f64::from(r) <= 0.0)
-        })
-        .filter_map(|m| m.resets_at_unix_ms)
-        .max()
-}
 
 /// An explicit instance takes the request whether or not it looks ready: its driver reports what
 /// is missing, as it always has.
@@ -628,8 +602,9 @@ impl RequestScope {
     }
 }
 
-/// Keeps routing state: writes changed sessions every 2 seconds (off the async workers), drops
-/// expired sessions and drafts every minute, and writes once more when `stop` turns true.
+/// Keeps routing state: writes changed sessions, quota cooldowns and Antigravity model lists
+/// every 2 seconds (off the async workers), drops expired sessions and drafts every minute, and
+/// writes once more when `stop` turns true.
 pub async fn run_routing_maintenance(
     registry: Arc<ProviderRuntimeRegistry>,
     mut stop: watch::Receiver<bool>,
@@ -650,19 +625,28 @@ pub async fn run_routing_maintenance(
                 if ticks.is_multiple_of(30) {
                     registry.routing().sweep(crate::telemetry::unix_timestamp_ms());
                 }
-                flush_sessions(&registry).await;
+                flush_routing(&registry).await;
             }
         }
     }
-    flush_sessions(&registry).await;
+    flush_routing(&registry).await;
 }
 
-async fn flush_sessions(registry: &Arc<ProviderRuntimeRegistry>) {
+async fn flush_routing(registry: &Arc<ProviderRuntimeRegistry>) {
     let registry = Arc::clone(registry);
-    let written = tokio::task::spawn_blocking(move || registry.routing().flush_sessions()).await;
-    if let Ok(Err(err)) = written {
-        tracing::warn!(error = ?err, "failed to write sessions");
-    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let routing = registry.routing();
+        if let Err(err) = routing.flush_sessions() {
+            tracing::warn!(error = ?err, "failed to write sessions");
+        }
+        if let Err(err) = routing.flush_quota_cooldowns(crate::telemetry::unix_timestamp_ms()) {
+            tracing::warn!(error = ?err, "failed to write quota cooldowns");
+        }
+        if let Err(err) = registry.flush_agy_catalogs() {
+            tracing::warn!(error = ?err, "failed to write Antigravity model lists");
+        }
+    })
+    .await;
 }
 
 impl ProviderRuntimeRegistry {
