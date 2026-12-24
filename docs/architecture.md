@@ -110,8 +110,9 @@ and keeps session hashes stable. Billing headers (`cch=...`) are stripped from p
 reminders (timestamps, token budgets, context-window counters) are preserved for
 the model and normalized only during session hashing. The same goes for what
 WrongStack, known by its system prompt, changes in messages it already sent: the
-`[live_context]` blocks at the end of the latest user message, and the
-`<nextsteps>` in a reply. In any other conversation they are ordinary text. In an MCP
+`[live_context]` blocks at the end of a user message or in one of their own, the
+`<nextsteps>` in a reply, and the `[nextsteps_required]` question with its
+answer. In any other conversation they are ordinary text. In an MCP
 continuation the model gets only the blocks that changed, or all of them when
 one is gone. Tool outputs scrub ANSI
 escape sequences and carriage-return progress-bar overwrites on the wire while
