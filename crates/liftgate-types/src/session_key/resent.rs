@@ -57,6 +57,14 @@ impl ResentHistory {
         self.split_live_context(message).0
     }
 
+    /// Whether nothing of `message` comes back. The client sends live state in a message of its own
+    /// when the history ends with a reply.
+    #[must_use]
+    pub fn is_live_only(self, message: &CanonicalMessage) -> bool {
+        let (lasting, live) = self.split_live_context(message);
+        lasting.is_empty() && !live.is_empty()
+    }
+
     /// A text part as the client resends it, without what [`strip_unstable_harness_noise`]
     /// removes. Two texts with the same stable text name the same point of a conversation.
     #[must_use]

@@ -76,15 +76,16 @@ impl SentLiveContext {
         Self(parts.map(Block::new).collect())
     }
 
-    /// Which parts of the next live state are new to the model. All of them when a block is gone,
+    /// Which parts of the next live state the model has not read. All of them when a block is gone,
     /// because only the full state shows that.
     #[must_use]
     pub fn unread<'a>(&self, parts: impl Iterator<Item = &'a str>) -> Vec<bool> {
         let next: Vec<_> = parts.map(Block::new).collect();
+        let count = |blocks: &[Block], name| blocks.iter().filter(|b| b.name == name).count();
         let gone = self
             .0
             .iter()
-            .any(|sent| next.iter().all(|block| block.name != sent.name));
+            .any(|sent| count(&next, sent.name) < count(&self.0, sent.name));
         next.iter()
             .map(|block| gone || !self.0.contains(block))
             .collect()
@@ -168,4 +169,39 @@ fn rfind_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
 #[must_use]
 pub fn asks_for_next_steps(message: &str) -> bool {
     message.trim_start().starts_with(NEXT_STEPS_REQUIRED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SentLiveContext, without_next_steps};
+
+    #[test]
+    fn next_steps_are_taken_out_as_wrongstack_does() {
+        for (reply, resent) in [
+            ("Done.\n\n<nextsteps>\n1. Test\n</nextsteps>", "Done.\n\n"),
+            ("A <nextsteps kind=\"x\">1</nextSTEPS> \t\nB", "A B"),
+            // It looks for a lower-case tag before it does anything.
+            ("<NextSteps>1</NextSteps>", "<NextSteps>1</NextSteps>"),
+            ("Done.<nextsteps-complete />", "Done."),
+            ("[nextsteps suggestions were delivered to the user]", ""),
+            ("<nextsteps>one</nextsteps><nextsteps>two</nextsteps>", ""),
+            ("Never closed: <nextsteps>1", "Never closed: <nextsteps>1"),
+            ("<nextstepsish>1</nextsteps>", "<nextstepsish>1</nextsteps>"),
+            ("<nextsteps</nextsteps>", "<nextsteps</nextsteps>"),
+            ("Plain", "Plain"),
+        ] {
+            assert_eq!(without_next_steps(reply), resent, "{reply}");
+        }
+    }
+
+    #[test]
+    fn only_new_live_state_is_unread_unless_a_block_is_gone() {
+        let sent = SentLiveContext::new(["[plan]\na", "[mail]\n1", "[mail]\n2"].into_iter());
+        let unread = |next: &[&'static str]| sent.unread(next.iter().copied());
+        assert_eq!(
+            unread(&["[plan]\nb", "[mail]\n1", "[mail]\n2", "[gate]"]),
+            [true, false, false, true]
+        );
+        assert_eq!(unread(&["[plan]\na", "[mail]\n1"]), [true, true]);
+    }
 }

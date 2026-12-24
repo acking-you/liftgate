@@ -497,6 +497,8 @@ pub struct ConversationHashes {
     history: ResentHistory,
     /// Where a side question stands that nothing but its answer follows.
     side_question: Option<usize>,
+    /// How many messages held nothing but live state.
+    live_only: usize,
 }
 
 impl ConversationHashes {
@@ -526,7 +528,11 @@ impl ConversationHashes {
         if !answers {
             self.side_question = (at > 0 && self.history.is_side_question(message)).then_some(at);
         }
-        hash_message(self.history, message, &mut self.hasher);
+        if self.history.is_live_only(message) {
+            self.live_only += 1;
+        } else {
+            hash_message(self.history, message, &mut self.hasher);
+        }
         self.prefixes.push(self.hasher.finish());
     }
 
@@ -547,13 +553,13 @@ impl ConversationHashes {
         self.prefixes.get(len.checked_sub(1)?).copied()
     }
 
-    /// How much of the conversation the harness resends, and its hash: all of it, except a side
-    /// question and its answer.
+    /// How much of the conversation the harness resends, and its hash: all of it, except live
+    /// state in a message of its own, and a side question and its answer.
     #[must_use]
     pub fn resent(&self) -> (usize, u64) {
         self.side_question
             .and_then(|at| Some((at, self.prefix(at)?)))
-            .unwrap_or_else(|| (self.len(), self.whole()))
+            .unwrap_or_else(|| (self.len() - self.live_only, self.whole()))
     }
 
     /// The hash of all of them.
