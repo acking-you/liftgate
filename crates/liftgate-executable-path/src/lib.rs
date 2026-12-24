@@ -307,6 +307,18 @@ fn executable_names() -> &'static [&'static str] {
     &["agy"]
 }
 
+/// The file of this program as it is installed now. An update can replace it while the program runs,
+/// and Linux then adds ` (deleted)` to the path of the old one.
+pub fn own_program() -> std::io::Result<PathBuf> {
+    let running = std::env::current_exe()?;
+    let replaced = running
+        .to_str()
+        .filter(|_| cfg!(target_os = "linux") && !running.exists())
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map(PathBuf::from);
+    Ok(replaced.unwrap_or(running))
+}
+
 /// Checks whether `path` is a regular file (or symlink to one) that is executable by the OS.
 #[must_use]
 pub fn is_executable_file(path: &Path) -> bool {

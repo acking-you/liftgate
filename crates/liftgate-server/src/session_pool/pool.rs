@@ -222,6 +222,18 @@ impl SessionPool {
         Some(record)
     }
 
+    /// Puts back a record that was taken for a session that did not open.
+    pub(crate) fn keep_resumable(&self, record: ResumableSessionRecord) {
+        let should_spawn = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_completion(&self.resumable_flusher, Some(record), None);
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
+    }
+
     /// Purges persisted `session/resume` snapshots owned by `provider_id` (when it signs in again
     /// or is removed), and keeps sessions that are still running from adding new ones.
     pub fn forget_provider_resumable_sessions(&self, provider_id: &str) {

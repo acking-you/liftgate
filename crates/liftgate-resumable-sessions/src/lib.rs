@@ -81,8 +81,8 @@ pub struct ResumableSessionConfig {
     /// A persisted conversation must resume under the same agy main agent.
     #[serde(default)]
     pub client_workspace: bool,
-    /// Whether the main agent is one of the gateway's. Older conversations outside the client
-    /// workspace have the one of `agy`, with tools that work on the gateway host.
+    /// Whether the main agent is surely one of the gateway's. Older conversations can have the one
+    /// of `agy`, with tools that work on the gateway host, whatever agent they asked for.
     #[serde(default)]
     pub own_agent: bool,
     #[serde(default)]
@@ -106,7 +106,7 @@ impl ResumableSessionConfig {
     /// agent it began with.
     #[must_use]
     pub const fn fits_agent(self, client_workspace: bool) -> bool {
-        self.client_workspace == client_workspace && (self.own_agent || client_workspace)
+        self.own_agent && self.client_workspace == client_workspace
     }
 
     /// Returns `true` when a persisted session created under `self` can safely serve a turn

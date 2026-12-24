@@ -150,17 +150,21 @@ on the gateway host, and agy's permission rules do not hold all of them. Its
 and several others send the model any picture there that a prompt names. So the
 gateway runs two main agents of its own, with only agy's web search and the
 client's tools. Both are defined in the session folder (below). The general one,
-`--agent=liftgate`, keeps the part of agy's prompt that lists the MCP servers. A
-conversation stays with the agent it began with, so one from a gateway that used
-agy's own starts over from the client's history.
+`--agent=liftgate`, keeps the part of agy's prompt that lists the MCP servers.
 
 agy says nothing when it does not find the agent that it is told to run, and
 takes its own. So each installed agy first has to name both agents in `agy
-agents`, asked for the session folder. Otherwise the gateway opens no session,
-reads no quota and draws nothing with it, and the error says to update agy. The
-gateway still starts, for the other providers and for that update. The folder
-and the agent come last on the command line, so an instance's own arguments
-cannot replace them.
+agents`, asked for the session folder, and to accept the options that `agy acp`
+gets. Otherwise the gateway opens no session, reads no quota and draws nothing
+with it, and the error says to update agy. The gateway still starts, for the
+other providers and for that update. The answer holds until the file of agy
+changes. The gateway looks at it before each session, because agy starts a new
+process for one. The folder and the agent come last on the command line, so an
+instance's own arguments cannot replace them.
+
+A conversation stays with the agent it began with. Older gateways did not notice
+when that was agy's own, so their conversations start over once from the
+client's history.
 
 In `auto` mode the built-in account can run both. A new conversation with a
 declared shell and an editor or patch tool can start the

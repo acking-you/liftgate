@@ -152,7 +152,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             }
             // An empty home still signed out (the new sign-in stayed in its own home), and the
             // instance's home signed in. Never overlap the two CLIs on small hosts.
-            let signed_in = check.signed_in(&agy_bin, proxy.as_ref(), home.as_ref());
+            let signed_in = check.signed_in(state_paths, &agy_bin, proxy.as_ref(), home.as_ref());
             let (leaked, signed_in) = if serial && home.is_some() {
                 (shared().await?, signed_in.await)
             } else if home.is_some() {

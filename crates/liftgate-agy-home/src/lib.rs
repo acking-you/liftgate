@@ -132,15 +132,6 @@ pub enum HomeError {
     NoAgents,
 }
 
-impl HomeError {
-    /// Whether this `agy` did not show that it can keep its own tools out of a session. Another
-    /// one may.
-    #[must_use]
-    pub const fn refuses_agy(&self) -> bool {
-        matches!(self, Self::ListAgents(_) | Self::NoAgents)
-    }
-}
-
 fn exit_label(code: Option<i32>) -> String {
     code.map_or_else(
         || "terminated by a signal".to_owned(),

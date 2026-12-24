@@ -189,8 +189,10 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
     ] {
         let dir = TestDir::new()?;
         let path = dir.0.join("resumable-sessions.json");
-        let backend = Arc::new(MockAcpBackend::new(Vec::new()));
+        let mut backend = MockAcpBackend::new(Vec::new());
+        backend.client_agent = !codex;
         backend.resume_enabled.store(true, Ordering::SeqCst);
+        let backend = Arc::new(backend);
         let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
         let mut messages = vec![json!({"role":"user","content":"Ready?"})];
         let hub = Arc::clone(&state.telemetry);
@@ -255,7 +257,7 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
                 StatusCode::OK
             );
             assert!(!ResumableSessionLedger::open(path.clone())?.is_empty());
-            // A conversation of an older gateway keeps agy's own main agent, so it starts over.
+            // A conversation of an older gateway can have agy's own main agent, so it starts over.
             messages.extend([ok.clone(), json!({"role":"user","content":"Go on"})]);
             assert_eq!(
                 send(&messages, choice, Before::Upgrade).await?,
@@ -1913,13 +1915,14 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     let program = dir.0.join("agy");
     let current = include_str!("../../../liftgate/tests/fixtures/agy.py");
     let broken = "#!/bin/sh\nexit 1\n";
-    // It finds no agent of the gateway's, and would run its own without a word.
-    let legacy = current.replace("agent.stem for", "'' for");
+    // Each would run its own main agent. The first says nothing about it.
+    let [blind, old] = ["FINDS_AGENTS", "TAKES_AGENT"]
+        .map(|name| current.replace(&format!("{name} = True"), &format!("{name} = False")));
     let install = |source: &str| {
         fs::write(&program, source)?;
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700))
     };
-    install(&legacy)?;
+    install(&blind)?;
     let mut primary = LiveAcpClient::spawn_and_init(LiveAcpConfig {
         binary_path: program.clone(),
         extra_args: vec![],
@@ -1943,13 +1946,21 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     let pool = Arc::clone(&state.pool);
     let app = build_router(state);
     let refusal = "this agy does not take Liftgate's agents";
-    for (replacement, expected) in [
-        (None, refusal),
-        (Some(current), "client-pong"),
-        (Some(broken), "client-pong"),
-        (Some(&legacy), "client-pong"),
+    let starts = || fs::read_to_string(dir.0.join("starts")).map_or(0, |log| log.lines().count());
+    for (by_gateway, replacement, expected) in [
+        (true, None, refusal),
+        (true, Some(&*old), refusal),
+        (true, Some(current), "client-pong"),
+        (true, Some(broken), "client-pong"),
+        (true, Some(&*blind), "client-pong"),
+        // Someone else replaces it while it runs. A new session is a process of the new file.
+        (false, Some(&*blind), refusal),
+        (false, Some(current), "client-pong"),
     ] {
-        if let Some(source) = replacement {
+        if let Some(source) = replacement.filter(|_| !by_gateway) {
+            install(source)?;
+        }
+        if let Some(source) = replacement.filter(|_| by_gateway) {
             let swapped = primary
                 .hot_swap_binary_when_idle(
                     &pool,
@@ -1985,6 +1996,7 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         } else {
             "gateway-pong"
         };
+        let before = starts();
         for (path, expected) in [
             ("/p/agy@passthrough/v1/chat/completions", verbatim),
             ("/v1/chat/completions", expected),
@@ -2002,13 +2014,13 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
                 let message = json["error"]["message"].as_str().unwrap_or_default();
                 assert!(message.contains(refusal), "{json}");
                 // No session started without the agent.
-                assert!(!dir.0.join("starts").exists());
+                assert_eq!(starts(), before);
                 continue;
             }
             assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
         }
 
-        if replacement != Some(current) {
+        if !by_gateway || replacement != Some(current) {
             continue;
         }
         // The first notice extends this client's ordinary session with a

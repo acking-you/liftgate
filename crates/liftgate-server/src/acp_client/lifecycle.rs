@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_provider_instances::{AgySessionFolder, HomeError};
 
 impl LiveAcpClient {
     /// Starts the supervised CLI and probes its catalog, deferring both on small hosts.
@@ -21,10 +22,10 @@ impl LiveAcpClient {
                     client.install(Arc::new(worker));
                     let _ = client.probe_catalog().await;
                 }
-                // Each turn tries again and answers with this error. The other providers work, and
-                // an update of agy can still replace it.
-                Err(err) if err.refuses_agy() => {
+                // The other providers work without it. Each turn tries again and says why.
+                Err(err @ AcpError::NotIsolated { .. }) => {
                     tracing::warn!(error = %format_error_chain(&err), "Antigravity cannot be used");
+                    client.replace_worker(WorkerState::Offline);
                 }
                 Err(err) => return Err(err),
             }
@@ -312,7 +313,15 @@ impl LiveAcpClient {
 
     pub(super) async fn ensure_generation(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         let failed = match self.active_gen() {
-            Some(active) if !active.cancel.is_cancelled() => return Ok(active),
+            Some(active) if !active.cancel.is_cancelled() => {
+                // Each session runs in a process of its own, of the agy that is installed now.
+                if self.cfg.folder.is_some()
+                    && !AgySessionFolder::is_taken_by(&self.cfg.binary_path)
+                {
+                    LiveAcpGeneration::prepare(&self.cfg).await?;
+                }
+                return Ok(active);
+            }
             Some(active) => Some(active.id),
             None => None,
         };
@@ -398,7 +407,10 @@ impl LiveAcpClient {
                 return Err(ErrorClass::UpstreamUnavailable);
             }
             // The turn itself says what to do.
-            Ok(Err(err)) if err.refuses_agy() => {
+            Ok(Err(AcpError::NotIsolated {
+                source: HomeError::NoAgents,
+                ..
+            })) => {
                 *retry = None;
                 return Err(ErrorClass::Connection);
             }

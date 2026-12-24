@@ -1,6 +1,6 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use liftgate_provider_agy_images::hook::answer;
+use liftgate_provider_agy_images::{AgyImages, hook::answer};
 use liftgate_provider_instances::AgySessionFolder;
 use std::os::unix::fs::PermissionsExt;
 
@@ -18,6 +18,7 @@ async fn images_and_mcp_share_the_selected_cli_without_accepting_paths_from_mode
         r#"#!/bin/sh
 set -eu
 case "$*" in *private-prompt*|*--dangerously-skip-permissions*) exit 11 ;; esac
+case "$*" in "acp --gemini-dir $HOME/agy-sessions/"*" --agent=liftgate --help") exit 0 ;; esac
 # The folder without the user's own MCP servers, for each command that takes one.
 case "$1" in "--gemini_dir=$HOME/agy-sessions/"*) ;; *) exit 14 ;; esac
 if test "$2" = agents; then
@@ -85,6 +86,12 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
     for picture in [private, workspace.join("../private.png")] {
         assert!(!allows("generate_image", json!({"ImagePaths":[picture]})));
     }
+    // agy lets a call through when it cannot run the hook, so no shell may stumble over its name.
+    let replaced = home.0.join("liftgate (deleted)");
+    std::fs::write(&replaced, "")?;
+    let agy = tokio::process::Command::new(&binary);
+    let draws = AgyImages::prepare(agy, home.0.clone(), 1, vec![], &replaced);
+    assert!(draws.is_err());
     let subagent = |name: &str| allows("invoke_subagent", json!({"TypeName":name}));
     assert!(subagent("image-generator") && !subagent("browser"));
 

@@ -150,6 +150,7 @@ struct RecordedPrompt {
 }
 
 struct MockAcpBackend {
+    client_agent: bool,
     launch: Option<liftgate_server::acp_client::AgyLaunch>,
     catalog: Vec<AvailableModel>,
     slow_catalog_calls: Option<AtomicUsize>,
@@ -176,6 +177,7 @@ struct MockAcpBackend {
 impl MockAcpBackend {
     fn new(scripts: Vec<MockScript>) -> Self {
         Self {
+            client_agent: false,
             launch: None,
             catalog: mock_available_models(),
             slow_catalog_calls: None,
@@ -218,6 +220,10 @@ impl MockAcpBackend {
 impl liftgate_server::agy_instances::ManagedAgyBackend for MockAcpBackend {}
 
 impl AcpBackend for MockAcpBackend {
+    fn uses_client_workspace(&self) -> bool {
+        self.client_agent
+    }
+
     fn agy_launch(&self) -> Option<liftgate_server::acp_client::AgyLaunch> {
         self.launch.clone()
     }

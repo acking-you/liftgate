@@ -1,5 +1,5 @@
 use super::*;
-use liftgate_provider_instances::{AgySessionFolder, prepare};
+use liftgate_provider_instances::prepare;
 
 /// `agy` runs a workflow, a Python script, on this machine. With an API key no permission rule
 /// covers it, and the user's settings can answer every question of `agy` with yes, so its workflows
@@ -23,6 +23,27 @@ impl LiveAcpClient {
 }
 
 impl LiveAcpGeneration {
+    /// `agy` with its environment, its home and the folder of its sessions ready.
+    pub(super) async fn prepare(cfg: &LiveAcpConfig) -> Result<std::process::Command, AcpError> {
+        let mut agy = std::process::Command::new(&cfg.binary_path);
+        configure_acp_std_child_env(&mut agy, cfg.agy_proxy.as_ref());
+        let (home, folder) = (cfg.home.clone(), cfg.folder.clone());
+        // Off the async workers: on macOS this unlocks the home's own keychain, which a restart
+        // locks, and a new `agy` first has to show that it takes the folder's agents.
+        tokio::task::spawn_blocking(move || {
+            prepare(&mut agy, home.as_ref(), folder.as_ref()).map(|()| agy)
+        })
+        .await
+        .map_err(|join| AcpError::SpawnProcess {
+            path: cfg.binary_path.clone(),
+            source: std::io::Error::other(join),
+        })?
+        .map_err(|source| AcpError::NotIsolated {
+            path: cfg.binary_path.clone(),
+            source,
+        })
+    }
+
     pub(super) async fn start(
         id: u64,
         cfg: &LiveAcpConfig,
@@ -30,32 +51,7 @@ impl LiveAcpGeneration {
     ) -> Result<Self, AcpError> {
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
-        let mut agy = std::process::Command::new(&cfg.binary_path);
-        configure_acp_std_child_env(&mut agy, cfg.agy_proxy.as_ref());
-        let (home, folder) = (cfg.home.clone(), cfg.folder.clone());
-        // Off the async workers: on macOS this unlocks the home's own keychain, which a restart
-        // locks, and a new `agy` first has to name the folder's agents.
-        let agy = tokio::task::spawn_blocking(move || {
-            prepare(&mut agy, home.as_ref(), folder.as_ref()).map(|()| agy)
-        })
-        .await
-        .map_err(std::io::Error::other)
-        .and_then(|prepared| {
-            prepared.map_err(|err| {
-                let kind = if err.refuses_agy() {
-                    std::io::ErrorKind::Unsupported
-                } else {
-                    std::io::ErrorKind::Other
-                };
-                std::io::Error::new(kind, err)
-            })
-        })
-        .map_err(|source| AcpError::SpawnProcess {
-            path: cfg.binary_path.clone(),
-            source,
-        })?;
-
-        let mut cmd = Command::from(agy);
+        let mut cmd = Command::from(Self::prepare(cfg).await?);
         cmd.arg("acp");
         // The front process and its worker each load a Go runtime. In a small
         // budget, let the official CLI serve the single admitted turn directly.
@@ -80,13 +76,7 @@ impl LiveAcpGeneration {
         }));
         if let Some(folder) = &cfg.folder {
             // Last, so that no argument of the instance replaces them.
-            cmd.arg("--gemini-dir")
-                .arg(folder.path())
-                .arg(if cfg.client_workspace {
-                    AgySessionFolder::CLIENT_AGENT_ARG
-                } else {
-                    AgySessionFolder::AGENT_ARG
-                });
+            cmd.args(folder.session_args(cfg.client_workspace));
         }
         cmd.current_dir(&canonical_cwd)
             .stdin(Stdio::piped())

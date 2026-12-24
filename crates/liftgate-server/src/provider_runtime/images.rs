@@ -138,7 +138,7 @@ pub(crate) enum Error {
     #[error("Image generator unavailable for this instance")]
     Unavailable,
     #[error(transparent)]
-    Agy(HomeError),
+    NotIsolated(HomeError),
     #[error("Invalid image input")]
     Input(#[from] liftgate_images::InvalidRequest),
     #[error("Could not prepare the image worker")]
@@ -164,7 +164,7 @@ impl Error {
                     message: err.to_string(),
                 };
             }
-            Self::Agy(err) => {
+            Self::NotIsolated(err) => {
                 return GatewayError::UpstreamProviderHttp {
                     status: StatusCode::SERVICE_UNAVAILABLE,
                     openai_type: "server_error",
@@ -273,17 +273,11 @@ async fn agy_provider<B: AcpBackend>(
         prepare_command(&mut command, own.as_ref(), folder.as_ref()).map(|()| command)
     })
     .await?
-    .map_err(|err| {
-        if err.refuses_agy() {
-            Error::Agy(err)
-        } else {
-            Error::Unavailable
-        }
-    })?;
+    .map_err(Error::NotIsolated)?;
     let max_bytes = state.config.limits.max_body_bytes().get();
     tokio::task::spawn_blocking(move || {
         let references = request.options.take_reference_pngs()?;
-        let helper = std::env::current_exe().map_err(agy::Error::Io)?;
+        let helper = liftgate_executable_path::own_program().map_err(agy::Error::Io)?;
         let provider =
             agy::AgyImages::prepare(command.into(), home, max_bytes, references, &helper)?;
         Ok((provider, request, permit))

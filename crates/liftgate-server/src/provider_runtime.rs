@@ -706,7 +706,7 @@ impl ProviderRuntimeRegistry {
                 let session = agy_backend.create_session("").await.map_err(|err| {
                     ProviderProbeError::SessionFailed {
                         provider_id: profile.id.as_str().to_owned(),
-                        detail: err.to_string(),
+                        detail: liftgate_types::error::format_error_chain(&err),
                     }
                 })?;
                 let _ = agy_backend.close_session(&session.session_id).await;

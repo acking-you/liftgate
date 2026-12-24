@@ -98,10 +98,10 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         peer.and_then(|_| pool.client_workspace_for(&provider_id, &req, initial_routing.as_ref()));
     let selected = peer
         .filter(|_| {
-            owner.unwrap_or_else(|| {
-                !verbatim
-                    && liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
-            })
+            !verbatim
+                && owner.unwrap_or_else(|| {
+                    liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
+                })
         })
         .unwrap_or(&backend);
     if ProviderRuntimeRegistry::single_cli()
@@ -1270,6 +1270,14 @@ async fn try_resume_persisted_session<B: AcpBackend>(
 
     let resumed = match resume_res {
         Ok(Ok(res)) => res,
+        Ok(Err(err @ AcpError::NotIsolated { .. })) => {
+            // A new session would fail the same way. This one can go on once agy is updated. A
+            // stored branch was not taken from the ledger.
+            if matched_hash.is_some() {
+                pool.keep_resumable(record);
+            }
+            return Err(err.into());
+        }
         Ok(Err(err)) => {
             tracing::warn!(
                 session_id = %record.session_id,

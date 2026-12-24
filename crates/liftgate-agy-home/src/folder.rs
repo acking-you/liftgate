@@ -11,11 +11,12 @@
 //! An `agy` that does not find the agent it is told to run takes its own instead and says nothing.
 //! So each installed `agy` first has to name the agents of the folder, and is refused otherwise.
 
-use std::ffi::OsString;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::process::{Child, Command, Stdio};
+use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use liftgate_home_links::{Shared, home_id, share};
@@ -34,9 +35,10 @@ const DENIED: [&str; 4] = [
     "write_file(*)",
     "execute_url(*)",
 ];
-/// The main agents of the gateway's sessions. The one of `agy` can start others, and the rules do
-/// not hold all of what those do: one works in the browser of the person at this machine, and
-/// several send the model any picture here that a prompt names.
+/// The main agents of the gateway's sessions: the general one, and the one for a client that brings
+/// a shell and an editor, which adds nothing to the prompt. The one of `agy` can start others, and
+/// the rules do not hold all of what those do: one works in the browser of the person at this
+/// machine, and several send the model any picture here that a prompt names.
 const AGENTS: [(&str, &str); 2] = [
     ("liftgate", include_str!("liftgate.md")),
     ("liftgate-client", include_str!("liftgate-client.md")),
@@ -46,6 +48,16 @@ const RULES: &str = "/userSettings/globalPermissionGrants/deny";
 /// How long `agy agents` may take. It answers in about 0.1 s, but a small host can be busy, and some
 /// systems scan a new program when it first runs.
 const AGENTS_TIMEOUT: Duration = Duration::from_secs(20);
+/// Each `agy` that takes the folder's agents, as it is installed.
+static GOOD: LazyLock<Mutex<HashMap<PathBuf, Installed>>> = LazyLock::new(Mutex::default);
+
+/// Size and time of a program file: an updated CLI is another program.
+type Installed = (u64, SystemTime);
+
+fn installed(program: &Path) -> Option<Installed> {
+    let file = std::fs::metadata(program).ok()?;
+    Some((file.len(), file.modified().ok()?))
+}
 
 /// The folder that all sessions on the same data run with.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -55,11 +67,6 @@ pub struct AgySessionFolder {
 }
 
 impl AgySessionFolder {
-    /// Has `agy acp` run its sessions with the general agent of the folder.
-    pub const AGENT_ARG: &str = "--agent=liftgate";
-    /// The agent for a client that brings a shell and an editor. It adds nothing to the prompt.
-    pub const CLIENT_AGENT_ARG: &str = "--agent=liftgate-client";
-
     /// The folder for sessions on `data`, the directory that an instance has as
     /// `antigravity-cli` in its own Gemini folder.
     #[must_use]
@@ -110,39 +117,58 @@ impl AgySessionFolder {
         Ok(())
     }
 
-    /// Has `agy` name the agents of the folder, once for each installed one. `agy` holds its
-    /// program and environment.
+    /// The arguments that have `agy acp` run its sessions with one of the folder's agents.
+    #[must_use]
+    pub fn session_args(&self, client: bool) -> [&OsStr; 3] {
+        let agent = if client {
+            "--agent=liftgate-client"
+        } else {
+            "--agent=liftgate"
+        };
+        ["--gemini-dir".as_ref(), self.dir.as_ref(), agent.as_ref()]
+    }
+
+    /// Whether the `program` that is installed now has shown that it takes the folder's agents.
+    #[must_use]
+    pub fn is_taken_by(program: &Path) -> bool {
+        let good = GOOD.lock().unwrap_or_else(PoisonError::into_inner);
+        installed(program).is_some_and(|now| good.get(program) == Some(&now))
+    }
+
+    /// Has `agy`, which holds its program and environment, show that it takes the folder's agents:
+    /// it finds them, and `agy acp` knows the arguments for one. Once for each installed `agy`.
     fn check(&self, agy: &Command) -> Result<(), HomeError> {
-        static GOOD: Mutex<Vec<(PathBuf, SystemTime)>> = Mutex::new(Vec::new());
         let program = Path::new(agy.get_program());
-        let installed = std::fs::metadata(program).and_then(|meta| meta.modified());
-        let good = || GOOD.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Ok(installed) = installed
-            && good()
-                .iter()
-                .any(|(path, at)| path == program && *at == installed)
-        {
+        if Self::is_taken_by(program) {
             return Ok(());
         }
-        let mut list = Command::new(program);
-        for (key, value) in agy.get_envs() {
-            match value {
-                Some(value) => list.env(key, value),
-                None => list.env_remove(key),
-            };
-        }
-        list.arg(self.flag()).arg("agents").current_dir(&self.dir);
-        match names_agents(&mut list) {
+        let command = || {
+            let mut command = Command::new(program);
+            for (key, value) in agy.get_envs() {
+                match value {
+                    Some(value) => command.env(key, value),
+                    None => command.env_remove(key),
+                };
+            }
+            command.current_dir(&self.dir);
+            command
+        };
+        // Another one can take its place meanwhile.
+        let now = installed(program);
+        let mut names = command();
+        names.arg(self.flag()).arg("agents");
+        let mut help = command();
+        help.arg("acp").args(self.session_args(false)).arg("--help");
+        match names_agents(&mut names).and_then(|named| Ok(named && ends_well(&mut help)?)) {
             Ok(true) => {}
             Ok(false) => return Err(HomeError::NoAgents),
             // The command that needs it says so itself.
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(HomeError::ListAgents(err)),
         }
-        if let Ok(installed) = installed {
-            let mut good = good();
-            good.retain(|(path, _)| path != program);
-            good.push((program.to_owned(), installed));
+        if let Some(now) = now {
+            let mut good = GOOD.lock().unwrap_or_else(PoisonError::into_inner);
+            good.insert(program.to_owned(), now);
         }
         Ok(())
     }
@@ -188,18 +214,8 @@ pub fn prepare_command(
 /// Whether `list` names every one of [`AGENTS`].
 fn names_agents(list: &mut Command) -> io::Result<bool> {
     const MAX_OUTPUT: u64 = 64 * 1024;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        list.creation_flags(CREATE_NO_WINDOW);
-    }
     let deadline = Instant::now() + AGENTS_TIMEOUT;
-    let mut child = list
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = spawn(list, Stdio::piped())?;
     let (answer, answered) = mpsc::channel();
     if let Some(output) = child.stdout.take() {
         // Something that `agy` started could keep the output open after it ended.
@@ -217,12 +233,51 @@ fn names_agents(list: &mut Command) -> io::Result<bool> {
             let _ = answer.send(missing.is_empty());
         });
     }
-    let named = answered.recv_timeout(AGENTS_TIMEOUT);
-    // It has a store to close.
-    while named.is_ok() && Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(5));
+    let named = answered.recv_timeout(AGENTS_TIMEOUT) == Ok(true);
+    let ended = exit_code(child, deadline);
+    if named {
+        Ok(true)
+    } else {
+        ended.map(|_| false)
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    named.map_err(|_| io::ErrorKind::TimedOut.into())
+}
+
+fn ends_well(command: &mut Command) -> io::Result<bool> {
+    let deadline = Instant::now() + AGENTS_TIMEOUT;
+    let child = spawn(command, Stdio::null())?;
+    exit_code(child, deadline).map(|code| code == 0)
+}
+
+fn spawn(command: &mut Command, stdout: Stdio) -> io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// Waits for `child` until `deadline` and stops it then. A signal that ended it is an error too: it
+/// says nothing about this `agy`.
+fn exit_code(mut child: Child, deadline: Instant) -> io::Result<i32> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return status
+                    .code()
+                    .ok_or_else(|| io::ErrorKind::Interrupted.into());
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            left => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(left.err().unwrap_or(io::ErrorKind::TimedOut.into()));
+            }
+        }
+    }
 }

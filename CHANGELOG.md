@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- Requests to Antigravity take about 14,000 fewer input tokens each, because agy's own agent no longer adds its long prompt and 18 tools. This does not change requests that bring a shell and an editor to the built-in instance, which went without them before. The other conversations start over once from the client's history after the update.
+- Requests to Antigravity take about 14,000 fewer input tokens each, because agy's own agent no longer adds its long prompt and 18 tools. This does not change requests that bring a shell and an editor to the built-in instance, which went without them before. After the update, each Antigravity conversation starts over once from the client's history.
 
 ### Security
 
@@ -18,7 +18,6 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Pictures in tool results reach the model on Antigravity from every client, such as an image that Claude Code reads. Until now that worked only for Codex. For other clients agy saved any picture over about 10 KB on the gateway host and told the model just the path.
-- On the built-in Antigravity instance, the model is told the name of the MCP server that holds the client's tools in every client, not just in Codex. Since v0.3.56 it could only guess it in clients that bring a shell and an editor, such as Claude Code, and a call with the wrong name fails.
 - Antigravity's model gets client tools with very long names, as some MCP servers have. agy silently dropped a tool with 52 or more characters once the gateway had opened about 15 sessions. Liftgate now shortens such names further.
 - In passthrough mode and with tool virtualization off, Antigravity's model gets all of the client's tools. Beyond about 40, they were left out without notice.
 - In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor. It also tried agy's own tools first, which work on the gateway host.

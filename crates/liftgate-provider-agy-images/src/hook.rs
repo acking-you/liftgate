@@ -3,6 +3,7 @@
 //! such as one for the browser here. So `agy` asks the gateway's binary before it does either.
 
 use std::{
+    ffi::OsStr,
     io::{self, Read},
     iter,
     path::{Path, PathBuf},
@@ -26,13 +27,19 @@ pub(crate) fn install(agy: &mut Command, workspace: &Path, helper: &Path) -> io:
     let dir = workspace.join(".agents");
     std::fs::create_dir(&dir)?;
     std::fs::write(dir.join("deny.json"), refusal().to_string())?;
-    let (Some(bin), Some(name)) = (helper.parent(), helper.file_name()) else {
+    // `agy` runs this with `sh` or `cmd.exe` in `dir`, and lets a call through if it fails. The two
+    // quote a path in different ways, so the binary is on `PATH` and the refusal in a file. A name
+    // that needs quotes would make the whole line fail.
+    let plain = |name: &&str| {
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    let name = helper.file_name().and_then(OsStr::to_str).filter(plain);
+    let (Some(bin), Some(name), true) = (helper.parent(), name, helper.is_file()) else {
         return Err(io::ErrorKind::NotFound.into());
     };
-    // `agy` runs this with `sh` or `cmd.exe` in `dir`, and lets a call through if it fails. The two
-    // quote a path in different ways, so the binary is on `PATH` and the refusal in a file.
     let show = if cfg!(windows) { "type" } else { "cat" };
-    let command = format!("{} {COMMAND} || {show} deny.json", name.display());
+    let command = format!("{name} {COMMAND} || {show} deny.json");
     let hooks = json!({"liftgate": {"PreToolUse": [{
         "matcher": "generate_image|invoke_subagent",
         "hooks": [{"command": command}],

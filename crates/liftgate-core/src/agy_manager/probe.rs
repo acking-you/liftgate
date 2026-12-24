@@ -188,6 +188,11 @@ pub async fn probe_agy_auth(
             }) => AgyAuthStatus::NotSignedIn {
                 detail: "No account models available. Open `lg web` and check Providers.".into(),
             },
+            Err(CliError::AcpInit {
+                source: err @ liftgate_server::error::AcpError::NotIsolated { .. },
+            }) => AgyAuthStatus::NetworkError {
+                detail: format_error_chain(&err),
+            },
             Err(_) => AgyAuthStatus::NetworkError {
                 detail: "Could not check the Antigravity catalog. Retry when the gateway is idle."
                     .into(),
@@ -208,12 +213,19 @@ pub async fn probe_agy_auth(
     let Ok(_slot) = liftgate_resource_budget::WorkerPermit::acquire() else {
         return AgyAuthStatus::Skipped;
     };
-    let mut cmd = Command::new(agy_path);
+    let folder = builtin_session_folder(state_paths);
+    let mut cmd = match agy_command(agy_path, proxy, None, folder).await {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            return AgyAuthStatus::NetworkError {
+                detail: format_error_chain(&err),
+            };
+        }
+    };
     cmd.arg("models")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_acp_child_env(&mut cmd, proxy);
     suppress_windows_console(&mut cmd);
 
     match run_command_bounded(&mut cmd, Duration::from_secs(10)).await {

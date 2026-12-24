@@ -598,6 +598,7 @@ pub(super) fn upgrade_acp_error(err: AcpError, model: &ModelId) -> AcpError {
             }
         }
         AcpError::SpawnProcess { .. }
+        | AcpError::NotIsolated { .. }
         | AcpError::ProcessGroup { .. }
         | AcpError::MissingStdioPipe { .. }
         | AcpError::TransportClosed

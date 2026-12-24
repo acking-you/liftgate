@@ -8,15 +8,22 @@ import sys
 import uuid
 from pathlib import Path
 
+# What an older agy may lack.
+FINDS_AGENTS = True
+TAKES_AGENT = True
+
 if "--version" in sys.argv:
     print("agy 1.6.1")
     sys.exit(0)
 if sys.argv[-1] == "agents":
     folder = Path(sys.argv[1].removeprefix("--gemini_dir="))
-    print(*(agent.stem for agent in folder.glob("config/agents/*.md")), sep="\n")
+    agents = folder.glob("config/agents/*.md")
+    print(*(agent.stem for agent in agents if FINDS_AGENTS), sep="\n")
     sys.exit(0)
 if sys.argv[1:2] != ["acp"]:
     sys.exit(1)
+if sys.argv[-1] == "--help":
+    sys.exit("--agent=liftgate" in sys.argv and not TAKES_AGENT)
 
 
 def send(**message):
