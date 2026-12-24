@@ -252,9 +252,14 @@ impl HttpsRequest<'_> {
         })?;
         let stderr = stderr_task.await.unwrap_or_default();
         // `--fail` can miss an error answer, so success needs its status checked too.
-        let refused = refused_status(parse_http_headers_file(&header_path).status_code, offset);
+        let status = parse_http_headers_file(&header_path).status_code;
+        let refused = refused_status(status, offset);
         if refused.is_some() || !exit_status.success() {
             return Err(self.classify(deadline, exit_status, refused, &stderr));
+        }
+        // Nothing left to send, though part of the file is missing.
+        if status == Some(416) && partial.total.is_some_and(|total| total != partial.received) {
+            return Err(AttemptError::NoRanges);
         }
         let rate = tracker.record(Instant::now(), partial.received - offset);
         partial.total = partial.total.or(Some(partial.received));
