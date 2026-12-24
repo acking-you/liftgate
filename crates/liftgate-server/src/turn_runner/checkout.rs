@@ -97,11 +97,13 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let owner =
         peer.and_then(|_| pool.client_workspace_for(&provider_id, &req, initial_routing.as_ref()));
     let selected = peer
-        .filter(|_| {
-            !verbatim
-                && owner.unwrap_or_else(|| {
-                    liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
-                })
+        .filter(|_| match owner {
+            // Only the owner has the history of a request that names just the last answer.
+            Some(client) if !verbatim || req.previous_response_id.is_some() => client,
+            _ => {
+                !verbatim
+                    && liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
+            }
         })
         .unwrap_or(&backend);
     if ProviderRuntimeRegistry::single_cli()
