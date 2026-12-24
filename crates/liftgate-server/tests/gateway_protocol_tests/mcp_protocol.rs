@@ -1923,6 +1923,7 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700))
     };
     install(&blind)?;
+    let folder = AgySessionFolder::new(&dir.0, data);
     let mut primary = LiveAcpClient::spawn_and_init(LiveAcpConfig {
         binary_path: program.clone(),
         extra_args: vec![],
@@ -1933,7 +1934,7 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         agy_proxy: None,
         auto_update_enabled: false,
         home: None,
-        folder: Some(AgySessionFolder::new(&dir.0, data)),
+        folder: Some(folder.clone()),
     })
     .await?;
     let peer = primary.add_workspace_peer();
@@ -2063,6 +2064,35 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         }
         assert_eq!(pool.snapshot().total_sessions_reused, reused + 2);
     }
+    // Only the client agent has the history of a request that names just the last answer. The
+    // folder is there again for each new session.
+    fs::remove_dir_all(dir.0.join("agy-sessions"))?;
+    let mut previous = Value::Null;
+    for mode in ["agy", "agy@passthrough"] {
+        let request = json!({
+            "model": "gemini-4-carbon-high", "input":"ping", "previous_response_id":previous,
+            "tools":[
+                {"type":"function","name":"bash","parameters":{"type":"object","properties":{"command":{"type":"string"}}}},
+                {"type":"function","name":"write","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}}
+            ]
+        });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/p/{mode}/v1/responses"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(request.to_string()))?,
+            )
+            .await?;
+        let reply: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+        assert_eq!(
+            reply["output"][0]["content"][0]["text"], "client-pong",
+            "{mode}: {reply}"
+        );
+        previous = reply["id"].clone();
+    }
+    let agents = folder.path().join("config/agents");
+    assert_eq!(fs::read_dir(agents)?.count(), 2);
     peer.shutdown().await;
     primary.shutdown().await;
     Ok(())

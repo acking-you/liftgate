@@ -102,7 +102,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 ### Antigravity 生图
 
-[生图接口](api.md#images)通过[官方无界面 CLI](https://antigravity.google/docs/cli/headless/) 使用所选实例的登录状态及代理。支持 agy 默认目录和 Liftgate 管理的独立主目录。带有额外 ACP 启动参数或自定义 `--gemini-dir` 的实例无法保证使用同一账号，因此不会出现在生图目录里。要修改的图片必须随请求附上，提示词里写的路径不会被打开。已列出的路由如果调用失败，请检查 agy 账号的权限和图片额度。
+[生图接口](api.md#images)通过[官方无界面 CLI](https://antigravity.google/docs/cli/headless/) 使用所选实例的登录状态及代理。支持 agy 默认目录和 Liftgate 管理的独立主目录。带有额外 ACP 启动参数或自定义 `--gemini-dir` 的实例无法保证使用同一账号，因此不会出现在生图目录里。要修改的图片必须随请求附上，提示词里写的路径不会被打开。为此需要 agy 1.5.30 或更新的版本。已列出的路由如果调用失败，请检查 agy 账号的权限和图片额度。
 
 ### Codex（`codex app-server`）
 

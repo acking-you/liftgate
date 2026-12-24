@@ -1,5 +1,5 @@
 use super::*;
-use liftgate_provider_instances::{AgySessionFolder, HomeError};
+use liftgate_provider_instances::HomeError;
 
 impl LiveAcpClient {
     /// Starts the supervised CLI and probes its catalog, deferring both on small hosts.
@@ -314,12 +314,9 @@ impl LiveAcpClient {
     pub(super) async fn ensure_generation(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         let failed = match self.active_gen() {
             Some(active) if !active.cancel.is_cancelled() => {
-                // Each session runs in a process of its own, of the agy that is installed now.
-                if self.cfg.folder.is_some()
-                    && !AgySessionFolder::is_taken_by(&self.cfg.binary_path)
-                {
-                    LiveAcpGeneration::prepare(&self.cfg).await?;
-                }
+                // Each session runs in a process of its own, of the agy that is installed now and
+                // with what is in the folder now.
+                LiveAcpGeneration::prepare(&self.cfg, None).await?;
                 return Ok(active);
             }
             Some(active) => Some(active.id),
@@ -355,8 +352,11 @@ impl LiveAcpClient {
         let fresh = match self.spawn_and_handshake(new_id, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
-                if liftgate_resource_budget::limits().lazy_workers
-                    && !matches!(&err, AcpError::SpawnProcess { source, .. } if source.kind() == std::io::ErrorKind::WouldBlock)
+                let busy = matches!(&err, AcpError::SpawnProcess { source, .. }
+                    if source.kind() == std::io::ErrorKind::WouldBlock);
+                if !busy
+                    && (liftgate_resource_budget::limits().lazy_workers
+                        || self.active_gen().is_none())
                 {
                     self.replace_worker(WorkerState::Offline);
                 }
@@ -379,7 +379,7 @@ impl LiveAcpClient {
         if !self.models_rx.borrow().is_empty() {
             return Ok(());
         }
-        if let Some(failed) = *retry
+        if let Some(failed) = &*retry
             && Instant::now() < failed.until
         {
             return Err(failed.class);
@@ -393,6 +393,7 @@ impl LiveAcpClient {
             let _ = active.inner.close(&session.session_id).await;
             Ok::<_, AcpError>(())
         };
+        let mut reason = String::from("agy did not answer in time");
         let class = match timeout(Duration::from_secs(policy.catalog_timeout_secs), probe).await {
             Ok(Ok(())) => {
                 *retry = None;
@@ -414,16 +415,21 @@ impl LiveAcpClient {
                 *retry = None;
                 return Err(ErrorClass::Connection);
             }
-            Ok(Err(err)) => crate::error::acp_error_class(&err).unwrap_or(ErrorClass::Connection),
+            Ok(Err(err)) => {
+                reason = format_error_chain(&err);
+                crate::error::acp_error_class(&err).unwrap_or(ErrorClass::Connection)
+            }
             Err(_) => ErrorClass::Timeout,
         };
         tracing::warn!(
             ?class,
+            reason,
             "Antigravity catalog unavailable. Check Providers in `lg web`"
         );
         *retry = Some(CatalogBackoff {
             until: Instant::now() + Duration::from_secs(policy.catalog_backoff_secs),
             class,
+            reason: reason.into(),
         });
         if liftgate_resource_budget::limits().lazy_workers {
             let _guard = self.respawn_lock.lock().await;
@@ -437,13 +443,15 @@ impl LiveAcpClient {
     async fn generation_for_session(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         if liftgate_resource_budget::limits().lazy_workers
             && self.models_rx.borrow().is_empty()
-            && let Some(failed) = *self.catalog_probe.lock().await
+            && let Some(failed) = &*self.catalog_probe.lock().await
             && tokio::time::Instant::now() < failed.until
         {
             return Err(AcpError::UpstreamFailed {
                 class: failed.class,
-                detail: "Antigravity catalog unavailable. Check Providers in `lg web` and retry shortly."
-                    .into(),
+                detail: format!(
+                    "Antigravity catalog unavailable: {}. Check Providers in `lg web` and retry shortly.",
+                    failed.reason
+                ),
             });
         }
         self.ensure_generation().await

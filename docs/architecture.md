@@ -159,8 +159,9 @@ gets. Otherwise the gateway opens no session, reads no quota and draws nothing
 with it, and the error says to update agy. The gateway still starts, for the
 other providers and for that update. The answer holds until the file of agy
 changes. The gateway looks at it before each session, because agy starts a new
-process for one. The folder and the agent come last on the command line, so an
-instance's own arguments cannot replace them.
+process for one, and puts back what is missing in the folder. The folder and the
+agent come last on the command line, so an instance's own arguments cannot
+replace them.
 
 A conversation stays with the agent it began with. Older gateways did not notice
 when that was agy's own, so their conversations start over once from the
@@ -176,8 +177,10 @@ the agent that owns each session. The client agent's prompt lists no MCP server,
 so the first prompt of a session names the gateway's. In passthrough mode
 nothing in the prompt describes the client's tools. These requests go to the
 general agent, which lists them all, and the gateway marks up to 48 KB of them
-for agy to declare with their full schemas. A client agent forced with
-`--agy-client-workspace true` shows only those. Nothing shortens a tool result
+for agy to declare with their full schemas. In a conversation that began with
+the client agent they stay there while a call waits for its result, or if they
+name only the last answer, because only that session has the history. The client
+agent shows just the marked tools. Nothing shortens a tool result
 to agy's limit there either. agy keeps one over 10 KB in a file on the gateway,
 so the step is cancelled and the result goes on in a prompt, as a picture does.
 
@@ -415,8 +418,9 @@ events are eligible. Model text never identifies a file to read. agy's drawing
 tool would open any picture on the host that a prompt names. A hook in the
 workspace therefore asks the gateway's binary about each call. It allows the
 request's references, the pictures that agy drew for it and the
-`image-generator` subagent. The stdio client independently chooses the local
-result filename.
+`image-generator` subagent. Before 1.5.30 agy did not follow what a hook answers
+for these calls, so the gateway does not draw with an older one. The stdio
+client independently chooses the local result filename.
 
 ## Provider activity and transcript delivery
 

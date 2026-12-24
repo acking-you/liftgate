@@ -95,6 +95,10 @@ pub enum AgyAuthStatus {
     NetworkError {
         detail: String,
     },
+    /// Liftgate does not use this `agy`.
+    Refused {
+        detail: String,
+    },
     NotInstalled,
     Skipped,
 }
@@ -106,6 +110,7 @@ impl AgyAuthStatus {
             Self::SignedIn { .. } => "signed_in",
             Self::NotSignedIn { .. } => "not_signed_in",
             Self::NetworkError { .. } => "network_error",
+            Self::Refused { .. } => "refused",
             Self::NotInstalled => "not_installed",
             Self::Skipped => "skipped",
         }

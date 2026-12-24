@@ -610,10 +610,10 @@ pub struct LiveAcpClient {
     auto_update_state: Mutex<AutoUpdateTelemetryState>,
 }
 
-#[derive(Clone, Copy)]
 struct CatalogBackoff {
     until: tokio::time::Instant,
     class: liftgate_route_graph::ErrorClass,
+    reason: Box<str>,
 }
 
 #[derive(Clone)]

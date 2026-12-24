@@ -37,6 +37,8 @@ pub struct AgyImages {
 pub enum Error {
     #[error("Could not start agy")]
     Launch(#[source] io::Error),
+    #[error("Liftgate's own program is not at `{}`", .0.display())]
+    Helper(PathBuf),
     #[error("Could not supervise agy")]
     Group(#[from] ProcessGroupError),
     #[error("Could not communicate with agy or read its image")]

@@ -218,8 +218,8 @@ instance's sign-in and proxy. It supports the normal agy home and isolated
 homes managed by Liftgate. Profiles with extra ACP arguments or a custom
 `--gemini-dir` cannot share that sign-in reliably and are excluded from
 image discovery. Attach a picture that you want to edit. A path in the prompt
-is not opened. Verify account access in agy and check image quota if an
-otherwise available route fails.
+is not opened. This needs agy 1.5.30 or newer. Verify account access in agy and
+check image quota if an otherwise available route fails.
 
 ### Codex (`codex app-server`)
 

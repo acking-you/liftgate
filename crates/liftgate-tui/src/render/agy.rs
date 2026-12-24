@@ -25,6 +25,9 @@ pub(super) async fn run_agy_status(
             AgyAuthStatus::NetworkError { detail } => {
                 json!({ "signed_in": false, "network_error": true, "detail": detail })
             }
+            AgyAuthStatus::Refused { detail } => {
+                json!({ "signed_in": false, "refused": true, "detail": detail })
+            }
             AgyAuthStatus::NotInstalled => json!({ "signed_in": false }),
             AgyAuthStatus::Skipped => json!({ "skipped": true }),
         };
@@ -61,6 +64,7 @@ pub(super) async fn run_agy_status(
         (Some(_), AgyAuthStatus::SignedIn { .. }) => (Tone::Ok, "READY · SIGNED IN"),
         (Some(_), AgyAuthStatus::NotSignedIn { .. }) => (Tone::Warn, "LOGIN REQUIRED"),
         (Some(_), AgyAuthStatus::NetworkError { .. }) => (Tone::Warn, "NETWORK / PROXY ISSUE"),
+        (Some(_), AgyAuthStatus::Refused { .. }) => (Tone::Err, "NOT USABLE"),
         (Some(_), AgyAuthStatus::NotInstalled | AgyAuthStatus::Skipped) => {
             (Tone::Info, "INSTALLED")
         }
@@ -129,6 +133,7 @@ pub(super) async fn run_agy_status(
             Tone::Err,
             format!("{detail} — check `{bin} proxy`"),
         ),
+        AgyAuthStatus::Refused { detail } => ("not checked", Tone::Err, detail.clone()),
         AgyAuthStatus::NotInstalled => {
             ("unavailable", Tone::Muted, "install `agy` first".to_owned())
         }
@@ -200,6 +205,8 @@ pub(super) async fn run_agy_status(
             "Download & install `agy` now",
             &format!("{bin} agy install"),
         );
+    } else if matches!(report.auth_status, AgyAuthStatus::Refused { .. }) {
+        ui::cmd_hint("Update `agy`", &format!("{bin} agy update"));
     } else if !report.auth_status.is_signed_in()
         && !matches!(report.auth_status, AgyAuthStatus::Skipped)
     {
@@ -467,6 +474,9 @@ pub async fn run_agy_login(
             );
         } else {
             let auth = probe_agy_auth(state_paths, &agy_bin, target.proxy.as_ref()).await;
+            if let AgyAuthStatus::Refused { detail } = &auth {
+                ui::note(Tone::Warn, detail);
+            }
             if let AgyAuthStatus::SignedIn { model_count, .. } = auth {
                 ui::headline(
                     Tone::Ok,

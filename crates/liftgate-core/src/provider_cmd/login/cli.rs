@@ -58,7 +58,9 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
     let on_page = !surface.is_terminal();
     match profile.driver {
         ProviderDriverKind::AgyAcp => {
-            use crate::agy_manager::{AgyLoginCheck, agy_flags, prepare_agy_home};
+            use crate::agy_manager::{
+                AgyLoginCheck, agy_flags, prepare_agy_home, require_usable_agy,
+            };
             let state_paths = run.host.state_paths();
             let settings = state_paths.read_settings()?;
             // As the gateway runs it: the profile's binary, else the gateway's own.
@@ -83,6 +85,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             if serial {
                 run.host.prepare_agy_login(&turn).await?;
             }
+            require_usable_agy(state_paths, &agy_bin, proxy.as_ref()).await?;
             let [status, manual] = if let Some(home) = &home {
                 prepare_agy_home(home).await?;
                 agy_flags(

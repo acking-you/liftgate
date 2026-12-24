@@ -66,6 +66,16 @@ pub(super) async fn agy_command(
     Ok(agy.into())
 }
 
+/// Fails before a sign-in with an `agy` that Liftgate would not use afterwards.
+pub(crate) async fn require_usable_agy(
+    state_paths: &StatePaths,
+    agy_bin: &Path,
+    proxy: Option<&ProxyUrl>,
+) -> Result<(), CliError> {
+    let folder = builtin_session_folder(state_paths);
+    agy_command(agy_bin, proxy, None, folder).await.map(drop)
+}
+
 /// The environment of an `agy` child: the one every `agy` gets, and in `home` that home's.
 pub fn configure_agy_env(cmd: &mut Command, proxy: Option<&ProxyUrl>, home: Option<&AgyHome>) {
     configure_acp_child_env(cmd, proxy);

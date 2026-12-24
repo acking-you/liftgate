@@ -45,9 +45,9 @@ const AGENTS: [(&str, &str); 2] = [
 ];
 /// Where `agy` reads the rules of [`DENIED`] in its `config.json`.
 const RULES: &str = "/userSettings/globalPermissionGrants/deny";
-/// How long `agy agents` may take. It answers in about 0.1 s, but a small host can be busy, and some
-/// systems scan a new program when it first runs.
-const AGENTS_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long `agy` may take to say what it supports. It answers in about 0.1 s, but a small host can
+/// be busy, and some systems scan a new program when it first runs.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Each `agy` that takes the folder's agents, as it is installed.
 static GOOD: LazyLock<Mutex<HashMap<PathBuf, Installed>>> = LazyLock::new(Mutex::default);
 
@@ -128,47 +128,32 @@ impl AgySessionFolder {
         ["--gemini-dir".as_ref(), self.dir.as_ref(), agent.as_ref()]
     }
 
-    /// Whether the `program` that is installed now has shown that it takes the folder's agents.
-    #[must_use]
-    pub fn is_taken_by(program: &Path) -> bool {
-        let good = GOOD.lock().unwrap_or_else(PoisonError::into_inner);
-        installed(program).is_some_and(|now| good.get(program) == Some(&now))
-    }
-
     /// Has `agy`, which holds its program and environment, show that it takes the folder's agents:
     /// it finds them, and `agy acp` knows the arguments for one. Once for each installed `agy`.
     fn check(&self, agy: &Command) -> Result<(), HomeError> {
         let program = Path::new(agy.get_program());
-        if Self::is_taken_by(program) {
+        let good = || GOOD.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another one can take its place while this one answers.
+        let now = installed(program);
+        if now.is_some() && good().get(program) == now.as_ref() {
             return Ok(());
         }
-        let command = || {
-            let mut command = Command::new(program);
-            for (key, value) in agy.get_envs() {
-                match value {
-                    Some(value) => command.env(key, value),
-                    None => command.env_remove(key),
-                };
-            }
-            command.current_dir(&self.dir);
-            command
-        };
-        // Another one can take its place meanwhile.
-        let now = installed(program);
-        let mut names = command();
-        names.arg(self.flag()).arg("agents");
-        let mut help = command();
-        help.arg("acp").args(self.session_args(false)).arg("--help");
+        let mut names = with_env(agy);
+        names.arg(self.flag()).arg("agents").current_dir(&self.dir);
+        let mut help = with_env(agy);
+        help.arg("acp")
+            .args(self.session_args(false))
+            .arg("--help")
+            .current_dir(&self.dir);
         match names_agents(&mut names).and_then(|named| Ok(named && ends_well(&mut help)?)) {
             Ok(true) => {}
             Ok(false) => return Err(HomeError::NoAgents),
             // The command that needs it says so itself.
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(HomeError::ListAgents(err)),
+            Err(err) => return Err(HomeError::NoAnswer(err)),
         }
         if let Some(now) = now {
-            let mut good = GOOD.lock().unwrap_or_else(PoisonError::into_inner);
-            good.insert(program.to_owned(), now);
+            good().insert(program.to_owned(), now);
         }
         Ok(())
     }
@@ -211,39 +196,69 @@ pub fn prepare_command(
     Ok(())
 }
 
+/// Refuses an `agy` that is older than `oldest`. It holds its program and environment. Blocking.
+pub fn require_version(agy: &Command, oldest: [u64; 3]) -> Result<(), HomeError> {
+    let version = find_in_output(with_env(agy).arg("--version"), |line| {
+        line.split_whitespace().find_map(|word| {
+            let mut parts = word.trim_start_matches('v').split(['.', '-', '+']);
+            let mut part = || parts.next()?.parse().ok();
+            Some([part()?, part()?, part()?])
+        })
+    });
+    match version.map_err(HomeError::NoAnswer)? {
+        Some(version) if version >= oldest => Ok(()),
+        Some(_) | None => Err(HomeError::TooOld(oldest)),
+    }
+}
+
+/// The program of `agy` with its environment, for another command.
+fn with_env(agy: &Command) -> Command {
+    let mut command = Command::new(agy.get_program());
+    for (key, value) in agy.get_envs() {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    command
+}
+
 /// Whether `list` names every one of [`AGENTS`].
 fn names_agents(list: &mut Command) -> io::Result<bool> {
+    let mut missing = AGENTS.map(|(name, _)| name).to_vec();
+    let all = find_in_output(list, move |line| {
+        missing.retain(|name| !line.split_whitespace().any(|word| word == *name));
+        missing.is_empty().then_some(())
+    })?;
+    Ok(all.is_some())
+}
+
+/// What `look` finds in a line that `command` prints. `None` if it ends without one.
+fn find_in_output<T: Send + 'static>(
+    command: &mut Command,
+    mut look: impl FnMut(&str) -> Option<T> + Send + 'static,
+) -> io::Result<Option<T>> {
     const MAX_OUTPUT: u64 = 64 * 1024;
-    let deadline = Instant::now() + AGENTS_TIMEOUT;
-    let mut child = spawn(list, Stdio::piped())?;
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    let mut child = spawn(command, Stdio::piped())?;
     let (answer, answered) = mpsc::channel();
     if let Some(output) = child.stdout.take() {
         // Something that `agy` started could keep the output open after it ended.
         std::thread::spawn(move || {
-            let mut missing = AGENTS.map(|(name, _)| name).to_vec();
-            for line in BufReader::new(output.take(MAX_OUTPUT))
-                .lines()
-                .map_while(Result::ok)
-            {
-                missing.retain(|name| !line.split_whitespace().any(|word| word == *name));
-                if missing.is_empty() {
-                    break;
-                }
-            }
-            let _ = answer.send(missing.is_empty());
+            let mut lines = BufReader::new(output.take(MAX_OUTPUT)).lines();
+            let _ = answer.send(lines.find_map(|line| look(&line.ok()?)));
         });
     }
-    let named = answered.recv_timeout(AGENTS_TIMEOUT) == Ok(true);
+    let found = answered.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
     let ended = exit_code(child, deadline);
-    if named {
-        Ok(true)
-    } else {
-        ended.map(|_| false)
+    if found.is_none() {
+        ended?;
     }
+    Ok(found)
 }
 
 fn ends_well(command: &mut Command) -> io::Result<bool> {
-    let deadline = Instant::now() + AGENTS_TIMEOUT;
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
     let child = spawn(command, Stdio::null())?;
     exit_code(child, deadline).map(|code| code == 0)
 }

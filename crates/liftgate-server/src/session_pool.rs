@@ -286,6 +286,14 @@ struct ActiveLeaseMeta {
     mcp_handle: Option<Arc<McpSessionHandle>>,
 }
 
+/// The agent of `agy` that a conversation runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Owner {
+    pub(crate) client_agent: bool,
+    /// A call of the conversation waits there for its result.
+    pub(crate) waiting: bool,
+}
+
 /// A repaired XML reply can be replayed but the original ACP worker
 /// cannot be reused. Keep the canonical turn only with its stored response.
 pub struct AcpReplayHistory {

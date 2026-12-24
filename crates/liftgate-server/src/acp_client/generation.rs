@@ -1,5 +1,5 @@
 use super::*;
-use liftgate_provider_instances::prepare;
+use liftgate_provider_instances::{AgyHome, prepare};
 
 /// `agy` runs a workflow, a Python script, on this machine. With an API key no permission rule
 /// covers it, and the user's settings can answer every question of `agy` with yes, so its workflows
@@ -23,11 +23,14 @@ impl LiveAcpClient {
 }
 
 impl LiveAcpGeneration {
-    /// `agy` with its environment, its home and the folder of its sessions ready.
-    pub(super) async fn prepare(cfg: &LiveAcpConfig) -> Result<std::process::Command, AcpError> {
+    /// `agy` with its environment and the folder of its sessions ready, and `home` too.
+    pub(super) async fn prepare(
+        cfg: &LiveAcpConfig,
+        home: Option<AgyHome>,
+    ) -> Result<std::process::Command, AcpError> {
         let mut agy = std::process::Command::new(&cfg.binary_path);
         configure_acp_std_child_env(&mut agy, cfg.agy_proxy.as_ref());
-        let (home, folder) = (cfg.home.clone(), cfg.folder.clone());
+        let folder = cfg.folder.clone();
         // Off the async workers: on macOS this unlocks the home's own keychain, which a restart
         // locks, and a new `agy` first has to show that it takes the folder's agents.
         tokio::task::spawn_blocking(move || {
@@ -51,7 +54,7 @@ impl LiveAcpGeneration {
     ) -> Result<Self, AcpError> {
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
-        let mut cmd = Command::from(Self::prepare(cfg).await?);
+        let mut cmd = Command::from(Self::prepare(cfg, cfg.home.clone()).await?);
         cmd.arg("acp");
         // The front process and its worker each load a Go runtime. In a small
         // budget, let the official CLI serve the single admitted turn directly.

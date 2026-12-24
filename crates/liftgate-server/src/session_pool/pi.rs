@@ -82,10 +82,13 @@ fn missing() -> CacheMissDetails {
 }
 
 impl PoolInner {
-    pub(super) fn pi_workspace_for(&self, provider: &str, marker: &PiReplayMarker) -> Option<bool> {
+    pub(super) fn pi_owner(&self, provider: &str, marker: &PiReplayMarker) -> Option<Owner> {
         self.pi_predecessor(provider, |prior| prior.precedes(marker))
             .ok()
-            .map(|entry| entry.config.client_workspace)
+            .map(|entry| Owner {
+                client_agent: entry.config.client_workspace,
+                waiting: entry.pending.is_some(),
+            })
     }
 
     /// Find the one session that matches, whether it is live or stored.

@@ -190,7 +190,7 @@ pub async fn probe_agy_auth(
             },
             Err(CliError::AcpInit {
                 source: err @ liftgate_server::error::AcpError::NotIsolated { .. },
-            }) => AgyAuthStatus::NetworkError {
+            }) => AgyAuthStatus::Refused {
                 detail: format_error_chain(&err),
             },
             Err(_) => AgyAuthStatus::NetworkError {
@@ -217,9 +217,11 @@ pub async fn probe_agy_auth(
     let mut cmd = match agy_command(agy_path, proxy, None, folder).await {
         Ok(cmd) => cmd,
         Err(err) => {
-            return AgyAuthStatus::NetworkError {
-                detail: format_error_chain(&err),
+            let err = match err {
+                CliError::AcpInit { source } => format_error_chain(&source),
+                other => format_error_chain(&other),
             };
+            return AgyAuthStatus::Refused { detail: err };
         }
     };
     cmd.arg("models")

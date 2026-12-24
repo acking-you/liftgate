@@ -18,12 +18,15 @@ async fn images_and_mcp_share_the_selected_cli_without_accepting_paths_from_mode
         r#"#!/bin/sh
 set -eu
 case "$*" in *private-prompt*|*--dangerously-skip-permissions*) exit 11 ;; esac
+lacks=$(cat "$HOME/lacks" 2>/dev/null || true)
+if test "$*" = --version; then
+  test "$lacks" = hooks && echo 1.5.29 || echo 1.5.30; exit 0
+fi
 case "$*" in "acp --gemini-dir $HOME/agy-sessions/"*" --agent=liftgate --help") exit 0 ;; esac
 # The folder without the user's own MCP servers, for each command that takes one.
 case "$1" in "--gemini_dir=$HOME/agy-sessions/"*) ;; *) exit 14 ;; esac
 if test "$2" = agents; then
-  test ! -f "$HOME/old" || exit 0
-  echo liftgate; echo liftgate-client; exit 0
+  test "$lacks" = agents || printf 'liftgate\nliftgate-client\n'; exit 0
 fi
 case "$*" in *--no-server*--input-format*stream-json*--settings*strict*) ;; *) exit 12 ;; esac
 IFS= read -r line
@@ -81,9 +84,13 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         answer(call.to_string().as_bytes(), &hooks) == json!({})
     };
     assert!(allows("generate_image", json!({"Prompt":"An icon"})));
-    let pictures = json!({"ImagePaths":[reference, first_try]});
+    let pictures = json!({"ImagePaths":[reference, "./reference_1.png", first_try]});
     assert!(allows("generate_image", pictures));
-    for picture in [private, workspace.join("../private.png")] {
+    for picture in [
+        private,
+        workspace.join("../private.png"),
+        "../private.png".into(),
+    ] {
         assert!(!allows("generate_image", json!({"ImagePaths":[picture]})));
     }
     // agy lets a call through when it cannot run the hook, so no shell may stumble over its name.
@@ -184,14 +191,17 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         send(path, "Bearer invalid", basic.clone()).await.0,
         StatusCode::UNAUTHORIZED
     );
-    // An agy that does not find the gateway's agents would load the user's servers.
-    let old = home.0.join("old");
-    std::fs::write(&old, "")?;
-    let (status, bytes) = send(path, key, basic.clone()).await;
-    let refused = String::from_utf8_lossy(&bytes);
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert!(refused.contains("lg agy update"), "{refused}");
-    std::fs::remove_file(old)?;
+    // An agy that does not find the gateway's agents would load the user's servers, and an older one
+    // goes on with a call that a hook refuses.
+    let lacks = home.0.join("lacks");
+    for missing in ["agents", "hooks"] {
+        std::fs::write(&lacks, missing)?;
+        let (status, bytes) = send(path, key, basic.clone()).await;
+        let refused = String::from_utf8_lossy(&bytes);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        assert!(refused.contains("lg agy update"), "{refused}");
+    }
+    std::fs::remove_file(lacks)?;
     for options in [
         json!({"size":"512x512", "aspect_ratio":"16:9"}),
         json!({"n":0}),

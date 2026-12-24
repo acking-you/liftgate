@@ -3,7 +3,7 @@
 
 use liftgate_images::{ImageModel, ImageProvider, ImageRequest, ImageResponse};
 use liftgate_provider_agy_images as agy;
-use liftgate_provider_instances::{AgySignIn, HomeError, prepare_command};
+use liftgate_provider_instances::{AgySignIn, HomeError, prepare_command, require_version};
 use liftgate_resource_budget::{Permit, WorkerPermit};
 use liftgate_types::error::format_error_chain;
 use liftgate_types::provider::{ProviderDriverKind, ProviderProfileConfig};
@@ -178,6 +178,11 @@ impl Error {
                 "image_provider_unavailable",
                 "Select a configured image provider. Antigravity requires a signed-in agy with a standard or Liftgate-managed home.",
             ),
+            Self::Antigravity(agy::Error::Helper(_)) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "image_provider_unavailable",
+                "Liftgate's own program was moved or renamed, and drawing needs it. Restart Liftgate.",
+            ),
             Self::Antigravity(agy::Error::Capacity) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "image_model_at_capacity",
@@ -270,6 +275,7 @@ async fn agy_provider<B: AcpBackend>(
     // The model that draws would otherwise see the user's own MCP servers.
     let folder = launch.folder;
     let command = tokio::task::spawn_blocking(move || {
+        require_version(&command, agy::hook::OLDEST_AGY)?;
         prepare_command(&mut command, own.as_ref(), folder.as_ref()).map(|()| command)
     })
     .await?

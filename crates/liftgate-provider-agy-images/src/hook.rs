@@ -14,12 +14,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::Error;
+
 /// The hidden command of the gateway's binary that answers.
 pub const COMMAND: &str = "__agy-image-hook";
+/// Before 1.5.27 `agy` went on with these calls although a hook refused them. Until 1.5.30 it refused
+/// the ones that a hook allows.
+pub const OLDEST_AGY: [u64; 3] = [1, 5, 30];
+/// `agy` lets the call through when the answer takes longer. A drawing has a limit of its own.
+const TIMEOUT_SECS: u32 = 3_600;
 const PAINTER: &str = "image-generator";
 
 /// Has `agy` ask `helper` about each call in the workspace of one drawing.
-pub(crate) fn install(agy: &mut Command, workspace: &Path, helper: &Path) -> io::Result<()> {
+pub(crate) fn install(agy: &mut Command, workspace: &Path, helper: &Path) -> Result<(), Error> {
     if cfg!(target_os = "linux") {
         // Otherwise `agy` also loads what anyone puts into `/tmp`.
         std::fs::write(workspace.join(".git"), "")?;
@@ -36,13 +43,13 @@ pub(crate) fn install(agy: &mut Command, workspace: &Path, helper: &Path) -> io:
     };
     let name = helper.file_name().and_then(OsStr::to_str).filter(plain);
     let (Some(bin), Some(name), true) = (helper.parent(), name, helper.is_file()) else {
-        return Err(io::ErrorKind::NotFound.into());
+        return Err(Error::Helper(helper.to_owned()));
     };
     let show = if cfg!(windows) { "type" } else { "cat" };
     let command = format!("{name} {COMMAND} || {show} deny.json");
     let hooks = json!({"liftgate": {"PreToolUse": [{
         "matcher": "generate_image|invoke_subagent",
-        "hooks": [{"command": command}],
+        "hooks": [{"command": command, "timeout": TIMEOUT_SECS}],
     }]}});
     std::fs::write(dir.join("hooks.json"), hooks.to_string())?;
     let inherited = agy
@@ -107,16 +114,20 @@ impl Hook {
         match self.tool_call.name.as_str() {
             "invoke_subagent" => args.type_name.as_deref() == Some(PAINTER),
             "generate_image" => {
+                // The references are next to the directory of the hook.
+                let Some(workspace) = dir.parent() else {
+                    return false;
+                };
                 let own: Vec<_> = [Some(self.conversation_id), self.root_conversation_id]
                     .into_iter()
                     .flatten()
                     .map(|id| self.artifact_directory_path.with_file_name(id.to_string()))
-                    // The references are next to the directory of the hook.
-                    .chain(dir.parent().map(Path::to_owned))
+                    .chain([workspace.to_owned()])
                     .filter_map(|dir| dir.canonicalize().ok())
                     .collect();
                 args.image_paths.iter().flatten().all(|picture| {
-                    picture
+                    workspace
+                        .join(picture)
                         .canonicalize()
                         .is_ok_and(|picture| own.iter().any(|dir| picture.parent() == Some(dir)))
                 })

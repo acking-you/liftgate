@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub use liftgate_agy_home::{
     AgyHome, AgySessionFolder, HomeError, ISOLATES_SIGN_IN, KEYCHAIN as KEYCHAIN_PATH, prepare,
-    prepare_command,
+    prepare_command, require_version,
 };
 
 /// Returns the isolated per-instance state directory under `state_root` for `id`.
