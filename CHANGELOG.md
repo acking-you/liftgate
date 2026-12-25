@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.63] - 2026-12-25
+
 ### Fixed
 
 - A client that continues a conversation on Antigravity with `previous_response_id` keeps the conversation when the gateway restarts. The model also lost it, and answered as if nothing had been said before, when the request named an earlier response or the same one again, after a failed turn, after 45 minutes without use and on another account. Liftgate now keeps these conversations where it keeps those of all other providers, so they can also move between providers. A response that it does not know returns `400 previous_response_not_found`. This includes the conversations on Antigravity from before this update.
