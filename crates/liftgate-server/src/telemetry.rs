@@ -9,6 +9,7 @@ use std::sync::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use liftgate_state_file::StateFileError;
 use liftgate_tool_virtualizer::strip_call_prefix;
 use liftgate_types::{
     acp::{AcpPromptBlock, AcpUsage, AvailableModel, compute_cache_hit_bps},

@@ -484,7 +484,8 @@ pub(super) async fn handle_set_context_capture<B: AcpBackend>(
     })
     .await;
     match updated {
-        Ok(summary) => Json(summary).into_response(),
+        Ok(Ok(summary)) => Json(summary).into_response(),
+        Ok(Err(err)) => settings_not_saved(&err),
         Err(err) => {
             tracing::warn!(error = ?err, "full-context capture settings task failed");
             telemetry_error(

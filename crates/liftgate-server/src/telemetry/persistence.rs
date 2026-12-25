@@ -1,8 +1,7 @@
 use super::*;
 
 use liftgate_state_file::{
-    StateFileError, create_private_dir_all, update_json_private, write_compact_json_private,
-    write_private,
+    create_private_dir_all, update_json_private, write_compact_json_private, write_private,
 };
 
 type JsonObject = serde_json::Map<String, serde_json::Value>;
@@ -225,44 +224,38 @@ pub(super) fn persist_cache_file_atomic(
 pub type SettingValues = Vec<(&'static str, serde_json::Value)>;
 
 /// Changes settings of the running gateway with `apply`, and saves the values that it returns.
-/// The next change waits until this one is saved, so the files end up with what came last.
+/// The next change waits until this one is saved, so the files end up with what came last. The
+/// gateway uses the new values even if they cannot be saved.
 pub fn change_settings<T>(
     settings_path: Option<&Path>,
     apply: impl FnOnce() -> (T, SettingValues),
-) -> T {
+) -> (T, Result<(), StateFileError>) {
     static CHANGE: Mutex<()> = Mutex::new(());
     let _change = CHANGE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (result, fields) = apply();
-    if let Some(path) = settings_path.filter(|_| !fields.is_empty()) {
-        save_settings(path, &fields);
+    let saved = settings_path
+        .filter(|_| !fields.is_empty())
+        .map_or(Ok(()), |path| save_settings(path, fields));
+    if let Err(error) = &saved {
+        tracing::warn!(?error, "failed to persist runtime settings");
     }
-    result
-}
-
-fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
-    let result = update_json_private::<JsonObject, StateFileError>(path, |map| {
-        for (key, value) in fields {
-            map.insert((*key).to_owned(), value.clone());
-        }
-        Ok(())
-    });
-    if let Err(error) = result {
-        tracing::warn!(path = %path.display(), ?error, "failed to persist runtime settings");
-        return false;
-    }
-    true
+    (result, saved)
 }
 
 /// Atomically sets `fields` inside `settings.json` (creating the file if absent) while preserving
 /// all other keys, and mirrors them into a sibling `daemon.json` owned by this process. There they
 /// no longer count as given by the command line, so a restart keeps the new values.
-fn save_settings(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
-    if !persist_settings_fields(settings_path, fields) {
-        return;
-    }
-
+fn save_settings(settings_path: &Path, fields: SettingValues) -> Result<(), StateFileError> {
+    let named = || {
+        let fields = fields.iter();
+        fields.map(|(name, value)| ((*name).to_owned(), value.clone()))
+    };
+    update_json_private::<JsonObject, StateFileError>(settings_path, |file| {
+        file.extend(named());
+        Ok(())
+    })?;
     let state_path = settings_path.with_file_name("daemon.json");
     let mirrored =
         update_json_private::<JsonObject, Option<StateFileError>>(&state_path, |state| {
@@ -270,9 +263,7 @@ fn save_settings(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
             if owner != Some(u64::from(std::process::id())) {
                 return Err(None);
             }
-            for (key, value) in fields {
-                state.insert((*key).to_owned(), value.clone());
-            }
+            state.extend(named());
             if let Some(given) = state
                 .get_mut("command_line")
                 .and_then(serde_json::Value::as_object_mut)
@@ -281,8 +272,10 @@ fn save_settings(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
             }
             Ok(())
         });
-    if let Err(Some(error)) = mirrored {
-        tracing::warn!(path = %state_path.display(), ?error, "failed to persist runtime settings");
+    match mirrored {
+        Err(Some(error)) => Err(error),
+        // Without a state of this gateway there is nothing to mirror.
+        Ok(_) | Err(None) => Ok(()),
     }
 }
 

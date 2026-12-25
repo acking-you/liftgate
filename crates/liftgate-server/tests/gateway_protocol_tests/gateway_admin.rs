@@ -160,7 +160,7 @@ async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
 }
 
 #[test]
-fn the_settings_file_keeps_the_later_of_two_changes() -> Result<(), Box<dyn std::error::Error>> {
+fn the_settings_file_keeps_the_last_change() -> Result<(), Box<dyn std::error::Error>> {
     use liftgate_server::telemetry::change_settings;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -171,22 +171,33 @@ fn the_settings_file_keeps_the_later_of_two_changes() -> Result<(), Box<dyn std:
         live.store(value, Ordering::Release);
         ((), vec![("max_low_cache_records", value.into())])
     };
-    let (saved, other) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
+    let in_file = || -> Result<Value, Box<dyn std::error::Error>> {
+        let file: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        Ok(file["max_low_cache_records"].clone())
+    };
+    let (done, other) = std::sync::mpsc::channel();
+    let ((), saved) = std::thread::scope(|scope| {
         change_settings(Some(&path), || {
             let first = apply(1);
             let (apply, path) = (&apply, &path);
-            scope.spawn(move || {
-                change_settings(Some(path), || apply(2));
-                saved.send(())
-            });
+            scope.spawn(move || done.send(change_settings(Some(path), || apply(2)).1.is_ok()));
             // If the second one could get in between, it would do so now.
             let _ = other.recv_timeout(std::time::Duration::from_millis(200));
             first
-        });
+        })
     });
-    let file: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-    assert_eq!(file["max_low_cache_records"], live.load(Ordering::Acquire));
+    saved?;
+    assert_eq!(in_file()?, live.load(Ordering::Acquire));
+
+    // A file that the gateway cannot read stays as it is, and the change says that it was not
+    // saved. Asking for the same again saves it as soon as the file is right.
+    std::fs::write(&path, "{ \"vision_offload\": true, }")?;
+    assert!(change_settings(Some(&path), || apply(3)).1.is_err());
+    assert_eq!(live.load(Ordering::Acquire), 3);
+    assert_eq!(std::fs::read(&path)?, b"{ \"vision_offload\": true, }");
+    std::fs::write(&path, "{ \"vision_offload\": true }")?;
+    change_settings(Some(&path), || apply(3)).1?;
+    assert_eq!(in_file()?, 3);
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }

@@ -10,7 +10,9 @@
 use std::sync::atomic::AtomicBool;
 
 use liftgate_route_graph::InstanceDirectory as _;
+use liftgate_state_file::StateFileError;
 use liftgate_types::config::{ModelId, ProxyUrl, is_proxy_disable_keyword};
+use liftgate_types::error::format_error_chain;
 
 use super::*;
 use crate::telemetry::{SettingValues, change_settings};
@@ -22,9 +24,25 @@ pub(super) async fn change_settings_off_worker<B: AcpBackend, T: Send + 'static>
     apply: impl FnOnce() -> (T, SettingValues) + Send + 'static,
 ) -> Result<T, Response> {
     let path = state.config.settings_path.clone();
-    tokio::task::spawn_blocking(move || change_settings(path.as_deref(), apply))
+    let changed = tokio::task::spawn_blocking(move || change_settings(path.as_deref(), apply));
+    let (result, saved) = changed
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    state.telemetry.notify_change();
+    saved.map_err(|err| settings_not_saved(&err))?;
+    Ok(result)
+}
+
+/// The answer to a change that the gateway uses, but that a restart undoes.
+pub(super) fn settings_not_saved(err: &StateFileError) -> Response {
+    let reason = format_error_chain(err);
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "api_error",
+        "settings_not_saved",
+        format!("The change is in effect, but could not be saved for the next start: {reason}"),
+        None,
+    )
 }
 
 /// Sets a switch and saves it as `name`. A request that does not say how turns it over.
@@ -105,7 +123,6 @@ pub(super) async fn handle_set_default_model<B: AcpBackend>(
         ((), vec![("default_model", value)])
     })
     .await?;
-    state.telemetry.notify_change();
     Ok(Json(json!({ "default_model": model })).into_response())
 }
 

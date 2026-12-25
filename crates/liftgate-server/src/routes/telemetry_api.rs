@@ -239,7 +239,6 @@ pub(super) async fn handle_set_vision_offload<B: AcpBackend>(
         Ok(next) => next,
         Err(failed) => return failed,
     };
-    state.telemetry.notify_change();
     Json(json!({ "vision_offload_enabled": next })).into_response()
 }
 
@@ -284,7 +283,6 @@ pub(super) async fn handle_set_mcp_tool_bridge<B: AcpBackend>(
         Ok(next) => next,
         Err(failed) => return failed,
     };
-    state.telemetry.notify_change();
     Json(json!({ "mcp_tool_bridge_enabled": next })).into_response()
 }
 
@@ -457,14 +455,15 @@ pub(super) async fn handle_set_cache_config<B: AcpBackend>(
 
     let telemetry = Arc::clone(&state.telemetry);
     let capture = parsed.capture_request_details;
-    tokio::task::spawn_blocking(move || {
+    let updated = tokio::task::spawn_blocking(move || {
         telemetry.update_cache_config(next_limit, next_threshold, capture)
     })
-    .await
-    .map_or_else(
-        |_| StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        |summary| Json(summary).into_response(),
-    )
+    .await;
+    match updated {
+        Ok(Ok(summary)) => Json(summary).into_response(),
+        Ok(Err(err)) => settings_not_saved(&err),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 fn private_dashboard_denial(req: &Request, api_key: Option<&str>) -> Option<Response> {

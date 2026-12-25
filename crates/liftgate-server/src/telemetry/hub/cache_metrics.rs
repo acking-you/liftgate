@@ -54,10 +54,10 @@ impl TelemetryHub {
         max_low_cache_records: Option<LowCacheRecordLimit>,
         low_cache_threshold_bps: Option<CacheHitThresholdBps>,
         capture_request_details: Option<bool>,
-    ) -> CacheTelemetrySummary {
+    ) -> Result<CacheTelemetrySummary, StateFileError> {
         let now_ms = unix_timestamp_ms();
         let settings_path = self.lock_inner().cache_store.settings_path.clone();
-        let (summary, prepared, evicted, payload_dir) =
+        let ((summary, prepared, evicted, payload_dir), saved) =
             change_settings(settings_path.as_deref(), || {
                 let mut guard = self.lock_inner();
                 let store = &mut guard.cache_store;
@@ -86,7 +86,7 @@ impl TelemetryHub {
         remove_payload_files(payload_dir.as_deref(), &evicted);
         self.flush_prepared_persist(prepared);
         self.notify_change();
-        summary
+        saved.map(|()| summary)
     }
 
     /// Clears persisted low-cache-hit records (and optionally resets cumulative cache counters).
