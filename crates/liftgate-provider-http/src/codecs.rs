@@ -11,6 +11,7 @@ use liftgate_types::{
     config::ProxyUrl,
     provider::{ProviderDriverKind, is_official_openai_endpoint, openai_base_url},
 };
+use liftgate_wire_turns::wire_turns;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
@@ -479,9 +480,6 @@ fn parse_model_list(driver: ProviderDriverKind, body: &Value) -> Vec<DiscoveredH
         | ProviderDriverKind::GeminiApp => Vec::new(),
     }
 }
-
-mod turns;
-use turns::wire_turns;
 
 mod openai;
 use openai::*;

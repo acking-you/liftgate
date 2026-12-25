@@ -149,15 +149,8 @@ pub(super) fn build_google_gemini_request(
         .unwrap_or(input.model.trim());
     let url = format!("{base}/v1beta/models/{model_clean}:streamGenerateContent?alt=sse");
 
-    let mut call_names_by_id: HashMap<&str, &str> = HashMap::new();
-    for msg in &input.messages {
-        for part in &msg.parts {
-            if let CanonicalPart::ToolCall { call_id, name, .. } = part {
-                call_names_by_id.insert(call_id.as_str(), name.as_str());
-            }
-        }
-    }
-
+    // An ID can come again for another tool, so this holds what was called last.
+    let mut call_names_by_id: HashMap<String, String> = HashMap::new();
     let mut contents: Vec<(&'static str, Vec<Value>)> = Vec::new();
     let push_part =
         |role: &'static str, part: Value, list: &mut Vec<(&'static str, Vec<Value>)>| {
@@ -229,16 +222,14 @@ pub(super) fn build_google_gemini_request(
                         m.insert("thoughtSignature".to_owned(), Value::String(sig.clone()));
                     }
                     push_part("model", part_obj, &mut contents);
+                    call_names_by_id.insert(call_id.clone(), name.clone());
                 }
                 CanonicalPart::ToolResult {
                     call_id,
                     output,
                     is_error,
                 } => {
-                    let fn_name = call_names_by_id
-                        .get(call_id.as_str())
-                        .copied()
-                        .unwrap_or("tool");
+                    let fn_name = call_names_by_id.get(call_id).map_or("tool", String::as_str);
                     push_part(
                         "user",
                         json!({

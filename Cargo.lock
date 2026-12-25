@@ -2132,6 +2132,7 @@ dependencies = [
  "liftgate-provider-activity",
  "liftgate-provider-stateful",
  "liftgate-types",
+ "liftgate-wire-turns",
  "serde_json",
  "tokio",
 ]
@@ -2678,6 +2679,13 @@ name = "liftgate-web-build"
 version = "0.3.63"
 dependencies = [
  "liftgate-executable-path",
+]
+
+[[package]]
+name = "liftgate-wire-turns"
+version = "0.3.63"
+dependencies = [
+ "liftgate-types",
 ]
 
 [[package]]

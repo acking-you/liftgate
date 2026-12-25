@@ -310,27 +310,23 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         json!({"mode":"ANY","allowedFunctionNames":["Bash"]})
     );
 
-    // Both providers want one result for each call of a step, right behind the calls. Codex puts
-    // what its tool hooks add in front of a result or between two calls, and can send more output
-    // for a call, also for an earlier one. Between two results there can be a picture, or a note.
+    // Both providers want one result for each call of a step, right behind the calls, and Gemini
+    // in their order. Codex puts what its tool hooks add in front of a result or between two calls,
+    // and can send more output for a call, also for an earlier one. Claude Code sends the result
+    // first that is done first. Between two results there can be a picture, or a note.
     let text = |text: &str| CanonicalPart::Text(text.to_owned());
     let call = |id: &str| CanonicalPart::ToolCall {
         call_id: id.to_owned(),
         name: "Bash".to_owned(),
-        arguments: "{}".to_owned(),
+        arguments: json!({ "call": id }).to_string(),
         is_custom: false,
     };
-    let result = |id: &str| CanonicalPart::ToolResult {
+    let result = |id: &str, output: &str, is_error| CanonicalPart::ToolResult {
         call_id: id.to_owned(),
-        output: "ok".to_owned(),
-        is_error: false,
+        output: output.to_owned(),
+        is_error,
     };
-    let failed = CanonicalPart::ToolResult {
-        call_id: "a".to_owned(),
-        output: "too late".to_owned(),
-        is_error: true,
-    };
-    let picture = CanonicalPart::ImageBase64 {
+    let picture = || CanonicalPart::ImageBase64 {
         media_type: "image/png".to_owned(),
         data: "iVBORw0KGgo=".to_owned(),
         declared_media_type: None,
@@ -341,61 +337,115 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         (CanonicalRole::Assistant, vec![call("a")]),
         (
             CanonicalRole::User,
-            vec![text("a hook"), result("a"), picture.clone()],
+            vec![result("a", "A", false), picture()],
         ),
         (CanonicalRole::Assistant, vec![call("b")]),
-        (CanonicalRole::User, vec![text("a hook")]),
+        (CanonicalRole::User, vec![text("hook")]),
         (CanonicalRole::Assistant, vec![call("c")]),
-        (CanonicalRole::User, vec![result("b"), result("c")]),
-        (CanonicalRole::Assistant, vec![call("d"), call("e")]),
         (
             CanonicalRole::User,
-            vec![result("d"), picture.clone(), text("a note"), result("e")],
+            vec![
+                result("c", "C", false),
+                picture(),
+                result("b", "B", true),
+                result("b", "more", false),
+            ],
         ),
-        (CanonicalRole::User, vec![failed, picture, result("e")]),
+        (
+            CanonicalRole::Assistant,
+            vec![call("d"), call("e"), call("f")],
+        ),
+        (
+            CanonicalRole::User,
+            vec![
+                result("d", "D", false),
+                text("note"),
+                result("f", "F", false),
+                result("e", "E", false),
+            ],
+        ),
+        (
+            CanonicalRole::User,
+            vec![
+                result("f", "more", true),
+                result("a", "late", true),
+                picture(),
+            ],
+        ),
         (CanonicalRole::User, vec![text("What now?")]),
+        (CanonicalRole::Assistant, vec![text("Nothing")]),
+        (
+            CanonicalRole::User,
+            vec![text("Thanks"), result("b", "later", false)],
+        ),
     ]
     .map(|(role, parts)| CanonicalMessage { role, parts });
-    for (driver, model, turns, parts, expected) in [
+    let expected = [
+        "Look at them",
+        "call a",
+        "A, picture",
+        "call b, call c",
+        "error B\nmore, C, hook, [Image from tool result 2 of 2], picture",
+        "call d, call e, call f",
+        "D, E\n[Error from the earlier call of `Bash` (a)]\nlate, error F\nmore, \
+         [Between tool results 1 and 3], note, \
+         [Image from the earlier call of `Bash` (a)], picture, What now?",
+        "Nothing",
+        "Thanks, [More output from the earlier call of `Bash` (b)]\nlater",
+    ];
+    for (driver, model, turns, parts) in [
         (
             ProviderDriverKind::AnthropicMessages,
             "claude-sonnet-4-6",
             "messages",
             "content",
-            "text | tool_use | tool_result text text image | \
-             tool_use tool_use | tool_result tool_result text | \
-             tool_use tool_use | tool_result tool_result text image text text text image text",
         ),
         (
             ProviderDriverKind::GoogleGemini,
             "gemini-2.5-pro",
             "contents",
             "parts",
-            "text | functionCall | functionResponse | text text inlineData | \
-             functionCall functionCall | functionResponse functionResponse | text | \
-             functionCall functionCall | functionResponse functionResponse | \
-             text inlineData text text text inlineData text",
         ),
     ] {
         let body = encode_all(driver, model, &messages);
-        let kinds = |turn: &Value| {
-            let parts = turn[parts].as_array().unwrap().iter();
-            let kinds = parts.map(|part| match part["type"].as_str() {
-                Some(kind) => kind.to_owned(),
-                None => part.as_object().unwrap().keys().next().unwrap().clone(),
-            });
-            kinds.collect::<Vec<_>>().join(" ")
+        let show = |part: &Value| {
+            let find = |paths: [&str; 2]| paths.iter().find_map(|path| part.pointer(path));
+            if let Some(id) = find(["/input/call", "/functionCall/args/call"]) {
+                return format!("call {}", id.as_str().unwrap());
+            }
+            let result = find(["/content", "/functionResponse/response/result"]);
+            let Some(text) = result.or(part.get("text")) else {
+                return "picture".to_owned();
+            };
+            let failed = find(["/is_error", "/functionResponse/response/is_error"]);
+            let mark = if failed == Some(&json!(true)) {
+                "error "
+            } else {
+                ""
+            };
+            format!("{mark}{}", text.as_str().unwrap())
         };
-        let turns = body[turns].as_array().unwrap().iter().map(kinds);
-        assert_eq!(turns.collect::<Vec<_>>().join(" | "), expected);
-        for once in [
-            "[Image from tool result 1 of 2]",
-            "[Between tool results 1 and 2]",
-            r"ok\nok\n[Error from the earlier call of `Bash` (a)]\ntoo late",
-            "[Image from the earlier call of `Bash` (a)]",
-        ] {
-            assert_eq!(body.to_string().matches(once).count(), 1, "{once}: {body}");
+        // Gemini gets the results as a turn of their own, in front of what follows them.
+        let mut shown: Vec<(&Value, String)> = Vec::new();
+        let mut open = 0;
+        for turn in body[turns].as_array().unwrap() {
+            let parts = turn[parts].as_array().unwrap();
+            let results = parts.iter().filter(|part| {
+                part["type"] == "tool_result" || part.get("functionResponse").is_some()
+            });
+            assert_eq!(results.count(), open, "{body}");
+            let calls = parts.iter().filter(|part| show(part).starts_with("call "));
+            open = calls.count();
+            let line = parts.iter().map(show).collect::<Vec<_>>().join(", ");
+            match shown.last_mut() {
+                Some((role, before)) if **role == turn["role"] => *before += &format!(", {line}"),
+                _ => shown.push((&turn["role"], line)),
+            }
         }
+        assert_eq!(
+            shown.iter().map(|(_, line)| line).collect::<Vec<_>>(),
+            expected
+        );
     }
 
     let (tx, mut rx) = mpsc::channel(32);

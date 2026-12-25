@@ -87,14 +87,14 @@ Two provider families then diverge:
 - **Stateless HTTP APIs** (`/v1/responses`, `/v1/messages`,
   `streamGenerateContent`) receive the full conversation each step. Liftgate
   replays Gemini thought signatures and Anthropic signed thinking on tool
-  continuations, puts one result for each call right behind the calls of a step
-  for both, aligns Anthropic `cache_control` breakpoints, and answers
-  gateway-local tool calls (tool search, `web_fetch`) as automatic 0-RTT
-  continuation steps on the same client stream. Plain `http://` endpoints use a
-  pure-Rust HTTP/1.1 client; `https://` goes through a supervised `curl` that
-  reads its config, including the key, from stdin. Upstream bodies, chunks and
-  SSE frames are size-bounded, and a stream that ends without its terminal event
-  is an error, never a truncated success.
+  continuations, puts the results of a step right behind its calls and in their
+  order for both (`liftgate-wire-turns`), aligns Anthropic `cache_control`
+  breakpoints, and answers gateway-local tool calls (tool search, `web_fetch`)
+  as automatic 0-RTT continuation steps on the same client stream. Plain
+  `http://` endpoints use a pure-Rust HTTP/1.1 client; `https://` goes through
+  a supervised `curl` that reads its config, including the key, from stdin.
+  Upstream bodies, chunks and SSE frames are size-bounded, and a stream that
+  ends without its terminal event is an error, never a truncated success.
 
 A request that names a response in `previous_response_id` gets the conversation
 of that response in front and is then one like any other. Only messages at its
@@ -588,6 +588,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-resumable-sessions` | bounded owner-only ledger of cleanly completed ACP sessions (`resumable-sessions.json`) resumable via `session/resume` across idle reaps, `agy` upgrades and gateway restarts; no async runtime or HTTP |
 | `crates/liftgate-response-history` | what Responses clients name instead of sending it again: the conversations behind `previous_response_id` and the output items behind `item_reference`, bounded in memory, the recent ones in `continuations.json`; needs an async runtime only to write in the background |
 | `crates/liftgate-media-retention` | outbound multimodal retention pass keeping the 10 most recent media parts without mutating stored/hashed history |
+| `crates/liftgate-wire-turns` | the turns of a conversation as Anthropic and Gemini take them: one result for each tool call of a step, right behind its calls and in their order, then all else, with a line for what stood between two results; no async runtime, HTTP or I/O |
 | `crates/liftgate-live-conversations` | bounded memory-only copy of watched turns (history, streamed answer and reasoning) behind the dashboard's Live page; nothing kept unless a page watches |
 | `crates/liftgate-images` | Image provider contract, validated options, bounded raster processing and result encoding |
 | `crates/liftgate-provider-agy-images` | Official Antigravity image subagent and conversation artifact selection |
@@ -709,7 +710,9 @@ liftgate-provider-chat     -> liftgate-provider-activity, liftgate-route-graph,
                               liftgate-types
 liftgate-grok-bot-auth     -> liftgate-http-transport, liftgate-process-group,
                               liftgate-route-graph, liftgate-types
-liftgate-provider-http     -> liftgate-http-transport, liftgate-provider-stateful
+liftgate-provider-http     -> liftgate-http-transport, liftgate-provider-stateful,
+                              liftgate-wire-turns
+liftgate-wire-turns        -> liftgate-types
 liftgate-http-transport, liftgate-provider-stateful -> liftgate-process-group
 liftgate-core, liftgate-server -> liftgate-desktop-catalog -> liftgate-types
 liftgate-server -> liftgate-acp-banners, liftgate-xml-tools
