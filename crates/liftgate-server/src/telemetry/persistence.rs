@@ -244,7 +244,8 @@ fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) ->
 }
 
 /// Atomically sets `fields` inside `settings.json` (creating the file if absent) while preserving
-/// all other keys, and mirrors them into a sibling `daemon.json` owned by this process.
+/// all other keys, and mirrors them into a sibling `daemon.json` owned by this process. There they
+/// no longer count as given by the command line, so a restart keeps the new values.
 pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
     if !persist_settings_fields(settings_path, fields) {
         return;
@@ -260,6 +261,12 @@ pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_js
         {
             for (key, value) in fields {
                 daemon_map.insert((*key).to_owned(), value.clone());
+            }
+            if let Some(given) = daemon_map
+                .get_mut("command_line")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                given.retain(|name| fields.iter().all(|(key, _)| name != key));
             }
             if let Ok(mut daemon_json) = serde_json::to_vec_pretty(&daemon_map) {
                 daemon_json.push(b'\n');
@@ -292,7 +299,7 @@ pub(super) fn sync_settings_json_cache_fields(
     low_cache_threshold_bps: CacheHitThresholdBps,
     capture_request_details: bool,
 ) {
-    persist_settings_fields(
+    sync_settings_json_fields(
         settings_path,
         &[
             ("max_low_cache_records", max_low_cache_records.get().into()),

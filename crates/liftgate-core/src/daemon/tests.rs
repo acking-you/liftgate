@@ -27,6 +27,7 @@ fn managed_daemon_api_key_takes_precedence_over_ambient_env_unless_explicitly_ov
         capture_full_context: false,
         max_context_captures: liftgate_types::config::ContextCaptureRecordLimit::default(),
         max_context_capture_mib: liftgate_types::config::ContextCaptureDiskMib::default(),
+        command_line: None,
         resources: None,
         max_line_bytes: liftgate_types::config::DEFAULT_MAX_LINE_BYTES,
         max_body_bytes: liftgate_types::config::DEFAULT_MAX_BODY_BYTES,

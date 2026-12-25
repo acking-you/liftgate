@@ -450,7 +450,7 @@ pub async fn execute_daemon_respawn(
     if prev.pid != args.old_pid {
         return Ok(());
     }
-    let serve_cfg = daemon::serve_args_from_daemon_state(&prev);
+    let serve_cfg = daemon::serve_args_from_daemon_state(&prev, &state_paths.read_settings()?);
     let current_exe = std::env::current_exe().ok();
     let _ = daemon::start_locked(
         state_paths,

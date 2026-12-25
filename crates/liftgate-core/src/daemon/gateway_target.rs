@@ -302,7 +302,7 @@ pub(super) async fn ensure_local_gateway(
             ..ServeArgs::default()
         };
         if let Some(m) = preferred_model.filter(|s| !s.trim().is_empty()) {
-            serve.default_model = m.to_owned();
+            serve.default_model = Some(m.to_owned());
         }
         let daemon = start_daemon_with_options(state_paths, None, serve, false, allow_missing_agy)
             .await?
@@ -354,9 +354,13 @@ pub(super) async fn ensure_local_gateway(
     {
         return Ok(ActiveGatewayTarget {
             dashboard_url: format!("{}/", fallback_client.base_url()),
-            default_model: preferred_model
-                .unwrap_or(&default_serve.default_model)
-                .to_owned(),
+            default_model: resolve_effective_default_model(
+                preferred_model
+                    .filter(|s| !s.trim().is_empty())
+                    .or(default_serve.default_model.as_deref()),
+                &state_paths.read_settings()?,
+            )?
+            .into(),
             api_key: fallback_key,
             client: fallback_client,
             is_remote: false,
@@ -377,7 +381,7 @@ pub(super) async fn ensure_local_gateway(
         serve.api_key = Some(key);
     }
     if let Some(m) = preferred_model.filter(|s| !s.trim().is_empty()) {
-        serve.default_model = m.to_owned();
+        serve.default_model = Some(m.to_owned());
     }
     let daemon = start_daemon_with_options(state_paths, None, serve, false, allow_missing_agy)
         .await?

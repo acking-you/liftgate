@@ -123,11 +123,12 @@ pub async fn execute_upgrade_with_progress(
         daemon::stop_registered_daemon(state_paths).await?
     };
 
+    let settings = state_paths.read_settings().unwrap_or_default();
     let mut outcome = match staged.install() {
         Ok(outcome) => outcome,
         Err(error) => {
             if let Some(previous) = previous {
-                let serve_cfg = daemon::serve_args_from_daemon_state(&previous);
+                let serve_cfg = daemon::serve_args_from_daemon_state(&previous, &settings);
                 let _ =
                     daemon::start_daemon_with_exe(state_paths, Some(current_exe), serve_cfg, false)
                         .await;
@@ -142,7 +143,7 @@ pub async fn execute_upgrade_with_progress(
         let restart = if legacy_target {
             restart_legacy_binary(state_paths, new_daemon_exe, previous).await
         } else {
-            let serve_cfg = daemon::serve_args_from_daemon_state(&previous);
+            let serve_cfg = daemon::serve_args_from_daemon_state(&previous, &settings);
             daemon::start_daemon_with_exe(state_paths, Some(new_daemon_exe), serve_cfg, false)
                 .await
                 .map(|_| true)

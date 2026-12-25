@@ -230,7 +230,12 @@ async fn poll_gateway_snapshot(
                 .map(|d| d.default_model.clone())
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or(default_serve.default_model);
+        .unwrap_or_else(|| {
+            start_model(
+                &default_serve,
+                &state_paths.read_settings().unwrap_or_default(),
+            )
+        });
     let fast_model = resolve_fast_model(None, &default_model, &models);
     let title_model = if healthy && managed_alive {
         Some(title_model(Some(&state_paths.title_model_file())).await)

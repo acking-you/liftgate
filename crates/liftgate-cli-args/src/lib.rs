@@ -394,13 +394,10 @@ pub struct ServeArgs {
     #[arg(long, env = "AGY_BIN")]
     pub agy_bin: Option<PathBuf>,
 
-    /// Default ACP model identifier when caller requests an unknown/generic model name.
-    #[arg(
-        long,
-        env = "AGY_DEFAULT_MODEL",
-        default_value = "gemini-4-carbon-high"
-    )]
-    pub default_model: String,
+    /// Default ACP model identifier when caller requests an unknown/generic model name
+    /// (the one saved in the dashboard, else `gemini-4-carbon-high`).
+    #[arg(long, env = "AGY_DEFAULT_MODEL")]
+    pub default_model: Option<String>,
 
     /// Default ACP session mode (`auto`, `accept-edits`, `default`, `plan`).
     #[arg(long, env = "AGY_ACP_MODE", default_value = "default")]
@@ -531,8 +528,7 @@ impl Default for ServeArgs {
             .map(PathBuf::from);
         let default_model = std::env::var("AGY_DEFAULT_MODEL")
             .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "gemini-4-carbon-high".to_owned());
+            .filter(|s| !s.trim().is_empty());
         let acp_mode = std::env::var("AGY_ACP_MODE")
             .ok()
             .filter(|s| !s.trim().is_empty())

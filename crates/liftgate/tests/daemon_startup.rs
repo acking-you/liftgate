@@ -1,5 +1,6 @@
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 
@@ -65,6 +66,22 @@ impl Gateway {
         fs::read(self.dir.join("daemon.json"))
             .ok()
             .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn api(&self, method: &str, path: &str, body: &str) -> Value {
+        let mut stream = TcpStream::connect(self.addr).unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            self.addr,
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{response}");
+        serde_json::from_str(body).unwrap()
     }
 }
 
@@ -383,6 +400,55 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
         serde_json::from_slice::<Value>(&status.stdout).unwrap()["pid"],
         pid
     );
+
+    // A restart keeps what the command line gave, unless the page changed it since, and takes the
+    // rest from the user's file. The options do not get into that file.
+    let settings = gateway.dir.join("settings.json");
+    let edit = |path: &std::path::Path, change: &dyn Fn(&mut Value)| {
+        let mut json: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        change(&mut json);
+        fs::write(path, json.to_string()).unwrap();
+    };
+    let restart = |args: &[&str]| {
+        success(gateway.command("restart").args(args).output().unwrap());
+        gateway.api("GET", "/api/telemetry/snapshot", "")
+    };
+    restart(&[
+        "--capture-full-context",
+        "true",
+        "--low-cache-threshold-pct",
+        "40",
+    ]);
+    gateway.api(
+        "POST",
+        "/api/telemetry/cache-config",
+        r#"{"capture_request_details":false,"low_cache_threshold_bps":8550}"#,
+    );
+    gateway.api(
+        "PUT",
+        "/api/settings/default-model",
+        r#"{"model":"page-choice","force":true}"#,
+    );
+    edit(&settings, &|file| file["max_context_captures"] = 7.into());
+    for is_earlier_version in [false, true] {
+        if is_earlier_version {
+            // It left the old value here, and did not say what the command line gave.
+            edit(&gateway.dir.join("daemon.json"), &|file| {
+                file["capture_low_cache_request_details"] = true.into();
+                file.as_object_mut().unwrap().remove("command_line");
+            });
+        }
+        let live = restart(&[]);
+        let (cache, context) = (&live["cache_telemetry"], &live["context_capture"]);
+        assert_eq!(cache["capture_request_details"], false);
+        assert_eq!(cache["low_cache_threshold_bps"], 8550);
+        assert_eq!(context["max_records"], 7);
+        assert_eq!(context["enabled"], true);
+        assert_eq!(live["acp_process"]["default_model"], "page-choice");
+    }
+    let file: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert!(file.get("capture_full_context").is_none(), "{file}");
+
     success(gateway.command("stop").output().unwrap());
     assert!(TcpListener::bind(gateway.addr).is_ok());
 }
@@ -455,8 +521,6 @@ fn check_turn(gateway: &Gateway, id: &str, starts: usize) {
 
 #[cfg(unix)]
 fn check_workspace(gateway: &Gateway, id: &str, extra: &[Value], client: bool, starts: usize) {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
     use std::time::Duration;
 
     let mut tools = vec![

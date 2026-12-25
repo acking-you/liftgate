@@ -13,7 +13,8 @@ use crate::cli::{
 use crate::daemon::{ensure_gateway_ready_for_target, resolve_client_api_key};
 use crate::error::CliError;
 use crate::state::{
-    EffectiveTargetMode, StatePaths, format_connect_url, resolve_effective_target_mode,
+    EffectiveTargetMode, StatePaths, format_connect_url, resolve_effective_default_model,
+    resolve_effective_target_mode,
 };
 use liftgate_workbuddy_home::Build;
 
@@ -749,8 +750,12 @@ pub async fn execute_config_sync(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| live_target.as_ref().map(|t| t.default_model.clone()))
-        .or_else(|| daemon.as_ref().map(|d| d.default_model.clone()))
-        .unwrap_or(default_serve.default_model);
+        .or_else(|| daemon.as_ref().map(|d| d.default_model.clone()));
+    let primary_model = match primary_model {
+        Some(model) => model,
+        None => resolve_effective_default_model(default_serve.default_model.as_deref(), &settings)?
+            .into(),
+    };
 
     let discovered_models = if let Some(t) = &live_target {
         t.client.fetch_models().await.unwrap_or_default()
