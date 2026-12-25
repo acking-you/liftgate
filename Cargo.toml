@@ -50,6 +50,7 @@ members = [
     "crates/liftgate-tool-virtualizer",
     "crates/liftgate-tool-failures",
     "crates/liftgate-media-retention",
+    "crates/liftgate-wire-turns",
     "crates/liftgate-live-conversations",
     "crates/liftgate-route-graph",
     "crates/liftgate-route-orchestrator",
@@ -185,6 +186,7 @@ liftgate-tool-input = { path = "crates/liftgate-tool-input" }
 liftgate-tool-virtualizer = { path = "crates/liftgate-tool-virtualizer", default-features = false }
 liftgate-tool-failures = { path = "crates/liftgate-tool-failures", default-features = false }
 liftgate-media-retention = { path = "crates/liftgate-media-retention", default-features = false }
+liftgate-wire-turns = { path = "crates/liftgate-wire-turns", default-features = false }
 liftgate-live-conversations = { path = "crates/liftgate-live-conversations", default-features = false }
 liftgate-route-graph = { path = "crates/liftgate-route-graph", default-features = false }
 liftgate-route-orchestrator = { path = "crates/liftgate-route-orchestrator", default-features = false }

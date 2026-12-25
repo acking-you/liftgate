@@ -1,0 +1,14 @@
+[package]
+name = "liftgate-wire-turns"
+description = "The turns of a conversation as Anthropic and Gemini take them: one result for each tool call of a step, right behind its calls and in their order"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-types = { workspace = true }

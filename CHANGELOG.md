@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex works on Anthropic providers with tool hooks that add context. Codex puts what a hook adds between the tool call and its result, or between two calls. Anthropic refuses that, and Gemini refuses it between two calls. Liftgate now sends all calls of a step together, and their results right behind them.
+- Codex works on Anthropic and Gemini providers when a script in its Code Mode calls `notify()`. This gives one call a second result, which can also come after later calls, and these providers refuse both. The model now gets it as part of the first one, or, after later calls, with what comes at that time and with a line that names the call.
+- On Anthropic and Gemini providers, a conversation goes on after more than 10 pictures if the model read several of them at once. These providers want the results of parallel calls together. But each picture stood behind its own result, and so did the note that Liftgate puts in the place of a picture as soon as there are more than 10. With such a note, every further request failed. Now all results come first. A line in front of a picture says which result it belongs to if that is not clear.
+- Gemini gets the results of parallel calls in the order of the calls. Claude Code sends the result first that is done first, so Gemini could take it for the result of another call.
+
 ## [0.3.63] - 2026-12-25
 
 ### Fixed
