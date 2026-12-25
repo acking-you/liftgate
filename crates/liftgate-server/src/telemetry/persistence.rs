@@ -1,7 +1,8 @@
 use super::*;
 
 use liftgate_state_file::{
-    create_private_dir_all, update_json_private, write_compact_json_private, write_private,
+    create_private_dir_all, read_json_lenient, update_json_private, write_compact_json_private,
+    write_private,
 };
 
 type JsonObject = serde_json::Map<String, serde_json::Value>;
@@ -273,10 +274,23 @@ fn save_settings(settings_path: &Path, fields: SettingValues) -> Result<(), Stat
             Ok(())
         });
     match mirrored {
-        Err(Some(error)) => Err(error),
+        Err(Some(error)) if is_option(&state_path, &fields) => Err(error),
+        Err(Some(error)) => {
+            tracing::warn!(?error, "failed to update the state of the gateway");
+            Ok(())
+        }
         // Without a state of this gateway there is nothing to mirror.
         Ok(_) | Err(None) => Ok(()),
     }
+}
+
+/// Whether a restart would use what the command line gave for one of `fields`, not the file.
+fn is_option(state_path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
+    let state = read_json_lenient::<JsonObject>(state_path).unwrap_or_default();
+    let given = state
+        .get("command_line")
+        .and_then(serde_json::Value::as_object);
+    given.is_some_and(|given| fields.iter().any(|(name, _)| given.contains_key(*name)))
 }
 
 pub(super) fn remove_capture_files(dir: Option<&Path>, records: &[ContextCaptureRecord]) {

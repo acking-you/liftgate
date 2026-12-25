@@ -40,7 +40,7 @@ pub(super) fn settings_not_saved(err: &StateFileError) -> Response {
         StatusCode::INTERNAL_SERVER_ERROR,
         "api_error",
         "settings_not_saved",
-        format!("The change is in effect, but could not be saved for the next start: {reason}"),
+        format!("The change was not saved ({reason}). The gateway uses it until the next start."),
         None,
     )
 }

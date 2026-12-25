@@ -166,6 +166,9 @@ fn the_settings_file_keeps_the_last_change() -> Result<(), Box<dyn std::error::E
 
     let dir = std::env::temp_dir().join(format!("lg-settings-{}", uuid::Uuid::new_v4()));
     let path = dir.join("settings.json");
+    // What a gateway before this one left there does not matter.
+    std::fs::create_dir(&dir)?;
+    std::fs::write(dir.join("daemon.json"), "")?;
     let live = AtomicU64::new(0);
     let apply = |value| {
         live.store(value, Ordering::Release);
