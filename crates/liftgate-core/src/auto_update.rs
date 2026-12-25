@@ -22,6 +22,7 @@ use liftgate_server::{
     session_pool::SessionPool,
     telemetry::TelemetryHub,
 };
+use liftgate_state_file::{StateFileError, update_json_private};
 use liftgate_types::{
     config::{AutoUpdateIntervalMins, AutoUpdateTarget},
     telemetry::{AutoUpdateLastOutcome, AutoUpdateTelemetrySummary},
@@ -40,7 +41,9 @@ use crate::cli::{
 use crate::daemon;
 use crate::desktop;
 use crate::error::CliError;
-use crate::state::{LiftgateSettings, StatePaths, now_unix_ms, resolve_effective_agy_bin};
+use crate::state::{
+    DaemonState, LiftgateSettings, StatePaths, now_unix_ms, resolve_effective_agy_bin,
+};
 use crate::upgrade::{self, IdleSelfUpgradeOutcome, SemVer};
 
 const DAEMON_RESPAWN_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -121,15 +124,24 @@ pub fn evaluate_local_client_idle(state_paths: &StatePaths) -> IdleGateEvaluatio
 /// `settings.json` is mutated so `lg status` and `start_daemon` stay consistent without a restart.
 pub fn sync_daemon_state_toggles(state_paths: &StatePaths, settings: &LiftgateSettings) {
     if let Ok(Some(_control)) = daemon::registration::try_control_lock(state_paths)
-        && let Ok(Some(mut d)) = state_paths.read_daemon()
+        && let Ok(Some(d)) = state_paths.read_daemon()
         && !d.phase.is_starting()
         && daemon::is_pid_alive(d.pid)
         && (d.lg_auto_update != settings.lg_auto_update
             || d.agy_auto_update != settings.agy_auto_update)
     {
-        d.lg_auto_update = settings.lg_auto_update;
-        d.agy_auto_update = settings.agy_auto_update;
-        let _ = state_paths.write_daemon(&d);
+        // The gateway saves its other settings there, too, and takes the same lock.
+        let _ = update_json_private::<Option<DaemonState>, Option<StateFileError>>(
+            &state_paths.daemon_file(),
+            |state| {
+                let Some(state) = state.as_mut().filter(|state| state.pid == d.pid) else {
+                    return Err(None);
+                };
+                state.lg_auto_update = settings.lg_auto_update;
+                state.agy_auto_update = settings.agy_auto_update;
+                Ok(())
+            },
+        );
     }
 }
 
@@ -450,7 +462,7 @@ pub async fn execute_daemon_respawn(
     if prev.pid != args.old_pid {
         return Ok(());
     }
-    let serve_cfg = daemon::serve_args_from_daemon_state(&prev);
+    let serve_cfg = daemon::serve_args_from_daemon_state(state_paths, &prev)?;
     let current_exe = std::env::current_exe().ok();
     let _ = daemon::start_locked(
         state_paths,

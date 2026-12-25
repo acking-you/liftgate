@@ -377,6 +377,21 @@ fn note_agy_catalogs<B: AcpBackend>(state: &AppState<B>) {
     }
 }
 
+/// Ends the idle processes of Antigravity instances that no new turn can go to: they were turned
+/// off, maybe only tested, or another process has taken the place of this one.
+async fn park_unused_agy<B: AcpBackend>(state: &AppState<B>) {
+    let registry = state.telemetry.provider_registry();
+    for (id, worker) in state.agy_backends.worker_candidates() {
+        let is_on = id
+            .as_deref()
+            .and_then(|id| registry.profile(&ProviderId::try_new(id).ok()?))
+            .is_some_and(|profile| profile.enabled);
+        if !is_on && !worker.needs_worker() {
+            state.pool.park_worker(id.as_deref(), &worker).await;
+        }
+    }
+}
+
 async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
     let ended = state
         .telemetry
@@ -386,6 +401,7 @@ async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
     if ended > 0 {
         tracing::info!(ended_sessions = ended, "ended expired idle CLI sessions");
     }
+    park_unused_agy(state).await;
     let limits = liftgate_resource_budget::limits();
     // Exclude the gap between a cold checkout and registering its first lease.
     let Some(_turn) = liftgate_resource_budget::Permit::maintenance() else {

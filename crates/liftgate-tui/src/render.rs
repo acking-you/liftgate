@@ -46,7 +46,10 @@ use liftgate_core::{
     state::{DaemonState, EffectiveTargetMode, StatePaths, resolve_effective_target_mode},
     upgrade::execute_upgrade_with_progress,
 };
-use liftgate_types::telemetry::{ProviderReadiness, TaskPhase, TaskProtocol};
+use liftgate_types::provider::ProviderId;
+use liftgate_types::telemetry::{
+    ProviderReadiness, ProviderTelemetrySummary, TaskPhase, TaskProtocol,
+};
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -294,7 +297,17 @@ pub async fn run_status(state_paths: &StatePaths, args: StatusArgs) -> Result<()
         let mut table = ui::new_table(&["Subsystem", "Status", "Telemetry Summary"]);
 
         let acp = &snap.acp_process;
-        let (label, tone, detail) = if acp.standby {
+        let is_off = |p: &ProviderTelemetrySummary| p.id == ProviderId::AGY && !p.enabled;
+        let (label, tone, detail) = if !acp.connected && snap.providers.iter().any(is_off) {
+            (
+                "off",
+                Tone::Muted,
+                format!(
+                    "built-in instance turned off · model={} · mode={}",
+                    acp.default_model, acp.acp_mode
+                ),
+            )
+        } else if acp.standby {
             (
                 "standby",
                 Tone::Info,

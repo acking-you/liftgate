@@ -23,7 +23,7 @@ use liftgate_server::{
     tool_calls::ToolCallLimits,
     turn_runner::GatewayRuntimeConfig,
 };
-use liftgate_types::config::{AcpModeId, ModelId};
+use liftgate_types::config::AcpModeId;
 
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -34,13 +34,15 @@ use crate::daemon::{
     serve_args_from_daemon_state,
 };
 use crate::error::CliError;
+use crate::start_options::StartOptions;
 use crate::state::{
     DaemonPhase, StatePaths, format_connect_url, resolve_effective_agy_auto_update,
     resolve_effective_agy_bin, resolve_effective_capture_full_context,
-    resolve_effective_lg_auto_update, resolve_effective_low_cache_capture_payload,
-    resolve_effective_low_cache_threshold_bps, resolve_effective_max_context_capture_mib,
-    resolve_effective_max_context_captures, resolve_effective_max_low_cache_records,
-    resolve_effective_mcp_tool_bridge, resolve_effective_vision_offload,
+    resolve_effective_default_model, resolve_effective_lg_auto_update,
+    resolve_effective_low_cache_capture_payload, resolve_effective_low_cache_threshold_bps,
+    resolve_effective_max_context_capture_mib, resolve_effective_max_context_captures,
+    resolve_effective_max_low_cache_records, resolve_effective_mcp_tool_bridge,
+    resolve_effective_vision_offload,
 };
 
 pub const ENV_SHUTDOWN_TOKEN: &str = "LIFTGATE_SHUTDOWN_TOKEN";
@@ -151,7 +153,11 @@ pub async fn run_serve_with_hook(
 /// through shutdown. The launching terminal can disconnect at any point.
 pub async fn run_managed_serve(paths: &StatePaths) -> Result<(), CliError> {
     let mut launch = ManagedLaunch::claim(paths).await?;
-    let mut args = serve_args_from_daemon_state(&launch.state);
+    let mut args = serve_args_from_daemon_state(paths, &launch.state)?;
+    if launch.state.command_line.is_none() {
+        // The launcher of an earlier version wrote down what it would have used itself.
+        StartOptions::given(&args)?.note_in(&mut launch.state, &paths.read_settings()?);
+    }
     args.agy_proxy = Some(
         launch
             .state
@@ -195,7 +201,6 @@ async fn serve_inner(
         &mut args.web_origin,
         api_key.is_some(),
     )?;
-    let default_model = ModelId::try_new(&args.default_model)?;
     let acp_mode = AcpModeId::try_new(&args.acp_mode)?;
     let resources = crate::resources::for_gateway(&args)?;
     let limits = crate::resources::gateway_limits(&resources.effective)?;
@@ -210,6 +215,7 @@ async fn serve_inner(
     );
 
     let settings = state_paths.read_settings()?;
+    let default_model = resolve_effective_default_model(args.default_model.as_deref(), &settings)?;
     let lg_auto_update_enabled =
         resolve_effective_lg_auto_update(args.lg_auto_update, args.no_lg_auto_update, &settings);
     let auto_update_enabled =

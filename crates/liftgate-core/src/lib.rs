@@ -21,6 +21,7 @@ pub mod harness;
 pub mod provider_cmd;
 pub mod resources;
 pub mod serve;
+pub mod start_options;
 pub mod state;
 pub mod terminal;
 pub mod upgrade;

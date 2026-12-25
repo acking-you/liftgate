@@ -2,9 +2,13 @@ use super::*;
 
 fn build_telemetry_snapshot<B: AcpBackend>(state: &AppState<B>) -> GatewayTelemetrySnapshot {
     let default_model = state.config.default_model.get();
-    let acp_process = state
-        .backend
-        .process_telemetry(default_model.as_str(), state.config.acp_mode.as_str());
+    // Another process takes the place of the first one when the proxy or the command changes.
+    let built_in = state
+        .agy_backends
+        .cached_backend(liftgate_types::provider::ProviderId::AGY)
+        .unwrap_or_else(|| Arc::clone(&state.backend));
+    let acp_process =
+        built_in.process_telemetry(default_model.as_str(), state.config.acp_mode.as_str());
     let session_pool = state.pool.snapshot();
     let (metrics, cache_telemetry, active_tasks, recent_tasks) = state.telemetry.snapshot_tasks();
     let elastic_io = state.telemetry.elastic_io_snapshot();
@@ -230,23 +234,11 @@ pub(super) async fn handle_set_vision_offload<B: AcpBackend>(
         None
     };
 
-    let next = match query_opt.or(body_opt) {
-        Some(explicit) => {
-            state
-                .config
-                .vision_offload
-                .store(explicit, Ordering::Release);
-            explicit
-        }
-        None => !state
-            .config
-            .vision_offload
-            .fetch_xor(true, Ordering::AcqRel),
+    let switch = &state.config.vision_offload;
+    let next = match set_switch(&state, "vision_offload", switch, query_opt.or(body_opt)).await {
+        Ok(next) => next,
+        Err(failed) => return failed,
     };
-    if let Some(ref settings_path) = state.config.settings_path {
-        crate::telemetry::sync_settings_json_bool_field(settings_path, "vision_offload", next);
-    }
-    state.telemetry.notify_change();
     Json(json!({ "vision_offload_enabled": next })).into_response()
 }
 
@@ -286,23 +278,11 @@ pub(super) async fn handle_set_mcp_tool_bridge<B: AcpBackend>(
         None
     };
 
-    let next = match query_opt.or(body_opt) {
-        Some(explicit) => {
-            state
-                .config
-                .mcp_tool_bridge
-                .store(explicit, Ordering::Release);
-            explicit
-        }
-        None => !state
-            .config
-            .mcp_tool_bridge
-            .fetch_xor(true, Ordering::AcqRel),
+    let switch = &state.config.mcp_tool_bridge;
+    let next = match set_switch(&state, "mcp_tool_bridge", switch, query_opt.or(body_opt)).await {
+        Ok(next) => next,
+        Err(failed) => return failed,
     };
-    if let Some(ref settings_path) = state.config.settings_path {
-        crate::telemetry::sync_settings_json_bool_field(settings_path, "mcp_tool_bridge", next);
-    }
-    state.telemetry.notify_change();
     Json(json!({ "mcp_tool_bridge_enabled": next })).into_response()
 }
 
@@ -473,12 +453,17 @@ pub(super) async fn handle_set_cache_config<B: AcpBackend>(
         None
     };
 
-    let summary = state.telemetry.update_cache_config(
-        next_limit,
-        next_threshold,
-        parsed.capture_request_details,
-    );
-    Json(summary).into_response()
+    let telemetry = Arc::clone(&state.telemetry);
+    let capture = parsed.capture_request_details;
+    let updated = tokio::task::spawn_blocking(move || {
+        telemetry.update_cache_config(next_limit, next_threshold, capture)
+    })
+    .await;
+    match updated {
+        Ok(Ok(summary)) => Json(summary).into_response(),
+        Ok(Err(err)) => settings_not_saved(&err),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 fn private_dashboard_denial(req: &Request, api_key: Option<&str>) -> Option<Response> {
@@ -511,6 +496,7 @@ fn private_dashboard_denial(req: &Request, api_key: Option<&str>) -> Option<Resp
 
 /// Return only the built-in account's ACP models. The public model menu also
 /// includes overrides and a synthetic default, neither of which proves login.
+/// An instance that is turned off is not started for this.
 pub(super) async fn handle_agy_catalog<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,
@@ -522,7 +508,7 @@ pub(super) async fn handle_agy_catalog<B: AcpBackend>(
         .telemetry
         .provider_registry()
         .profile(&liftgate_types::provider::ProviderId::agy())
-        .filter(|p| p.driver == ProviderDriverKind::AgyAcp)
+        .filter(|p| p.enabled && p.driver == ProviderDriverKind::AgyAcp)
     else {
         return StatusCode::NOT_FOUND.into_response();
     };

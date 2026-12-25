@@ -126,8 +126,9 @@ pub async fn execute_upgrade_with_progress(
     let mut outcome = match staged.install() {
         Ok(outcome) => outcome,
         Err(error) => {
-            if let Some(previous) = previous {
-                let serve_cfg = daemon::serve_args_from_daemon_state(&previous);
+            if let Some(previous) = previous
+                && let Ok(serve_cfg) = daemon::serve_args_from_daemon_state(state_paths, &previous)
+            {
                 let _ =
                     daemon::start_daemon_with_exe(state_paths, Some(current_exe), serve_cfg, false)
                         .await;
@@ -142,10 +143,7 @@ pub async fn execute_upgrade_with_progress(
         let restart = if legacy_target {
             restart_legacy_binary(state_paths, new_daemon_exe, previous).await
         } else {
-            let serve_cfg = daemon::serve_args_from_daemon_state(&previous);
-            daemon::start_daemon_with_exe(state_paths, Some(new_daemon_exe), serve_cfg, false)
-                .await
-                .map(|_| true)
+            restart_as_before(state_paths, new_daemon_exe, &previous).await
         };
         outcome.daemon_restarted = restart.unwrap_or_else(|err| {
             tracing::warn!(error = %err, "installed release but could not restart gateway");
@@ -154,6 +152,16 @@ pub async fn execute_upgrade_with_progress(
     }
 
     Ok(outcome)
+}
+
+async fn restart_as_before(
+    paths: &StatePaths,
+    exe: &Path,
+    previous: &crate::state::DaemonState,
+) -> Result<bool, CliError> {
+    let serve_cfg = daemon::serve_args_from_daemon_state(paths, previous)?;
+    daemon::start_daemon_with_exe(paths, Some(exe), serve_cfg, false).await?;
+    Ok(true)
 }
 
 async fn restart_legacy_binary(

@@ -1,8 +1,11 @@
 use super::*;
 
 use liftgate_state_file::{
-    StateFileError, create_private_dir_all, write_compact_json_private, write_private,
+    create_private_dir_all, read_json_lenient, update_json_private, write_compact_json_private,
+    write_private,
 };
+
+type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct PersistedCacheTelemetryFile {
@@ -41,7 +44,7 @@ pub(super) struct PersistedCacheTelemetryFile {
     #[serde(default)]
     pub(super) low_cache_records: VecDeque<Arc<LowCacheHitRecord>>,
     #[serde(flatten)]
-    extra: serde_json::Map<String, serde_json::Value>,
+    extra: JsonObject,
 }
 
 pub(super) struct CacheTelemetryStore {
@@ -218,61 +221,76 @@ pub(super) fn persist_cache_file_atomic(
     write_compact_json_private(target, payload)
 }
 
-/// Atomically updates a single boolean field inside `settings.json` (creating the file if absent)
-/// while preserving all existing settings keys, and synchronizes any active sibling `daemon.json`
-/// owned by the current process (`pid == std::process::id()`).
-pub fn sync_settings_json_bool_field(settings_path: &Path, key: &str, value: bool) {
-    sync_settings_json_fields(settings_path, &[(key, serde_json::Value::from(value))]);
-}
+/// Settings by their names in `settings.json`.
+pub type SettingValues = Vec<(&'static str, serde_json::Value)>;
 
-fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
-    use liftgate_state_file::{StateFileError, update_json_private};
-    let result = update_json_private::<serde_json::Map<String, serde_json::Value>, StateFileError>(
-        path,
-        |map| {
-            for (key, value) in fields {
-                map.insert((*key).to_owned(), value.clone());
-            }
-            Ok(())
-        },
-    );
-    if let Err(error) = result {
-        tracing::warn!(path = %path.display(), ?error, "failed to persist runtime settings");
-        return false;
+/// Changes settings of the running gateway with `apply`, and saves the values that it returns.
+/// The next change waits until this one is saved, so the files end up with what came last. The
+/// gateway uses the new values even if they cannot be saved.
+pub fn change_settings<T>(
+    settings_path: Option<&Path>,
+    apply: impl FnOnce() -> (T, SettingValues),
+) -> (T, Result<(), StateFileError>) {
+    static CHANGE: Mutex<()> = Mutex::new(());
+    let _change = CHANGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (result, fields) = apply();
+    let saved = settings_path
+        .filter(|_| !fields.is_empty())
+        .map_or(Ok(()), |path| save_settings(path, fields));
+    if let Err(error) = &saved {
+        tracing::warn!(?error, "failed to persist runtime settings");
     }
-    true
+    (result, saved)
 }
 
 /// Atomically sets `fields` inside `settings.json` (creating the file if absent) while preserving
-/// all other keys, and mirrors them into a sibling `daemon.json` owned by this process.
-pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
-    if !persist_settings_fields(settings_path, fields) {
-        return;
-    }
-
-    if let Some(parent) = settings_path.parent() {
-        let daemon_path = parent.join("daemon.json");
-        if let Ok(daemon_bytes) = fs::read(&daemon_path)
-            && let Ok(mut daemon_map) =
-                serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&daemon_bytes)
-            && daemon_map.get("pid").and_then(serde_json::Value::as_u64)
-                == Some(u64::from(std::process::id()))
-        {
-            for (key, value) in fields {
-                daemon_map.insert((*key).to_owned(), value.clone());
+/// all other keys, and mirrors them into a sibling `daemon.json` owned by this process. There they
+/// no longer count as given by the command line, so a restart keeps the new values.
+fn save_settings(settings_path: &Path, fields: SettingValues) -> Result<(), StateFileError> {
+    let named = || {
+        let fields = fields.iter();
+        fields.map(|(name, value)| ((*name).to_owned(), value.clone()))
+    };
+    update_json_private::<JsonObject, StateFileError>(settings_path, |file| {
+        file.extend(named());
+        Ok(())
+    })?;
+    let state_path = settings_path.with_file_name("daemon.json");
+    let mirrored =
+        update_json_private::<JsonObject, Option<StateFileError>>(&state_path, |state| {
+            let owner = state.get("pid").and_then(serde_json::Value::as_u64);
+            if owner != Some(u64::from(std::process::id())) {
+                return Err(None);
             }
-            if let Ok(mut daemon_json) = serde_json::to_vec_pretty(&daemon_map) {
-                daemon_json.push(b'\n');
-                if let Err(err) = write_bytes_atomic_private(&daemon_path, &daemon_json) {
-                    tracing::warn!(
-                        path = %daemon_path.display(),
-                        error = ?err,
-                        "failed to persist updated runtime settings to daemon.json"
-                    );
-                }
+            state.extend(named());
+            if let Some(given) = state
+                .get_mut("command_line")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                given.retain(|name, _| fields.iter().all(|(key, _)| name != key));
             }
+            Ok(())
+        });
+    match mirrored {
+        Err(Some(error)) if is_option(&state_path, &fields) => Err(error),
+        Err(Some(error)) => {
+            tracing::warn!(?error, "failed to update the state of the gateway");
+            Ok(())
         }
+        // Without a state of this gateway there is nothing to mirror.
+        Ok(_) | Err(None) => Ok(()),
     }
+}
+
+/// Whether a restart would use what the command line gave for one of `fields`, not the file.
+fn is_option(state_path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
+    let state = read_json_lenient::<JsonObject>(state_path).unwrap_or_default();
+    let given = state
+        .get("command_line")
+        .and_then(serde_json::Value::as_object);
+    given.is_some_and(|given| fields.iter().any(|(name, _)| given.contains_key(*name)))
 }
 
 pub(super) fn remove_capture_files(dir: Option<&Path>, records: &[ContextCaptureRecord]) {
@@ -284,28 +302,6 @@ pub(super) fn remove_capture_files(dir: Option<&Path>, records: &[ContextCapture
             let _ = fs::remove_file(dir.join(name));
         }
     }
-}
-
-pub(super) fn sync_settings_json_cache_fields(
-    settings_path: &Path,
-    max_low_cache_records: LowCacheRecordLimit,
-    low_cache_threshold_bps: CacheHitThresholdBps,
-    capture_request_details: bool,
-) {
-    persist_settings_fields(
-        settings_path,
-        &[
-            ("max_low_cache_records", max_low_cache_records.get().into()),
-            (
-                "low_cache_threshold_bps",
-                low_cache_threshold_bps.get().into(),
-            ),
-            (
-                "capture_low_cache_request_details",
-                capture_request_details.into(),
-            ),
-        ],
-    );
 }
 
 /// Serializes cumulative ledger snapshots off the async runtime, holding one pending snapshot.

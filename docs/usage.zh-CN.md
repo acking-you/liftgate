@@ -740,7 +740,7 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 | `--capture-full-context` / `--no-capture-full-context` | `AGY_CAPTURE_FULL_CONTEXT` | `false`（或读取 `~/.liftgate/settings.json` 中的 `capture_full_context`；开启后每一轮的完整上下文——消息历史、思考、发往 ACP 的 Prompt 与输出——落盘到 `~/.liftgate/context-captures/`，可在 Web 面板实时开关） |
 | `--max-context-captures` | `AGY_MAX_CONTEXT_CAPTURES` | `200`（`1..=10000`；超出后先删除最旧的捕获） |
 | `--max-context-capture-mib` | `AGY_MAX_CONTEXT_CAPTURE_MIB` | `512`（`16..=65536` MiB，完整上下文捕获的磁盘上限） |
-| `--default-model`（请求未知或通用模型名时使用） | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
+| `--default-model`（请求未知或通用模型名时使用） | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high`（或读取 `~/.liftgate/settings.json` 中的 `default_model`） |
 | `--acp-mode`（`auto`、`accept-edits`、`default`、`plan`） | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | 系统临时目录下的独立空目录 |
 | `--agy-client-workspace` | — | 默认 `auto` 按工具选择，`true` 强制使用客户端工具，`false` 使用通用智能体 |
@@ -753,6 +753,8 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 | `--max-body-bytes` | | [4 / 16 / 64 MiB](resources.zh-CN.md) |
 | `--max-line-bytes`（单行 ACP JSON-RPC） | | [12 / 32 / 96 MiB](resources.zh-CN.md) |
 | `--channel-capacity`（每个流） | | [32 / 64 / 256](resources.zh-CN.md) |
+
+默认模型、视觉卸载、MCP 工具桥、低命中记录和上下文捕获这几项，启动时给过参数的，`lg restart` 和更新后照旧；没给过的以 `~/.liftgate/settings.json` 为准，手工改过文件也一样。在 Web 面板上的改动会写进这个文件，并取代启动时的参数。
 
 日志级别由 `RUST_LOG` 控制（默认 `info`）。`liftgate --help` 输出同样的列表。
 

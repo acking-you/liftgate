@@ -108,6 +108,8 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
 #[tokio::test]
 async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_types::provider::ProviderId;
+
     let probe = "/api/telemetry/agy/models";
     let model = AvailableModel {
         model_id: "gemini-4-carbon-high".to_owned(),
@@ -116,7 +118,9 @@ async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
     for catalog in [Vec::new(), vec![model.clone()]] {
         let mut backend = MockAcpBackend::new(Vec::new());
         backend.catalog.clone_from(&catalog);
-        let app = test_app_with_key(Arc::new(backend), 30, Some("test-key"));
+        let state = test_state(Arc::new(backend), 30, Some("test-key"));
+        let registry = state.telemetry.provider_registry();
+        let app = build_router(state);
         let anonymous = app
             .clone()
             .oneshot(Request::get(probe).body(Body::empty())?)
@@ -141,7 +145,63 @@ async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
                 assert_eq!(menu["data"][0]["id"], model.model_id);
             }
         }
+        // The question does not start an instance that is turned off.
+        registry.set_active_provider(&ProviderId::try_new("codex-app-server")?)?;
+        registry.set_provider_enabled(&ProviderId::agy(), false)?;
+        let request = Request::get(probe)
+            .header("authorization", "Bearer test-key")
+            .header("x-liftgate-client", "cli")
+            .header("host", "127.0.0.1")
+            .body(Body::empty())?;
+        let response = app.oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
+    Ok(())
+}
+
+#[test]
+fn the_settings_file_keeps_the_last_change() -> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_server::telemetry::change_settings;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let dir = std::env::temp_dir().join(format!("lg-settings-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("settings.json");
+    // What a gateway before this one left there does not matter.
+    std::fs::create_dir(&dir)?;
+    std::fs::write(dir.join("daemon.json"), "")?;
+    let live = AtomicU64::new(0);
+    let apply = |value| {
+        live.store(value, Ordering::Release);
+        ((), vec![("max_low_cache_records", value.into())])
+    };
+    let in_file = || -> Result<Value, Box<dyn std::error::Error>> {
+        let file: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        Ok(file["max_low_cache_records"].clone())
+    };
+    let (done, other) = std::sync::mpsc::channel();
+    let ((), saved) = std::thread::scope(|scope| {
+        change_settings(Some(&path), || {
+            let first = apply(1);
+            let (apply, path) = (&apply, &path);
+            scope.spawn(move || done.send(change_settings(Some(path), || apply(2)).1.is_ok()));
+            // If the second one could get in between, it would do so now.
+            let _ = other.recv_timeout(std::time::Duration::from_millis(200));
+            first
+        })
+    });
+    saved?;
+    assert_eq!(in_file()?, live.load(Ordering::Acquire));
+
+    // A file that the gateway cannot read stays as it is, and the change says that it was not
+    // saved. Asking for the same again saves it as soon as the file is right.
+    std::fs::write(&path, "{ \"vision_offload\": true, }")?;
+    assert!(change_settings(Some(&path), || apply(3)).1.is_err());
+    assert_eq!(live.load(Ordering::Acquire), 3);
+    assert_eq!(std::fs::read(&path)?, b"{ \"vision_offload\": true, }");
+    std::fs::write(&path, "{ \"vision_offload\": true }")?;
+    change_settings(Some(&path), || apply(3)).1?;
+    assert_eq!(in_file()?, 3);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }
 

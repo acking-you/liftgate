@@ -70,14 +70,12 @@ pub(super) async fn change_proxies<B: AcpBackend, T: Send + 'static>(
 
 async fn restart_changed_runtimes<B: AcpBackend>(state: &AppState<B>, before: Revisions) {
     let registry = state.telemetry.provider_registry();
-    let saved_default = registry.saved_default_proxy();
-    persist_settings_fields(
-        state,
-        vec![(
-            "agy_proxy",
-            json!(saved_default.as_ref().map(ProxyUrl::as_str)),
-        )],
-    )
+    let proxies = Arc::clone(&registry);
+    let _ = change_settings_off_worker(state, move || {
+        let saved_default = proxies.saved_default_proxy();
+        let address = saved_default.as_ref().map(ProxyUrl::as_str);
+        ((), vec![("agy_proxy", json!(address))])
+    })
     .await;
     let profiles = registry.profiles_with_effective_proxy();
     evict_stale_provider_runtimes(state, &registry, &profiles);

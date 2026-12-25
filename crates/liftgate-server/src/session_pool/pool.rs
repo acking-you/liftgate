@@ -52,6 +52,7 @@ impl SessionPool {
                 pi_branches: Default::default(),
                 records_cleared_at: Default::default(),
             }),
+            worker_end: tokio::sync::Mutex::default(),
             codex_rollovers: RolloverLedger::default(),
             resumable_enabled,
             resumable_flusher: Arc::new(ResumableFlusher::new()),
@@ -799,6 +800,18 @@ impl SessionPool {
         &self,
         backends: &crate::agy_instances::AgyBackendPool<B>,
     ) {
+        let _end = match self.worker_end.try_lock() {
+            Ok(end) => end,
+            Err(_) => {
+                // If the cleanup is ending one, that makes room, too.
+                let end = self.worker_end.lock().await;
+                let place = liftgate_resource_budget::WorkerPermit::try_acquire();
+                if place.is_ok_and(|place| place.is_some()) {
+                    return;
+                }
+                end
+            }
+        };
         let mut candidates = backends.worker_candidates();
         candidates.retain(|(_, backend)| !backend.needs_worker());
         {
@@ -822,21 +835,11 @@ impl SessionPool {
             let Some(_exclusive) = gate.try_park() else {
                 continue;
             };
-            if let Some(id) = &id {
-                let pool = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if pool.active_leases.values().any(|lease| {
-                    &lease.provider_id == id
-                        && lease.client_workspace == backend.uses_client_workspace()
-                }) || pool.suspended_sessions.iter().any(|entry| {
-                    &entry.provider_id == id
-                        && entry.resumable_config.client_workspace
-                            == backend.uses_client_workspace()
-                }) {
-                    continue;
-                }
+            if id
+                .as_ref()
+                .is_some_and(|id| self.is_worker_in_use(id, backend.as_ref()))
+            {
+                continue;
             }
             let mut released = false;
             backend
@@ -851,6 +854,42 @@ impl SessionPool {
                 break;
             }
         }
+    }
+
+    /// Whether a live lease or a pending tool result needs the worker of this instance.
+    fn is_worker_in_use<B: AcpBackend>(&self, id: &str, backend: &B) -> bool {
+        let client = backend.uses_client_workspace();
+        let pool = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.active_leases
+            .values()
+            .any(|lease| lease.provider_id == id && lease.client_workspace == client)
+            || pool.suspended_sessions.iter().any(|entry| {
+                entry.provider_id == id && entry.resumable_config.client_workspace == client
+            })
+    }
+
+    /// Ends the process of a worker and the cached sessions of its instance, unless something uses
+    /// it. No instance owns a worker whose place another one has taken.
+    pub(crate) async fn park_worker<B: AcpBackend>(&self, id: Option<&str>, backend: &Arc<B>) {
+        // Whoever needs the place of this process waits until it has ended.
+        let _end = self.worker_end.lock().await;
+        // A turn pins the worker before it has its first lease.
+        let exclusive = backend.worker_gate().map(|gate| gate.try_park());
+        if matches!(exclusive, Some(None))
+            || id.is_some_and(|id| self.is_worker_in_use(id, backend.as_ref()))
+        {
+            return;
+        }
+        backend
+            .park_if_idle(|| {
+                if let Some(id) = id {
+                    self.evict_provider_sessions(id, backend.as_ref());
+                }
+            })
+            .await;
     }
 
     /// Whether retiring the idle cache would interrupt a live lease or a

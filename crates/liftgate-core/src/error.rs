@@ -583,6 +583,10 @@ pub enum CliError {
         body: String,
     },
 
+    /// The gateway's own words for a setting that is in effect, but not saved.
+    #[error("{0}")]
+    SettingNotSaved(String),
+
     #[error("failed to decode JSON response from `{url}`")]
     GatewayBadJson {
         url: String,

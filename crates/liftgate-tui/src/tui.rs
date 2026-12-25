@@ -46,8 +46,8 @@ use liftgate_core::daemon::{
 };
 use liftgate_core::error::CliError;
 use liftgate_core::state::{
-    EffectiveTargetMode, StatePaths, format_connect_url, now_unix_ms,
-    resolve_effective_target_mode, write_file_atomic,
+    EffectiveTargetMode, LiftgateSettings, StatePaths, format_connect_url, now_unix_ms,
+    resolve_effective_default_model, resolve_effective_target_mode, write_file_atomic,
 };
 use liftgate_server::title_model::title_model;
 use liftgate_types::config::{AutoUpdateTarget, ModelId};
@@ -298,6 +298,13 @@ struct CockpitSummary {
     cwd_display: String,
 }
 
+/// The default model that a gateway started now would have.
+fn start_model(serve: &ServeArgs, settings: &LiftgateSettings) -> String {
+    resolve_effective_default_model(serve.default_model.as_deref(), settings)
+        .unwrap_or_else(|_| ModelId::fallback_primary())
+        .into()
+}
+
 async fn probe_cockpit_summary(state_paths: &StatePaths) -> CockpitSummary {
     let local_agy = liftgate_core::agy_manager::quick_local_agy_summary(state_paths, None).await;
     let settings = state_paths.read_settings().unwrap_or_default();
@@ -336,7 +343,7 @@ async fn probe_cockpit_summary(state_paths: &StatePaths) -> CockpitSummary {
                 .flatten()
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or(default_serve.default_model);
+        .unwrap_or_else(|| start_model(&default_serve, &settings));
 
     let cwd_display = std::env::current_dir()
         .map(|p| p.display().to_string())

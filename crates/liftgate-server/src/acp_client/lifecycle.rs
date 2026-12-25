@@ -57,8 +57,7 @@ impl LiveAcpClient {
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(WorkerState::Standby),
-            worker_gate: (liftgate_resource_budget::limits().max_workers != 0)
-                .then(Default::default),
+            worker_gate: WorkerGate::default(),
             respawn_lock: tokio::sync::Mutex::new(()),
             catalog_probe: tokio::sync::Mutex::new(None),
             stopped: std::sync::atomic::AtomicBool::new(false),
@@ -348,7 +347,7 @@ impl LiveAcpClient {
             new_generation = new_id,
             "starting supervised Antigravity process"
         );
-        let gate = self.worker_gate.as_ref();
+        let gate = Some(&self.worker_gate);
         let fresh = match self.spawn_and_handshake(new_id, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
@@ -564,7 +563,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
     }
 
     fn worker_gate(&self) -> Option<&WorkerGate> {
-        self.worker_gate.as_ref()
+        Some(&self.worker_gate)
     }
 
     async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {

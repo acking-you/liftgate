@@ -1111,7 +1111,7 @@ UI port with `--ui-listen <addr>` or override assets on disk with `--ui-dir <dir
 | `--capture-full-context` / `--no-capture-full-context` | `AGY_CAPTURE_FULL_CONTEXT` | `false` (or `capture_full_context` in `~/.liftgate/settings.json`; writes every turn's full context — message history, reasoning, ACP prompt, output — to `~/.liftgate/context-captures/`, live-toggleable in the Web UI) |
 | `--max-context-captures` | `AGY_MAX_CONTEXT_CAPTURES` | `200` (`1..=10000`; oldest captures are deleted first) |
 | `--max-context-capture-mib` | `AGY_MAX_CONTEXT_CAPTURE_MIB` | `512` (`16..=65536` MiB disk quota for full-context captures) |
-| `--default-model` (used for unknown or generic model names) | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
+| `--default-model` (used for unknown or generic model names) | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` (or `default_model` in `~/.liftgate/settings.json`) |
 | `--acp-mode` (`auto`, `accept-edits`, `default`, `plan`) | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | an isolated empty directory under the system temp dir |
 | `--agy-client-workspace` | — | `auto` selects from declared tools, `true` forces client tools, `false` keeps the general agent |
@@ -1124,6 +1124,11 @@ UI port with `--ui-listen <addr>` or override assets on disk with `--ui-dir <dir
 | `--max-body-bytes` | | [4 / 16 / 64 MiB](resources.md) |
 | `--max-line-bytes` (one ACP JSON-RPC line) | | [12 / 32 / 96 MiB](resources.md) |
 | `--channel-capacity` (per stream) | | [32 / 64 / 256](resources.md) |
+
+`lg restart` and updates keep what the start gave for the default model, vision
+offload, the MCP tool bridge, low-cache records and context captures. Where it
+gave nothing, `~/.liftgate/settings.json` counts, also after you edit the file.
+A change in the dashboard is saved there and replaces the option of the start.
 
 Logs follow `RUST_LOG` (default `info`). `liftgate --help` prints the same list.
 

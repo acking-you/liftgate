@@ -14,13 +14,14 @@ use liftgate_types::config::{
     AutoUpdateIntervalMins, AutoUpdateTarget, CacheHitThresholdBps, ContextCaptureDiskMib,
     ContextCaptureRecordLimit, DEFAULT_CHANNEL_CAPACITY, DEFAULT_MAX_BODY_BYTES,
     DEFAULT_MAX_IDLE_SESSIONS, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_STORED_RESPONSES,
-    DEFAULT_TURN_TIMEOUT_SECS, GatewayEndpoint, GatewayTargetMode, LowCacheRecordLimit, ProxyId,
-    ProxyUrl, is_endpoint_local_keyword, is_proxy_disable_keyword,
+    DEFAULT_TURN_TIMEOUT_SECS, GatewayEndpoint, GatewayTargetMode, LowCacheRecordLimit, ModelId,
+    ProxyId, ProxyUrl, is_endpoint_local_keyword, is_proxy_disable_keyword,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::CliError;
+use crate::start_options::StartOptions;
 
 const MAX_LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -482,6 +483,9 @@ pub struct LiftgateSettings {
     /// Periodic idle auto-update check interval in minutes (`30` by default).
     #[serde(default)]
     pub auto_update_interval_mins: AutoUpdateIntervalMins,
+    /// Model for requests that name none. See [`Self::saved_default_model`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     /// Offload incoming `Image` blocks on `>=300k`-token warm sessions to an ephemeral sub-session (`false` by default).
     #[serde(default)]
     pub vision_offload: bool,
@@ -548,6 +552,7 @@ impl Default for LiftgateSettings {
             agy_auto_update: true,
             harness_auto_update: HarnessAutoUpdateSettings::default(),
             auto_update_interval_mins: AutoUpdateIntervalMins::default(),
+            default_model: None,
             vision_offload: false,
             mcp_tool_bridge: true,
             max_low_cache_records: LowCacheRecordLimit::default(),
@@ -568,6 +573,13 @@ impl Default for LiftgateSettings {
 }
 
 impl LiftgateSettings {
+    /// The model for requests that name none, if the user saved one.
+    #[must_use]
+    pub fn saved_default_model(&self) -> Option<&str> {
+        let model = self.default_model.as_deref()?.trim();
+        (!model.is_empty()).then_some(model)
+    }
+
     /// Returns whether idle auto-update is enabled for `target`.
     #[must_use]
     pub const fn is_auto_update_enabled(&self, target: AutoUpdateTarget) -> bool {
@@ -796,6 +808,17 @@ pub const fn resolve_effective_lg_auto_update(
     }
 }
 
+/// Resolves the model for requests that name none (`CLI/env` -> `settings.json` -> `gemini-4-carbon-high`).
+pub fn resolve_effective_default_model(
+    cli_override: Option<&str>,
+    settings: &LiftgateSettings,
+) -> Result<ModelId, CliError> {
+    match cli_override.or(settings.saved_default_model()) {
+        Some(raw) => Ok(ModelId::try_new(raw)?),
+        None => Ok(ModelId::fallback_primary()),
+    }
+}
+
 /// Resolves the effective `>=300k`-token ephemeral vision sub-session offload toggle (`false` by default).
 #[must_use]
 pub const fn resolve_effective_vision_offload(
@@ -988,6 +1011,10 @@ pub struct DaemonState {
     pub max_context_captures: ContextCaptureRecordLimit,
     #[serde(default)]
     pub max_context_capture_mib: ContextCaptureDiskMib,
+    /// What the command line gave of the settings above. A restart keeps this, and takes the rest
+    /// from `settings.json` again. Missing before v0.3.64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_line: Option<StartOptions>,
     /// Resolved by the service inside its own cgroup. Only command-line
     /// overrides are reapplied on restart, so automatic limits remain adaptive.
     #[serde(default, skip_serializing_if = "Option::is_none")]

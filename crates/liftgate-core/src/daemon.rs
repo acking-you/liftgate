@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use liftgate_executable_path::{canonicalize_clean, split_expanded_path_var};
 use liftgate_types::config::{
-    AcpModeId, GatewayEndpoint, GatewayTargetMode, ModelId, ProxyUrl, is_endpoint_local_keyword,
+    AcpModeId, ContextCaptureDiskMib, ContextCaptureRecordLimit, GatewayEndpoint,
+    GatewayTargetMode, LowCacheRecordLimit, ModelId, ProxyUrl, is_endpoint_local_keyword,
 };
 use liftgate_types::provider::{OptimizationPolicy, ProviderId, ProviderRouteSpec};
 use liftgate_types::telemetry::GatewayTelemetrySnapshot;
@@ -30,14 +31,16 @@ use crate::harness::{
     resolve_opencode_command, resolve_pi_command,
 };
 use crate::serve::{ENV_ALLOW_NO_AGY, ENV_SHUTDOWN_TOKEN, active_embedded_ui};
+use crate::start_options::StartOptions;
 use crate::state::{
     DaemonPhase, DaemonState, EffectiveTargetMode, StatePaths, format_connect_url, now_unix_ms,
     resolve_effective_agy_auto_update, resolve_effective_agy_bin,
-    resolve_effective_capture_full_context, resolve_effective_lg_auto_update,
-    resolve_effective_low_cache_capture_payload, resolve_effective_low_cache_threshold_bps,
-    resolve_effective_max_context_capture_mib, resolve_effective_max_context_captures,
-    resolve_effective_max_low_cache_records, resolve_effective_mcp_tool_bridge,
-    resolve_effective_target_mode, resolve_effective_vision_offload, write_file_atomic,
+    resolve_effective_capture_full_context, resolve_effective_default_model,
+    resolve_effective_lg_auto_update, resolve_effective_low_cache_capture_payload,
+    resolve_effective_low_cache_threshold_bps, resolve_effective_max_context_capture_mib,
+    resolve_effective_max_context_captures, resolve_effective_max_low_cache_records,
+    resolve_effective_mcp_tool_bridge, resolve_effective_target_mode,
+    resolve_effective_vision_offload, write_file_atomic,
 };
 
 const MAX_LOG_TAIL_READ_BYTES: u64 = 256 * 1024;
@@ -275,6 +278,9 @@ pub(crate) async fn start_locked(
         normalize_optional_api_key(serve.api_key.as_deref()).is_some(),
     )?;
     let settings = state_paths.read_settings()?;
+    let command_line = StartOptions::given(&serve)?;
+    let effective_default_model =
+        resolve_effective_default_model(serve.default_model.as_deref(), &settings)?;
     let effective_proxy =
         state_paths.resolve_effective_default_proxy(serve.agy_proxy.as_deref(), &settings)?;
     let effective_auto_update = resolve_effective_agy_auto_update(
@@ -309,7 +315,6 @@ pub(crate) async fn start_locked(
         resolve_effective_max_context_captures(serve.max_context_captures, &settings)?;
     let effective_max_context_capture_mib =
         resolve_effective_max_context_capture_mib(serve.max_context_capture_mib, &settings)?;
-    let _ = ModelId::try_new(&serve.default_model)?;
     let _ = AcpModeId::try_new(&serve.acp_mode)?;
     let resources = crate::resources::for_gateway(&serve)?;
     let limits = resources.effective;
@@ -330,7 +335,7 @@ pub(crate) async fn start_locked(
             let config_matches = existing.listen == serve.listen
                 && existing.ui_listen == serve.ui_listen
                 && existing.web_origin == serve.web_origin
-                && existing.default_model == serve.default_model
+                && existing.default_model == effective_default_model.as_str()
                 && existing.acp_mode == serve.acp_mode
                 && existing.agy_client_workspace == serve.agy_client_workspace.as_override()
                 && existing.api_key == requested_key
@@ -461,7 +466,7 @@ pub(crate) async fn start_locked(
         listen: serve.listen,
         ui_listen: serve.ui_listen,
         web_origin: serve.web_origin,
-        default_model: serve.default_model,
+        default_model: effective_default_model.into(),
         acp_mode: serve.acp_mode,
         api_key: clean_api_key,
         agy_bin: maybe_resolved_agy,
@@ -479,6 +484,7 @@ pub(crate) async fn start_locked(
         capture_full_context: effective_capture_full_context,
         max_context_captures: effective_max_context_captures,
         max_context_capture_mib: effective_max_context_capture_mib,
+        command_line: Some(command_line),
         resources: Some(Box::new(resources)),
         max_line_bytes: limits.max_line_bytes,
         max_body_bytes: limits.max_body_bytes,
@@ -617,8 +623,17 @@ async fn wait_for_exit(
     Ok(true)
 }
 
-pub fn serve_args_from_daemon_state(old: &DaemonState) -> ServeArgs {
+/// The arguments that start this gateway again. What the command line did not give is left out,
+/// so that it comes from `settings.json`.
+pub fn serve_args_from_daemon_state(
+    state_paths: &StatePaths,
+    old: &DaemonState,
+) -> Result<ServeArgs, CliError> {
     let defaults = ServeArgs::default();
+    let given = match &old.command_line {
+        Some(given) => given.clone(),
+        None => StartOptions::given_before(old, &state_paths.read_settings()?),
+    };
     // A daemon started with the previous built-in limits picks up the new defaults on restart
     // or upgrade; limits a user chose explicitly are kept.
     let legacy_limits = old.phase == DaemonPhase::Legacy
@@ -645,15 +660,11 @@ pub fn serve_args_from_daemon_state(old: &DaemonState) -> ServeArgs {
         },
         |active| active.command_line,
     );
-    ServeArgs {
+    Ok(ServeArgs {
         listen: old.listen,
         ui_listen: old.ui_listen,
         web_origin: old.web_origin.clone(),
-        default_model: if old.default_model.is_empty() {
-            defaults.default_model
-        } else {
-            old.default_model.clone()
-        },
+        default_model: given.default_model,
         acp_mode: if old.acp_mode.is_empty() {
             defaults.acp_mode
         } else {
@@ -664,16 +675,21 @@ pub fn serve_args_from_daemon_state(old: &DaemonState) -> ServeArgs {
         acp_cwd: old.acp_cwd.clone(),
         agy_client_workspace: old.agy_client_workspace.into(),
         ui_dir: old.ui_dir.clone(),
-        vision_offload: Some(old.vision_offload),
-        mcp_tool_bridge: Some(old.mcp_tool_bridge),
-        max_low_cache_records: Some(old.max_low_cache_records.get()),
-        low_cache_threshold_pct: Some(
-            u8::try_from(old.low_cache_threshold_bps.get() / 100).unwrap_or(50),
-        ),
-        low_cache_capture_payload: Some(old.capture_low_cache_request_details),
-        capture_full_context: Some(old.capture_full_context),
-        max_context_captures: Some(old.max_context_captures.get()),
-        max_context_capture_mib: Some(old.max_context_capture_mib.get()),
+        vision_offload: given.vision_offload,
+        mcp_tool_bridge: given.mcp_tool_bridge,
+        max_low_cache_records: given.max_low_cache_records.map(LowCacheRecordLimit::get),
+        // The command line gives whole percents.
+        low_cache_threshold_pct: given
+            .low_cache_threshold_bps
+            .and_then(|bps| u8::try_from(bps.get() / 100).ok()),
+        low_cache_capture_payload: given.capture_low_cache_request_details,
+        capture_full_context: given.capture_full_context,
+        max_context_captures: given
+            .max_context_captures
+            .map(ContextCaptureRecordLimit::get),
+        max_context_capture_mib: given
+            .max_context_capture_mib
+            .map(ContextCaptureDiskMib::get),
         max_line_bytes: flags.max_line_bytes,
         max_body_bytes: flags.max_body_bytes,
         channel_capacity: flags.channel_capacity,
@@ -681,7 +697,7 @@ pub fn serve_args_from_daemon_state(old: &DaemonState) -> ServeArgs {
         max_stored_responses: flags.max_stored_responses,
         turn_timeout_secs: flags.turn_timeout_secs,
         ..defaults
-    }
+    })
 }
 
 pub async fn restart_daemon(
@@ -689,10 +705,10 @@ pub async fn restart_daemon(
     args: RestartArgs,
 ) -> Result<DaemonStartOutcome, CliError> {
     let control = registration::control_lock(state_paths).await?;
-    let prev = state_paths.read_daemon()?;
-    let mut serve = prev
-        .as_ref()
-        .map_or_else(ServeArgs::default, serve_args_from_daemon_state);
+    let mut serve = match state_paths.read_daemon()? {
+        Some(prev) => serve_args_from_daemon_state(state_paths, &prev)?,
+        None => ServeArgs::default(),
+    };
 
     if let Some(listen) = args.listen {
         serve.listen = listen;
@@ -708,7 +724,7 @@ pub async fn restart_daemon(
         serve.ui_listen = Some(ui_listen);
     }
     if let Some(model) = args.default_model {
-        serve.default_model = model;
+        serve.default_model = Some(model);
     }
     if let Some(mode) = args.acp_mode {
         serve.acp_mode = mode;

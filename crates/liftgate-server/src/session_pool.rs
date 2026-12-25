@@ -292,6 +292,8 @@ pub struct SessionPool {
     max_stored_response_bytes: usize,
     lifecycle_seq: watch::Sender<u64>,
     inner: Mutex<PoolInner>,
+    /// Held by whoever ends an idle worker, so that nobody misses the place that it leaves.
+    worker_end: tokio::sync::Mutex<()>,
     codex_rollovers: RolloverLedger,
     resumable_enabled: bool,
     resumable_flusher: Arc<ResumableFlusher>,

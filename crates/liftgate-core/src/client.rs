@@ -101,6 +101,18 @@ pub(crate) fn accepts_gateway_key(endpoint: &GatewayEndpoint, key: &str) -> bool
         && endpoint.is_https() == liftgate_web_access::is_device_token(key)
 }
 
+/// Says why a changed setting is not saved. Other bodies stay off the CLI.
+fn setting_failure(url: String, status: u16, body: &[u8]) -> CliError {
+    let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let error = &body["error"];
+    match error["message"].as_str() {
+        Some(message) if error["code"] == "settings_not_saved" => {
+            CliError::SettingNotSaved(message.to_owned())
+        }
+        _ => CliError::gateway_http_status(url, status),
+    }
+}
+
 impl GatewayClient {
     #[must_use]
     pub fn new(listen: SocketAddr, api_key: Option<String>) -> Self {
@@ -344,7 +356,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_request("POST", path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::gateway_http_status(url, status));
+            return Err(setting_failure(url, status, &body));
         }
         let parsed: VisionOffloadResponse = serde_json::from_slice(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;
@@ -365,7 +377,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_request("POST", path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::gateway_http_status(url, status));
+            return Err(setting_failure(url, status, &body));
         }
         let parsed: McpToolBridgeResponse = serde_json::from_slice(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;

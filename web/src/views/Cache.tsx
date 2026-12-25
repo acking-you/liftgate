@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowRight,
   ChevronRight,
@@ -82,20 +82,14 @@ function CacheSettings({
   const t = m.cache.config;
   const tv = m.cache.view;
   const [open, setOpen] = useState(false);
-  const [maxRecords, setMaxRecords] = useState("1000");
-  const [thresholdPct, setThresholdPct] = useState("50");
-  const [dirty, setDirty] = useState(false);
+  // What the reader typed. The other field follows the gateway, and is not saved.
+  const [typedMax, setTypedMax] = useState<string>();
+  const [typedPct, setTypedPct] = useState<string>();
   const [saving, setSaving] = useState(false);
   const capture = summary?.capture_request_details ?? true;
-  const serverMax = summary?.max_low_cache_records;
-  const serverThreshold = summary?.low_cache_threshold_bps;
-
-  // Follow the server unless the reader is mid-edit.
-  useEffect(() => {
-    if (dirty || serverMax === undefined || serverThreshold === undefined) return;
-    setMaxRecords(String(serverMax));
-    setThresholdPct(String(Math.round(serverThreshold / 100)));
-  }, [dirty, serverMax, serverThreshold]);
+  const maxRecords = typedMax ?? String(summary?.max_low_cache_records ?? 1000);
+  const thresholdPct = typedPct ?? String(Math.round((summary?.low_cache_threshold_bps ?? 5000) / 100));
+  const dirty = typedMax !== undefined || typedPct !== undefined;
 
   const save = async (ev: React.FormEvent): Promise<void> => {
     ev.preventDefault();
@@ -112,10 +106,11 @@ function CacheSettings({
     setSaving(true);
     try {
       const next = await client.updateCacheConfig({
-        max_low_cache_records: max,
-        low_cache_threshold_pct: pct,
+        max_low_cache_records: typedMax === undefined ? undefined : max,
+        low_cache_threshold_pct: typedPct === undefined ? undefined : pct,
       });
-      setDirty(false);
+      setTypedMax(undefined);
+      setTypedPct(undefined);
       onBanner({
         tone: "ok",
         text: t.saved(formatNumber(next.max_low_cache_records), Math.round(next.low_cache_threshold_bps / 100)),
@@ -192,10 +187,7 @@ function CacheSettings({
                   min={0}
                   max={50000}
                   value={maxRecords}
-                  onChange={(e) => {
-                    setMaxRecords(e.target.value);
-                    setDirty(true);
-                  }}
+                  onChange={(e) => setTypedMax(e.target.value)}
                 />
               </Field>
               <Field label={t.threshold} htmlFor="cache-threshold">
@@ -206,10 +198,7 @@ function CacheSettings({
                   min={0}
                   max={100}
                   value={thresholdPct}
-                  onChange={(e) => {
-                    setThresholdPct(e.target.value);
-                    setDirty(true);
-                  }}
+                  onChange={(e) => setTypedPct(e.target.value)}
                 />
               </Field>
             </div>

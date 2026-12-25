@@ -71,8 +71,8 @@ impl WorkerPermit {
     }
 }
 
-/// Per-instance gate for capped workers. A weak reference lets the last
-/// cancelled checkout release a slot that no subprocess took.
+/// Per-instance gate between turns and the end of an idle worker. A weak reference
+/// lets the last cancelled checkout release a slot that no subprocess took.
 #[derive(Default)]
 pub struct WorkerGate {
     pins: Arc<RwLock<()>>,

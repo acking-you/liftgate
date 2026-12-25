@@ -846,53 +846,40 @@ impl TelemetryHub {
 
     /// Updates capture settings at runtime, enforcing a smaller quota immediately and syncing
     /// `settings.json` (and this process' `daemon.json`).
-    pub fn update_context_capture(&self, update: ContextCaptureUpdate) -> ContextCaptureSummary {
-        let (summary, evicted, prepared, dir, settings) = {
-            let mut guard = self.lock_inner();
-            let evicted = guard.context_store.update_config(update);
-            let prepared = if evicted.is_empty() {
-                None
-            } else {
-                guard.context_store.prepare_index()
-            };
-            (
-                guard.context_store.summary(),
-                evicted,
-                prepared,
-                guard.context_store.dir().map(Path::to_path_buf),
-                guard.context_store.settings(),
-            )
-        };
+    pub fn update_context_capture(
+        &self,
+        update: ContextCaptureUpdate,
+    ) -> Result<ContextCaptureSummary, StateFileError> {
+        let ContextCaptureUpdate {
+            enabled,
+            capture_failures,
+            max_records,
+            max_disk,
+        } = update;
+        let changed = [
+            enabled.map(|on| ("capture_full_context", on.into())),
+            capture_failures.map(|on| ("capture_failed_turns", on.into())),
+            max_records.map(|limit| ("max_context_captures", limit.get().into())),
+            max_disk.map(|quota| ("max_context_capture_mib", quota.get().into())),
+        ];
+        let ((summary, evicted, prepared, dir), saved) =
+            change_settings(self.settings_path.as_deref(), || {
+                let mut guard = self.lock_inner();
+                let store = &mut guard.context_store;
+                let evicted = store.update_config(update);
+                let prepared = if evicted.is_empty() {
+                    None
+                } else {
+                    store.prepare_index()
+                };
+                let dir = store.dir().map(Path::to_path_buf);
+                let changed = changed.into_iter().flatten().collect();
+                ((store.summary(), evicted, prepared, dir), changed)
+            });
         remove_capture_files(dir.as_deref(), &evicted);
         self.flush_context_index(prepared);
-        if let Some(path) = self.settings_path.as_deref() {
-            let ContextCaptureUpdate {
-                enabled,
-                capture_failures,
-                max_records,
-                max_disk,
-            } = settings;
-            sync_settings_json_fields(
-                path,
-                &[
-                    ("capture_full_context", serde_json::Value::from(enabled)),
-                    (
-                        "capture_failed_turns",
-                        serde_json::Value::from(capture_failures),
-                    ),
-                    (
-                        "max_context_captures",
-                        serde_json::Value::from(max_records.map(ContextCaptureRecordLimit::get)),
-                    ),
-                    (
-                        "max_context_capture_mib",
-                        serde_json::Value::from(max_disk.map(ContextCaptureDiskMib::get)),
-                    ),
-                ],
-            );
-        }
         self.notify_change();
-        summary
+        saved.map(|()| summary)
     }
 
     /// Deletes every captured payload.

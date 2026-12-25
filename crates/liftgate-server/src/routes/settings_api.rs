@@ -7,23 +7,63 @@
     reason = "the handlers' error is the finished HTTP response, returned unchanged"
 )]
 
+use std::sync::atomic::AtomicBool;
+
 use liftgate_route_graph::InstanceDirectory as _;
+use liftgate_state_file::StateFileError;
 use liftgate_types::config::{ModelId, ProxyUrl, is_proxy_disable_keyword};
+use liftgate_types::error::format_error_chain;
 
 use super::*;
+use crate::telemetry::{SettingValues, change_settings};
 
-/// Writes `fields` into `settings.json` off the async workers.
-pub(super) async fn persist_settings_fields<B: AcpBackend>(
+/// Changes settings as [`change_settings`] does, off the async workers: it waits for the changes
+/// before it, and for other programs that write to the file.
+pub(super) async fn change_settings_off_worker<B: AcpBackend, T: Send + 'static>(
     state: &AppState<B>,
-    fields: Vec<(&'static str, Value)>,
-) {
-    let Some(path) = state.config.settings_path.clone() else {
-        return;
-    };
-    let _ = tokio::task::spawn_blocking(move || {
-        crate::telemetry::sync_settings_json_fields(&path, &fields);
+    apply: impl FnOnce() -> (T, SettingValues) + Send + 'static,
+) -> Result<T, Response> {
+    let path = state.config.settings_path.clone();
+    let changed = tokio::task::spawn_blocking(move || change_settings(path.as_deref(), apply));
+    let (result, saved) = changed
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    state.telemetry.notify_change();
+    saved.map_err(|err| settings_not_saved(&err))?;
+    Ok(result)
+}
+
+/// The answer to a change that the gateway uses, but that a restart undoes.
+pub(super) fn settings_not_saved(err: &StateFileError) -> Response {
+    let reason = format_error_chain(err);
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "api_error",
+        "settings_not_saved",
+        format!("The change was not saved ({reason}). The gateway uses it until the next start."),
+        None,
+    )
+}
+
+/// Sets a switch and saves it as `name`. A request that does not say how turns it over.
+pub(super) async fn set_switch<B: AcpBackend>(
+    state: &AppState<B>,
+    name: &'static str,
+    switch: &Arc<AtomicBool>,
+    wanted: Option<bool>,
+) -> Result<bool, Response> {
+    let switch = Arc::clone(switch);
+    change_settings_off_worker(state, move || {
+        let is_on = match wanted {
+            Some(is_on) => {
+                switch.store(is_on, Ordering::Release);
+                is_on
+            }
+            None => !switch.fetch_xor(true, Ordering::AcqRel),
+        };
+        (is_on, vec![(name, is_on.into())])
     })
-    .await;
+    .await
 }
 
 pub(super) async fn handle_get_default_model<B: AcpBackend>(
@@ -76,9 +116,13 @@ pub(super) async fn handle_set_default_model<B: AcpBackend>(
             ));
         }
     }
-    state.config.default_model.set(model.clone());
-    persist_settings_fields(&state, vec![("default_model", json!(model.as_str()))]).await;
-    state.telemetry.notify_change();
+    let (live, next) = (state.config.default_model.clone(), model.clone());
+    change_settings_off_worker(&state, move || {
+        let value = json!(next.as_str());
+        live.set(next);
+        ((), vec![("default_model", value)])
+    })
+    .await?;
     Ok(Json(json!({ "default_model": model })).into_response())
 }
 
