@@ -311,7 +311,8 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
     );
 
     // Codex puts what its tool hooks add between a call and its result. Between two results there
-    // can be a picture, or a note. Both providers want the results first.
+    // can be a picture, or a note. Both providers want the results first, but the model still has
+    // to know which one these belong to.
     let text = |text: &str| CanonicalPart::Text(text.to_owned());
     let call = |id: &str| CanonicalPart::ToolCall {
         call_id: id.to_owned(),
@@ -335,12 +336,12 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         (CanonicalRole::Assistant, vec![call("a")]),
         (
             CanonicalRole::User,
-            vec![text("a hook"), result("a"), picture],
+            vec![text("a hook"), result("a"), picture.clone()],
         ),
         (CanonicalRole::Assistant, vec![call("b"), call("c")]),
         (
             CanonicalRole::User,
-            vec![result("b"), text("a note"), result("c")],
+            vec![result("b"), picture, text("a note"), result("c")],
         ),
         (CanonicalRole::User, vec![text("What now?")]),
     ]
@@ -352,7 +353,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
             "messages",
             "content",
             "text | tool_use | tool_result image text | tool_use tool_use | \
-             tool_result tool_result text text",
+             tool_result tool_result text image text text text",
         ),
         (
             ProviderDriverKind::GoogleGemini,
@@ -360,7 +361,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
             "contents",
             "parts",
             "text | functionCall | functionResponse inlineData | text | functionCall functionCall | \
-             functionResponse functionResponse | text text",
+             functionResponse functionResponse | text inlineData text text text",
         ),
     ] {
         let body = encode_all(driver, model, &messages);
@@ -374,6 +375,16 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         };
         let turns = body[turns].as_array().unwrap().iter().map(kinds);
         assert_eq!(turns.collect::<Vec<_>>().join(" | "), expected);
+        for place in [
+            "[Image from tool result 1 of 2]",
+            "[After tool result 1 of 2]",
+        ] {
+            assert_eq!(
+                body.to_string().matches(place).count(),
+                1,
+                "{place}: {body}"
+            );
+        }
     }
 
     let (tx, mut rx) = mpsc::channel(32);

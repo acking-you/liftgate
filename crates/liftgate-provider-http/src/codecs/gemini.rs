@@ -179,7 +179,7 @@ pub(super) fn build_google_gemini_request(
             CanonicalRole::Assistant => "model",
         };
         for part in parts {
-            match part {
+            match part.as_ref() {
                 CanonicalPart::Text(t) => {
                     if !t.is_empty() {
                         push_part(role, json!({ "text": t }), &mut contents);

@@ -129,7 +129,7 @@ pub(super) fn build_anthropic_messages_request(
 
     for (role, parts) in turns_with_results_first(&input.messages) {
         for part in parts {
-            match part {
+            match part.as_ref() {
                 CanonicalPart::Text(t) => {
                     if !t.is_empty() {
                         push_block(
