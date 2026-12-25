@@ -11,8 +11,10 @@ use liftgate_types::canonical::{
 use liftgate_types::harness_prompt::DetectedHarness;
 use liftgate_types::openai::HOSTED_IMAGE_TOOL;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::exchange::{calls, exchanges, is_question};
+use crate::items::Items;
 
 /// Answers kept in memory.
 const MAX_ANSWERS: usize = 4096;
@@ -20,9 +22,11 @@ const MAX_ANSWERS: usize = 4096;
 const MAX_EARLIER_ANSWERS: usize = 256;
 /// Byte budget in memory. The gateway sets a smaller one on a small machine.
 const MAX_BYTES: usize = 192 * 1024 * 1024;
+/// The output items get this part of it.
+const ITEMS_SHARE: usize = 8;
 /// Answers in the file, which every start reads.
 const MAX_FILE_ANSWERS: usize = 1024;
-/// Byte budget of the file. The newest answer is always in it, and leaves half to the others.
+/// Byte budget in the file. The newest answer is always in it, and leaves half to the others.
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Pictures with more base64 than this are left out of the file.
 const MAX_FILE_PICTURE_BYTES: usize = 256 * 1024;
@@ -70,10 +74,20 @@ impl Conversation {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct File {
-    #[serde(default)]
     entries: Vec<Record>,
+    items: Vec<Arc<RawValue>>,
+}
+
+/// What an earlier run left. An entry that this version cannot read does not take the others with
+/// it.
+#[derive(Default, Deserialize)]
+struct Left {
+    #[serde(default)]
+    entries: Vec<Box<RawValue>>,
+    #[serde(default)]
+    items: Vec<Arc<RawValue>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -167,6 +181,7 @@ pub(crate) struct Store {
     answers: VecDeque<Answer>,
     /// What all of them hold together.
     bytes: usize,
+    pub(crate) items: Items,
     max_bytes: usize,
     path: Option<PathBuf>,
     /// A thread writes the file, or is about to.
@@ -180,6 +195,7 @@ impl Default for Store {
         Self {
             answers: VecDeque::new(),
             bytes: 0,
+            items: Items::default(),
             max_bytes: MAX_BYTES,
             path: None,
             writing: false,
@@ -191,21 +207,22 @@ impl Default for Store {
 impl Store {
     pub(crate) fn open(path: PathBuf) -> Self {
         let mut store = Self::default();
-        for record in read_json_lenient::<File>(&path).unwrap_or_default().entries {
-            store.put(record.response_id, None, record.entry);
+        let Left { entries, items } = read_json_lenient(&path).unwrap_or_default();
+        store.items.restore(items);
+        for entry in entries {
+            if let Ok(Record { response_id, entry }) = serde_json::from_str(entry.get()) {
+                store.put(response_id, None, entry);
+            }
         }
+        store.trim();
         store.path = Some(path);
         store
     }
 
     /// Returns whether the caller has to see to it that the file is written.
-    pub(crate) fn insert(
-        &mut self,
-        id: String,
-        named: Option<&str>,
-        conversation: Conversation,
-    ) -> bool {
-        self.put(id, named, conversation);
+    pub(crate) fn change(&mut self, edit: impl FnOnce(&mut Self)) -> bool {
+        edit(self);
+        self.trim();
         self.unsaved = true;
         self.path.is_some() && !std::mem::replace(&mut self.writing, true)
     }
@@ -229,7 +246,7 @@ impl Store {
     }
 
     pub(crate) const fn retained_bytes(&self) -> usize {
-        self.bytes
+        self.bytes + self.items.bytes()
     }
 
     fn use_again(&mut self, id: &str) -> Option<&Answer> {
@@ -245,7 +262,7 @@ impl Store {
         Some(answer)
     }
 
-    fn put(&mut self, id: String, named: Option<&str>, conversation: Conversation) {
+    pub(crate) fn put(&mut self, id: String, named: Option<&str>, conversation: Conversation) {
         if let Some(at) = self.answers.iter().position(|answer| answer.id == id) {
             self.remove(at);
         }
@@ -295,19 +312,19 @@ impl Store {
         };
         self.bytes += answer.own_bytes();
         self.answers.push_back(answer);
-        self.trim();
     }
 
     /// Drops the answers that were used the longest ago. The earlier ones hold little of their own,
     /// but there are many, so they go first.
     fn trim(&mut self) {
+        self.items.trim(self.max_bytes / ITEMS_SHARE);
         let mut earlier = self
             .answers
             .iter()
             .filter(|answer| answer.is_earlier)
             .count();
         while self.answers.len() > 1
-            && (self.answers.len() > MAX_ANSWERS || self.bytes > self.max_bytes)
+            && (self.answers.len() > MAX_ANSWERS || self.retained_bytes() > self.max_bytes)
         {
             let at = if earlier > MAX_EARLIER_ANSWERS {
                 self.answers.iter().position(|answer| answer.is_earlier)
@@ -361,7 +378,10 @@ impl Store {
             });
         }
         entries.reverse();
-        File { entries }
+        File {
+            entries,
+            items: self.items.file(),
+        }
     }
 }
 

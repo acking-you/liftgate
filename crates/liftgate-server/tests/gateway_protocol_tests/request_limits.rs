@@ -260,12 +260,17 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
         "retained_resp={retained_resp} exceeded cap={}",
         state.pool.max_stored_response_bytes()
     );
-    // Ten conversations of 26 KiB do not fit.
+    // Ten conversations of 26 KiB do not fit, and neither do ten answers.
     let kept = conversations.retained_bytes();
-    assert!(
-        kept > 5 * 26 * 1024 && kept <= state.pool.max_idle_retained_bytes(),
-        "{kept} bytes of conversations"
-    );
+    let answer =
+        |n| ResponseOutputItem::message(format!("msg_{n}"), None, "a".repeat(26 * 1024), vec![]);
+    conversations.save_items(&(0..10).map(answer).collect::<Vec<_>>());
+    for kept in [kept, conversations.retained_bytes()] {
+        assert!(
+            kept > 5 * 26 * 1024 && kept <= state.pool.max_idle_retained_bytes(),
+            "{kept} bytes of conversations"
+        );
+    }
 
     // 5. Stored responses retain compact serialized `Bytes` (eliminating `Value` heap amplification),
     //    and `IdleCheckoutGuard` restores warm sessions if dropped before lease promotion.

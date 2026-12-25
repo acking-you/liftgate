@@ -134,6 +134,22 @@ pub enum ResponseOutputItem {
 }
 
 impl ResponseOutputItem {
+    /// A finished message of the model.
+    #[must_use]
+    pub fn message(id: String, phase: Option<&str>, text: String, annotations: Vec<Value>) -> Self {
+        Self::Message {
+            id,
+            status: "completed".to_owned(),
+            role: "assistant".to_owned(),
+            phase: phase.map(str::to_owned),
+            content: vec![OutputMessageContentPart {
+                part_type: "output_text".to_owned(),
+                text,
+                annotations,
+            }],
+        }
+    }
+
     /// Codex treats an omitted list as an opaque message on these three native
     /// calls. Liftgate emits plaintext arguments, including on streamed items.
     #[must_use]
@@ -158,6 +174,21 @@ impl ResponseOutputItem {
             name,
             arguments,
             encrypted_function_args: plaintext_message.then(Vec::new),
+        }
+    }
+
+    /// The ID of an item that the model gets again when the client sends it back.
+    #[must_use]
+    pub fn replayed_id(&self) -> Option<&str> {
+        match self {
+            Self::Message { id, .. }
+            | Self::FunctionCall { id, .. }
+            | Self::CustomToolCall { id, .. }
+            | Self::ToolSearchCall { id, .. }
+            | Self::LocalShellCall { id, .. } => Some(id),
+            Self::Reasoning { .. }
+            | Self::WebSearchCall { .. }
+            | Self::ImageGenerationCall { .. } => None,
         }
     }
 }

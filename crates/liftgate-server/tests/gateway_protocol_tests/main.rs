@@ -23,6 +23,7 @@ use liftgate_types::{
         ModelsCatalog, ModesCatalog, PromptTurnResult, SessionNewResult, SessionUpdatePayload,
     },
     config::{AcpModeId, GatewayLimits, ModelId, SessionId},
+    openai::ResponseOutputItem,
     test_support::{mock_acp_usage, mock_available_models},
 };
 use serde_json::{Value, json};

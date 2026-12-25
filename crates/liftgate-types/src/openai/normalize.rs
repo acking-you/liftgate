@@ -1,5 +1,8 @@
 use super::*;
 
+/// What the model gets for an answer that the client refers to, if the gateway does not have it.
+const MISSING_ANSWER: &str = "[An earlier answer of yours belongs here, but it is no longer available. Tell the user if you need it.]";
+
 /// Normalizes an OpenAI `CreateResponseRequest` into a `NormalizedTurnRequest`.
 ///
 /// Important ACP compatibility invariant: OpenAI `/v1/responses` `instructions` and
@@ -23,6 +26,7 @@ pub fn normalize_responses_request_with_options(
     let mut messages: Vec<CanonicalMessage> = Vec::new();
     let mut developer_slots: Vec<ProtocolDeveloperSlot> = Vec::new();
     let mut has_conversational_input = false;
+    let mut missing_calls = 0_usize;
     let mut trailing_agent_messages = 0;
     let mut codex_outputs = std::collections::HashMap::new();
     let mut has_base_instructions_slot = false;
@@ -84,6 +88,18 @@ pub fn normalize_responses_request_with_options(
                 if kind != "agent_message" {
                     trailing_agent_messages = 0;
                 }
+                if let Some(id) = item.reference() {
+                    // The gateway has put every item that it has in the place of its reference.
+                    if id.starts_with("msg_") {
+                        messages.push(CanonicalMessage {
+                            role: CanonicalRole::User,
+                            parts: vec![CanonicalPart::Text(MISSING_ANSWER.to_owned())],
+                        });
+                    } else {
+                        missing_calls += 1;
+                    }
+                    continue;
+                }
                 match kind {
                     "agent_message" => {
                         if let Some(mail) = agent_mail(item) {
@@ -135,6 +151,7 @@ pub fn normalize_responses_request_with_options(
                             .clone()
                             .unwrap_or_else(|| INTERNAL_CODEX_TOOL_SEARCH_TOOL.to_owned());
                         has_conversational_input = true;
+                        stand_in_for_missing_call(&mut messages, &mut missing_calls, &call_id);
                         dynamic_tools.extend(item.tools.iter().cloned());
                         let output_json =
                             serde_json::to_string(&item.tools).unwrap_or_else(|_| "[]".to_owned());
@@ -221,6 +238,7 @@ pub fn normalize_responses_request_with_options(
                             item.call_id.as_deref().filter(|s| !s.trim().is_empty())
                         {
                             has_conversational_input = true;
+                            stand_in_for_missing_call(&mut messages, &mut missing_calls, call_id);
                             for part in convert_tool_output_parts(
                                 call_id,
                                 item.output.as_ref(),

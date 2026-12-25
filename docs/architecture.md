@@ -96,14 +96,15 @@ Two provider families then diverge:
   is an error, never a truncated success.
 
 A request that names a response in `previous_response_id` gets the conversation
-of that response in front, and is then one like any other.
-`liftgate-response-history` keeps these conversations for both families, in
-memory and in `continuations.json`. Every tool call ends a response, so the
-responses of a conversation share its messages. A stateful provider goes on in
-the session that ended with the named response, or in one with the same history,
-and otherwise starts a new session from the history. A session that has gone on
-since then, or was stopped after another question, is another branch. Where a
-call waits in it, only its result goes there.
+of that response in front, and is then one like any other. An `item_reference`
+gives way to the message or call that it refers to, before the request is
+normalized. `liftgate-response-history` keeps the conversations and these items
+for both families, in memory and in `continuations.json`. Every tool call ends
+a response, so the responses of a conversation share its messages. A stateful
+provider goes on in the session that ended with the named response, or in one
+with the same history, and otherwise starts a new session from the history. A
+session that has gone on since then, or was stopped after another question, is
+another branch. Where a call waits in it, only its result goes there.
 
 Every request records a three-stage summary — raw harness input, gateway
 optimization, final upstream wire — for the dashboard's full-context captures.
@@ -582,7 +583,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-quota-ledger` | plan-quota samples per instance meter (`quota-samples.json`) and the USD size of each quota window estimated from them against priced usage |
 | `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
 | `crates/liftgate-resumable-sessions` | bounded owner-only ledger of cleanly completed ACP sessions (`resumable-sessions.json`) resumable via `session/resume` across idle reaps, `agy` upgrades and gateway restarts; no async runtime or HTTP |
-| `crates/liftgate-response-history` | the conversations that Responses clients continue with `previous_response_id`: what a request gets of them, bounded in memory, the recent ones in `continuations.json`; needs an async runtime only to write in the background |
+| `crates/liftgate-response-history` | what Responses clients name instead of sending it again: the conversations behind `previous_response_id` and the output items behind `item_reference`, bounded in memory, the recent ones in `continuations.json`; needs an async runtime only to write in the background |
 | `crates/liftgate-media-retention` | outbound multimodal retention pass keeping the 10 most recent media parts without mutating stored/hashed history |
 | `crates/liftgate-live-conversations` | bounded memory-only copy of watched turns (history, streamed answer and reasoning) behind the dashboard's Live page; nothing kept unless a page watches |
 | `crates/liftgate-images` | Image provider contract, validated options, bounded raster processing and result encoding |

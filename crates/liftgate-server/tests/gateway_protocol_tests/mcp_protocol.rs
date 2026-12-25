@@ -2099,8 +2099,8 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
 }
 
 /// A Responses client may send only what is new and name the answer that it goes on from: the last
-/// one, an earlier one, or at each step of a tool loop the one before it. It still can after a
-/// restart of the gateway.
+/// one, an earlier one, or at each step of a tool loop the one before it. In what it sends again it
+/// may just refer to answers and calls. It still can after a restart of the gateway.
 #[tokio::test]
 async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::error::Error>> {
     use liftgate_server::provider_runtime::ProviderRuntimeRegistry;
@@ -2128,9 +2128,10 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         Ok((backend, state.clone(), build_router(state)))
     };
     let ask = async |app: &axum::Router, previous: &Value, input: Value| {
+        let stream = previous.is_string();
         let body = json!({
             "model":"gemini-4-carbon-high", "previous_response_id":previous, "input":input,
-            "instructions":previous.is_string().then_some("Be brief."),
+            "instructions":previous.is_string().then_some("Be brief."), "stream":stream,
             "tools":[{"type":"function","name":"read","parameters":{
                 "type":"object","properties":{"path":{"type":"string"}}
             }}]
@@ -2142,7 +2143,12 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         let response = app.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
-        let reply: Value = serde_json::from_slice(&bytes).map_err(axum::Error::new)?;
+        let reply = if stream && status.is_success() {
+            let (_, last) = parse_sse_events(&bytes).pop().unwrap();
+            last["response"].clone()
+        } else {
+            serde_json::from_slice(&bytes).map_err(axum::Error::new)?
+        };
         Ok::<_, axum::Error>((status, reply))
     };
 
@@ -2181,6 +2187,12 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         items.push(json!({"type":"function_call_output","call_id":call,"output":output}));
         items
     };
+    let refer = |items: Vec<Value>| {
+        items.into_iter().map(|item| match &item["id"] {
+            Value::String(id) => json!({"type":"item_reference","id":id}),
+            _ => item,
+        })
+    };
     let (_, note) = ask(&app, &Value::Null, json!("The word is BLUEBIRD")).await?;
     let result = answered(&note, "a bird").pop();
     let (_, first) = ask(&app, &note["id"], json!([result])).await?;
@@ -2215,19 +2227,18 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
     let mut steps = vec![question];
     steps.extend(answered(&waiting, "pub mod").split_off(1));
     let (_, next) = ask(&app, &first["id"], json!(steps)).await?;
-    let result = answered(&next, "fn main").pop();
-    let (_, read) = ask(&app, &next["id"], json!([result])).await?;
+    steps.extend(refer(answered(&next, "fn main")));
+    let (_, read) = ask(&app, &first["id"], json!(steps)).await?;
     assert_eq!(read["output"][0]["content"][0]["text"], "Read.", "{read}");
     assert_eq!(state.pool.snapshot().mcp_continuations, 3);
     let registry = state.telemetry.provider_registry();
     registry.responses().flush().await;
 
-    let (backend, _, app) = start((0..4).map(|_| says("Hello.")).collect()).await?;
-    let mut whole = vec![
-        json!({"role":"user","content":"The word is BLUEBIRD"}),
-        json!({"role":"assistant","content":"Noted."}),
-        json!({"role":"user","content":"After the restart"}),
-    ];
+    let (backend, _, app) = start((0..5).map(|_| says("Hello.")).collect()).await?;
+    let mut whole = vec![json!({"role":"user","content":"The word is BLUEBIRD"})];
+    whole.extend(refer(answered(&note, "a bird")));
+    whole.extend(refer(first["output"].as_array().unwrap().clone()));
+    whole.push(json!({"role":"user","content":"After the restart"}));
     let unknown = json!("resp_unknown");
     let mut last = Value::Null;
     for (previous, input, others) in [
@@ -2238,9 +2249,15 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
     ] {
         let (status, reply) = ask(&app, previous, input).await?;
         assert_eq!(status, StatusCode::OK, "{reply}");
-        last = reply["id"].clone();
+        last = reply;
         let prompt = last_prompt(&backend);
-        for part in ["Be brief.", "BLUEBIRD", "Noted.", "After the restart"] {
+        for part in [
+            "Be brief.",
+            "BLUEBIRD",
+            "a bird",
+            "Noted.",
+            "After the restart",
+        ] {
             assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
         }
         for part in ["Read the library", "pub mod", "fn main", "Read."] {
@@ -2248,16 +2265,32 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         }
     }
     // The session that has the conversation gets only what is new.
-    whole.push(json!({"role":"assistant","content":"Hello."}));
+    whole.extend(refer(last["output"].as_array().unwrap().clone()));
     whole.push(recall);
-    ask(&app, &last, json!(whole)).await?;
+    ask(&app, &last["id"], json!(whole)).await?;
     let prompt = last_prompt(&backend);
     assert!(prompt.contains("What was the word?"), "{prompt}");
     assert!(!prompt.contains("BLUEBIRD"), "{prompt}");
+    // The model gets a note for an answer that is not stored, but none for its thoughts. A result
+    // keeps a call in front of it. An ID can be anything where it is no reference.
+    let mut lost = ["msg_unknown", "msg_unknown", "rs_unknown", "fc_unknown"]
+        .map(|id| json!({"id":id}))
+        .to_vec();
+    lost.push(json!({"type":"function_call_output","call_id":"call_1","output":"<b>a cat</b>"}));
+    lost.push(json!({"role":"user","content":"What was it?","id":7}));
+    ask(&app, &Value::Null, json!(lost)).await?;
+    let prompt = last_prompt(&backend);
+    for part in [
+        "answer of yours belongs here",
+        "id=call_1 name=earlier_call]",
+        "Result id=call_1 status=ok]:\n<b>a cat</b>\n[End",
+    ] {
+        assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
+    }
     let (status, refused) = ask(&app, &unknown, json!("Hello?")).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"]["code"], "previous_response_not_found");
-    assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 4);
+    assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 5);
     Ok(())
 }
 

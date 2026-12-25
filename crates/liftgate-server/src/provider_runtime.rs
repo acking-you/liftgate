@@ -482,7 +482,7 @@ impl ProviderRuntimeRegistry {
         }
     }
 
-    /// The conversations that clients continue with `previous_response_id`.
+    /// The conversations and output items that Responses clients name instead of sending them.
     #[must_use]
     pub const fn responses(&self) -> &ResponseHistory {
         &self.responses

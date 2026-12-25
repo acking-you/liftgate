@@ -424,6 +424,13 @@ print(reply.output_text)
   after a restart, about 8 MiB and without pictures over 192 KiB. A response that
   it does not know returns `400 previous_response_not_found`. Leave the name out
   then and send the whole conversation.
+- `item_reference`: an input item can refer to a message or tool call of an
+  earlier response by its ID, so that the client need not send it again. The Vercel
+  AI SDK does this unless `store` is `false`. The model gets the stored item, as if
+  the client had sent it. Liftgate keeps these items where it keeps the
+  conversations, the recent ones for after a restart, about 4 MiB. In place of one
+  that it does not have, the model gets a note. References to reasoning, web
+  searches and generated pictures are ignored, as these items are themselves.
 - `max_output_tokens`: HTTP providers (OpenAI, Anthropic, Gemini and compatible
   endpoints) get it as their output cap, lowered to the model's own output limit
   when the catalog lists one. It covers the whole response: a call after a

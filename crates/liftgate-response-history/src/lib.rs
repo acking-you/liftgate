@@ -1,23 +1,30 @@
-//! The conversations that Responses clients continue with `previous_response_id`.
+//! What Responses clients name instead of sending it again.
 //!
-//! Such a client may send only what is new and name the answer that it goes on from, the last one
-//! or an earlier one. [`ResponseHistory`] keeps the conversation of every answer, whichever
-//! provider gave it, and puts it in front of the request. The recent ones are also in
-//! `continuations.json`, for after a restart.
+//! With `previous_response_id` a client may send only what is new and name the answer that it goes
+//! on from, the last one or an earlier one. [`ResponseHistory`] keeps the conversation of every
+//! answer, whichever provider gave it, and puts it in front of the request. It also keeps the
+//! output items, for a client that sends the whole conversation but only refers to what it got.
+//! The recent ones of both are in `continuations.json`, too, for after a restart.
 
 #![forbid(unsafe_code)]
 
 mod exchange;
+mod items;
 mod store;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 use liftgate_state_file::write_compact_json_private;
 use liftgate_types::canonical::{
     CanonicalPart, CanonicalToolSpec, NormalizedTurnRequest, ProtocolDeveloperSlot,
     ProtocolDeveloperSlotKind,
 };
+use liftgate_types::openai::{ResponseInputItem, ResponseOutputItem};
+use serde_json::value::to_raw_value;
 use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -27,6 +34,8 @@ use store::Store;
 
 /// The file in the state directory.
 pub const FILE: &str = "continuations.json";
+/// The items of an answer are stored right after its conversation, so one write can serve both.
+const WRITE_AFTER: Duration = Duration::from_millis(100);
 
 /// A request names an answer that is not stored.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -98,31 +107,77 @@ impl ResponseHistory {
         })
     }
 
+    /// Puts the stored items in the place of the references to them, so that the request is like one
+    /// that sends them. Returns how many references stay, because their item is not stored.
+    pub fn resolve(&self, input: &mut Vec<ResponseInputItem>) -> usize {
+        let mut seen = HashSet::new();
+        let mut missing = 0;
+        input.retain_mut(|item| {
+            let Some(id) = item.reference() else {
+                return true;
+            };
+            // An item is in a conversation only once.
+            if !seen.insert(id.to_owned()) {
+                return false;
+            }
+            let stored = lock(&self.store).items.get(id);
+            match stored.and_then(|wire| serde_json::from_str(wire.get()).ok()) {
+                Some(stored) => *item = stored,
+                None => missing += 1,
+            }
+            true
+        });
+        missing
+    }
+
+    /// Stores what the client got of an answer, for a request that refers to it.
+    pub fn save_items(&self, output: &[ResponseOutputItem]) {
+        let items: Vec<_> = output
+            .iter()
+            .filter_map(|item| Some((item.replayed_id()?.into(), to_raw_value(item).ok()?.into())))
+            .collect();
+        if !items.is_empty() {
+            self.change(|store| {
+                for (id, wire) in items {
+                    store.items.put(id, wire);
+                }
+            });
+        }
+    }
+
     /// Stores the conversation of an answer, for a request that names it. `named` is the answer that
-    /// this one's request named. The file is written in the background, so that no request waits
-    /// for the disk.
+    /// this one's request named.
     pub fn save(&self, response_id: String, named: Option<&str>, mut conversation: Conversation) {
         conversation.answer_hosted_image();
+        self.change(|store| store.put(response_id, named, conversation));
+    }
+
+    /// Changes what is stored. The file follows in the background, so that no request waits for the
+    /// disk.
+    fn change(&self, edit: impl FnOnce(&mut Store)) {
         // The slot keeps the order of the writers, so `flush` waits for the last one.
         let mut writer = lock(&self.writer);
-        if !lock(&self.store).insert(response_id, named, conversation) {
+        if !lock(&self.store).change(edit) {
             return;
         }
         let store = Arc::clone(&self.store);
-        let write = move || {
-            // In a statement of its own the lock is not held while the file is written.
-            while let Some((path, file)) = { lock(&store).next_write() } {
+        let write = move |pause| {
+            thread::sleep(pause);
+            loop {
+                // In a statement of its own the lock is not held while the file is written.
+                let next = lock(&store).next_write();
+                let Some((path, file)) = next else { break };
                 // The copy in memory serves this process. The file only helps after a restart.
                 let _ = write_compact_json_private(&path, &file);
             }
         };
         match Handle::try_current() {
-            Ok(runtime) => *writer = Some(runtime.spawn_blocking(write)),
-            Err(_) => write(),
+            Ok(runtime) => *writer = Some(runtime.spawn_blocking(move || write(WRITE_AFTER))),
+            Err(_) => write(Duration::ZERO),
         }
     }
 
-    /// Waits until the file has every answer that is stored now.
+    /// Waits until the file has all that is stored now.
     pub async fn flush(&self) {
         let writer = lock(&self.writer).take();
         if let Some(writer) = writer {
@@ -130,12 +185,12 @@ impl ResponseHistory {
         }
     }
 
-    /// Bounds the memory of the stored conversations.
+    /// Bounds the memory of the stored conversations and items.
     pub fn limit_bytes(&self, max_bytes: usize) {
         lock(&self.store).limit_bytes(max_bytes);
     }
 
-    /// The memory that the stored conversations hold.
+    /// The memory that the stored conversations and items hold.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         lock(&self.store).retained_bytes()

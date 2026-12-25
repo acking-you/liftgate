@@ -88,7 +88,7 @@ the process.
 
 Only completed sessions and cumulative cache diagnostics share this timer. The first write after an idle period runs immediately. Bursts share a single pending update per file. A graceful stop flushes pending changes. A crash can lose recent cache diagnostics and resume points within the interval plus the time spent writing. Session invalidations, explicit clears and the usage and quota ledgers bypass this timer.
 
-The conversations that clients continue with `previous_response_id` take up to six times `max_body_bytes` of memory, but no more than 192 MiB. By default that is 24, 96 or 192 MiB. Only a single conversation may be larger.
+The conversations that clients continue with `previous_response_id` and the output items that they refer to with `item_reference` take up to six times `max_body_bytes` of memory together, but no more than 192 MiB. By default that is 24, 96 or 192 MiB. Only a single conversation may be larger.
 
 ## Operating notes
 

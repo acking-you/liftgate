@@ -19,6 +19,8 @@ struct ResponseItems {
     open_fetches: HashMap<String, (usize, String, String, Option<String>)>,
     used_web_grounding: bool,
     finalized_items: Vec<ResponseOutputItem>,
+    /// Set if the client wants the response stored.
+    history: Option<Arc<ProviderRuntimeRegistry>>,
 }
 
 pub(super) fn stream_openai_responses<B: AcpBackend>(
@@ -26,6 +28,7 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
     mut resp: ResponseObject,
     opts: OpenAiRenderOptions,
     pool: Arc<SessionPool>,
+    registry: Arc<ProviderRuntimeRegistry>,
     channel_cap: usize,
     codex_rollover: Option<CodexRollover>,
 ) -> Response {
@@ -33,6 +36,7 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
 
     tokio::spawn(async move {
         let mut stream = ResponseItems::default();
+        stream.history = resp.store.then_some(registry);
 
         if !send_sse_frame(
             &sse_tx,
@@ -896,7 +900,7 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
         if let Some((err, usage)) = rollover {
             log_codex_rollover(&err, usage);
             resp.status = Cow::Borrowed("completed");
-            resp.output = stream.finalized_items;
+            resp.output = stream.finish();
             resp.usage = Some(usage);
             resp.end_turn = Some(false);
             let _ = send_sse_frame(
@@ -937,7 +941,7 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
                 code: code.to_owned(),
                 message: gw_err.openai_client_message(),
             });
-            resp.output = stream.finalized_items;
+            resp.output = stream.finish();
             let _ = send_sse_frame(
                 &sse_tx,
                 "response.failed",
@@ -955,17 +959,12 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
         if stream.finalized_items.is_empty() {
             let idx = stream.output_index;
             let msg_id = format!("msg_{}", generate_short_nonce());
-            let empty_item = ResponseOutputItem::Message {
-                id: msg_id,
-                status: "completed".to_owned(),
-                role: "assistant".to_owned(),
-                phase: Some(terminal_phase.to_owned()),
-                content: vec![OutputMessageContentPart {
-                    part_type: "output_text".to_owned(),
-                    text: leading_ws_buf,
-                    annotations: Vec::new(),
-                }],
-            };
+            let empty_item = ResponseOutputItem::message(
+                msg_id,
+                Some(terminal_phase),
+                leading_ws_buf,
+                Vec::new(),
+            );
             let _ = send_sse_frame(
                 &sse_tx,
                 "response.output_item.added",
@@ -992,7 +991,7 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
         }
 
         let terminal_event = finish_response(&mut resp, &final_stop_reason);
-        resp.output = stream.finalized_items;
+        resp.output = stream.finish();
         resp.usage = Some(ResponsesUsage::from(final_usage));
         if resp.store {
             pool.store_response(&resp);
@@ -1019,7 +1018,27 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
     sse_body_response(sse_rx)
 }
 
+impl Drop for ResponseItems {
+    /// A client that hangs up has the answer up to about here, and can refer to it as well.
+    fn drop(&mut self) {
+        if let Some((_, id, text)) = self.active_message.take() {
+            let phase = Some("commentary");
+            let cut_off = ResponseOutputItem::message(id, phase, text, Vec::new());
+            self.finalized_items.push(cut_off);
+        }
+        self.finish();
+    }
+}
+
 impl ResponseItems {
+    /// All that the client got. It can refer to it once it has the last event, so call this before.
+    fn finish(&mut self) -> Vec<ResponseOutputItem> {
+        if let Some(registry) = &self.history {
+            registry.responses().save_items(&self.finalized_items);
+        }
+        std::mem::take(&mut self.finalized_items)
+    }
+
     async fn image<B: AcpBackend>(
         &mut self,
         tx: &mpsc::Sender<Result<Bytes, Infallible>>,

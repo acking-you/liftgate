@@ -272,17 +272,7 @@ pub(super) async fn close_active_message(
             }),
         )
         .await;
-        let done_item = ResponseOutputItem::Message {
-            id: msg_id,
-            status: "completed".to_owned(),
-            role: "assistant".to_owned(),
-            phase: phase.map(str::to_owned),
-            content: vec![OutputMessageContentPart {
-                part_type: "output_text".to_owned(),
-                text: full_text,
-                annotations,
-            }],
-        };
+        let done_item = ResponseOutputItem::message(msg_id, phase, full_text, annotations);
         let _ = send_sse_frame(
             sse_tx,
             "response.output_item.done",
