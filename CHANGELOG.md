@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.62] - 2026-12-25
+
 ### Changed
 
 - Requests to Antigravity take about 14,000 fewer input tokens each, because agy's own agent no longer adds its long prompt and 18 tools. This does not change requests that bring a shell and an editor to the built-in instance, which went without them before. After the update, each Antigravity conversation starts over once from the client's history.
@@ -17,16 +19,6 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Pictures in tool results reach the model on Antigravity from every client, such as an image that Claude Code reads. Until now that worked only for Codex. For other clients agy saved any picture over about 10 KB on the gateway host and told the model just the path.
-- Antigravity's model gets client tools with very long names, as some MCP servers have. agy silently dropped a tool with 52 or more characters once the gateway had opened about 15 sessions. Liftgate now shortens such names further.
-- In passthrough mode and with tool virtualization off, Antigravity's model gets all of the client's tools. Beyond about 40, they were left out without notice.
-- In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor. It also tried agy's own tools first, which work on the gateway host.
-- In passthrough mode, Antigravity's model gets tool results of up to about 170 KB in full. agy keeps one over 10 KB in a file on the gateway host and shows only its beginning and end. When the client brought a shell and an editor, the model could not open that file.
-
-## [0.3.62] - 2026-12-25
-
-### Fixed
-
 - An Antigravity account that used up its weekly quota is no longer tried again every 5 minutes. Liftgate now reads the reset time from Antigravity's message ("Resets in 73h3m40s"), and a reset more than a day away no longer falls back to 5 minutes. The account is passed over until its quota resets; when that is days away, it is tried again once a day. The wait also survives a gateway restart and ends when you sign in to the account again. ([#161](https://github.com/acking-you/liftgate/issues/161))
 - Used-up Gemini quota on an Antigravity account no longer holds back its Claude and GPT models, or the other way around. Pools with `select: quota` compare accounts by the quota that the requested model uses, and a cooldown covers only the models that share the used-up quota. ([#161](https://github.com/acking-you/liftgate/issues/161), [#162](https://github.com/acking-you/liftgate/issues/162))
 - After a gateway restart, requests reach every healthy Antigravity account again. Liftgate used to know only a few built-in models of an account until its CLI ran, so it passed the account over for all others and could answer 429 while accounts with quota sat idle. It now keeps the models that each account last listed. An Antigravity instance that you turned off no longer starts a process with the gateway. ([#160](https://github.com/acking-you/liftgate/issues/160))
@@ -34,6 +26,11 @@ All notable changes to this project will be documented in this file.
 - [WrongStack](https://github.com/WrongStack/wrongstack) (`wstack`) keeps its session and prompt cache on `/v1/messages` and `/v1/responses`. It changes messages that it already sent: the live state at the end of your message is gone from the next request, and so are the suggested next steps of a finished reply. Liftgate took that for another conversation and sent everything again, about 26,000 uncached tokens for each tool call in the report. It now recognizes the conversation on Antigravity, Codex app-server, Grok, Grok Bot, CodeBuddy, Pi and Oh My Pi. On Antigravity, a tool result brings only the live state that changed. ([#165](https://github.com/acking-you/liftgate/issues/165))
 - Antigravity finds the client's tools when it lists them by name only, which it seems to do for a client with many tools. Such a call has to name Liftgate's tool server, and only Codex was told that name in a new conversation. The model of any other client had to guess it and could get "tool is not enabled for server". ([#165](https://github.com/acking-you/liftgate/issues/165))
 - WrongStack with all of its tools is no longer taken for DeepSeek Harness, whose instructions came before its own.
+- Pictures in tool results reach the model on Antigravity from every client, such as an image that Claude Code reads. Until now that worked only for Codex. For other clients agy saved any picture over about 10 KB on the gateway host and told the model just the path.
+- Antigravity's model gets client tools with very long names, as some MCP servers have. agy silently dropped a tool with 52 or more characters once the gateway had opened about 15 sessions. Liftgate now shortens such names further.
+- In passthrough mode and with tool virtualization off, Antigravity's model gets all of the client's tools. Beyond about 40, they were left out without notice.
+- In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor. It also tried agy's own tools first, which work on the gateway host.
+- In passthrough mode, Antigravity's model gets tool results of up to about 170 KB in full. agy keeps one over 10 KB in a file on the gateway host and shows only its beginning and end. When the client brought a shell and an editor, the model could not open that file.
 
 ## [0.3.61] - 2026-12-24
 
