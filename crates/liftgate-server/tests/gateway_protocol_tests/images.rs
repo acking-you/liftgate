@@ -132,7 +132,8 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
             home.0.join(".gemini/antigravity-cli"),
         )),
     });
-    let mut state = mcp_protocol::test_state_with_mcp(Arc::new(backend), 30, None).await;
+    let backend = Arc::new(backend);
+    let mut state = mcp_protocol::test_state_with_mcp(Arc::clone(&backend), 30, None).await;
     state.config.api_key = Some(Arc::from("test-key"));
     let pool = state.pool.clone();
     let app = build_router(state);
@@ -373,6 +374,8 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         "invalid_image_request"
     );
     edit["previous_response_id"] = previous;
+    // The picture was all of the answer. The same question again is still a new one.
+    edit["input"] = json!("Draw an icon");
     let (status, bytes) = send(responses, key, edit).await;
     assert_eq!(
         status,
@@ -381,6 +384,9 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         String::from_utf8_lossy(&bytes)
     );
     assert!(home.0.join("used-reference").exists());
+    let prompts = std::mem::take(&mut *backend.recorded_prompts.lock().unwrap());
+    let prompt = &prompts.last().unwrap().text_joined;
+    assert_eq!(prompt.matches("Draw an icon").count(), 2, "{prompt}");
 
     // A failed hosted image must not cause an SDK to replay the planner and generator.
     let mut failure = json!({

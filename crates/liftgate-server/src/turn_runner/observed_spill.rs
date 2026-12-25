@@ -9,7 +9,6 @@ use super::*;
 pub(super) struct ObservedSpillSink<'a, S> {
     inner: &'a mut S,
     task_guard: &'a ActiveTaskGuard,
-    prior_messages: &'a [CanonicalMessage],
     messages: &'a [CanonicalMessage],
     excerpts: Vec<(String, String)>,
 }
@@ -18,13 +17,11 @@ impl<'a, S> ObservedSpillSink<'a, S> {
     pub(super) fn new(
         inner: &'a mut S,
         task_guard: &'a ActiveTaskGuard,
-        prior_messages: &'a [CanonicalMessage],
         messages: &'a [CanonicalMessage],
     ) -> Self {
         Self {
             inner,
             task_guard,
-            prior_messages,
             messages,
             excerpts: Vec::new(),
         }
@@ -52,12 +49,6 @@ impl<'a, S> ObservedSpillSink<'a, S> {
         for (id, excerpt) in self.excerpts {
             if let Some(original) = outputs.get(id.as_str()) {
                 let name = crate::provider_runtime::find_tool_name_for_call_id(self.messages, &id)
-                    .or_else(|| {
-                        crate::provider_runtime::find_tool_name_for_call_id(
-                            self.prior_messages,
-                            &id,
-                        )
-                    })
                     .unwrap_or("tool");
                 self.task_guard
                     .record_observed_tool_result_spill(&id, name, original, &excerpt);

@@ -2064,11 +2064,11 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         }
         assert_eq!(pool.snapshot().total_sessions_reused, reused + 2);
     }
-    // Only the client agent has the history of a request that names just the last answer. The
-    // folder is there again for each new session.
+    // A request that names just the last answer can change the agent too. The folder is there
+    // again for each new session.
     fs::remove_dir_all(dir.0.join("agy-sessions"))?;
     let mut previous = Value::Null;
-    for mode in ["agy", "agy@passthrough"] {
+    for (mode, expected) in [("agy", "client-pong"), ("agy@passthrough", "gateway-pong")] {
         let request = json!({
             "model": "gemini-4-carbon-high", "input":"ping", "previous_response_id":previous,
             "tools":[
@@ -2086,7 +2086,7 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
             .await?;
         let reply: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
         assert_eq!(
-            reply["output"][0]["content"][0]["text"], "client-pong",
+            reply["output"][0]["content"][0]["text"], expected,
             "{mode}: {reply}"
         );
         previous = reply["id"].clone();
@@ -2095,6 +2095,231 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     assert_eq!(fs::read_dir(agents)?.count(), 2);
     peer.shutdown().await;
     primary.shutdown().await;
+    Ok(())
+}
+
+/// A Responses client may send only what is new and name the answer that it goes on from: the last
+/// one, an earlier one, or at each step of a tool loop the one before it. In what it sends again it
+/// may just refer to answers and calls. It still can after a restart of the gateway.
+#[tokio::test]
+async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_server::provider_runtime::ProviderRuntimeRegistry;
+
+    let says = |text: &str| MockScript::Immediate {
+        thoughts: vec![],
+        chunks_template: vec![text.to_owned()],
+    };
+    let reads = |path: &str, result: &'static str| McpMockStep::CallTool {
+        usage_used: 9_000,
+        thoughts: vec![],
+        // Always the same words, so they tell no turn from another.
+        pre_text_templates: vec!["One moment.".to_owned()],
+        mcp_name: "read".to_owned(),
+        arguments: json!({"path":path}),
+        expect_reply_substrings: vec![result],
+    };
+    let dir = TestDir::new()?;
+    let start = async |scripts| -> Result<_, Box<dyn std::error::Error>> {
+        let backend = Arc::new(MockAcpBackend::new(scripts));
+        let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+        let any_model = ModelId::fallback_primary();
+        let registry = ProviderRuntimeRegistry::load_from_dir(&dir.0, &any_model, None)?;
+        state.telemetry.set_provider_registry(Arc::new(registry));
+        Ok((backend, state.clone(), build_router(state)))
+    };
+    let ask = async |app: &axum::Router, previous: &Value, input: Value| {
+        let stream = previous.is_string();
+        let body = json!({
+            "model":"gemini-4-carbon-high", "previous_response_id":previous, "input":input,
+            "instructions":previous.is_string().then_some("Be brief."), "stream":stream,
+            "tools":[{"type":"function","name":"read","parameters":{
+                "type":"object","properties":{"path":{"type":"string"}}
+            }}]
+        });
+        let request = Request::post("/v1/responses")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .map_err(axum::Error::new)?;
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let reply = if stream && status.is_success() {
+            let (_, last) = parse_sse_events(&bytes).pop().unwrap();
+            last["response"].clone()
+        } else {
+            serde_json::from_slice(&bytes).map_err(axum::Error::new)?
+        };
+        Ok::<_, axum::Error>((status, reply))
+    };
+
+    let reader = |steps: Vec<McpMockStep>, last: &str| MockScript::McpInteractive {
+        steps: steps
+            .into_iter()
+            .chain([McpMockStep::FinalReply {
+                usage_used: 9_500,
+                thoughts: vec![],
+                chunks_template: vec![last.to_owned()],
+                final_usage: AcpUsage::default(),
+            }])
+            .collect(),
+        cancelled_usage: AcpUsage::default(),
+    };
+    let sources = || {
+        let steps = vec![
+            reads("src/lib.rs", "pub mod"),
+            reads("src/main.rs", "fn main"),
+        ];
+        reader(steps, "Read.")
+    };
+    let (backend, state, app) = start(vec![
+        reader(vec![reads("notes.md", "a bird")], "Noted."),
+        sources(),
+        says("Eight letters."),
+        says("It was BLUEBIRD."),
+        says("A bird."),
+        says("A cat."),
+        sources(),
+    ])
+    .await?;
+    // What the client sends of an answer that calls a tool, with the result.
+    let answered = |reply: &Value, output: &str| {
+        let mut items = reply["output"].as_array().unwrap().clone();
+        let call = &items.last().unwrap()["call_id"];
+        assert!(call.is_string(), "{reply}");
+        items.push(json!({"type":"function_call_output","call_id":call,"output":output}));
+        items
+    };
+    let refer = |items: Vec<Value>| {
+        items.into_iter().map(|item| match &item["id"] {
+            Value::String(id) => json!({"type":"item_reference","id":id}),
+            _ => item,
+        })
+    };
+    let (_, note) = ask(&app, &Value::Null, json!("The word is BLUEBIRD")).await?;
+    // This client also repeats the call that it answers, but not what was said before it.
+    let result = answered(&note, "a bird").split_off(1);
+    let (_, first) = ask(&app, &note["id"], json!(result)).await?;
+    let question = json!({"role":"user","content":"Read the library"});
+    let (_, waiting) = ask(&app, &first["id"], json!([question])).await?;
+    // Others go on from the first answer, while a call of its conversation waits.
+    let last_prompt = |backend: &MockAcpBackend| {
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        prompts.last().unwrap().text_joined.clone()
+    };
+    let recall = json!({"role":"user","content":"What was the word?"});
+    let noted = json!({"role":"assistant","content":"Noted."});
+    let go_on = json!({"role":"user","content":"Go on"});
+    let mut again = answered(&note, "a cat");
+    again.extend([noted.clone(), recall.clone()]);
+    for (input, new) in [
+        (json!([recall]), None),
+        // This one repeats the answer that it names. That is not the whole conversation.
+        (json!([noted, recall]), None),
+        // An equal answer to another question is another one, or after another result.
+        (json!([go_on, noted, recall]), Some("Go on")),
+        (json!(again), Some("a cat")),
+    ] {
+        let (status, reply) = ask(&app, &first["id"], input).await?;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let prompt = last_prompt(&backend);
+        for part in ["BLUEBIRD", "a bird", "Be brief.", "What was the word?"]
+            .into_iter()
+            .chain(new)
+        {
+            assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
+        }
+        let count = 1 + usize::from(new.is_some());
+        assert_eq!(prompt.matches("Noted.").count(), count, "{prompt}");
+        assert!(!prompt.contains("Read the library"), "{prompt}");
+        // The instructions first came with a result. They wait for the next question.
+        assert!(prompt.find("Be brief.") > prompt.find("Noted."), "{prompt}");
+    }
+    // Another one asks the same question, so an equal call waits in its session.
+    ask(&app, &first["id"], json!([question])).await?;
+    // Some clients name the same answer at each step of a loop, and send all that came after it,
+    // but not what was said before a call.
+    let mut steps = vec![question];
+    steps.extend(answered(&waiting, "pub mod").split_off(1));
+    let (_, next) = ask(&app, &first["id"], json!(steps)).await?;
+    steps.extend(refer(answered(&next, "fn main")));
+    let (_, read) = ask(&app, &first["id"], json!(steps)).await?;
+    assert_eq!(read["output"][0]["content"][0]["text"], "Read.", "{read}");
+    assert_eq!(state.pool.snapshot().mcp_continuations, 3);
+    let registry = state.telemetry.provider_registry();
+    registry.responses().flush().await;
+
+    let (backend, _, app) = start((0..8).map(|_| says("Hello.")).collect()).await?;
+    steps.extend(refer(read["output"].as_array().unwrap().clone()));
+    steps.push(json!({"role":"user","content":"After the restart"}));
+    let mut whole = vec![json!({"role":"user","content":"The word is BLUEBIRD"})];
+    whole.extend(refer(answered(&note, "a bird")));
+    whole.extend(refer(first["output"].as_array().unwrap().clone()));
+    let all = [whole.as_slice(), &steps].concat();
+    whole.push(json!({"role":"user","content":"After the restart"}));
+    let unknown = json!("resp_unknown");
+    let mut last = Value::Null;
+    for (previous, input, others) in [
+        (&read["id"], json!("After the restart"), true),
+        // This one repeats the end of the conversation, but not how it began. The next ones send
+        // all of it, and then need no name for it.
+        (&read["id"], json!(steps), true),
+        (&read["id"], json!(all), true),
+        (&first["id"], json!(whole), false),
+        (&unknown, json!(whole), false),
+    ] {
+        let (status, reply) = ask(&app, previous, input).await?;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        last = reply;
+        let prompt = last_prompt(&backend);
+        for part in [
+            "Be brief.",
+            "BLUEBIRD",
+            "notes.md",
+            "a bird",
+            "Noted.",
+            "After the restart",
+        ] {
+            assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
+        }
+        for part in ["Read the library", "pub mod", "fn main", "Read."] {
+            let count = prompt.matches(part).count();
+            assert_eq!(count, usize::from(others), "{part}: {prompt}");
+        }
+    }
+    // The session that has the conversation gets only what is new.
+    whole.extend(refer(last["output"].as_array().unwrap().clone()));
+    whole.push(recall);
+    ask(&app, &last["id"], json!(whole)).await?;
+    let prompt = last_prompt(&backend);
+    assert!(prompt.contains("What was the word?"), "{prompt}");
+    assert!(!prompt.contains("BLUEBIRD"), "{prompt}");
+    // The first instructions stand in front of the question, not between a call and its result.
+    let mut input = answered(&note, "a bird").split_off(2);
+    input.push(json!({"role":"user","content":"What was the word?"}));
+    ask(&app, &note["id"], json!(input)).await?;
+    let prompt = last_prompt(&backend);
+    let places = ["notes.md", "a bird", "Be brief.", "What was"].map(|part| prompt.find(part));
+    assert!(places[0].is_some() && places.is_sorted(), "{prompt}");
+    // The model gets a note for an answer that is not stored, but none for its thoughts. A result
+    // keeps a call in front of it. An ID can be anything where it is no reference.
+    let mut lost = ["msg_unknown", "msg_unknown", "rs_unknown", "fc_unknown"]
+        .map(|id| json!({"id":id}))
+        .to_vec();
+    lost.push(json!({"type":"function_call_output","call_id":"call_1","output":"<b>a cat</b>"}));
+    lost.push(json!({"role":"user","content":"What was it?","id":7}));
+    ask(&app, &Value::Null, json!(lost)).await?;
+    let prompt = last_prompt(&backend);
+    for part in [
+        "answer of yours belongs here",
+        "id=call_1 name=earlier_call]",
+        "Result id=call_1 status=ok]:\n<b>a cat</b>\n[End",
+    ] {
+        assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
+    }
+    let (status, refused) = ask(&app, &unknown, json!("Hello?")).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"]["code"], "previous_response_not_found");
+    assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 8);
     Ok(())
 }
 

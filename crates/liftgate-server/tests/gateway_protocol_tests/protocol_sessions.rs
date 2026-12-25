@@ -1016,6 +1016,7 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
             .mcp_tool_bridge
             .store(!disabled, Ordering::Relaxed);
         let pool = Arc::clone(&state.pool);
+        let telemetry = Arc::clone(&state.telemetry);
         let app = build_router(state);
         let response = app
             .clone()
@@ -1119,22 +1120,22 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
             assert_eq!(pool.snapshot().idle_cached_sessions, 0);
             let response_id = task["task_id"].as_str().unwrap();
             let stored = pool.get_response_json(response_id);
-            let (_, retained) = pool.retained_memory_bytes();
+            let conversations = telemetry.provider_registry().responses().retained_bytes();
             let output = json!({"type":"function_call_output", "call_id":done[0]["call_id"],
                     "output":"checked in the client"});
             let mut follow_up =
                 json!({"model":request["model"], "tools":request["tools"], "stream":false});
             if stateless {
                 assert!(stored.is_none());
-                assert_eq!(retained, 0);
+                assert_eq!(conversations, 0);
                 follow_up["input"] = json!([
                     {"role":"user","content":request["input"]}, done[0], output
                 ]);
             } else {
-                // A stateful client sends only the tool result. The canonical
-                // conversation remains private and shares the response budget.
+                // A stateful client sends only the tool result. The stored response does not
+                // show it the conversation that the gateway keeps for that.
                 let stored = stored.unwrap();
-                assert!(retained > stored.len() && retained <= pool.max_stored_response_bytes());
+                assert!(conversations > 0);
                 assert!(!String::from_utf8_lossy(&stored).contains("Check the workspace."));
                 follow_up["previous_response_id"] = json!(response_id);
                 follow_up["input"] = json!([output]);

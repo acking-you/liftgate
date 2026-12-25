@@ -13,13 +13,12 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use liftgate_types::canonical::{
-    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
+    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest, normalize_tool_call_stem,
 };
 use liftgate_types::session_key::{CodexWait, McpWireTool, ResentHistory};
 
 use crate::adapters::{
     DialectSessionHandle, DialectTurnOutcome, StatefulClientToolSpec, StatefulDialect,
-    normalize_tool_call_stem,
 };
 use crate::shared::{ProcessKey, Processes};
 use crate::stdio_rpc::StdioRpcPeer;
@@ -465,12 +464,11 @@ fn matches_suspended_entry(
     if !all_pending_present {
         return false;
     }
-    if let Some(prev_id) = previous_response_id {
-        return entry.last_response_id.as_deref() == Some(prev_id);
-    }
-    conv_hashes
-        .after(entry.conversation_len, entry.conversation_hash)
-        .is_some()
+    // In a tool loop some clients name the answer before the loop at each step.
+    (previous_response_id.is_some() && entry.last_response_id.as_deref() == previous_response_id)
+        || conv_hashes
+            .after(entry.conversation_len, entry.conversation_hash)
+            .is_some()
 }
 
 fn matches_idle_prefix(
@@ -602,8 +600,18 @@ impl ConversationHashes {
 /// what it does not resend. In a tool result they are data.
 fn hash_message(history: ResentHistory, message: &CanonicalMessage, hasher: &mut DefaultHasher) {
     message.role.hash(hasher);
-    for part in history.lasting_parts(message) {
+    let parts = history.lasting_parts(message);
+    // The id of a call already names the answer. Some clients leave out what was said before it.
+    let calls = parts
+        .iter()
+        .any(|part| matches!(part, CanonicalPart::ToolCall { .. }));
+    let is_answer = message.role == CanonicalRole::Assistant;
+    if is_answer && !calls {
+        history.stable_answer(parts).hash(hasher);
+    }
+    for part in parts {
         match part {
+            CanonicalPart::Text(_) if is_answer => {}
             CanonicalPart::Text(t) => {
                 let stable = history.stable_text(message.role, t);
                 // A harness drops a part that it leaves nothing of.

@@ -38,9 +38,6 @@ pub enum ProviderRegistryError {
     #[error(transparent)]
     Proxy(#[from] ProxyRegistryError),
 
-    #[error("previous response `{response_id}` was not found")]
-    PreviousResponseNotFound { response_id: String },
-
     /// A state file exists but cannot be parsed; it is never overwritten with defaults.
     #[error("`{}` is not valid provider state; fix or remove it", path.display())]
     CorruptStateFile {

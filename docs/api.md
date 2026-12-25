@@ -415,6 +415,25 @@ print(reply.output_text)
 - `instructions` and `developer` / `system` items become
   `<developer_instructions>` blocks in the prompt
   ([why](architecture.md#translate)).
+- `previous_response_id`: a request can name the response that it goes on from,
+  the last one or an earlier one, and send only what is new. Every provider gets
+  the conversation up to there, also when another provider gave that response. If
+  the request begins with the last messages of that conversation, unchanged and
+  up to the named response, they count once. Everything else in it is new.
+  The first `instructions` of a conversation stay in effect, and later ones are
+  ignored. Liftgate keeps conversations in memory, except those of requests with
+  `store: false`. The recent ones are also in `~/.liftgate/continuations.json` for
+  after a restart, about 8 MiB and without pictures over 192 KiB. A response that
+  it does not know returns `400 previous_response_not_found`. Leave the name out
+  then and send the whole conversation. If the request has earlier turns itself,
+  Liftgate answers from these and ignores a name that it does not know.
+- `item_reference`: an input item can refer to a message or tool call of an
+  earlier response by its ID, so that the client need not send it again. The Vercel
+  AI SDK does this unless `store` is `false`. The model gets the stored item, as if
+  the client had sent it. Liftgate keeps these items where it keeps the
+  conversations, the recent ones for after a restart, about 4 MiB. In place of one
+  that it does not have, the model gets a note. References to reasoning, web
+  searches and generated pictures are ignored, as these items are themselves.
 - `max_output_tokens`: HTTP providers (OpenAI, Anthropic, Gemini and compatible
   endpoints) get it as their output cap, lowered to the model's own output limit
   when the catalog lists one. It covers the whole response: a call after a

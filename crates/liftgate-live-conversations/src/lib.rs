@@ -135,11 +135,9 @@ impl Budget {
 }
 
 impl LiveHistory {
-    /// Copies the newest messages of `earlier` followed by `request` (the history a pooled
-    /// session holds, then what the request sent) within the budgets.
+    /// Copies the newest of `messages` within the budgets.
     #[must_use]
-    pub fn from_messages(earlier: &[CanonicalMessage], request: &[CanonicalMessage]) -> Self {
-        let total_messages = earlier.len().saturating_add(request.len());
+    pub fn from_messages(messages: &[CanonicalMessage]) -> Self {
         let mut budget = Budget {
             text: HISTORY_TEXT_BUDGET,
             image: HISTORY_IMAGE_BUDGET,
@@ -147,8 +145,7 @@ impl LiveHistory {
             truncated: false,
         };
         let mut kept = Vec::new();
-        let all: Vec<&CanonicalMessage> = earlier.iter().chain(request).collect();
-        for (index, msg) in all.into_iter().enumerate().rev() {
+        for (index, msg) in messages.iter().enumerate().rev() {
             if kept.len() >= HISTORY_MAX_MESSAGES || budget.parts == 0 {
                 break;
             }
@@ -159,11 +156,10 @@ impl LiveHistory {
             kept.push(convert_message(index, msg, &mut budget));
         }
         kept.reverse();
-        let omitted_messages = total_messages.saturating_sub(kept.len());
         Self {
+            total_messages: messages.len(),
+            omitted_messages: messages.len().saturating_sub(kept.len()),
             messages: kept,
-            total_messages,
-            omitted_messages,
             truncated: budget.truncated,
         }
     }
@@ -421,22 +417,6 @@ impl LiveConversationStore {
         );
     }
 
-    /// Replaces the kept history of a running turn (its session's earlier messages became
-    /// known). Returns `false` when the turn is not kept.
-    pub fn replace_history(&mut self, task_id: &str, history: LiveHistory) -> bool {
-        let Some(entry) = self.entries.get_mut(task_id) else {
-            return false;
-        };
-        entry.history = history;
-        entry.history_revision = entry.history_revision.wrapping_add(1);
-        true
-    }
-
-    #[must_use]
-    pub fn is_kept(&self, task_id: &str) -> bool {
-        self.entries.contains_key(task_id)
-    }
-
     pub fn append_output(&mut self, task_id: &str, delta: &str) {
         if let Some(entry) = self.entries.get_mut(task_id) {
             entry.output.push(delta);
@@ -547,11 +527,11 @@ mod tests {
     #[test]
     fn keeps_newest_messages_within_budget_and_bounds_streams() {
         let big = "x".repeat(HISTORY_PART_BYTES);
-        let earlier: Vec<CanonicalMessage> = (0..40)
+        let mut messages: Vec<CanonicalMessage> = (0..40)
             .map(|_| text(CanonicalRole::Assistant, &big))
             .collect();
-        let request = [text(CanonicalRole::User, "latest question")];
-        let history = LiveHistory::from_messages(&earlier, &request);
+        messages.push(text(CanonicalRole::User, "latest question"));
+        let history = LiveHistory::from_messages(&messages);
         assert_eq!(history.total_messages, 41);
         assert!(history.omitted_messages > 0);
         let kept_bytes: usize = history
@@ -594,7 +574,7 @@ mod tests {
                     .collect(),
             })
             .collect();
-        let history = LiveHistory::from_messages(&calls, &[]);
+        let history = LiveHistory::from_messages(&calls);
         let parts: usize = history.messages.iter().map(|m| m.parts.len()).sum();
         assert!(parts <= HISTORY_MAX_PARTS + history.messages.len());
         assert!(history.messages.len() <= HISTORY_MAX_MESSAGES);
@@ -627,6 +607,8 @@ mod tests {
         let finished = list.conversations.iter().filter(|c| c.finished).count();
         assert!(finished <= MAX_FINISHED_KEPT);
         // The running turns survive eviction while finished ones remain to evict.
-        assert!(store.is_kept("t1") && store.is_kept(&format!("t{}", MAX_KEPT + 2)));
+        for id in ["t1".to_owned(), format!("t{}", MAX_KEPT + 2)] {
+            assert!(store.conversation(&id, false).is_some(), "{id}");
+        }
     }
 }

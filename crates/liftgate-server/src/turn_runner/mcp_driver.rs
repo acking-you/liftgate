@@ -224,15 +224,6 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                 let pending_guard =
                                     step.lease.register_pending_checkin(pending_hashes);
                                 let message_count = step.full_messages.len();
-                                let (retained_messages, retained_slots) =
-                                    if step.req.retain_response_history {
-                                        (
-                                            step.full_messages,
-                                            std::mem::take(&mut step.req.developer_slots),
-                                        )
-                                    } else {
-                                        (Vec::new(), Vec::new())
-                                    };
                                 let declared_tools = step.req.client_tools;
                                 let step_bytes = estimate_acp_blocks_bytes(&step.outbound_blocks);
                                 let saw_step_usage = state.turn_peak_context_used > 0;
@@ -282,8 +273,6 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                                 turn_cached_read_tokens: res.usage.cached_read_tokens,
                                                 message_count,
                                                 last_response_id: None,
-                                                accumulated_messages: retained_messages,
-                                                accumulated_developer_slots: retained_slots,
                                             });
                                         }
                                         _ => {
@@ -884,6 +873,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     &step.outbound_blocks,
                     pre_reply_slice,
                 );
+                let hub = Arc::clone(step.task_guard.hub());
                 step.task_guard.complete_with_diagnostics(
                     "tool_use".to_owned(),
                     telemetry_step_usage,
@@ -894,11 +884,12 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     // A hosted call has no client tool_result continuation.
                     // Release the planner before the image CLI needs its slot.
                     drop(parked_replies);
+                    step.full_messages.push(assistant_msg);
+                    save_conversation(&hub, &step.req, &step.response_id, step.full_messages);
                     step.lease.finish_ephemeral();
                     let _ = step
                         .events_tx
                         .send(TurnEvent::Completed {
-                            replay: None,
                             usage: wire_step_usage,
                             stop_reason: "tool_use".to_owned(),
                         })
@@ -916,14 +907,12 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 step.full_messages.push(assistant_msg);
                 let pi_replay = liftgate_pi_replay::Replay::capture(&step.req, &step.full_messages);
                 let message_count = step.full_messages.len();
-                let (retained_messages, retained_slots) = if step.req.retain_response_history {
-                    (
-                        std::mem::take(&mut step.full_messages),
-                        std::mem::take(&mut step.req.developer_slots),
-                    )
-                } else {
-                    (Vec::new(), Vec::new())
-                };
+                save_conversation(
+                    &hub,
+                    &step.req,
+                    &step.response_id,
+                    std::mem::take(&mut step.full_messages),
+                );
                 let (cmd_tx, mut cmd_rx) = oneshot::channel::<McpDriverCommand>();
 
                 // Park into `SessionPool` BEFORE emitting `TurnEvent::Completed` so any 0ms
@@ -948,14 +937,11 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     message_count,
                     pre_step_message_count: pre_step_len,
                     last_response_id: Some(step.response_id.clone()),
-                    accumulated_messages: retained_messages,
-                    accumulated_developer_slots: retained_slots,
                 });
 
                 let _ = step
                     .events_tx
                     .send(TurnEvent::Completed {
-                        replay: None,
                         usage: wire_step_usage,
                         stop_reason: "tool_use".to_owned(),
                     })

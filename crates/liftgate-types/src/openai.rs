@@ -204,11 +204,14 @@ pub enum ResponseInput {
 /// Flexible input item supporting OpenAI Responses API message items, function calls,
 /// custom tool calls (`apply_patch`, Code Mode `exec`), `tool_search_call` / `tool_search_output`,
 /// `additional_tools`, `configuration_update`, Codex `local_shell_call` / `apply_patch_call`,
-/// tool outputs, and echoed reasoning/compaction items.
+/// tool outputs, references to earlier output items, and echoed reasoning/compaction items.
 #[derive(Debug, Default, Deserialize)]
 pub struct ResponseInputItem {
     #[serde(rename = "type", default)]
     pub item_type: Option<String>,
+    /// Only a reference needs it. Clients may send IDs of their own that are no strings.
+    #[serde(default)]
+    pub id: Option<Value>,
     #[serde(default)]
     pub role: Option<String>,
     #[serde(default)]
@@ -239,6 +242,25 @@ pub struct ResponseInputItem {
     pub action: Option<Value>,
     #[serde(default)]
     pub output: Option<Value>,
+}
+
+impl ResponseInputItem {
+    /// The ID of the earlier answer or tool call that this item only refers to. The model does not
+    /// get thoughts, searches and pictures again, so a reference to one of these does not count.
+    #[must_use]
+    pub fn reference(&self) -> Option<&str> {
+        let refers = match self.item_type.as_deref() {
+            Some(kind) => kind == "item_reference",
+            None => self.role.is_none() && self.content.is_none(),
+        };
+        let replayed = |id: &&str| {
+            !["rs_", "ws_", "ig_"]
+                .iter()
+                .any(|kind| id.starts_with(kind))
+        };
+        let id = self.id.as_ref().filter(|_| refers)?;
+        id.as_str().filter(replayed)
+    }
 }
 
 #[derive(Debug, Deserialize)]

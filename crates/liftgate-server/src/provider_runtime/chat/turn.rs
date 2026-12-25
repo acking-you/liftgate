@@ -192,7 +192,7 @@ impl ChatTurn {
             .context_bytes
             .map(|context| estimated_usage(context, given.bytes))
             .unwrap_or_default();
-        self.save_continuation(given);
+        self.save_conversation(given);
         let base_hash = format_conversation_hash_hex(&hash_conversation_state(
             None,
             &self.req.client_tools,
@@ -211,16 +211,12 @@ impl ChatTurn {
             AcpUsage::default(),
             Some(diagnostics),
         );
-        TurnEvent::Completed {
-            replay: None,
-            usage,
-            stop_reason,
-        }
+        TurnEvent::Completed { usage, stop_reason }
     }
 
     /// Stores the history a Responses client continues with `previous_response_id`.
-    fn save_continuation(&self, given: Given) {
-        if self.req.auxiliary_task.is_some() || !self.req.retain_response_history {
+    fn save_conversation(&self, given: Given) {
+        if !self.req.retain_response_history {
             return;
         }
         let mut parts = Vec::with_capacity(given.calls.len().saturating_add(1));
@@ -235,9 +231,10 @@ impl ChatTurn {
                 parts,
             });
         }
-        self.telemetry.provider_registry().save_continuation(
+        self.telemetry.provider_registry().responses().save(
             self.response_id.clone(),
-            StoredResponseContinuation {
+            self.req.previous_response_id.as_deref(),
+            Conversation {
                 messages,
                 developer_slots: self.req.developer_slots.clone(),
                 client_tools: self.tools.bridge.client_tools().to_vec(),

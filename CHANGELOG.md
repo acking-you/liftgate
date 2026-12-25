@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.63] - 2026-12-25
+
+### Fixed
+
+- A client that continues a conversation on Antigravity with `previous_response_id` keeps the conversation when the gateway restarts. The model also lost it, and answered as if nothing had been said before, when the request named an earlier response or the same one again, after a failed turn, after 45 minutes without use and on another account. Liftgate now keeps these conversations where it keeps those of all other providers, so they can also move between providers. A response that it does not know returns `400 previous_response_not_found`. This includes the conversations on Antigravity from before this update.
+- Clients that send answers of the model next to a `previous_response_id` keep the conversation before them, on every provider. The Vercel AI SDK does this in a tool loop, where it names the same response at each step, and other clients repeat the last messages. Any answer in the request counted as the whole conversation, which left out everything before it. In such a loop, the CLI providers also go on in the same session. Each step started a new one.
+- The model sees its own earlier answers when a client only refers to them with `item_reference`, as the Vercel AI SDK does by default. Liftgate ignored such references on every provider, so the model got only the user's messages, and each follow-up question started a new session on the CLI providers. AI SDK 5 refers to its tool calls, too. The model got the results without the calls there, and HTTP providers refused such a request. Now the model gets the stored answers and calls, also after a restart, and a note in place of one that Liftgate does not have.
+- One agent at work no longer pushes the conversations of all others out of what Liftgate keeps for `previous_response_id`. Every tool call ends a response, and only the last 256 were kept, 64 of them for after a restart. Now it is up to 4096, and for after a restart the last response of each conversation comes first. Responses share the messages that they have in common, and all together take at most 192 MiB of memory, less on small machines. Each one had a copy of its whole conversation before, without a limit.
+- `instructions` next to a `previous_response_id` take effect if the conversation had none until then. They were dropped.
+- A tool loop that names each response with `previous_response_id` and asks for JSON with `text.format` works on Anthropic providers. The instruction for the format stood between the tool call and its result, which Anthropic refuses.
+- On the CLI providers, a client that sends the whole conversation each time, as Codex does, stays in the same session after an answer with a web search between two texts. Each following turn started a new session there.
+- Runs of the same prompt on Antigravity at the same time go on in their own sessions when their tool calls return. One could take the session of another and stop the turn there.
+
 ## [0.3.62] - 2026-12-25
 
 ### Changed

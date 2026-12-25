@@ -245,6 +245,30 @@ pub(super) fn push_part(
     (existing_len, 0)
 }
 
+/// Providers refuse a result without its call. If the client only refers to the call and the
+/// gateway does not have it, another one takes its place, so that the result stays one.
+pub(super) fn stand_in_for_missing_call(
+    messages: &mut Vec<CanonicalMessage>,
+    missing_calls: &mut usize,
+    id: &str,
+) {
+    let mut parts = messages.iter().flat_map(|msg| &msg.parts);
+    if *missing_calls == 0
+        || parts
+            .any(|part| matches!(part, CanonicalPart::ToolCall { call_id, .. } if call_id == id))
+    {
+        return;
+    }
+    *missing_calls -= 1;
+    let call = CanonicalPart::ToolCall {
+        call_id: id.to_owned(),
+        name: "earlier_call".to_owned(),
+        arguments: r#"{"note":"What this call was is no longer available."}"#.to_owned(),
+        is_custom: false,
+    };
+    push_part(messages, CanonicalRole::Assistant, call);
+}
+
 pub(super) fn extract_plain_text(content: &ResponseMessageContent) -> String {
     match content {
         ResponseMessageContent::Text(s) => s.clone(),

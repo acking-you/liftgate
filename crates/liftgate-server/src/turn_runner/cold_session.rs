@@ -146,7 +146,7 @@ impl<'a> ColdSessionPlan<'a> {
             req.render_message_slice_for_outbound(messages, 0, harness),
             optimization,
         );
-        let mut observed_spill = ObservedSpillSink::new(spill_store, task_guard, &[], messages);
+        let mut observed_spill = ObservedSpillSink::new(spill_store, task_guard, messages);
         let blocks = build_acp_prompt_plan_with_options(
             &outbound,
             &nonce,

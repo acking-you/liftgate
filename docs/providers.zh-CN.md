@@ -385,7 +385,8 @@ Liftgate 会提供只读的 `search_client_tools`，例如用 `{"names":["edit"]
 | | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`codebuddy`、`pi`、`grok-bot`、`gemini-app`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
 | --- | --- | --- |
 | 进程 / 传输 | 本地 CLI：受监管子进程（隔离空目录），Codex 和 Grok 每个登录一个，其他 CLI 每个会话一个；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot；`gemini-app`：HTTPS 请求，每个会话一个 Google 对话 | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
-| 复用 | 热会话池，只发送新一轮或工具结果 | 从 `~/.liftgate/continuations.json` 恢复 `previous_response_id` 历史 |
+| 复用 | 热会话池，只发送新一轮或工具结果 | 每次发送完整对话 |
+| `previous_response_id`、`item_reference` | 对话和输出项保存在内存和 `~/.liftgate/continuations.json` 中（[详情](api.md#openai-responses)） | 同上 |
 | 工具 | `agy` 使用[按端点注册的 MCP 名称](harness-tools.zh-CN.md)，Grok 使用 `lg__*`，CodeBuddy 使用 `mcp__lg__*`；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`）；`gemini-app`：对话里的 XML 块 | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |
 | 缓存 | 会话 KV | 隐式前缀缓存；Anthropic `cache_control` 断点自动对齐 |

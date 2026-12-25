@@ -1,4 +1,5 @@
 use liftgate_acp_banners::is_malformed_function_call_banner;
+use liftgate_response_history::Conversation;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc, OnceLock, Weak,
@@ -57,10 +58,10 @@ use crate::{
         SEARCH_CLIENT_TOOLS_MCP_NAME, detect_harness, strip_call_prefix,
     },
     session_pool::{
-        AcpReplayHistory, CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry,
-        McpDriverCommand, McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession,
-        ResumableSessionConfig, ResumableSessionRecord, SessionLeaseGuard, SessionPool,
-        SuspendedCheckoutGuard, SuspendedMcpTurn,
+        CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry, McpDriverCommand,
+        McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession, ResumableSessionConfig,
+        ResumableSessionRecord, SessionLeaseGuard, SessionPool, SuspendedCheckoutGuard,
+        SuspendedMcpTurn,
     },
     spill_store::SpillStore,
     telemetry::{
@@ -130,8 +131,6 @@ pub enum TurnEvent {
         is_custom: bool,
     },
     Completed {
-        /// Private replay state for a successfully repaired XML response.
-        replay: Option<Arc<AcpReplayHistory>>,
         usage: AcpUsage,
         stop_reason: String,
     },
@@ -256,6 +255,29 @@ pub struct GatewayRuntimeConfig {
     /// `grok`), the same one `agy acp` sessions use; `None` falls back to the system temp dir.
     /// Never the gateway's own working directory, which may be a user's project.
     pub isolated_session_cwd: Option<std::path::PathBuf>,
+}
+
+/// Stores the conversation of this turn, its answer last, for a request that names the answer. The
+/// client can send that as soon as it has the turn's `Completed` event.
+fn save_conversation(
+    hub: &TelemetryHub,
+    req: &NormalizedTurnRequest,
+    response_id: &str,
+    messages: Vec<CanonicalMessage>,
+) {
+    if !req.retain_response_history {
+        return;
+    }
+    hub.provider_registry().responses().save(
+        response_id.to_owned(),
+        req.previous_response_id.as_deref(),
+        Conversation {
+            messages,
+            developer_slots: req.developer_slots.clone(),
+            client_tools: req.client_tools.clone(),
+            detected_harness: req.detected_harness,
+        },
+    );
 }
 
 /// Prepares an ACP session (reusing a matching multi-turn session when available, or creating

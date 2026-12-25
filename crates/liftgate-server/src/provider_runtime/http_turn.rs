@@ -998,16 +998,17 @@ pub(super) async fn execute_stateless_http_turn(
             });
         }
 
-        if req.auxiliary_task.is_none() && req.retain_response_history {
+        if req.retain_response_history {
             if !final_assistant_parts.is_empty() {
                 accumulated_messages.push(CanonicalMessage {
                     role: CanonicalRole::Assistant,
                     parts: final_assistant_parts,
                 });
             }
-            telemetry_for_worker.provider_registry().save_continuation(
+            telemetry_for_worker.provider_registry().responses().save(
                 response_id_for_store,
-                StoredResponseContinuation {
+                req.previous_response_id.as_deref(),
+                Conversation {
                     messages: accumulated_messages,
                     developer_slots: req.developer_slots.clone(),
                     client_tools: req.client_tools.clone(),
@@ -1064,7 +1065,6 @@ pub(super) async fn execute_stateless_http_turn(
         task_guard.complete_with_diagnostics(final_stop_reason.clone(), total_usage, Some(diag));
         let _ = events_tx
             .send(TurnEvent::Completed {
-                replay: None,
                 usage: total_usage,
                 stop_reason: final_stop_reason,
             })

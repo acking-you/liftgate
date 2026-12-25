@@ -1,0 +1,19 @@
+[package]
+name = "liftgate-response-history"
+description = "What Responses clients name instead of sending it again: the conversation of an earlier response and its output items, in one bounded store for all providers, in memory and on disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }

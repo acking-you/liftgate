@@ -1,6 +1,7 @@
 use super::*;
 use crate::stdio_rpc::START_ANSWER_TIMEOUT;
 use liftgate_acp_catalog::{Model as AcpModel, Models as AcpModels, effort_id};
+use liftgate_types::canonical::normalize_tool_call_stem;
 
 /// `thread/start.config` switches the gateway turns off: the caller harness brings its own
 /// environment, permissions, apps, collaboration and skills context, and `codex app-server`'s own
@@ -1224,15 +1225,6 @@ where
             .await
         }
     }
-}
-
-/// Matches a client tool result against a provider `call_id` (handling `call_` <-> `toolu_` cross-protocol stems).
-#[must_use]
-pub fn normalize_tool_call_stem(call_id: &str) -> &str {
-    call_id
-        .strip_prefix("toolu_")
-        .or_else(|| call_id.strip_prefix("call_"))
-        .unwrap_or(call_id)
 }
 
 pub(super) fn find_matching_tool_output<'a>(

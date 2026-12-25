@@ -30,9 +30,9 @@ use liftgate_types::{
     error::{ProtocolError, ValidationError},
     openai::{
         CodexCatalogLimits, CodexCatalogModel, CreateResponseRequest, LocalShellAction, ModelCard,
-        ModelChatMetadata, ModelListResponse, ModelModalities, OutputMessageContentPart,
-        ReasoningSummaryPart, ResponseInlineError, ResponseObject, ResponseOutputItem,
-        ResponsesUsage, WebSearchAction, WebSearchSource, build_codex_model_catalog_with_limits,
+        ModelChatMetadata, ModelListResponse, ModelModalities, ReasoningSummaryPart,
+        ResponseInlineError, ResponseInput, ResponseObject, ResponseOutputItem, ResponsesUsage,
+        WebSearchAction, WebSearchSource, build_codex_model_catalog_with_limits,
         normalize_responses_request_with_options, split_namespaced_tool_name,
     },
     pricing::{MAX_PRICING_KEY_BYTES, ModelPrice},
@@ -52,7 +52,7 @@ use crate::{
     context_capture::{ContextCaptureIoError, ContextCaptureUpdate},
     error::{AcpError, GatewayError, RequestBodyError},
     provider_runtime::{
-        RequestScope, TurnKeys, compute_conversation_anchor_key,
+        ProviderRuntimeRegistry, RequestScope, TurnKeys, compute_conversation_anchor_key,
         execute_provider_aware_turn_with_affinity, starts_user_turn,
     },
     session_pool::SessionPool,

@@ -50,12 +50,6 @@ pub enum PersistError {
     },
 }
 
-/// Reads a cache-like JSON file, treating a missing or unparsable file as absent.
-pub(crate) fn read_json_lenient<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    let raw = fs::read(path).ok()?;
-    serde_json::from_slice(&raw).ok()
-}
-
 /// Reads an authoritative JSON state file: `Ok(None)` when absent, an error when unreadable or
 /// corrupt, so callers never silently replace a user's hand-edited file with defaults.
 pub(crate) fn read_json_strict<T: DeserializeOwned>(
@@ -179,7 +173,6 @@ mod tests {
             read_json_strict::<serde_json::Value>(&path),
             Err(ProviderRegistryError::CorruptStateFile { .. })
         ));
-        assert!(read_json_lenient::<serde_json::Value>(&path).is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }

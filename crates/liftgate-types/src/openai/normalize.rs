@@ -1,5 +1,8 @@
 use super::*;
 
+/// What the model gets for an answer that the client refers to, if the gateway does not have it.
+const MISSING_ANSWER: &str = "[An earlier answer of yours belongs here, but it is no longer available. Tell the user if you need it.]";
+
 /// Normalizes an OpenAI `CreateResponseRequest` into a `NormalizedTurnRequest`.
 ///
 /// Important ACP compatibility invariant: OpenAI `/v1/responses` `instructions` and
@@ -23,6 +26,7 @@ pub fn normalize_responses_request_with_options(
     let mut messages: Vec<CanonicalMessage> = Vec::new();
     let mut developer_slots: Vec<ProtocolDeveloperSlot> = Vec::new();
     let mut has_conversational_input = false;
+    let mut missing_calls = 0_usize;
     let mut trailing_agent_messages = 0;
     let mut codex_outputs = std::collections::HashMap::new();
     let mut has_base_instructions_slot = false;
@@ -39,41 +43,38 @@ pub fn normalize_responses_request_with_options(
         let trimmed = cleaned.trim();
         if !trimmed.is_empty() {
             aux_system_parts.push(trimmed.to_owned());
-            if req.previous_response_id.is_none() {
-                if is_compaction_instructions_prompt(trimmed) {
-                    deferred_compaction_instructions = Some(trimmed.to_owned());
-                } else if let Some(wrapped) =
-                    wrap_developer_instructions_block_with_options(trimmed, strip_billing)
-                {
-                    has_base_instructions_slot = true;
-                    let msg_index = messages.len();
-                    messages.push(CanonicalMessage {
-                        role: CanonicalRole::User,
-                        parts: vec![CanonicalPart::Text(wrapped)],
-                    });
-                    developer_slots.push(ProtocolDeveloperSlot {
-                        msg_index,
-                        part_index: 0,
-                        kind: ProtocolDeveloperSlotKind::PrimaryBase,
-                    });
-                }
+            if is_compaction_instructions_prompt(trimmed) {
+                deferred_compaction_instructions = Some(trimmed.to_owned());
+            } else if let Some(wrapped) =
+                wrap_developer_instructions_block_with_options(trimmed, strip_billing)
+            {
+                has_base_instructions_slot = true;
+                let msg_index = messages.len();
+                messages.push(CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::Text(wrapped)],
+                });
+                developer_slots.push(ProtocolDeveloperSlot {
+                    msg_index,
+                    part_index: 0,
+                    kind: ProtocolDeveloperSlotKind::PrimaryBase,
+                });
             }
         }
     }
 
-    if let Some(json_directive) = response_format_directive(req.text.as_ref())
-        && let Some(wrapped) =
-            wrap_developer_instructions_block_with_options(&json_directive, false)
-    {
-        push_part(
-            &mut messages,
-            CanonicalRole::User,
-            CanonicalPart::Text(wrapped),
-        );
-    }
+    // The format of the answer comes first. But nothing may stand between a call and its result.
+    let mut format = response_format_directive(req.text.as_ref())
+        .and_then(|format| wrap_developer_instructions_block_with_options(&format, false));
+    let mut push_format = |messages: &mut Vec<CanonicalMessage>| {
+        if let Some(format) = format.take() {
+            push_part(messages, CanonicalRole::User, CanonicalPart::Text(format));
+        }
+    };
 
     match &req.input {
         Some(ResponseInput::Text(text)) => {
+            push_format(&mut messages);
             has_conversational_input = true;
             messages.push(CanonicalMessage {
                 role: CanonicalRole::User,
@@ -85,6 +86,21 @@ pub fn normalize_responses_request_with_options(
                 let kind = item.item_type.as_deref().unwrap_or("message");
                 if kind != "agent_message" {
                     trailing_agent_messages = 0;
+                }
+                if !kind.ends_with("_output") {
+                    push_format(&mut messages);
+                }
+                if let Some(id) = item.reference() {
+                    // The gateway has put every item that it has in the place of its reference.
+                    if id.starts_with("msg_") {
+                        messages.push(CanonicalMessage {
+                            role: CanonicalRole::User,
+                            parts: vec![CanonicalPart::Text(MISSING_ANSWER.to_owned())],
+                        });
+                    } else {
+                        missing_calls += 1;
+                    }
+                    continue;
                 }
                 match kind {
                     "agent_message" => {
@@ -137,6 +153,7 @@ pub fn normalize_responses_request_with_options(
                             .clone()
                             .unwrap_or_else(|| INTERNAL_CODEX_TOOL_SEARCH_TOOL.to_owned());
                         has_conversational_input = true;
+                        stand_in_for_missing_call(&mut messages, &mut missing_calls, &call_id);
                         dynamic_tools.extend(item.tools.iter().cloned());
                         let output_json =
                             serde_json::to_string(&item.tools).unwrap_or_else(|_| "[]".to_owned());
@@ -223,6 +240,7 @@ pub fn normalize_responses_request_with_options(
                             item.call_id.as_deref().filter(|s| !s.trim().is_empty())
                         {
                             has_conversational_input = true;
+                            stand_in_for_missing_call(&mut messages, &mut missing_calls, call_id);
                             for part in convert_tool_output_parts(
                                 call_id,
                                 item.output.as_ref(),
@@ -274,9 +292,8 @@ pub fn normalize_responses_request_with_options(
                                             CanonicalRole::User,
                                             CanonicalPart::Text(wrapped),
                                         );
-                                        let allow_standalone_base = !has_base_instructions_slot
-                                            && req.previous_response_id.is_none()
-                                            && msg_index == 0;
+                                        let allow_standalone_base =
+                                            !has_base_instructions_slot && msg_index == 0;
                                         developer_slots.push(ProtocolDeveloperSlot {
                                             msg_index,
                                             part_index,
@@ -316,6 +333,7 @@ pub fn normalize_responses_request_with_options(
         }
         None => {}
     }
+    push_format(&mut messages);
 
     if let Some(compaction_inst) = deferred_compaction_instructions
         && let Some(wrapped) =
@@ -652,7 +670,12 @@ pub fn normalize_responses_request_with_options(
         force_native_web_fetch,
         hosted_web_policy,
         auxiliary_task,
-        previous_response_id: req.previous_response_id.clone(),
+        previous_response_id: req
+            .previous_response_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
         prompt_cache_key: req
             .prompt_cache_key
             .as_deref()

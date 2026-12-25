@@ -66,6 +66,9 @@ pub fn format_conversation_hash_hex(hash: &ConversationHash) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRoutingPlan {
     pub prefix_lookup: Option<(ConversationHash, usize)>,
+    /// The messages before the last answer, for a session that waits for the results of its calls.
+    /// Clients leave out words of an answer that they send again, or change its arguments.
+    pub answered_lookup: Option<ConversationHash>,
     /// Secondary prefix lookup when a prior in-flight turn on a warm session was cancelled
     /// (via `session/cancel`) after already delivering `messages[..len - 1]` to `agy acp`,
     /// and the client immediately follows up with an appended `User` steering message.
@@ -87,16 +90,18 @@ pub fn compute_routing_plan(
         .iter()
         .rposition(|m| m.role == CanonicalRole::Assistant);
 
-    let prefix_lookup = last_assistant_idx.and_then(|idx| {
-        let split_at = idx + 1;
-        if split_at < messages.len() {
-            let prefix_slice = messages.get(..split_at)?;
-            let prefix_hash = hash_conversation_state(system, tools, web_cfg, model, prefix_slice);
-            Some((prefix_hash, split_at))
-        } else {
-            None
-        }
-    });
+    let (answered_lookup, prefix_lookup) = last_assistant_idx
+        .filter(|idx| idx + 1 < messages.len())
+        .and_then(|idx| {
+            let mut hasher = init_base_hasher(system, tools, web_cfg, model);
+            for msg in messages.get(..idx)? {
+                feed_message_hash(history, &mut hasher, msg);
+            }
+            let answered = hasher.clone().finalize().into();
+            feed_message_hash(history, &mut hasher, messages.get(idx)?);
+            Some((answered, (hasher.finalize().into(), idx + 1)))
+        })
+        .unzip();
 
     let cancelled_turn_lookup = {
         let after_assistant = last_assistant_idx.map_or(0, |idx| idx + 1);
@@ -145,6 +150,7 @@ pub fn compute_routing_plan(
 
     SessionRoutingPlan {
         prefix_lookup,
+        answered_lookup,
         cancelled_turn_lookup,
         compaction_lookup,
         base_state_hash_before_reply,

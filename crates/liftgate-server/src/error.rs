@@ -323,6 +323,14 @@ const fn route_kind(err: &RouteError) -> (&'static str, &'static str) {
     }
 }
 
+impl From<liftgate_response_history::UnknownResponse> for GatewayError {
+    fn from(err: liftgate_response_history::UnknownResponse) -> Self {
+        Self::PreviousResponseNotFound {
+            response_id: err.response_id,
+        }
+    }
+}
+
 impl From<ProviderRegistryError> for GatewayError {
     fn from(err: ProviderRegistryError) -> Self {
         match err {
@@ -338,9 +346,6 @@ impl From<ProviderRegistryError> for GatewayError {
             ProviderRegistryError::ProviderDisabled { provider_id }
             | ProviderRegistryError::ActiveProviderCannotBeDisabled { provider_id } => {
                 Self::ProviderDisabled { provider_id }
-            }
-            ProviderRegistryError::PreviousResponseNotFound { response_id } => {
-                Self::PreviousResponseNotFound { response_id }
             }
             ProviderRegistryError::Proxy(
                 source @ (ProxyRegistryError::Full

@@ -6,7 +6,7 @@ use bytes::Bytes;
 use liftgate_types::{
     acp::{AcpUsage, compute_cache_hit_bps},
     canonical::{
-        CanonicalMessage, CanonicalToolSpec, NormalizedTurnRequest, ProtocolDeveloperSlot,
+        CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolSpec, NormalizedTurnRequest,
     },
     config::{GatewayLimits, ModelId, SessionId},
     openai::ResponseObject,
@@ -22,7 +22,7 @@ use crate::{
     acp_client::AcpBackend,
     agy_instances::AgyBackendPool,
     codex_rollover::RolloverLedger,
-    mcp_bridge::{McpSessionHandle, McpToolCallReply},
+    mcp_bridge::{McpSessionHandle, McpToolCallReply, strip_call_prefix},
     telemetry::unix_timestamp_ms,
 };
 
@@ -53,8 +53,6 @@ pub struct IdleSessionEntry {
     pub total_prompt_tokens: u64,
     pub total_cached_read_tokens: u64,
     pub last_response_id: Option<String>,
-    pub accumulated_messages: Vec<CanonicalMessage>,
-    pub accumulated_developer_slots: Vec<ProtocolDeveloperSlot>,
     pub message_count: usize,
     pub turn_count: u64,
     pub created_at_unix_ms: u64,
@@ -69,15 +67,6 @@ impl IdleSessionEntry {
         let tool_bytes = self.declared_tools.iter().fold(0usize, |acc, t| {
             acc.saturating_add(t.estimated_heap_bytes())
         });
-        let msg_bytes = self.accumulated_messages.iter().fold(0usize, |acc, m| {
-            acc.saturating_add(m.estimated_heap_bytes())
-        });
-        let slot_bytes = self
-            .accumulated_developer_slots
-            .iter()
-            .fold(0usize, |acc, s| {
-                acc.saturating_add(s.estimated_heap_bytes())
-            });
         let mcp_bytes = self
             .mcp_handle
             .as_deref()
@@ -96,8 +85,6 @@ impl IdleSessionEntry {
                     .as_ref()
                     .map_or(0, liftgate_pi_replay::Replay::retained_bytes),
             )
-            .saturating_add(msg_bytes)
-            .saturating_add(slot_bytes)
             .saturating_add(mcp_bytes)
     }
 }
@@ -173,8 +160,6 @@ pub struct SuspendedMcpEntry {
     pub total_prompt_tokens: u64,
     pub total_cached_read_tokens: u64,
     pub last_response_id: Option<String>,
-    pub accumulated_messages: Vec<CanonicalMessage>,
-    pub accumulated_developer_slots: Vec<ProtocolDeveloperSlot>,
     pub message_count: usize,
     pub pre_step_message_count: usize,
     pub turn_count: u64,
@@ -195,20 +180,26 @@ impl std::fmt::Debug for SuspendedMcpEntry {
 }
 
 impl SuspendedMcpEntry {
+    /// Whether the end of `messages` has the result of every call that waits here.
+    fn gets_its_results(&self, messages: &[CanonicalMessage]) -> bool {
+        self.pending_calls.iter().all(|call| {
+            messages
+                .iter()
+                .rev()
+                .take_while(|msg| msg.role == CanonicalRole::User)
+                .flat_map(|msg| &msg.parts)
+                .any(|part| {
+                    matches!(part, CanonicalPart::ToolResult { call_id, .. }
+                        if strip_call_prefix(call_id) == call.nonce_suffix)
+                })
+        })
+    }
+
     #[must_use]
     pub fn estimated_retained_bytes(&self) -> usize {
         let tool_bytes = self.declared_tools.iter().fold(0usize, |acc, t| {
             acc.saturating_add(t.estimated_heap_bytes())
         });
-        let msg_bytes = self.accumulated_messages.iter().fold(0usize, |acc, m| {
-            acc.saturating_add(m.estimated_heap_bytes())
-        });
-        let slot_bytes = self
-            .accumulated_developer_slots
-            .iter()
-            .fold(0usize, |acc, s| {
-                acc.saturating_add(s.estimated_heap_bytes())
-            });
         let pending_bytes = self.pending_calls.iter().fold(0usize, |acc, p| {
             acc.saturating_add(p.nonce_suffix.len() + p.call_id.len() + p.client_name.len())
         });
@@ -226,8 +217,6 @@ impl SuspendedMcpEntry {
                     .as_ref()
                     .map_or(0, liftgate_pi_replay::Replay::retained_bytes),
             )
-            .saturating_add(msg_bytes)
-            .saturating_add(slot_bytes)
             .saturating_add(pending_bytes)
             .saturating_add(self.mcp_handle.estimated_retained_bytes())
     }
@@ -238,8 +227,6 @@ pub(crate) struct PromotedMcpSession {
     pub cmd_tx: oneshot::Sender<McpDriverCommand>,
     pub pending_calls: Vec<PendingMcpCallInfo>,
     pub declared_tools: Vec<CanonicalToolSpec>,
-    pub accumulated_messages: Vec<CanonicalMessage>,
-    pub accumulated_developer_slots: Vec<ProtocolDeveloperSlot>,
     pub last_context_used: u64,
     pub post_turn_hash: ConversationHash,
 }
@@ -264,8 +251,6 @@ pub(crate) struct SuspendedMcpTurn {
     pub message_count: usize,
     pub pre_step_message_count: usize,
     pub last_response_id: Option<String>,
-    pub accumulated_messages: Vec<CanonicalMessage>,
-    pub accumulated_developer_slots: Vec<ProtocolDeveloperSlot>,
 }
 
 #[derive(Clone, Debug)]
@@ -294,44 +279,8 @@ pub(crate) struct Owner {
     pub(crate) waiting: bool,
 }
 
-/// A repaired XML reply can be replayed but the original ACP worker
-/// cannot be reused. Keep the canonical turn only with its stored response.
-pub struct AcpReplayHistory {
-    pub(crate) provider_id: String,
-    pub(crate) client_workspace: bool,
-    pub(crate) messages: Vec<CanonicalMessage>,
-    pub(crate) developer_slots: Vec<ProtocolDeveloperSlot>,
-    pub(crate) harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
-}
-
-impl std::fmt::Debug for AcpReplayHistory {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AcpReplayHistory")
-            .field("messages", &self.messages.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl AcpReplayHistory {
-    fn retained_bytes(&self) -> usize {
-        self.messages
-            .iter()
-            .map(CanonicalMessage::estimated_heap_bytes)
-            .chain(
-                self.developer_slots
-                    .iter()
-                    .map(ProtocolDeveloperSlot::estimated_heap_bytes),
-            )
-            .fold(
-                std::mem::size_of::<Self>() + self.provider_id.len(),
-                usize::saturating_add,
-            )
-    }
-}
-
 struct StoredResponseEntry {
     id: String,
-    replay: Option<Arc<AcpReplayHistory>>,
     retained_bytes: usize,
     raw_json: Bytes,
 }
@@ -391,16 +340,6 @@ struct PoolInner {
 }
 
 impl PoolInner {
-    fn replay(&self, provider: &str, id: &str) -> Option<&Arc<AcpReplayHistory>> {
-        self.stored_responses
-            .iter()
-            .rev()
-            .find(|entry| entry.id == id)?
-            .replay
-            .as_ref()
-            .filter(|history| history.provider_id == provider)
-    }
-
     fn record_completion(
         &mut self,
         flusher: &ResumableFlusher,

@@ -680,7 +680,8 @@ header). Changes never affect sessions already running.
 | | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`, `gemini-app`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
 | Process / transport | local CLIs: a supervised child in an isolated empty directory, one per sign-in for Codex and Grok and one per session for the others; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session; `gemini-app`: a page in your browser, one chat per request | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
-| Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
+| Reuse | warm session pool; only the new turn or tool result is sent | the whole conversation is sent each time |
+| `previous_response_id`, `item_reference` | conversations and output items are kept in memory and in `~/.liftgate/continuations.json` ([details](api.md#openai-responses)) | same |
 | Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`); `gemini-app`: XML blocks in the conversation | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |

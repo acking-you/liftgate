@@ -26,6 +26,24 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
             req.enable_native_web_fetch = false;
         }
     }
+    // Its tools stay out: agy tells the model when a request brings none.
+    let restored = match telemetry.provider_registry().responses().restore(&mut req) {
+        Ok(restored) => restored.messages,
+        Err(err) => {
+            let err = GatewayError::from(err);
+            telemetry.record_rejected_turn(
+                response_id,
+                protocol,
+                Some(&provider_id),
+                Some(route),
+                Some(optimization.mode()),
+                &req,
+                format_error_chain(&err),
+            );
+            return Err(err);
+        }
+    };
+    let named = req.previous_response_id.clone();
     req.materialize_system_instructions();
     if !optimization.prompt_distillation {
         req.allow_prompt_distillation = false;
@@ -73,15 +91,18 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         );
         if scoped_pi {
             plan.prefix_lookup = None;
+            plan.answered_lookup = None;
             plan.cancelled_turn_lookup = None;
+        }
+        // A harness that sums up its conversation sends all of it. Next to the name of an answer
+        // the same words are a question like any other.
+        if scoped_pi || named.is_some() {
             plan.compaction_lookup = None;
         }
         plan
     };
-    // History keys are model independent. Reuse the plan for both suspended
-    // and idle checkouts, unless a response ID supplies more history below.
-    let initial_routing = (!is_ephemeral_aux && req.previous_response_id.is_none())
-        .then(|| routing_plan(&req, &cfg.default_model.get()));
+    // History keys are model independent. Reuse the plan for both suspended and idle checkouts.
+    let routing = (!is_ephemeral_aux).then(|| routing_plan(&req, &cfg.default_model.get()));
     // Without the gateway's prompt only the usual agent names every tool to the model.
     let verbatim = matches!(
         optimization.mode(),
@@ -91,17 +112,14 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         .as_ref()
         .filter(|_| !is_ephemeral_aux)
         .and_then(|p| p.client_workspace_for(&backend));
-    if !scoped_pi && let Some(plan) = &initial_routing {
+    if !scoped_pi && let Some(plan) = &routing {
         pool.wait_for_routing(plan).await;
     }
-    let owner = peer.and_then(|_| pool.owner_of(&provider_id, &req, initial_routing.as_ref()));
+    let owner = peer.and_then(|_| pool.owner_of(&provider_id, &req, routing.as_ref()));
     let selected = peer
         .filter(|_| match owner {
-            // Only the owner has the history of a request that names just the last answer, and only
-            // it can end a call that waits there.
-            Some(owner) if !verbatim || owner.waiting || req.previous_response_id.is_some() => {
-                owner.client_agent
-            }
+            // Only the owner can end a call that waits there.
+            Some(owner) if !verbatim || owner.waiting => owner.client_agent,
             _ => {
                 !verbatim
                     && liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
@@ -189,7 +207,6 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     // 0. Fast-path check for a parked MCP-suspended session (`session/prompt` awaiting `tools/call`
     //    reply). Either resumes directly inside the live `session/prompt` or gracefully unwinds via
     //    `session/cancel` onto the warm session continuation path.
-    let mut pre_unwound_resp_checkout: Option<IdleCheckoutGuard<B>> = None;
     let mut stored_pi_branch: Option<(ResumableSessionRecord, usize)> = None;
     let mut pre_unwound_prefix_checkout: Option<(IdleCheckoutGuard<B>, ConversationHash, usize)> =
         None;
@@ -199,161 +216,111 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         usize,
     )> = None;
 
-    if !is_ephemeral_aux {
-        if let Some(prev_resp_id) = req.previous_response_id.as_deref()
-            && let Some(susp_checkout) = pool
-                .checkout_suspended_by_response_id(
+    if let Some(susp_routing) = &routing {
+        let susp_is_compaction = susp_routing.compaction_lookup.is_some();
+
+        enum SuspHashMatch<B: AcpBackend> {
+            PostTurn {
+                mail_reply: Option<CanonicalMessage>,
+                checkout: SuspendedCheckoutGuard<B>,
+                hash: ConversationHash,
+                delta_start: usize,
+            },
+            PreStep {
+                checkout: SuspendedCheckoutGuard<B>,
+                hash: ConversationHash,
+                delta_start: usize,
+            },
+            Compaction {
+                checkout: SuspendedCheckoutGuard<B>,
+                hash: ConversationHash,
+                delta_start: usize,
+            },
+        }
+
+        let mut pi_match = None;
+        if scoped_pi
+            && !scoped_summary
+            && let Some(idx) = req
+                .messages
+                .iter()
+                .rposition(|m| m.role == CanonicalRole::Assistant)
+            && let Some((prefix, delta)) = req.messages.split_at_checked(idx + 1)
+            && let Some(assistant) = prefix.last()
+            && !delta.is_empty()
+            && let Some(current) = liftgate_pi_replay::Replay::capture(&req, prefix)
+        {
+            use crate::session_pool::PiCheckout;
+            match pool.checkout_pi(
+                Arc::clone(&backend),
+                &provider_id,
+                &current,
+                assistant,
+                delta,
+                |model, config| model == &resolved_model && bridge_compatible(config),
+            ) {
+                Ok(PiCheckout::Idle(guard)) => {
+                    let hash = guard.entry().post_turn_hash;
+                    pre_unwound_prefix_checkout = Some((
+                        guard.with_agy_backends(agy_backends.clone()),
+                        hash,
+                        prefix.len(),
+                    ));
+                }
+                Ok(PiCheckout::Suspended(guard)) => {
+                    pi_match = Some(SuspHashMatch::PostTurn {
+                        mail_reply: None,
+                        hash: guard.entry().post_turn_hash,
+                        delta_start: prefix.len(),
+                        checkout: guard.with_agy_backends(agy_backends.clone()),
+                    });
+                }
+                Ok(PiCheckout::Stored(record)) => {
+                    stored_pi_branch = Some((record, prefix.len()));
+                }
+                Err(miss) => task_guard.cache_miss = miss,
+            }
+        }
+
+        let delivery = (!scoped_pi)
+            .then(|| {
+                liftgate_types::session_key::CodexWait::delivery(&req, resolved_model.as_str())
+            })
+            .flatten();
+        // Surely the right one: the named answer waits, or a call behind the same history that now
+        // gets its result.
+        let sure = named
+            .as_deref()
+            .and_then(|id| {
+                let checkout = pool.checkout_suspended_by_response_id(
                     &provider_id,
                     req.codex_thread.as_deref(),
-                    prev_resp_id,
+                    id,
                     Arc::clone(&backend),
-                )
-                .map(|g| g.with_agy_backends(agy_backends.clone()))
-        {
-            if mcp_enabled
-                && susp_checkout.entry().model_id == resolved_model
-                && bridge_compatible(susp_checkout.entry().resumable_config)
-                && let Some(continuation) = prepare_mcp_continuation(
-                    susp_checkout.entry(),
-                    &req,
-                    0,
-                    None,
-                    &optimization,
-                    &mut spill_store,
-                )
-            {
-                let delta_start_index = susp_checkout.entry().accumulated_messages.len();
-                task_guard.refresh_live_history(
-                    &susp_checkout.entry().accumulated_messages,
-                    &req.messages,
-                );
-                let combined_len = delta_start_index.saturating_add(req.messages.len());
-                let (mut promoted, step_lease) =
-                    susp_checkout.promote_for_mcp_continuation(combined_len);
-                req.shift_developer_slots(delta_start_index);
-                let mut merged_slots = std::mem::take(&mut promoted.accumulated_developer_slots);
-                merged_slots.append(&mut req.developer_slots);
-                req.developer_slots = merged_slots;
-                promoted
-                    .accumulated_messages
-                    .extend(std::mem::take(&mut req.messages));
-                return Ok(spawn_resumed_mcp_continuation(
-                    protocol,
-                    backend,
-                    promoted,
-                    step_lease,
-                    task_guard,
-                    continuation,
-                    delta_start_index,
-                    req,
-                    web_cfg,
-                    resolved_model,
-                    response_id,
-                    deadline,
-                    timeout_secs,
-                    cap,
-                    spill_store,
-                    optimization.clone(),
-                ));
-            }
-
-            let saved_history = susp_checkout.entry().accumulated_messages.clone();
-            let saved_slots = susp_checkout.entry().accumulated_developer_slots.clone();
-            let prior_harness = detect_harness_by_tools(&susp_checkout.entry().declared_tools);
-            let unwound_opt = if mcp_enabled {
-                unwind_suspended_to_idle_entry(&backend, susp_checkout, deadline).await
-            } else {
-                abort_suspended_checkout(&backend, susp_checkout);
-                None
-            };
-            if let Some(unwound_entry) = unwound_opt {
-                pre_unwound_resp_checkout = Some(
-                    IdleCheckoutGuard::from_unwound(
-                        unwound_entry,
-                        Arc::clone(&pool),
-                        Arc::clone(&backend),
-                    )
-                    .with_agy_backends(agy_backends.clone()),
-                );
-            } else if !saved_history.is_empty() {
-                req.prepend_history_with_slots(saved_history, saved_slots);
-                task_guard.refresh_live_history(&[], &req.messages);
-                if req.detected_harness.is_none() {
-                    req.detected_harness = prior_harness;
-                }
-            }
-        } else if let Some(susp_routing) = &initial_routing {
-            let susp_is_compaction = susp_routing.compaction_lookup.is_some();
-
-            enum SuspHashMatch<B: AcpBackend> {
-                PostTurn {
-                    mail_reply: Option<CanonicalMessage>,
-                    checkout: SuspendedCheckoutGuard<B>,
-                    hash: ConversationHash,
-                    delta_start: usize,
-                },
-                PreStep {
-                    checkout: SuspendedCheckoutGuard<B>,
-                    hash: ConversationHash,
-                    delta_start: usize,
-                },
-                Compaction {
-                    checkout: SuspendedCheckoutGuard<B>,
-                    hash: ConversationHash,
-                    delta_start: usize,
-                },
-            }
-
-            let mut pi_match = None;
-            if scoped_pi
-                && !scoped_summary
-                && let Some(idx) = req
-                    .messages
-                    .iter()
-                    .rposition(|m| m.role == CanonicalRole::Assistant)
-                && let Some((prefix, delta)) = req.messages.split_at_checked(idx + 1)
-                && let Some(assistant) = prefix.last()
-                && !delta.is_empty()
-                && let Some(current) = liftgate_pi_replay::Replay::capture(&req, prefix)
-            {
-                use crate::session_pool::PiCheckout;
-                match pool.checkout_pi(
-                    Arc::clone(&backend),
+                )?;
+                Some((checkout, restored))
+            })
+            .or_else(|| {
+                let checkout = pool.checkout_suspended_by_results(
                     &provider_id,
-                    &current,
-                    assistant,
-                    delta,
-                    |model, config| model == &resolved_model && bridge_compatible(config),
-                ) {
-                    Ok(PiCheckout::Idle(guard)) => {
-                        let hash = guard.entry().post_turn_hash;
-                        pre_unwound_prefix_checkout = Some((
-                            guard.with_agy_backends(agy_backends.clone()),
-                            hash,
-                            prefix.len(),
-                        ));
-                    }
-                    Ok(PiCheckout::Suspended(guard)) => {
-                        pi_match = Some(SuspHashMatch::PostTurn {
-                            mail_reply: None,
-                            hash: guard.entry().post_turn_hash,
-                            delta_start: prefix.len(),
-                            checkout: guard.with_agy_backends(agy_backends.clone()),
-                        });
-                    }
-                    Ok(PiCheckout::Stored(record)) => {
-                        stored_pi_branch = Some((record, prefix.len()));
-                    }
-                    Err(miss) => task_guard.cache_miss = miss,
-                }
-            }
-
-            let delivery = (!scoped_pi)
-                .then(|| {
-                    liftgate_types::session_key::CodexWait::delivery(&req, resolved_model.as_str())
-                })
-                .flatten();
-            let matched_susp = delivery
+                    req.codex_thread.as_deref(),
+                    &susp_routing.answered_lookup?,
+                    &req.messages,
+                    Arc::clone(&backend),
+                )?;
+                Some((checkout, susp_routing.prefix_lookup?.1))
+            })
+            .map(|(checkout, delta_start)| SuspHashMatch::PostTurn {
+                mail_reply: None,
+                hash: checkout.entry().post_turn_hash,
+                delta_start,
+                checkout: checkout.with_agy_backends(agy_backends.clone()),
+            });
+        // Next to a name, any other waiting call is someone else's and may still get its result.
+        let matched_susp = if sure.is_some() || named.is_some() {
+            sure
+        } else {
+            delivery
                 .and_then(|mail| {
                     let checkout = pool.checkout_suspended_by_mail(
                         &provider_id,
@@ -441,319 +408,159 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         })
                     })
                 })
-                .or(pi_match);
+                .or(pi_match)
+        };
 
-            match matched_susp {
-                Some(SuspHashMatch::PostTurn {
-                    mail_reply,
-                    checkout,
-                    hash,
-                    delta_start,
-                }) => {
-                    if mcp_enabled
-                        && !susp_is_compaction
-                        && checkout.entry().model_id == resolved_model
-                        && bridge_compatible(checkout.entry().resumable_config)
-                        && let Some(continuation) = prepare_mcp_continuation(
-                            checkout.entry(),
-                            &req,
-                            delta_start,
-                            mail_reply,
-                            &optimization,
-                            &mut spill_store,
+        match matched_susp {
+            Some(SuspHashMatch::PostTurn {
+                mail_reply,
+                checkout,
+                hash,
+                delta_start,
+            }) => {
+                if mcp_enabled
+                    && !susp_is_compaction
+                    && checkout.entry().model_id == resolved_model
+                    && bridge_compatible(checkout.entry().resumable_config)
+                    && let Some(continuation) = prepare_mcp_continuation(
+                        checkout.entry(),
+                        &req,
+                        delta_start,
+                        mail_reply,
+                        &optimization,
+                        &mut spill_store,
+                    )
+                {
+                    let (promoted, step_lease) =
+                        checkout.promote_for_mcp_continuation(req.messages.len());
+                    return Ok(spawn_resumed_mcp_continuation(
+                        protocol,
+                        backend,
+                        promoted,
+                        step_lease,
+                        task_guard,
+                        continuation,
+                        delta_start,
+                        req,
+                        web_cfg,
+                        resolved_model,
+                        response_id,
+                        deadline,
+                        timeout_secs,
+                        cap,
+                        spill_store,
+                        optimization.clone(),
+                    ));
+                }
+
+                if !mcp_enabled {
+                    abort_suspended_checkout(&backend, checkout);
+                } else if let Some(mut unwound_entry) =
+                    unwind_suspended_to_idle_entry(&backend, checkout, deadline).await
+                {
+                    unwound_entry.post_turn_hash = hash;
+                    pre_unwound_prefix_checkout = Some((
+                        IdleCheckoutGuard::from_unwound(
+                            unwound_entry,
+                            Arc::clone(&pool),
+                            Arc::clone(&backend),
                         )
-                    {
-                        let combined_len = req.messages.len();
-                        let (mut promoted, step_lease) =
-                            checkout.promote_for_mcp_continuation(combined_len);
-                        promoted.accumulated_messages = std::mem::take(&mut req.messages);
-                        return Ok(spawn_resumed_mcp_continuation(
-                            protocol,
-                            backend,
-                            promoted,
-                            step_lease,
-                            task_guard,
-                            continuation,
-                            delta_start,
-                            req,
-                            web_cfg,
-                            resolved_model,
-                            response_id,
-                            deadline,
-                            timeout_secs,
-                            cap,
-                            spill_store,
-                            optimization.clone(),
-                        ));
-                    }
-
-                    if !mcp_enabled {
-                        abort_suspended_checkout(&backend, checkout);
-                    } else if let Some(mut unwound_entry) =
-                        unwind_suspended_to_idle_entry(&backend, checkout, deadline).await
-                    {
-                        unwound_entry.post_turn_hash = hash;
-                        pre_unwound_prefix_checkout = Some((
-                            IdleCheckoutGuard::from_unwound(
-                                unwound_entry,
-                                Arc::clone(&pool),
-                                Arc::clone(&backend),
-                            )
-                            .with_agy_backends(agy_backends.clone()),
-                            hash,
-                            delta_start,
-                        ));
-                    }
+                        .with_agy_backends(agy_backends.clone()),
+                        hash,
+                        delta_start,
+                    ));
                 }
-                Some(SuspHashMatch::PreStep {
-                    checkout,
-                    hash,
-                    delta_start,
-                }) => {
-                    if !mcp_enabled {
-                        abort_suspended_checkout(&backend, checkout);
-                    } else if let Some(mut unwound_entry) =
-                        unwind_suspended_to_idle_entry(&backend, checkout, deadline).await
-                    {
-                        unwound_entry.post_turn_hash = hash;
-                        pre_unwound_prefix_checkout = Some((
-                            IdleCheckoutGuard::from_unwound(
-                                unwound_entry,
-                                Arc::clone(&pool),
-                                Arc::clone(&backend),
-                            )
-                            .with_agy_backends(agy_backends.clone()),
-                            hash,
-                            delta_start,
-                        ));
-                    }
-                }
-                Some(SuspHashMatch::Compaction {
-                    checkout,
-                    hash,
-                    delta_start,
-                }) => {
-                    if !mcp_enabled {
-                        abort_suspended_checkout(&backend, checkout);
-                    } else if let Some(mut unwound_entry) =
-                        unwind_suspended_to_idle_entry(&backend, checkout, deadline).await
-                    {
-                        unwound_entry.post_turn_dialogue_hash = hash;
-                        pre_unwound_compaction_checkout = Some((
-                            IdleCheckoutGuard::from_unwound(
-                                unwound_entry,
-                                Arc::clone(&pool),
-                                Arc::clone(&backend),
-                            )
-                            .with_agy_backends(agy_backends.clone()),
-                            hash,
-                            delta_start,
-                        ));
-                    }
-                }
-                None => {}
             }
+            Some(SuspHashMatch::PreStep {
+                checkout,
+                hash,
+                delta_start,
+            }) => {
+                if !mcp_enabled {
+                    abort_suspended_checkout(&backend, checkout);
+                } else if let Some(mut unwound_entry) =
+                    unwind_suspended_to_idle_entry(&backend, checkout, deadline).await
+                {
+                    unwound_entry.post_turn_hash = hash;
+                    pre_unwound_prefix_checkout = Some((
+                        IdleCheckoutGuard::from_unwound(
+                            unwound_entry,
+                            Arc::clone(&pool),
+                            Arc::clone(&backend),
+                        )
+                        .with_agy_backends(agy_backends.clone()),
+                        hash,
+                        delta_start,
+                    ));
+                }
+            }
+            Some(SuspHashMatch::Compaction {
+                checkout,
+                hash,
+                delta_start,
+            }) => {
+                if !mcp_enabled {
+                    abort_suspended_checkout(&backend, checkout);
+                } else if let Some(mut unwound_entry) =
+                    unwind_suspended_to_idle_entry(&backend, checkout, deadline).await
+                {
+                    unwound_entry.post_turn_dialogue_hash = hash;
+                    pre_unwound_compaction_checkout = Some((
+                        IdleCheckoutGuard::from_unwound(
+                            unwound_entry,
+                            Arc::clone(&pool),
+                            Arc::clone(&backend),
+                        )
+                        .with_agy_backends(agy_backends.clone()),
+                        hash,
+                        delta_start,
+                    ));
+                }
+            }
+            None => {}
         }
     }
 
     let setup_res: Result<_, GatewayError> = async {
         let mut is_compaction_turn = false;
-        // 1. Attempt stateful `previous_response_id` or canonical prefix-hash continuation
+        // 1. Attempt the session of the named answer or a canonical prefix-hash continuation
         //    ONLY for interactive turns (auxiliary tasks such as forked away-recaps must never
         //    check out or cancel the user's active conversation session).
-        if !is_ephemeral_aux {
-            let resp_checkout_opt = pre_unwound_resp_checkout.take().or_else(|| {
-                req.previous_response_id
-                    .as_deref()
-                    .and_then(|prev_resp_id| {
-                        pool.checkout_by_response_id(
-                            &provider_id,
-                            prev_resp_id,
-                            Arc::clone(&backend),
-                        )
-                        .map(|g| g.with_agy_backends(agy_backends.clone()))
-                    })
-            });
-            if let Some(checkout) = resp_checkout_opt {
-                if !bridge_compatible(checkout.entry().resumable_config) {
-                    let prior_harness = detect_harness_by_tools(&checkout.entry().declared_tools);
-                    let (retired_lease, saved_history, saved_slots) = checkout.into_lease_guard(0);
-                    retired_lease.finish_ephemeral();
-                    if !saved_history.is_empty() {
-                        req.prepend_history_with_slots(saved_history, saved_slots);
-                        task_guard.refresh_live_history(&[], &req.messages);
-                        if req.detected_harness.is_none() {
-                            req.detected_harness = prior_harness;
-                        }
-                    }
-                } else {
-                    let delta_start_index = checkout.entry().accumulated_messages.len();
-                    // The request sent only what is new; the session holds the rest.
-                    task_guard.refresh_live_history(
-                        &checkout.entry().accumulated_messages,
-                        &req.messages,
-                    );
-                    let previous_session_context_tokens = checkout.entry().last_context_used;
-                    let prefix_hash_hex = Some(format_conversation_hash_hex(
-                        &checkout.entry().post_turn_hash,
-                    ));
-                    let combined_len = checkout
-                        .entry()
-                        .accumulated_messages
-                        .len()
-                        .saturating_add(req.messages.len());
-                    let tools_delta = sync_and_build_warm_tools_delta(
-                        checkout.entry().mcp_handle.as_ref(),
-                        &checkout.entry().declared_tools,
-                        &req,
-                        &checkout.entry().tool_nonce,
-                        &mut spill_store,
-                    );
-                    let outbound_harness =
-                        detect_harness_by_tools(&checkout.entry().declared_tools)
-                            .or(req.detected_harness);
-                    let outbound_delta = crate::provider_runtime::retain_outbound_media(
-                        req.render_messages_for_outbound(0, outbound_harness),
-                        &optimization,
-                    );
-                    let mut observed_spill = ObservedSpillSink::new(
-                        &mut spill_store,
-                        &task_guard,
-                        &checkout.entry().accumulated_messages,
-                        &req.messages,
-                    );
-                    let prompt_blocks = build_acp_prompt_plan_with_options(
-                        &outbound_delta,
-                        &checkout.entry().tool_nonce,
-                        false,
-                        tools_delta.as_deref(),
-                        optimization.strip_billing_noise,
-                        &mut observed_spill,
-                    )?;
-                    observed_spill.finish();
-                    let (mut guard, mut combined, mut combined_slots) =
-                        checkout.into_lease_guard(combined_len);
-                    let session_idle_ms = guard.idle_before_checkout_ms();
-                    let session_turn_index = guard.turn_count();
-                    guard.refresh_mcp_summary(req.client_tools.len());
-                    let mut model_switched = false;
-                    let mut previous_model = None;
-                    if guard.model_id() != &resolved_model {
-                        model_switched = true;
-                        previous_model = Some(guard.model_id().as_str().to_owned());
-                        timeout_at(
-                            deadline,
-                            backend.set_session_model(guard.session_id(), &resolved_model),
-                        )
-                        .await
-                        .map_err(|_| AcpError::TurnTimeout {
-                            seconds: timeout_secs,
-                        })??;
-                        guard.set_model_id(resolved_model.clone());
-                    }
-                    req.shift_developer_slots(delta_start_index);
-                    combined_slots.append(&mut req.developer_slots);
-                    req.developer_slots = combined_slots;
-                    combined.extend(std::mem::take(&mut req.messages));
-                    let base_state_hash_hex =
-                        format_conversation_hash_hex(&hash_conversation_state(
-                            req.system_instructions.as_deref(),
-                            &req.client_tools,
-                            web_cfg,
-                            &resolved_model,
-                            &combined,
-                        ));
-                    let route_meta = TurnRoutingMetadata {
-                        routing_strategy: LowCacheRoutingStrategy::PreviousResponseId,
-                        delta_start_index,
-                        session_turn_index,
-                        session_idle_ms,
-                        previous_session_context_tokens,
-                        model_switched,
-                        previous_model,
-                        prefix_hash_hex,
-                        base_state_hash_hex,
-                        acp_system_append: None,
-                        tools_delta_xml: tools_delta,
-                        distill_harness: req.distillation_harness_with(outbound_harness),
-                    };
-                    return Ok((guard, true, false, prompt_blocks, combined, route_meta));
-                }
-            } else if let Some(id) = req.previous_response_id.as_deref()
-                && let Some(history) = pool.acp_replay_history(&provider_id, id)
-                && !liftgate_provider_registry::is_self_contained_continuation(&req.messages)
-            {
-                // A repaired call has a client-visible history but no reusable ACP lease.
-                req.prepend_history_with_slots(
-                    history.messages.clone(),
-                    history.developer_slots.clone(),
-                );
-                req.detected_harness = req.detected_harness.or(history.harness);
-                task_guard.refresh_live_history(&[], &req.messages);
-            }
-
-            let routing = initial_routing.unwrap_or_else(|| routing_plan(&req, &resolved_model));
+        if let Some(routing) = routing {
             is_compaction_turn = scoped_summary || routing.compaction_lookup.is_some();
 
-            if req.previous_response_id.is_some() {
-                pool.wait_for_routing(&routing).await;
-            }
-
             let matched_prefix_checkout = pre_unwound_prefix_checkout.take().or_else(|| {
-                routing
-                    .prefix_lookup
-                    .and_then(|(prefix_hash, delta_start)| {
-                        pool.checkout_by_hash(&provider_id, &prefix_hash, Arc::clone(&backend))
-                            .map(|checkout| {
-                                (
-                                    checkout.with_agy_backends(agy_backends.clone()),
-                                    prefix_hash,
-                                    delta_start,
-                                )
-                            })
+                let backend = || Arc::clone(&backend);
+                let (checkout, hash, delta_start) = named
+                    .as_deref()
+                    .and_then(|id| {
+                        let found = pool.checkout_by_response_id(&provider_id, id, backend())?;
+                        let hash = found.entry().post_turn_hash;
+                        Some((found, hash, restored))
                     })
                     .or_else(|| {
-                        routing
-                            .cancelled_turn_lookup
-                            .and_then(|(cancel_hash, delta_start)| {
-                                pool.checkout_by_hash(
-                                    &provider_id,
-                                    &cancel_hash,
-                                    Arc::clone(&backend),
-                                )
-                                .map(|checkout| {
-                                    (
-                                        checkout.with_agy_backends(agy_backends.clone()),
-                                        cancel_hash,
-                                        delta_start,
-                                    )
-                                })
-                            })
+                        let (hash, start) = routing.prefix_lookup?;
+                        let found = pool.checkout_by_hash(&provider_id, &hash, backend())?;
+                        Some((found, hash, start))
                     })
                     .or_else(|| {
-                        routing
-                            .prefix_lookup
-                            .and_then(|(prefix_hash, delta_start)| {
-                                pool.checkout_by_alt_hash(
-                                    &provider_id,
-                                    &prefix_hash,
-                                    Arc::clone(&backend),
-                                )
-                                .map(|checkout| {
-                                    (
-                                        checkout.with_agy_backends(agy_backends.clone()),
-                                        prefix_hash,
-                                        delta_start,
-                                    )
-                                })
-                            })
+                        let (hash, start) = routing.cancelled_turn_lookup?;
+                        let found = pool.checkout_by_hash(&provider_id, &hash, backend())?;
+                        Some((found, hash, start))
                     })
+                    .or_else(|| {
+                        // A session may have gone on from here. The name says that this one did not.
+                        let (hash, start) = routing.prefix_lookup.filter(|_| named.is_none())?;
+                        let found = pool.checkout_by_alt_hash(&provider_id, &hash, backend())?;
+                        Some((found, hash, start))
+                    })?;
+                let checkout = checkout.with_agy_backends(agy_backends.clone());
+                Some((checkout, hash, delta_start))
             });
 
             if let Some((checkout, prefix_hash, delta_start)) = matched_prefix_checkout {
                 if !bridge_compatible(checkout.entry().resumable_config) {
-                    let (retired_lease, _, _) = checkout.into_lease_guard(0);
-                    retired_lease.finish_ephemeral();
+                    checkout.into_lease_guard(0).finish_ephemeral();
                 } else if req.messages.get(delta_start..).is_some() {
                     let previous_session_context_tokens = checkout.entry().last_context_used;
                     let tools_delta = sync_and_build_warm_tools_delta(
@@ -771,7 +578,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         &optimization,
                     );
                     let mut observed_spill =
-                        ObservedSpillSink::new(&mut spill_store, &task_guard, &[], &req.messages);
+                        ObservedSpillSink::new(&mut spill_store, &task_guard, &req.messages);
                     let prompt_blocks = build_acp_prompt_plan_with_options(
                         &outbound_delta,
                         &checkout.entry().tool_nonce,
@@ -781,7 +588,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         &mut observed_spill,
                     )?;
                     observed_spill.finish();
-                    let (mut guard, _, _) = checkout.into_lease_guard(req.messages.len());
+                    let mut guard = checkout.into_lease_guard(req.messages.len());
                     guard.refresh_mcp_summary(req.client_tools.len());
                     let session_idle_ms = guard.idle_before_checkout_ms();
                     let session_turn_index = guard.turn_count();
@@ -801,7 +608,11 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         guard.set_model_id(resolved_model.clone());
                     }
                     let route_meta = TurnRoutingMetadata {
-                        routing_strategy: LowCacheRoutingStrategy::PrefixHash,
+                        routing_strategy: if named.is_some() {
+                            LowCacheRoutingStrategy::PreviousResponseId
+                        } else {
+                            LowCacheRoutingStrategy::PrefixHash
+                        },
                         delta_start_index: delta_start,
                         session_turn_index,
                         session_idle_ms,
@@ -868,7 +679,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     &optimization,
                 );
                 let mut observed_spill =
-                    ObservedSpillSink::new(&mut spill_store, &task_guard, &[], &req.messages);
+                    ObservedSpillSink::new(&mut spill_store, &task_guard, &req.messages);
                 let prompt_blocks = build_acp_prompt_plan_with_options(
                     &retained_delta,
                     &checkout.entry().tool_nonce,
@@ -878,7 +689,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     &mut observed_spill,
                 )?;
                 observed_spill.finish();
-                let (mut guard, _, _) = checkout.into_lease_guard(req.messages.len());
+                let mut guard = checkout.into_lease_guard(req.messages.len());
                 guard.refresh_mcp_summary(req.client_tools.len());
                 let session_idle_ms = guard.idle_before_checkout_ms();
                 let session_turn_index = guard.turn_count();
@@ -1212,6 +1023,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         })
         .or_else(|| {
             ledger_plan
+                .filter(|_| req.previous_response_id.is_none())
                 .and_then(|plan| plan.prefix_lookup)
                 .filter(|&(_, delta_start)| delta_start <= msg_count)
                 .and_then(|(hash, delta_start)| {
@@ -1382,8 +1194,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             std::borrow::Cow::Borrowed(delta_slice),
             optimization,
         );
-        let mut observed_spill =
-            ObservedSpillSink::new(spill_store, task_guard, &[], &req.messages);
+        let mut observed_spill = ObservedSpillSink::new(spill_store, task_guard, &req.messages);
         let blocks = build_acp_prompt_plan_with_options(
             &retained_delta,
             &record.tool_nonce,
@@ -1401,8 +1212,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             req.render_messages_for_outbound(delta_start, outbound_harness),
             optimization,
         );
-        let mut observed_spill =
-            ObservedSpillSink::new(spill_store, task_guard, &[], &req.messages);
+        let mut observed_spill = ObservedSpillSink::new(spill_store, task_guard, &req.messages);
         let blocks = build_acp_prompt_plan_with_options(
             &outbound_delta,
             &record.tool_nonce,

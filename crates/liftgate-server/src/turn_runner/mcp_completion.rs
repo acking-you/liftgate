@@ -183,6 +183,16 @@ impl<B: AcpBackend> McpStep<B> {
                         telemetry_step_usage,
                         req_auxiliary.is_none().then_some(diag),
                     );
+                    self.full_messages.push(CanonicalMessage {
+                        role: CanonicalRole::Assistant,
+                        parts: state.assistant_parts,
+                    });
+                    save_conversation(
+                        &telemetry_hub_ref,
+                        &self.req,
+                        &self.response_id,
+                        self.full_messages,
+                    );
                 } else {
                     let pre_reply_len = self.full_messages.len();
                     let assistant_msg = CanonicalMessage {
@@ -230,14 +240,12 @@ impl<B: AcpBackend> McpStep<B> {
                     let pi_replay =
                         liftgate_pi_replay::Replay::capture(&self.req, &self.full_messages);
                     let message_count = self.full_messages.len();
-                    let (retained_messages, retained_slots) = if self.req.retain_response_history {
-                        (
-                            self.full_messages,
-                            std::mem::take(&mut self.req.developer_slots),
-                        )
-                    } else {
-                        (Vec::new(), Vec::new())
-                    };
+                    save_conversation(
+                        &telemetry_hub_ref,
+                        &self.req,
+                        &self.response_id,
+                        self.full_messages,
+                    );
                     let committed_context_used = if state.turn_peak_context_used > 0 {
                         state.latest_context_used
                     } else if usage.llm_step_idx > 0 && usage.latest_context_used > 0 {
@@ -271,8 +279,6 @@ impl<B: AcpBackend> McpStep<B> {
                         turn_cached_read_tokens: commit_cr_tokens,
                         message_count,
                         last_response_id: Some(self.response_id),
-                        accumulated_messages: retained_messages,
-                        accumulated_developer_slots: retained_slots,
                     });
                 }
 
@@ -289,7 +295,6 @@ impl<B: AcpBackend> McpStep<B> {
                 let _ = self
                     .events_tx
                     .send(TurnEvent::Completed {
-                        replay: None,
                         usage: wire_usage,
                         stop_reason: final_stop_reason,
                     })

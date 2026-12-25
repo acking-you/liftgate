@@ -65,10 +65,12 @@ lg resources reset
 | `max_line_bytes` | 12 MiB | 32 MiB | 96 MiB | ACP 单行上限，填写大于正文上限的字节数 |
 | `channel_capacity` | 32 | 64 | 256 | 每个流的消息缓冲数，也是单批 MCP 请求的消息数上限 |
 | `max_idle_sessions` | 1 | N | 64 | 缓存的空闲会话数 |
-| `max_stored_responses` | 16 | 64 | 256 | 用于续接的内存响应数 |
+| `max_stored_responses` | 16 | 64 | 256 | 内存中可用 `GET /v1/responses/{id}` 读取、可继续修改其图片的响应数 |
 | `turn_timeout_secs` | 1800 | 1800 | 1800 | 单轮截止时间，单位秒 |
 
 只有已完成会话的恢复信息和累计缓存统计使用此间隔。空闲后的第一次写入立即执行，连续请求共用每个文件的一次待写更新。正常停机时会写完，异常断电可能丢失间隔加上写入耗时内的缓存统计和恢复点。会话失效、手动清除、用量与额度账本不经过这个计时器。
+
+客户端用 `previous_response_id` 续接的对话，加上用 `item_reference` 引用的输出项，最多占用 `max_body_bytes` 六倍的内存，不超过 192 MiB。默认分别是 24、96 和 192 MiB。只有单个对话本身更大时才会超出。
 
 ## 使用边界
 

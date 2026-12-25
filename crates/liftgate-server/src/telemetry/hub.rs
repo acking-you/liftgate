@@ -437,7 +437,7 @@ impl TelemetryHub {
         let requested_model_for_ctx = requested_model.clone();
         // Copied outside the lock: only while a dashboard watches, and never for side tasks.
         let live_history = (auxiliary_task.is_none() && self.live_watching(now_ms))
-            .then(|| liftgate_live_conversations::LiveHistory::from_messages(&[], messages));
+            .then(|| liftgate_live_conversations::LiveHistory::from_messages(messages));
 
         let snapshot = TaskSnapshot {
             task_id: task_id.clone(),

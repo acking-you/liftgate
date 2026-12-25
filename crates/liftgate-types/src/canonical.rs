@@ -218,6 +218,15 @@ impl CanonicalPart {
     }
 }
 
+/// Strips the `toolu_` / `call_` prefix harnesses add when rewriting provider call ids.
+#[must_use]
+pub fn normalize_tool_call_stem(call_id: &str) -> &str {
+    call_id
+        .strip_prefix("toolu_")
+        .or_else(|| call_id.strip_prefix("call_"))
+        .unwrap_or(call_id)
+}
+
 /// Single normalized conversation turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonicalMessage {
@@ -418,6 +427,12 @@ pub struct ProtocolDeveloperSlot {
 }
 
 impl ProtocolDeveloperSlot {
+    /// Whether this is where the top-level instructions of a request stand.
+    #[must_use]
+    pub const fn is_base(&self) -> bool {
+        matches!(self.kind, ProtocolDeveloperSlotKind::PrimaryBase)
+    }
+
     /// Estimates structural plus heap bytes retained by this slot metadata.
     #[must_use]
     pub fn estimated_heap_bytes(&self) -> usize {
@@ -702,6 +717,59 @@ impl NormalizedTurnRequest {
         }
         for slot in &mut self.developer_slots {
             slot.msg_index = slot.msg_index.saturating_add(msg_offset);
+        }
+    }
+
+    /// Takes out the top-level instructions, as a message of their own.
+    pub fn take_base_instructions(&mut self) -> Option<CanonicalMessage> {
+        let mut slots = self.developer_slots.iter();
+        let at = slots.position(ProtocolDeveloperSlot::is_base)?;
+        let base = self.developer_slots.remove(at);
+        let msg = self.messages.get_mut(base.msg_index)?;
+        let part =
+            (base.part_index < msg.parts.len()).then(|| msg.parts.remove(base.part_index))?;
+        let taken = CanonicalMessage {
+            role: msg.role,
+            parts: vec![part],
+        };
+        let empty = msg.parts.is_empty();
+        if empty {
+            self.messages.remove(base.msg_index);
+        }
+        for slot in &mut self.developer_slots {
+            if slot.msg_index == base.msg_index && slot.part_index > base.part_index {
+                slot.part_index -= 1;
+            } else if empty && slot.msg_index > base.msg_index {
+                slot.msg_index -= 1;
+            }
+        }
+        Some(taken)
+    }
+
+    /// Puts the top-level instructions back, in front of the message at `msg_index`.
+    pub fn insert_base_instructions(&mut self, msg_index: usize, instructions: CanonicalMessage) {
+        let next = self
+            .developer_slots
+            .partition_point(|slot| slot.msg_index < msg_index);
+        for slot in self.developer_slots.iter_mut().skip(next) {
+            slot.msg_index += 1;
+        }
+        let slot = ProtocolDeveloperSlot {
+            msg_index,
+            part_index: 0,
+            kind: ProtocolDeveloperSlotKind::PrimaryBase,
+        };
+        self.developer_slots.insert(next, slot);
+        self.messages.insert(msg_index, instructions);
+    }
+
+    /// Takes out the first messages, for a history that has them already.
+    pub fn drop_first_messages(&mut self, count: usize) {
+        let count = count.min(self.messages.len());
+        self.messages.drain(..count);
+        self.developer_slots.retain(|slot| slot.msg_index >= count);
+        for slot in &mut self.developer_slots {
+            slot.msg_index -= count;
         }
     }
 

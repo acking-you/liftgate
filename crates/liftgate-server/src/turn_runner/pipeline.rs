@@ -206,11 +206,6 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                         let pending_guard =
                             cancelled_lease.register_pending_checkin(pending_hashes);
                         let message_count = full_messages.len();
-                        let (retained_messages, retained_slots) = if req.retain_response_history {
-                            (full_messages, req.developer_slots)
-                        } else {
-                            (Vec::new(), Vec::new())
-                        };
                         let declared_tools = req.client_tools;
                         let approx_ctx = if state.turn_peak_context_used > 0 {
                             state.latest_context_used
@@ -249,8 +244,6 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                                         turn_cached_read_tokens: cached_tok,
                                         message_count,
                                         last_response_id: None,
-                                        accumulated_messages: retained_messages,
-                                        accumulated_developer_slots: retained_slots,
                                     });
                                 }
                                 _ => {
@@ -791,14 +784,9 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
     let req_reasoning_effort = req.reasoning_effort;
     let req_sys_inst = req.system_instructions.clone();
 
-    let mut replay = None;
     if let Some(final_lease) = lease.take() {
+        let hub = Arc::clone(task_guard.hub());
         if retire_after_turn || req.auxiliary_task.is_some() || state.tainted_session {
-            let replay_provider = (repaired_xml
-                && req.retain_response_history
-                && !retire_after_turn
-                && req_auxiliary.is_none())
-            .then(|| final_lease.provider_id().to_owned());
             final_lease.finish_ephemeral();
             let diag = TurnCompletionDiagnostics {
                 routing_strategy: route_meta.routing_strategy,
@@ -826,19 +814,11 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 cumulative_usage,
                 req_auxiliary.is_none().then_some(diag),
             );
-            if let Some(provider_id) = replay_provider {
-                full_messages.push(CanonicalMessage {
-                    role: CanonicalRole::Assistant,
-                    parts: state.assistant_parts,
-                });
-                replay = Some(Arc::new(AcpReplayHistory {
-                    provider_id,
-                    client_workspace: backend.uses_client_workspace(),
-                    messages: full_messages,
-                    developer_slots: req.developer_slots,
-                    harness: req.detected_harness,
-                }));
-            }
+            full_messages.push(CanonicalMessage {
+                role: CanonicalRole::Assistant,
+                parts: state.assistant_parts,
+            });
+            save_conversation(&hub, &req, &response_id, full_messages);
         } else {
             let pre_reply_len = full_messages.len();
             let assistant_msg = CanonicalMessage {
@@ -895,11 +875,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
             full_messages.push(assistant_msg);
             let pi_replay = liftgate_pi_replay::Replay::capture(&req, &full_messages);
             let message_count = full_messages.len();
-            let (retained_messages, retained_slots) = if req.retain_response_history {
-                (full_messages, req.developer_slots)
-            } else {
-                (Vec::new(), Vec::new())
-            };
+            save_conversation(&hub, &req, &response_id, full_messages);
             let committed_context_used = if state.turn_peak_context_used > 0 {
                 state.latest_context_used
             } else {
@@ -916,8 +892,6 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 turn_cached_read_tokens: cumulative_usage.cached_read_tokens,
                 message_count,
                 last_response_id: Some(response_id),
-                accumulated_messages: retained_messages,
-                accumulated_developer_slots: retained_slots,
             };
             if let Some(pending_fut) = deferred_soft_cancel_drain.take() {
                 let pending_guard =
@@ -943,7 +917,6 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
 
     let _ = events_tx
         .send(TurnEvent::Completed {
-            replay,
             usage: context_usage,
             stop_reason: final_stop_reason,
         })

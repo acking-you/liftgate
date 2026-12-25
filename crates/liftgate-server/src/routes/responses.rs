@@ -199,6 +199,15 @@ pub(super) async fn create_response<B: AcpBackend>(
     render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
     let registry = state.telemetry.provider_registry();
+    if let Some(ResponseInput::Items(items)) = &mut req.input {
+        let missing = registry.responses().resolve(items);
+        if missing > 0 {
+            tracing::warn!(
+                missing,
+                "a request refers to output items that are not stored; the model gets a note in their place"
+            );
+        }
+    }
     let scope = match RequestScope::from_request(&req_uri_path, &req_headers) {
         Ok(scope) => scope,
         Err(err) => {
@@ -469,6 +478,7 @@ pub(super) async fn create_response<B: AcpBackend>(
             base_resp,
             render_opts,
             Arc::clone(&state.pool),
+            registry,
             channel_cap,
             codex_rollover,
         )
@@ -478,6 +488,7 @@ pub(super) async fn create_response<B: AcpBackend>(
             base_resp,
             render_opts,
             &state.pool,
+            &registry,
             codex_rollover,
             render_json,
         )
@@ -548,6 +559,7 @@ async fn collect_openai_response<B: AcpBackend>(
     mut resp: ResponseObject,
     opts: OpenAiRenderOptions,
     pool: &SessionPool,
+    registry: &ProviderRuntimeRegistry,
     codex_rollover: Option<CodexRollover>,
     render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
@@ -560,7 +572,6 @@ async fn collect_openai_response<B: AcpBackend>(
     let mut fetch_index_by_id: HashMap<String, usize> = HashMap::new();
     let mut final_usage = AcpUsage::default();
     let mut final_stop_reason = String::new();
-    let mut replay_history = None;
 
     while let Some(ev) = turn.recv().await {
         match ev {
@@ -677,12 +688,7 @@ async fn collect_openai_response<B: AcpBackend>(
                     opts.emit_tool_search_items,
                 ));
             }
-            TurnEvent::Completed {
-                usage,
-                stop_reason,
-                replay,
-            } => {
-                replay_history = replay;
+            TurnEvent::Completed { usage, stop_reason } => {
                 final_usage = usage;
                 final_stop_reason = stop_reason;
                 break;
@@ -777,24 +783,20 @@ async fn collect_openai_response<B: AcpBackend>(
         } else {
             "commentary"
         };
-        resp.output.push(ResponseOutputItem::Message {
-            id: format!("msg_{}", generate_short_nonce()),
-            status: "completed".to_owned(),
-            role: "assistant".to_owned(),
-            phase: Some(msg_phase.to_owned()),
-            content: vec![OutputMessageContentPart {
-                part_type: "output_text".to_owned(),
-                text: final_text,
-                annotations,
-            }],
-        });
+        resp.output.push(ResponseOutputItem::message(
+            format!("msg_{}", generate_short_nonce()),
+            Some(msg_phase),
+            final_text,
+            annotations,
+        ));
     }
 
     resp.output.extend(tool_items);
     finish_response(&mut resp, &final_stop_reason);
     resp.usage = Some(ResponsesUsage::from(final_usage));
     if resp.store {
-        pool.store_response_with_replay(&resp, replay_history);
+        pool.store_response(&resp);
+        registry.responses().save_items(&resp.output);
     }
 
     render_json(resp)
