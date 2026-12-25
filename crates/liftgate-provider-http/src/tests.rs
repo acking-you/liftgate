@@ -310,9 +310,9 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         json!({"mode":"ANY","allowedFunctionNames":["Bash"]})
     );
 
-    // Both providers want one result for each call of a step, right behind the calls. Codex puts what
-    // its tool hooks add in front of a result or between two calls, and can send more output for a
-    // call, also for an earlier one. Between two results there can be a picture, or a note.
+    // Both providers want one result for each call of a step, right behind the calls. Codex puts
+    // what its tool hooks add in front of a result or between two calls, and can send more output
+    // for a call, also for an earlier one. Between two results there can be a picture, or a note.
     let text = |text: &str| CanonicalPart::Text(text.to_owned());
     let call = |id: &str| CanonicalPart::ToolCall {
         call_id: id.to_owned(),
@@ -325,6 +325,11 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         output: "ok".to_owned(),
         is_error: false,
     };
+    let failed = CanonicalPart::ToolResult {
+        call_id: "a".to_owned(),
+        output: "too late".to_owned(),
+        is_error: true,
+    };
     let picture = CanonicalPart::ImageBase64 {
         media_type: "image/png".to_owned(),
         data: "iVBORw0KGgo=".to_owned(),
@@ -332,7 +337,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         in_tool_result: true,
     };
     let messages = [
-        (CanonicalRole::User, vec![text("Look at both")]),
+        (CanonicalRole::User, vec![text("Look at them")]),
         (CanonicalRole::Assistant, vec![call("a")]),
         (
             CanonicalRole::User,
@@ -341,11 +346,13 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         (CanonicalRole::Assistant, vec![call("b")]),
         (CanonicalRole::User, vec![text("a hook")]),
         (CanonicalRole::Assistant, vec![call("c")]),
+        (CanonicalRole::User, vec![result("b"), result("c")]),
+        (CanonicalRole::Assistant, vec![call("d"), call("e")]),
         (
             CanonicalRole::User,
-            vec![result("b"), picture, text("a note"), result("c")],
+            vec![result("d"), picture.clone(), text("a note"), result("e")],
         ),
-        (CanonicalRole::User, vec![result("a"), result("c")]),
+        (CanonicalRole::User, vec![failed, picture, result("e")]),
         (CanonicalRole::User, vec![text("What now?")]),
     ]
     .map(|(role, parts)| CanonicalMessage { role, parts });
@@ -355,16 +362,19 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
             "claude-sonnet-4-6",
             "messages",
             "content",
-            "text | tool_use | tool_result image text | tool_use tool_use | \
-             tool_result tool_result text image text text text text",
+            "text | tool_use | tool_result text text image | \
+             tool_use tool_use | tool_result tool_result text | \
+             tool_use tool_use | tool_result tool_result text image text text text image text",
         ),
         (
             ProviderDriverKind::GoogleGemini,
             "gemini-2.5-pro",
             "contents",
             "parts",
-            "text | functionCall | functionResponse inlineData | text | functionCall functionCall | \
-             functionResponse functionResponse | text inlineData text text text text",
+            "text | functionCall | functionResponse | text text inlineData | \
+             functionCall functionCall | functionResponse functionResponse | text | \
+             functionCall functionCall | functionResponse functionResponse | \
+             text inlineData text text text inlineData text",
         ),
     ] {
         let body = encode_all(driver, model, &messages);
@@ -381,7 +391,8 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         for once in [
             "[Image from tool result 1 of 2]",
             "[Between tool results 1 and 2]",
-            r"ok\nok\n[More output of the earlier tool call a]\nok",
+            r"ok\nok\n[Error from the earlier call of `Bash` (a)]\ntoo late",
+            "[Image from the earlier call of `Bash` (a)]",
         ] {
             assert_eq!(body.to_string().matches(once).count(), 1, "{once}: {body}");
         }

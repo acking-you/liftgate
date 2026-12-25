@@ -165,7 +165,7 @@ pub(super) fn build_google_gemini_request(
                 && *last_role == role
                 // A new user prompt after function results starts a new Gemini turn.
                 && !(role == "user" && part.get("text").is_some()
-                    && last_parts.first().is_some_and(|p| p.get("functionResponse").is_some()))
+                    && last_parts.last().is_some_and(|p| p.get("functionResponse").is_some()))
             {
                 last_parts.push(part);
             } else {
