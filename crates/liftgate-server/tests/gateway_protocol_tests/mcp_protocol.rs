@@ -2177,6 +2177,7 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         says("Eight letters."),
         says("It was BLUEBIRD."),
         says("A bird."),
+        says("A cat."),
         sources(),
     ])
     .await?;
@@ -2195,33 +2196,40 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         })
     };
     let (_, note) = ask(&app, &Value::Null, json!("The word is BLUEBIRD")).await?;
-    // This client also repeats the answer that it names.
-    let (_, first) = ask(&app, &note["id"], json!(answered(&note, "a bird"))).await?;
+    // This client also repeats the call that it answers, but not what was said before it.
+    let result = answered(&note, "a bird").split_off(1);
+    let (_, first) = ask(&app, &note["id"], json!(result)).await?;
     let question = json!({"role":"user","content":"Read the library"});
     let (_, waiting) = ask(&app, &first["id"], json!([question])).await?;
-    // Three others go on from the first answer, while a call of its conversation waits.
+    // Others go on from the first answer, while a call of its conversation waits.
     let last_prompt = |backend: &MockAcpBackend| {
         let prompts = backend.recorded_prompts.lock().unwrap();
         prompts.last().unwrap().text_joined.clone()
     };
     let recall = json!({"role":"user","content":"What was the word?"});
     let noted = json!({"role":"assistant","content":"Noted."});
-    for (input, more) in [
-        (json!([recall]), 0),
+    let go_on = json!({"role":"user","content":"Go on"});
+    let mut again = answered(&note, "a cat");
+    again.extend([noted.clone(), recall.clone()]);
+    for (input, new) in [
+        (json!([recall]), None),
         // This one repeats the answer that it names. That is not the whole conversation.
-        (json!([noted, recall]), 0),
-        // The same answer to another question is another one.
-        (json!([{"role":"user","content":"Go on"}, noted, recall]), 1),
+        (json!([noted, recall]), None),
+        // An equal answer to another question is another one, or after another result.
+        (json!([go_on, noted, recall]), Some("Go on")),
+        (json!(again), Some("a cat")),
     ] {
         let (status, reply) = ask(&app, &first["id"], input).await?;
         assert_eq!(status, StatusCode::OK, "{reply}");
         let prompt = last_prompt(&backend);
-        for part in ["BLUEBIRD", "Be brief.", "What was the word?"] {
+        for part in ["BLUEBIRD", "a bird", "Be brief.", "What was the word?"]
+            .into_iter()
+            .chain(new)
+        {
             assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
         }
-        for (part, count) in [("Noted.", 1 + more), ("Go on", more)] {
-            assert_eq!(prompt.matches(part).count(), count, "{part}: {prompt}");
-        }
+        let count = 1 + usize::from(new.is_some());
+        assert_eq!(prompt.matches("Noted.").count(), count, "{prompt}");
         assert!(!prompt.contains("Read the library"), "{prompt}");
         // The instructions first came with a result. They wait for the next question.
         assert!(prompt.find("Be brief.") > prompt.find("Noted."), "{prompt}");
