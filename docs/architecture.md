@@ -86,15 +86,24 @@ Two provider families then diverge:
   request, and always uses XML.
 - **Stateless HTTP APIs** (`/v1/responses`, `/v1/messages`,
   `streamGenerateContent`) receive the full conversation each step. Liftgate
-  restores `previous_response_id` history, replays Gemini thought signatures and
-  Anthropic signed thinking on tool continuations, aligns Anthropic
-  `cache_control` breakpoints, and answers gateway-local tool calls (tool
-  search, `web_fetch`) as automatic 0-RTT continuation steps on the same client
-  stream. Plain `http://` endpoints use a pure-Rust HTTP/1.1 client; `https://`
-  goes through a supervised `curl` that reads its config, including the key,
-  from stdin. Upstream bodies, chunks and SSE frames are size-bounded, and a
-  stream that ends without its terminal event is an error, never a truncated
-  success.
+  replays Gemini thought signatures and Anthropic signed thinking on tool
+  continuations, aligns Anthropic `cache_control` breakpoints, and answers
+  gateway-local tool calls (tool search, `web_fetch`) as automatic 0-RTT
+  continuation steps on the same client stream. Plain `http://` endpoints use a
+  pure-Rust HTTP/1.1 client; `https://` goes through a supervised `curl` that
+  reads its config, including the key, from stdin. Upstream bodies, chunks and
+  SSE frames are size-bounded, and a stream that ends without its terminal event
+  is an error, never a truncated success.
+
+A request that names a response in `previous_response_id` gets the conversation
+of that response in front, and is then one like any other.
+`liftgate-response-history` keeps these conversations for both families, in
+memory and in `continuations.json`. Every tool call ends a response, so the
+responses of a conversation share its messages. A stateful provider goes on in
+the session that ended with the named response, or in one with the same history,
+and otherwise starts a new session from the history. A session that has gone on
+since then, or was stopped after another question, is another branch. Where a
+call waits in it, only its result goes there.
 
 Every request records a three-stage summary — raw harness input, gateway
 optimization, final upstream wire — for the dashboard's full-context captures.
@@ -472,11 +481,8 @@ reached the client. An open client item or a malformed closed block fails
 the turn.
 
 After a repair or a dropped tail, the ACP transcript differs from the
-client's reply. Liftgate retires that worker. For stored Responses, the
-bounded in-memory response cache can also hold the canonical conversation.
-A follow-up using `previous_response_id` can then start a new session with
-the repaired history. This history is private to the serving provider and
-is omitted for `store: false` or when it exceeds the cache byte budget.
+client's reply. Liftgate retires that worker. The next request starts a new
+session from the conversation as the client has it.
 
 Grok Bot and Gemini App wait for the closing tag and validate the entire batch before
 releasing client calls. Both run behind the turn contract of `liftgate-provider-chat`,
@@ -576,6 +582,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-quota-ledger` | plan-quota samples per instance meter (`quota-samples.json`) and the USD size of each quota window estimated from them against priced usage |
 | `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
 | `crates/liftgate-resumable-sessions` | bounded owner-only ledger of cleanly completed ACP sessions (`resumable-sessions.json`) resumable via `session/resume` across idle reaps, `agy` upgrades and gateway restarts; no async runtime or HTTP |
+| `crates/liftgate-response-history` | the conversations that Responses clients continue with `previous_response_id`: what a request gets of them, bounded in memory, the recent ones in `continuations.json`; needs an async runtime only to write in the background |
 | `crates/liftgate-media-retention` | outbound multimodal retention pass keeping the 10 most recent media parts without mutating stored/hashed history |
 | `crates/liftgate-live-conversations` | bounded memory-only copy of watched turns (history, streamed answer and reasoning) behind the dashboard's Live page; nothing kept unless a page watches |
 | `crates/liftgate-images` | Image provider contract, validated options, bounded raster processing and result encoding |
@@ -586,7 +593,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus; on Windows `USERPROFILE` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Windows Credential Manager is bypassed. agy then keeps the instance's sign-in apart from the user's. Also the Gemini folder that the gateway's sessions run with, which keeps the user's own setup and agy's own commands out of them. No async runtime or HTTP. |
 | `crates/liftgate-agy-instances` | Revisioned, cancel-safe lifecycle pool for AGY backends. |
 | `crates/liftgate-agy-catalogs` | the models each Antigravity instance last listed (`agy-catalogs.json`), which routing goes by until the instance runs again; no async runtime or HTTP |
-| `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, instance resolution (with each instance's outbound proxy), which instances automatic pools take in, and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
+| `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, instance resolution (with each instance's outbound proxy), which instances automatic pools take in, and thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
 | `crates/liftgate-proxy-registry` | `proxies.json` (`0600`): saved outbound proxies, the default one, IDs made from names, edits that keep stored credentials, and the seed from the earlier single `agy_proxy` setting; no async runtime or HTTP |
 | `crates/liftgate-route-graph` | the route graph model: instance leaves, pools, chains, transitions and error classes; compile, validation, diff, edit operations, fragments and route traces; no async runtime, HTTP or I/O |
 | `crates/liftgate-route-orchestrator` | the per-request plan (pins, sticky bindings, preferred instance, weighted / priority / least-busy / quota picks, chain stages, failover along transitions) and instance cooldowns; no async runtime, HTTP or I/O |
@@ -666,6 +673,7 @@ liftgate-server            -> liftgate-provider-registry, liftgate-provider-http
                               liftgate-tool-virtualizer, liftgate-tool-failures,
                               liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
                               liftgate-media-retention, liftgate-live-conversations,
+                              liftgate-response-history,
                               liftgate-login-runner, liftgate-pi-catalog,
                               liftgate-omp-catalog, liftgate-pi-setup, liftgate-cli-install,
                               liftgate-assistant

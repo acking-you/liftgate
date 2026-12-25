@@ -39,24 +39,22 @@ pub fn normalize_responses_request_with_options(
         let trimmed = cleaned.trim();
         if !trimmed.is_empty() {
             aux_system_parts.push(trimmed.to_owned());
-            if req.previous_response_id.is_none() {
-                if is_compaction_instructions_prompt(trimmed) {
-                    deferred_compaction_instructions = Some(trimmed.to_owned());
-                } else if let Some(wrapped) =
-                    wrap_developer_instructions_block_with_options(trimmed, strip_billing)
-                {
-                    has_base_instructions_slot = true;
-                    let msg_index = messages.len();
-                    messages.push(CanonicalMessage {
-                        role: CanonicalRole::User,
-                        parts: vec![CanonicalPart::Text(wrapped)],
-                    });
-                    developer_slots.push(ProtocolDeveloperSlot {
-                        msg_index,
-                        part_index: 0,
-                        kind: ProtocolDeveloperSlotKind::PrimaryBase,
-                    });
-                }
+            if is_compaction_instructions_prompt(trimmed) {
+                deferred_compaction_instructions = Some(trimmed.to_owned());
+            } else if let Some(wrapped) =
+                wrap_developer_instructions_block_with_options(trimmed, strip_billing)
+            {
+                has_base_instructions_slot = true;
+                let msg_index = messages.len();
+                messages.push(CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::Text(wrapped)],
+                });
+                developer_slots.push(ProtocolDeveloperSlot {
+                    msg_index,
+                    part_index: 0,
+                    kind: ProtocolDeveloperSlotKind::PrimaryBase,
+                });
             }
         }
     }
@@ -274,9 +272,8 @@ pub fn normalize_responses_request_with_options(
                                             CanonicalRole::User,
                                             CanonicalPart::Text(wrapped),
                                         );
-                                        let allow_standalone_base = !has_base_instructions_slot
-                                            && req.previous_response_id.is_none()
-                                            && msg_index == 0;
+                                        let allow_standalone_base =
+                                            !has_base_instructions_slot && msg_index == 0;
                                         developer_slots.push(ProtocolDeveloperSlot {
                                             msg_index,
                                             part_index,
@@ -652,7 +649,12 @@ pub fn normalize_responses_request_with_options(
         force_native_web_fetch,
         hosted_web_policy,
         auxiliary_task,
-        previous_response_id: req.previous_response_id.clone(),
+        previous_response_id: req
+            .previous_response_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
         prompt_cache_key: req
             .prompt_cache_key
             .as_deref()

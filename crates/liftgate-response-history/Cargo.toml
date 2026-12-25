@@ -1,0 +1,18 @@
+[package]
+name = "liftgate-response-history"
+description = "The conversations that Responses clients continue with `previous_response_id`: one bounded store for all providers, in memory and on disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }

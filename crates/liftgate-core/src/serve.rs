@@ -355,6 +355,9 @@ async fn serve_inner(
         limits,
         state_paths.resumable_sessions_file(),
     ));
+    // As much as the idle sessions may hold, which is less on a small machine.
+    let conversations = provider_registry.responses();
+    conversations.limit_bytes(pool.max_idle_retained_bytes());
     let telemetry = Arc::new(TelemetryHub::with_telemetry_config(TelemetryConfig {
         cache: CacheTelemetryConfig {
             persist_path: Some(state_paths.cache_telemetry_file()),
@@ -708,6 +711,7 @@ async fn serve_inner(
         liftgate_server::agy_instances::ManagedAgyBackend::shutdown(&*extra_backend).await;
     }
     provider_registry.shutdown_chat_runtimes().await;
+    provider_registry.responses().flush().await;
     if let Some(worker) = snapshots {
         worker.shutdown().await;
     }

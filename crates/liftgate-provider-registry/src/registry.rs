@@ -9,9 +9,7 @@ use liftgate_agy_catalogs::AgyCatalogs;
 use liftgate_proxy_registry::{ProxyRegistryConfig, ProxyRegistryError, ProxyView};
 use liftgate_state_file::StateFileError;
 use liftgate_types::acp::AvailableModel;
-use liftgate_types::canonical::{
-    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
-};
+use liftgate_types::canonical::{CanonicalMessage, CanonicalPart};
 use liftgate_types::config::{ModelId, ProxyId, ProxyUrl};
 use liftgate_types::provider::{
     ApiKeySource, OptimizationMode, OptimizationPolicy, ProviderCapabilities, ProviderDriverKind,
@@ -22,9 +20,7 @@ use liftgate_types::telemetry::{ProviderLaunchModel, ProviderReadiness, Provider
 use serde::{Deserialize, Serialize};
 
 use crate::continuation::{
-    AnthropicThinkingCache, ResponseContinuationStore, StoredResponseContinuation,
-    ThoughtSignatureCache, collect_signatures_for, is_self_contained_continuation,
-    restore_thinking_into,
+    AnthropicThinkingCache, ThoughtSignatureCache, collect_signatures_for, restore_thinking_into,
 };
 use crate::conversation::{ConversationTracker, ConversationTurn};
 use crate::error::ProviderRegistryError;
@@ -551,7 +547,6 @@ pub struct ProviderRegistry {
     discovered: RwLock<HashMap<ProviderId, Vec<ProviderModelEntry>>>,
     /// The Antigravity lists as the state file has them.
     saved_agy_catalogs: Mutex<AgyCatalogs>,
-    continuations: Mutex<ResponseContinuationStore>,
     conversations: Mutex<ConversationTracker>,
     thought_signatures: Mutex<ThoughtSignatureCache>,
     anthropic_thinking: Mutex<AnthropicThinkingCache>,
@@ -599,7 +594,6 @@ impl ProviderRegistry {
             }),
             discovered: RwLock::new(HashMap::new()),
             saved_agy_catalogs: Mutex::default(),
-            continuations: Mutex::new(ResponseContinuationStore::default()),
             conversations: Mutex::new(ConversationTracker::default()),
             thought_signatures: Mutex::new(ThoughtSignatureCache::default()),
             anthropic_thinking: Mutex::new(AnthropicThinkingCache::default()),
@@ -662,9 +656,6 @@ impl ProviderRegistry {
             }),
             discovered: RwLock::new(discovered),
             saved_agy_catalogs: Mutex::new(saved),
-            continuations: Mutex::new(ResponseContinuationStore::load_from_path(
-                state_dir.join(files::CONTINUATIONS),
-            )),
             conversations: Mutex::new(ConversationTracker::default()),
             thought_signatures: Mutex::new(ThoughtSignatureCache::default()),
             anthropic_thinking: Mutex::new(AnthropicThinkingCache::default()),
@@ -1945,71 +1936,10 @@ impl ProviderRegistry {
         Ok((profile, api_key, proxy))
     }
 
-    /// Prepends the stored history of `req.previous_response_id` when the client only sent the
-    /// new turn. Auxiliary requests and self-contained histories are left untouched.
-    pub fn restore_continuation_into_request(
-        &self,
-        req: &mut NormalizedTurnRequest,
-    ) -> Result<(), ProviderRegistryError> {
-        if req.auxiliary_task.is_some() {
-            return Ok(());
-        }
-        let Some(prev_id) = req
-            .previous_response_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(());
-        };
-        let self_contained = is_self_contained_continuation(&req.messages);
-        let Some(prior) = lock(&self.continuations).get(prev_id) else {
-            if self_contained {
-                return Ok(());
-            }
-            return Err(ProviderRegistryError::PreviousResponseNotFound {
-                response_id: prev_id.to_owned(),
-            });
-        };
-        let already_has_full_history = self_contained
-            && req.messages.iter().any(|m| {
-                m.role == CanonicalRole::User
-                    && m.parts.iter().any(|p| matches!(p, CanonicalPart::Text(_)))
-            });
-        if !already_has_full_history {
-            let has_prior_base_dev = !prior.developer_slots.is_empty()
-                || prior.messages.iter().any(|m| {
-                    m.parts.iter().any(|p| {
-                        matches!(p, CanonicalPart::Text(t) if t.contains("<developer_instructions>"))
-                    })
-                });
-            if has_prior_base_dev {
-                req.system_instructions = None;
-            }
-            req.prepend_history_with_slots(prior.messages, prior.developer_slots);
-        }
-        if req.client_tools.is_empty() && !prior.client_tools.is_empty() {
-            req.client_tools = prior.client_tools;
-        }
-        if req.detected_harness.is_none() {
-            req.detected_harness = prior.detected_harness;
-        }
-        Ok(())
-    }
-
     /// Records one turn of a stateless-provider conversation identified by `keys` (session ids,
     /// `resp:` response ids, first-message anchors; most specific first).
     pub fn record_conversation_turn(&self, keys: &[String]) -> ConversationTurn {
         lock(&self.conversations).record_turn(keys)
-    }
-
-    /// Stores the conversation of a completed response for later `previous_response_id` turns.
-    pub fn save_continuation(&self, response_id: String, entry: StoredResponseContinuation) {
-        let to_write = lock(&self.continuations).insert(response_id, entry);
-        if let Some((path, snapshot)) = to_write {
-            // The in-memory copy serves this process; disk only helps after a restart.
-            let _ = write_json_private(&path, &snapshot);
-        }
     }
 
     pub fn save_thought_signature(&self, scope: SignatureScope, call_id: &str, signature: String) {

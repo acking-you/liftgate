@@ -63,4 +63,25 @@ fn a_session_is_kept_by_what_wrongstack_sends_again() {
         let other = hashes(ResentHistory::default(), &read);
         assert_eq!(other.resent(), (read.len(), other.whole()));
     }
+
+    // Other clients leave out the words before a call, or send several texts as one.
+    let with_call = |parts: &[&str], id: &str| {
+        let mut answer = message(Assistant, parts);
+        answer.parts.push(CanonicalPart::ToolCall {
+            call_id: id.to_owned(),
+            name: "read".to_owned(),
+            arguments: "{}".to_owned(),
+            is_custom: false,
+        });
+        answer
+    };
+    let whole = |answer: &CanonicalMessage| {
+        hashes(ResentHistory::default(), &[&ask, answer, &next]).whole()
+    };
+    let call = whole(&with_call(&["One moment."], "call_1"));
+    assert_eq!(call, whole(&with_call(&[], "call_1")));
+    assert_ne!(call, whole(&with_call(&["One moment."], "call_2")));
+    let parts = whole(&message(Assistant, &["It is ", "done."]));
+    assert_eq!(parts, whole(&message(Assistant, &["It is done."])));
+    assert_ne!(parts, whole(&message(Assistant, &["It is not done."])));
 }

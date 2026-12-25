@@ -887,9 +887,6 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             ProviderRegistryError::ActiveProviderCannotBeDisabled { .. } => {
                 format!("Switch the default first: `{bin} provider use <other-id>`.")
             }
-            ProviderRegistryError::PreviousResponseNotFound { .. } => {
-                "Start a new conversation; the stored history has expired.".to_owned()
-            }
             ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
             ProviderRegistryError::EndpointUnsupported { .. } => format!(

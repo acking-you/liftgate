@@ -261,7 +261,7 @@ impl SessionPool {
         if let Err(miss) = comparison {
             match checkout {
                 PiCheckout::Stored(_) => {}
-                PiCheckout::Idle(guard) => guard.into_lease_guard(0).0.finish_ephemeral(),
+                PiCheckout::Idle(guard) => guard.into_lease_guard(0).finish_ephemeral(),
                 PiCheckout::Suspended(guard) => {
                     let backend = Arc::clone(&guard.backend);
                     let entry = guard.take_for_unwind();

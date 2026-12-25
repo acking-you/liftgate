@@ -415,6 +415,15 @@ print(reply.output_text)
 - `instructions` and `developer` / `system` items become
   `<developer_instructions>` blocks in the prompt
   ([why](architecture.md#translate)).
+- `previous_response_id`: a request can name the response that it goes on from,
+  the last one or an earlier one, and send only what is new. Every provider gets
+  the conversation up to there, also when another provider gave that response.
+  The first `instructions` of a conversation stay in effect, and later ones are
+  ignored. Liftgate keeps conversations in memory, except those of requests with
+  `store: false`. The recent ones are also in `~/.liftgate/continuations.json` for
+  after a restart, about 8 MiB and without pictures over 192 KiB. A response that
+  it does not know returns `400 previous_response_not_found`. Leave the name out
+  then and send the whole conversation.
 - `max_output_tokens`: HTTP providers (OpenAI, Anthropic, Gemini and compatible
   endpoints) get it as their output cap, lowered to the model's own output limit
   when the catalog lists one. It covers the whole response: a call after a

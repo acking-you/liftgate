@@ -776,7 +776,7 @@ for raw in sys.stdin:
 
     // A `<provider>/<id>` Oh My Pi no longer lists is refused, on the warm session and on a new
     // one alike: never answered by another account's model under that name.
-    for (previous, spawned) in [(Some(last_response_id), 1), (None, 2)] {
+    for (previous, spawned) in [(Some(&last_response_id), 1), (None, 2)] {
         let mut body = json!({
             "model": "signed-out/gemini-4-carbon",
             "stream": false,
@@ -837,9 +837,10 @@ for raw in sys.stdin:
         ]})
     };
     // Returns the answer and what the client sends next: the call's result, or a new question.
-    let ask = async |instructions: &str, input: &[Value], tools: &Value| {
+    let ask_after = async |named: Option<&str>, rules: &str, input: &[Value], tools: &Value| {
         let body = json!({
-            "model":"gpt-5.4", "stream":false, "instructions":instructions, "input":input, "tools":tools
+            "model":"gpt-5.4", "stream":false, "instructions":rules, "input":input, "tools":tools,
+            "previous_response_id":named
         });
         let uri = "/p/codex-app-server/v1/responses";
         let (status, _, body) = api_with(&router, "POST", uri, &[], Some(body)).await;
@@ -851,20 +852,22 @@ for raw in sys.stdin:
         };
         [answer, next]
     };
-    let [call, result] = ask("", &[show("AAAA")], &tool_decl).await;
+    let ask = async |instructions: &str, input: &[Value], tools: &Value| {
+        ask_after(None, instructions, input, tools).await
+    };
+    // Some clients name the same answer at each step of a tool loop, and send the loop again.
+    let named = Some(last_response_id.as_str());
+    let [call, result] = ask_after(named, "", &[show("AAAA")], &tool_decl).await;
     let before = (logged("TOOLS:"), spawns());
-    ask(
-        "",
-        &[show("BBBB"), call.clone(), result.clone()],
-        &tool_decl,
-    )
-    .await;
+    let other = [show("BBBB"), call.clone(), result.clone()];
+    ask_after(named, "", &other, &tool_decl).await;
     assert_eq!(
         (logged("TOOLS:"), spawns()),
         (before.0 + 1, before.1),
         "another picture may not resume this session"
     );
-    let [answer, _] = ask("", &[show("AAAA"), call, result], &tool_decl).await;
+    let steps = [show("AAAA"), call, result];
+    let [answer, _] = ask_after(named, "", &steps, &tool_decl).await;
     assert!(
         answer.to_string().contains("Codex resumed: [workspace]"),
         "{answer}"

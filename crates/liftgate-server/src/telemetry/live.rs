@@ -63,33 +63,3 @@ impl TelemetryHub {
         guard.live_conversations.conversation(task_id, with_history)
     }
 }
-
-impl ActiveTaskGuard {
-    /// Replaces the kept history once the turn's full conversation is known: a pooled session's
-    /// `earlier` messages followed by what the request sent.
-    pub fn refresh_live_history(&self, earlier: &[CanonicalMessage], request: &[CanonicalMessage]) {
-        let now_ms = unix_timestamp_ms();
-        if !self.hub.live_watching(now_ms) {
-            return;
-        }
-        {
-            let guard = self.hub.lock_inner();
-            if guard.owned_task(&self.task_id, self.owner).is_none()
-                || !guard.live_conversations.is_kept(&self.task_id)
-            {
-                return;
-            }
-        }
-        let history = LiveHistory::from_messages(earlier, request);
-        let replaced = {
-            let mut guard = self.hub.lock_inner();
-            guard.owned_task(&self.task_id, self.owner).is_some()
-                && guard
-                    .live_conversations
-                    .replace_history(&self.task_id, history)
-        };
-        if replaced {
-            self.hub.notify_change();
-        }
-    }
-}

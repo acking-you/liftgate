@@ -41,6 +41,9 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
         embedded_ui: &[],
         admin_shutdown: None,
     };
+    let registry = state.telemetry.provider_registry();
+    let conversations = registry.responses();
+    conversations.limit_bytes(state.pool.max_idle_retained_bytes());
     let app = build_router(state.clone());
 
     // The built-in Codex provider probes WebSocket on resume. Negotiate HTTP/SSE
@@ -215,9 +218,9 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
     assert_eq!(oai_nostore_resp.status(), StatusCode::OK);
     let (_, stored_after_nostore) = state.pool.retained_memory_bytes();
     assert_eq!(stored_after_nostore, 0);
+    assert_eq!(conversations.retained_bytes(), 0);
 
-    // 4. Stateful OpenAI(store:true) turns enforce global retained idle & stored response byte caps.
-    let aborted_before_evict = backend.aborted_count.load(Ordering::SeqCst);
+    // 4. Stateful OpenAI(store:true) turns enforce global stored conversation & response byte caps.
     let mut last_stateful_resp_id = String::new();
     for idx in 0..10 {
         let stateful_req = json!({
@@ -257,13 +260,12 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
         "retained_resp={retained_resp} exceeded cap={}",
         state.pool.max_stored_response_bytes()
     );
-    let snap_after = state.pool.snapshot();
+    // Ten conversations of 26 KiB do not fit.
+    let kept = conversations.retained_bytes();
     assert!(
-        snap_after.idle_cached_sessions < 10,
-        "expected byte-budget LRU eviction before 32-session count cap, got {}",
-        snap_after.idle_cached_sessions
+        kept > 5 * 26 * 1024 && kept <= state.pool.max_idle_retained_bytes(),
+        "{kept} bytes of conversations"
     );
-    assert!(backend.aborted_count.load(Ordering::SeqCst) > aborted_before_evict);
 
     // 5. Stored responses retain compact serialized `Bytes` (eliminating `Value` heap amplification),
     //    and `IdleCheckoutGuard` restores warm sessions if dropped before lease promotion.

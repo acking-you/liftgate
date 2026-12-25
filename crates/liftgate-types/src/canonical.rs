@@ -218,6 +218,15 @@ impl CanonicalPart {
     }
 }
 
+/// Strips the `toolu_` / `call_` prefix harnesses add when rewriting provider call ids.
+#[must_use]
+pub fn normalize_tool_call_stem(call_id: &str) -> &str {
+    call_id
+        .strip_prefix("toolu_")
+        .or_else(|| call_id.strip_prefix("call_"))
+        .unwrap_or(call_id)
+}
+
 /// Single normalized conversation turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonicalMessage {
@@ -702,6 +711,34 @@ impl NormalizedTurnRequest {
         }
         for slot in &mut self.developer_slots {
             slot.msg_index = slot.msg_index.saturating_add(msg_offset);
+        }
+    }
+
+    /// Takes the top-level instructions out again, for a conversation that has some already.
+    pub fn drop_base_instructions(&mut self) {
+        let is_base = |slot: &ProtocolDeveloperSlot| {
+            matches!(slot.kind, ProtocolDeveloperSlotKind::PrimaryBase)
+        };
+        let Some(at) = self.developer_slots.iter().position(is_base) else {
+            return;
+        };
+        let base = self.developer_slots.remove(at);
+        let Some(msg) = self.messages.get_mut(base.msg_index) else {
+            return;
+        };
+        if base.part_index < msg.parts.len() {
+            msg.parts.remove(base.part_index);
+        }
+        let empty = msg.parts.is_empty();
+        if empty {
+            self.messages.remove(base.msg_index);
+        }
+        for slot in &mut self.developer_slots {
+            if slot.msg_index == base.msg_index && slot.part_index > base.part_index {
+                slot.part_index -= 1;
+            } else if empty && slot.msg_index > base.msg_index {
+                slot.msg_index -= 1;
+            }
         }
     }
 

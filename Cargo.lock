@@ -2268,6 +2268,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-response-history"
+version = "0.3.62"
+dependencies = [
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "liftgate-response-images"
 version = "0.3.62"
 dependencies = [
@@ -2427,6 +2438,7 @@ dependencies = [
  "liftgate-quota-ledger",
  "liftgate-request-context",
  "liftgate-resource-budget",
+ "liftgate-response-history",
  "liftgate-response-images",
  "liftgate-resumable-sessions",
  "liftgate-route-graph",

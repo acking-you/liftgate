@@ -143,7 +143,7 @@ pub(super) async fn unwind_suspended_to_idle_entry<B: AcpBackend>(
     checkout: SuspendedCheckoutGuard<B>,
     deadline: Instant,
 ) -> Option<IdleSessionEntry> {
-    let mut entry = checkout.take_for_unwind();
+    let entry = checkout.take_for_unwind();
     let sid = entry.session_id.clone();
     if !backend.cancel_prompt_for_reuse(&sid) {
         drop(entry);
@@ -165,9 +165,6 @@ pub(super) async fn unwind_suspended_to_idle_entry<B: AcpBackend>(
     match timeout_at(unwind_deadline, done_rx).await {
         Ok(Ok(Ok((unwound_ctx, unwound_delta, mcp_handle)))) => {
             let now_ms = unix_timestamp_ms();
-            let accumulated_messages = std::mem::take(&mut entry.accumulated_messages);
-            let accumulated_developer_slots =
-                std::mem::take(&mut entry.accumulated_developer_slots);
             Some(IdleSessionEntry {
                 pi_replay: entry.pi_replay,
                 session_id: sid,
@@ -193,8 +190,6 @@ pub(super) async fn unwind_suspended_to_idle_entry<B: AcpBackend>(
                     .total_cached_read_tokens
                     .saturating_add(unwound_delta.cached_read_tokens),
                 last_response_id: entry.last_response_id,
-                accumulated_messages,
-                accumulated_developer_slots,
                 message_count: entry.message_count,
                 turn_count: entry.turn_count,
                 created_at_unix_ms: entry.created_at_unix_ms,
@@ -382,12 +377,12 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
 pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
     protocol: TaskProtocol,
     backend: Arc<B>,
-    mut promoted: PromotedMcpSession,
+    promoted: PromotedMcpSession,
     step_lease: SessionLeaseGuard<B>,
     task_guard: ActiveTaskGuard,
     (delta_for_reply, extras): (Vec<CanonicalMessage>, McpReplyExtras),
     delta_start_index: usize,
-    req: NormalizedTurnRequest,
+    mut req: NormalizedTurnRequest,
     web_cfg: WebToolBridgeConfig,
     resolved_model: ModelId,
     response_id: String,
@@ -403,7 +398,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         handle.sync_client_tools(&req.client_tools);
     }
     step_lease.refresh_mcp_summary(req.client_tools.len());
-    let full_messages = std::mem::take(&mut promoted.accumulated_messages);
+    let full_messages = std::mem::take(&mut req.messages);
     let base_state_hash = hash_conversation_state(
         req.system_instructions.as_deref(),
         &req.client_tools,

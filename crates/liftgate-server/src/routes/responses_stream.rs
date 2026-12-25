@@ -66,7 +66,6 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
         let mut leading_ws_buf = String::new();
         let mut final_usage = AcpUsage::default();
         let mut final_stop_reason = String::new();
-        let mut replay_history = None;
         let mut failed_err: Option<Arc<crate::error::AcpError>> = None;
 
         loop {
@@ -798,12 +797,7 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
                         stream.finalized_items.push(done_item);
                     }
                 }
-                TurnEvent::Completed {
-                    usage,
-                    stop_reason,
-                    replay,
-                } => {
-                    replay_history = replay;
+                TurnEvent::Completed { usage, stop_reason } => {
                     final_usage = usage;
                     final_stop_reason = stop_reason;
                     break;
@@ -1001,7 +995,7 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
         resp.output = stream.finalized_items;
         resp.usage = Some(ResponsesUsage::from(final_usage));
         if resp.store {
-            pool.store_response_with_replay(&resp, replay_history);
+            pool.store_response(&resp);
         }
 
         #[derive(serde::Serialize)]

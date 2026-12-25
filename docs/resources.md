@@ -83,10 +83,12 @@ the process.
 | `max_line_bytes` | 12 MiB | 32 MiB | 96 MiB | ACP line limit, enter more bytes than the body limit |
 | `channel_capacity` | 32 | 64 | 256 | Messages buffered per stream and maximum messages per MCP batch |
 | `max_idle_sessions` | 1 | N | 64 | Cached idle sessions |
-| `max_stored_responses` | 16 | 64 | 256 | In-memory responses for continuation |
+| `max_stored_responses` | 16 | 64 | 256 | In-memory responses for `GET /v1/responses/{id}` and for edits of their pictures |
 | `turn_timeout_secs` | 1800 | 1800 | 1800 | Turn deadline in seconds |
 
 Only completed sessions and cumulative cache diagnostics share this timer. The first write after an idle period runs immediately. Bursts share a single pending update per file. A graceful stop flushes pending changes. A crash can lose recent cache diagnostics and resume points within the interval plus the time spent writing. Session invalidations, explicit clears and the usage and quota ledgers bypass this timer.
+
+The conversations that clients continue with `previous_response_id` take up to six times `max_body_bytes` of memory, but no more than 192 MiB. By default that is 24, 96 or 192 MiB. Only a single conversation may be larger.
 
 ## Operating notes
 

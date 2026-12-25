@@ -12,8 +12,6 @@ pub struct CommittedSessionTurn {
     pub turn_cached_read_tokens: u64,
     pub message_count: usize,
     pub last_response_id: Option<String>,
-    pub accumulated_messages: Vec<CanonicalMessage>,
-    pub accumulated_developer_slots: Vec<ProtocolDeveloperSlot>,
 }
 
 /// RAII guard that notifies any waiting follow-up request as soon as a soft-cancelled warm
@@ -84,31 +82,20 @@ impl<B: AcpBackend> IdleCheckoutGuard<B> {
     }
 
     /// Disarms idle-restore-on-drop and promotes this checked-out session into an active
-    /// [`SessionLeaseGuard`], returning any previously accumulated messages and protocol
-    /// developer-slot metadata by value.
+    /// [`SessionLeaseGuard`].
     #[must_use]
-    pub fn into_lease_guard(
-        mut self,
-        new_message_count: usize,
-    ) -> (
-        SessionLeaseGuard<B>,
-        Vec<CanonicalMessage>,
-        Vec<ProtocolDeveloperSlot>,
-    ) {
-        let mut entry = self
+    pub fn into_lease_guard(mut self, new_message_count: usize) -> SessionLeaseGuard<B> {
+        let entry = self
             .entry
             .take()
             .expect("IdleCheckoutGuard entry invariant: populated until into_lease_guard or drop");
-        let accumulated = std::mem::take(&mut entry.accumulated_messages);
-        let accumulated_slots = std::mem::take(&mut entry.accumulated_developer_slots);
-        let lease = SessionLeaseGuard::from_cached(
+        SessionLeaseGuard::from_cached(
             &entry,
             new_message_count,
             Arc::clone(&self.pool),
             Arc::clone(&self.backend),
         )
-        .with_agy_backends(self.agy_backends.take());
-        (lease, accumulated, accumulated_slots)
+        .with_agy_backends(self.agy_backends.take())
     }
 }
 
@@ -163,7 +150,7 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
         mut self,
         new_message_count: usize,
     ) -> (PromotedMcpSession, SessionLeaseGuard<B>) {
-        let mut entry = self.entry.take().expect(
+        let entry = self.entry.take().expect(
             "SuspendedCheckoutGuard entry invariant: populated until promote, unwind, or drop",
         );
         self.pool.record_mcp_continuation();
@@ -218,8 +205,6 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
             cmd_tx: entry.cmd_tx,
             pending_calls: entry.pending_calls,
             declared_tools: entry.declared_tools,
-            accumulated_messages: std::mem::take(&mut entry.accumulated_messages),
-            accumulated_developer_slots: std::mem::take(&mut entry.accumulated_developer_slots),
             last_context_used: entry.last_context_used,
             post_turn_hash: entry.post_turn_hash,
         };
@@ -675,8 +660,6 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
                 .total_cached_read_tokens
                 .saturating_add(suspended.step_cached_read_tokens),
             last_response_id: suspended.last_response_id,
-            accumulated_messages: suspended.accumulated_messages,
-            accumulated_developer_slots: suspended.accumulated_developer_slots,
             message_count: suspended.message_count,
             pre_step_message_count: suspended.pre_step_message_count,
             turn_count: self.turn_count,
@@ -713,8 +696,6 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
                 .total_cached_read_tokens
                 .saturating_add(committed.turn_cached_read_tokens),
             last_response_id: committed.last_response_id,
-            accumulated_messages: committed.accumulated_messages,
-            accumulated_developer_slots: committed.accumulated_developer_slots,
             message_count: committed.message_count,
             turn_count: self.turn_count,
             created_at_unix_ms: self.created_at_unix_ms,

@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-provider-registry"
-description = "Multi-provider registry, owner-only credential vault, session affinity and response continuation stores for Liftgate"
+description = "Multi-provider registry, owner-only credential vault, session affinity and thinking-signature stores for Liftgate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

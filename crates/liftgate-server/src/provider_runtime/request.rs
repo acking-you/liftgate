@@ -693,12 +693,16 @@ pub(super) fn prepare_driver_request(
             req.enable_native_web_fetch = false;
         }
     }
-    telemetry
+    let restored = telemetry
         .provider_registry()
-        .restore_continuation_into_request(req)
+        .responses()
+        .restore(req)
         .map_err(|err| {
             reject_before_task(telemetry, resolved, protocol, req, response_id, err.into())
         })?;
+    if req.client_tools.is_empty() && req.auxiliary_task.is_none() {
+        req.client_tools = restored.client_tools;
+    }
     req.materialize_system_instructions();
     Ok(())
 }

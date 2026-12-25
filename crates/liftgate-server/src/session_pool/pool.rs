@@ -328,7 +328,6 @@ impl SessionPool {
         self.checkout_suspended_where(backend, |e| {
             e.provider_id == provider_id
                 && e.codex_thread.as_deref() == codex_thread
-                && !e.accumulated_messages.is_empty()
                 && e.last_response_id.as_deref() == Some(response_id)
         })
     }
@@ -346,6 +345,26 @@ impl SessionPool {
             e.provider_id == provider_id
                 && e.codex_thread.as_deref() == codex_thread
                 && &e.post_turn_hash == hash
+        })
+    }
+
+    /// Atomically checks out a suspended MCP session whose waiting calls all have their results at
+    /// the end of `messages`, when `answered` is the history before those calls. Another
+    /// conversation can have the same history, but not the same calls.
+    #[must_use]
+    pub fn checkout_suspended_by_results<B: AcpBackend>(
+        self: &Arc<Self>,
+        provider_id: &str,
+        codex_thread: Option<&str>,
+        answered: &ConversationHash,
+        messages: &[CanonicalMessage],
+        backend: Arc<B>,
+    ) -> Option<SuspendedCheckoutGuard<B>> {
+        self.checkout_suspended_where(backend, |e| {
+            e.provider_id == provider_id
+                && e.codex_thread.as_deref() == codex_thread
+                && &e.pre_step_hash == answered
+                && e.gets_its_results(messages)
         })
     }
 
@@ -476,12 +495,21 @@ impl SessionPool {
                 && matches(entry)
         })?;
         let entry = pool.idle_sessions.remove(pos)?;
+        // Take the stored copy under the same lock. A second request for this state that comes at
+        // once would resume the session from it, while this one is about to prompt.
+        let snap = pool
+            .resumable_ledger
+            .forget_session(entry.session_id.as_str());
+        let should_spawn = pool.stage_resumable_snapshot(&self.resumable_flusher, snap);
         pool.total_sessions_reused += 1;
         pool.last_activity_unix_ms = unix_timestamp_ms();
         pool.retained_idle_bytes = pool
             .retained_idle_bytes
             .saturating_sub(entry.retained_bytes);
         drop(pool);
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
         Some(IdleCheckoutGuard::new(entry, Arc::clone(self), backend))
     }
 
@@ -495,7 +523,7 @@ impl SessionPool {
         backend: Arc<B>,
     ) -> Option<IdleCheckoutGuard<B>> {
         self.checkout_idle_where(provider_id, backend, |e| {
-            !e.accumulated_messages.is_empty() && e.last_response_id.as_deref() == Some(response_id)
+            e.last_response_id.as_deref() == Some(response_id)
         })
     }
 
@@ -689,24 +717,21 @@ impl SessionPool {
             client_agent,
             waiting: false,
         };
-        if let Some(id) = req.previous_response_id.as_deref() {
-            return suspended
-                .filter(|s| {
-                    !s.accumulated_messages.is_empty() && s.last_response_id.as_deref() == Some(id)
-                })
+        let named = req.previous_response_id.as_deref();
+        if let Some(id) = named {
+            let owner = suspended
+                .clone()
+                .filter(|s| s.last_response_id.as_deref() == Some(id))
                 .map(|s| waiting(s.resumable_config.client_workspace))
                 .chain(
-                    idle.filter(|s| {
-                        !s.accumulated_messages.is_empty()
-                            && s.last_response_id.as_deref() == Some(id)
-                    })
-                    .map(|s| resting(s.resumable_config.client_workspace)),
+                    idle.clone()
+                        .filter(|s| s.last_response_id.as_deref() == Some(id))
+                        .map(|s| resting(s.resumable_config.client_workspace)),
                 )
-                .next()
-                .or_else(|| {
-                    let history = pool.replay(provider, id)?;
-                    Some(resting(history.client_workspace))
-                });
+                .next();
+            if owner.is_some() {
+                return owner;
+            }
         }
         let plan = plan?;
         let prefix = plan.prefix_lookup.map(|p| p.0);
@@ -717,19 +742,23 @@ impl SessionPool {
         }
         suspended
             .filter(|s| {
-                prefix == Some(s.post_turn_hash)
-                    || prefix == Some(s.pre_step_hash)
-                    || cancelled == Some(s.pre_step_hash)
-                    || (prefix.is_some() && prefix == s.alt_pre_user_hash)
-                    || compact == Some(s.post_turn_dialogue_hash)
-                    || compact == Some(s.pre_step_dialogue_hash)
+                let gets_its_results = || s.gets_its_results(&req.messages);
+                plan.answered_lookup == Some(s.pre_step_hash) && gets_its_results()
+                    // Next to a name, any other call is someone else's. See the checkout.
+                    || named.is_none()
+                        && (prefix == Some(s.post_turn_hash)
+                            || prefix == Some(s.pre_step_hash)
+                            || cancelled == Some(s.pre_step_hash)
+                            || (prefix.is_some() && prefix == s.alt_pre_user_hash)
+                            || compact == Some(s.post_turn_dialogue_hash)
+                            || compact == Some(s.pre_step_dialogue_hash))
             })
             .map(|s| waiting(s.resumable_config.client_workspace))
             .chain(
                 idle.filter(|s| {
                     prefix == Some(s.post_turn_hash)
                         || cancelled == Some(s.post_turn_hash)
-                        || (prefix.is_some() && prefix == s.alt_post_turn_hash)
+                        || (named.is_none() && prefix.is_some() && prefix == s.alt_post_turn_hash)
                         || compact == Some(s.post_turn_dialogue_hash)
                 })
                 .map(|s| resting(s.resumable_config.client_workspace)),
@@ -1061,15 +1090,7 @@ impl SessionPool {
     }
 
     /// Stores a completed OpenAI `ResponseObject` for `GET /v1/responses/{id}` inspection.
-    pub fn store_response(&self, response: ResponseObject) {
-        self.store_response_with_replay(&response, None);
-    }
-
-    pub(crate) fn store_response_with_replay(
-        &self,
-        response: &ResponseObject,
-        replay: Option<Arc<AcpReplayHistory>>,
-    ) {
+    pub fn store_response(&self, response: &ResponseObject) {
         if !response.store {
             return;
         }
@@ -1083,18 +1104,6 @@ impl SessionPool {
         if resp_bytes > self.max_stored_response_bytes {
             return;
         }
-        // Both parts share the existing count and byte budgets. Preserve
-        // GET response lookup even if the full replay exceeds the limit.
-        let total = resp_bytes.saturating_add(
-            replay
-                .as_deref()
-                .map_or(0, AcpReplayHistory::retained_bytes),
-        );
-        let (resp_bytes, replay) = if total <= self.max_stored_response_bytes {
-            (total, replay)
-        } else {
-            (resp_bytes, None)
-        };
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -1115,22 +1124,9 @@ impl SessionPool {
         guard.retained_response_bytes = guard.retained_response_bytes.saturating_add(resp_bytes);
         guard.stored_responses.push_back(StoredResponseEntry {
             id: response.id.clone(),
-            replay,
             retained_bytes: resp_bytes,
             raw_json,
         });
-    }
-
-    pub(crate) fn acp_replay_history(
-        &self,
-        provider_id: &str,
-        response_id: &str,
-    ) -> Option<Arc<AcpReplayHistory>> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.replay(provider_id, response_id).cloned()
     }
 
     #[must_use]
@@ -1410,14 +1406,7 @@ impl SessionPool {
         backend: &B,
         agy_backends: Option<&AgyBackendPool<B>>,
     ) {
-        let mut entry_bytes = entry.estimated_retained_bytes();
-        if entry_bytes > self.max_idle_retained_bytes && !entry.accumulated_messages.is_empty() {
-            entry.accumulated_messages.clear();
-            entry.accumulated_messages.shrink_to_fit();
-            entry.accumulated_developer_slots.clear();
-            entry.accumulated_developer_slots.shrink_to_fit();
-            entry_bytes = entry.estimated_retained_bytes();
-        }
+        let entry_bytes = entry.estimated_retained_bytes();
         entry.retained_bytes = entry_bytes;
 
         let record = self
@@ -1503,14 +1492,7 @@ impl SessionPool {
             return;
         }
 
-        let mut entry_bytes = entry.estimated_retained_bytes();
-        if entry_bytes > self.max_idle_retained_bytes && !entry.accumulated_messages.is_empty() {
-            entry.accumulated_messages.clear();
-            entry.accumulated_messages.shrink_to_fit();
-            entry.accumulated_developer_slots.clear();
-            entry.accumulated_developer_slots.shrink_to_fit();
-            entry_bytes = entry.estimated_retained_bytes();
-        }
+        let entry_bytes = entry.estimated_retained_bytes();
         entry.retained_bytes = entry_bytes;
 
         if entry_bytes > self.max_idle_retained_bytes {

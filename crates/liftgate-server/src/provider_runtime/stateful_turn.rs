@@ -1199,12 +1199,13 @@ pub(super) async fn execute_stateful_dialect_turn(
             conv_hashes.push(reply);
         }
 
-        if req.auxiliary_task.is_none() && req.retain_response_history {
+        if req.retain_response_history {
             let mut accumulated = req.messages.clone();
             accumulated.extend(reply.clone());
-            telemetry_for_worker.provider_registry().save_continuation(
+            telemetry_for_worker.provider_registry().responses().save(
                 response_id_for_store.clone(),
-                StoredResponseContinuation {
+                req.previous_response_id.as_deref(),
+                Conversation {
                     messages: accumulated,
                     developer_slots: req.developer_slots.clone(),
                     client_tools: req.client_tools.clone(),
@@ -1359,11 +1360,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         };
         task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diag));
         let _ = events_tx
-            .send(TurnEvent::Completed {
-                replay: None,
-                usage,
-                stop_reason,
-            })
+            .send(TurnEvent::Completed { usage, stop_reason })
             .await;
     });
 

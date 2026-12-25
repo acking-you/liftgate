@@ -18,7 +18,7 @@ use liftgate_provider_http::{
     NativeWireTool, PlatformApiError, discover_http_models, open_driver_sse_step,
     pump_opened_driver_sse_step,
 };
-use liftgate_provider_registry::{normalize_tool_call_stem, push_affinity_key, which_in_path};
+use liftgate_provider_registry::{push_affinity_key, which_in_path};
 use liftgate_provider_stateful::{
     adapters::{
         DialectTurnOutcome, DynamicToolDisposition, HostedWebActivity, ResumedToolOutput,
@@ -34,6 +34,7 @@ use liftgate_provider_stateful::{
     shared::{ProcessKey, SharedPeer},
     stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, UpstreamFailure},
 };
+use liftgate_response_history::{Conversation, ResponseHistory};
 use liftgate_route_graph::ErrorClass;
 use liftgate_routing::{Pick, Remember, Routed, SessionOutcome};
 use liftgate_tool_virtualizer::{
@@ -41,6 +42,7 @@ use liftgate_tool_virtualizer::{
     VirtualizedCallDecision, VirtualizerBudget, VirtualizerPlanConfig, normalize_mcp_object_schema,
     partition_tools_with_config,
 };
+use liftgate_types::canonical::normalize_tool_call_stem;
 use liftgate_types::telemetry::ClientToolTransport;
 use liftgate_types::{
     acp::{AcpUsage, AvailableModel},
@@ -100,8 +102,7 @@ pub(crate) const OUTPUT_LIMIT_STOP_REASON: &str = "max_tokens";
 
 pub use liftgate_provider_registry::{
     ProviderRegistry, ProviderRegistryError, ProviderSnapshot, RemovedStateDir,
-    ResolvedProvider as ResolvedRequestProvider, StoredResponseContinuation,
-    resolve_data_dir_against,
+    ResolvedProvider as ResolvedRequestProvider, resolve_data_dir_against,
 };
 
 /// Dashboard sign-in sessions, shared with `lg provider login`.
@@ -118,6 +119,7 @@ pub struct ProviderRuntimeRegistry {
     // First launch can race the background discovery pass. Dropping the
     // sender releases all readers, including on probe failure or cancellation.
     cold_catalogs: std::sync::OnceLock<HashMap<ProviderId, tokio::sync::watch::Receiver<()>>>,
+    responses: ResponseHistory,
     stateful_pool: StatefulSessionPool,
     grok_bot_pool: GrokBotInstancePool,
     browser: Arc<BrowserBridge>,
@@ -456,6 +458,10 @@ impl ProviderRuntimeRegistry {
             BrowserBridge::unsaved()
         });
         let browser = Arc::new(browser);
+        let responses = core
+            .state_root()
+            .map(|dir| ResponseHistory::open(dir.join(liftgate_response_history::FILE)))
+            .unwrap_or_default();
         Self {
             routing,
             traces,
@@ -463,6 +469,7 @@ impl ProviderRuntimeRegistry {
             core,
             scheduler: Default::default(),
             cold_catalogs: Default::default(),
+            responses,
             stateful_pool: StatefulSessionPool::default(),
             grok_bot_pool,
             gemini_app: GeminiAppRuntime::new(Arc::clone(&browser)),
@@ -473,6 +480,12 @@ impl ProviderRuntimeRegistry {
             ),
             claude_desktop_slots: Default::default(),
         }
+    }
+
+    /// The conversations that clients continue with `previous_response_id`.
+    #[must_use]
+    pub const fn responses(&self) -> &ResponseHistory {
+        &self.responses
     }
 
     /// Shared `Location`-only resolver for Google Search grounding redirect tokens.
