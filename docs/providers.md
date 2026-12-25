@@ -77,6 +77,8 @@ to include the new Node and Pi executables and restart it when idle.
 
 **How agy instances stay apart.** agy keeps its Google sign-in in the system keychain, which `--gemini-dir` does not move. Every `agy` process of an instance (`acp`, `acp --login`, `usage`) therefore runs with the instance's directory as `HOME` (and `USERPROFILE` on Windows), where agy keeps that instance's data (`.gemini`) and its sign-in. On macOS the directory holds a keychain of its own, `Library/Keychains/liftgate-agy.keychain-db`, as that home's only and default keychain. It has no password: the directory's owner-only permissions protect it, as they protect agy's own token file. On Linux an instance runs without the D-Bus session bus, so agy keeps the sign-in in its file under that `HOME`. On Windows an instance sets `USERPROFILE` to that directory, clears `HOMEDRIVE`/`HOMEPATH`, and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so agy skips Windows Credential Manager and keeps the sign-in in its file under that home. Your own `agy`, the built-in `agy` instance and forks of it keep your `HOME`, data and sign-in. Before a sign-in the run makes sure a new, empty home starts signed out, and it checks again afterwards, so an agy version that kept one sign-in for every home would be refused instead of replacing yours. Where no home keeps a sign-in apart (an unsupported platform, or a profile whose arguments set `--gemini-dir`), an instance cannot sign in on its own: fork `agy` to add one on your own sign-in. Instances added before this change used your own sign-in; sign each one in again.
 
+**What you set up for agy itself.** Liftgate's sessions keep your agy settings, conversations and sign-in. The MCP servers, plugins, rules, skills and hooks in your `~/.gemini` stay out of them, except the skills in `~/.gemini/antigravity-cli/skills`. To use such a server, set it up in the client. The model does not get agy's own commands, file tools, workflows and subagents either, because they would work on the gateway host. It has agy's web search and the client's tools. This also holds for an instance on a directory that you chose with `--data-dir` or `--gemini-dir`. Liftgate keeps folders of its own in `~/.liftgate/agy-sessions/` for it. An agy that is too old for this is not used at all: requests, quota and drawing fail with an error that tells you to run `lg agy update`.
+
 ## Share a local login
 
 Sign in to a [local client](usage.md#local-accounts) first. To use that login
@@ -215,20 +217,28 @@ The [image generator](api.md#images) uses the official
 instance's sign-in and proxy. It supports the normal agy home and isolated
 homes managed by Liftgate. Profiles with extra ACP arguments or a custom
 `--gemini-dir` cannot share that sign-in reliably and are excluded from
-image discovery. Verify account access in agy and check image quota if an
-otherwise available route fails.
+image discovery. Attach a picture that you want to edit. A path in the prompt
+is not opened. This needs agy 1.5.30 or newer. Verify account access in agy and
+check image quota if an otherwise available route fails.
+
+### Codex (`codex app-server`)
+
+The MCP servers and plugins that you set up for Codex stay out of these sessions. To use such a
+server, set it up in the harness. The `AGENTS.md` in Codex's home folder (`~/.codex`) is still part
+of the prompt, and the hooks that you trusted in Codex still run on the gateway.
 
 ### Grok (`grok agent stdio`)
 
 - **Tools.** Only the harness's tools run, through the gateway's MCP server `lg`. Grok 2 also
-  offers the model a shell, file tools and your own MCP servers. Liftgate runs Grok sessions in
-  `~/.liftgate/grok-sessions/`, where `.grok/config.toml` denies all of these. The model gets an
+  offers the model a shell and file tools. Liftgate runs Grok sessions in
+  `~/.liftgate/grok-sessions/`, where `.grok/config.toml` denies these. The model gets an
   error for such a call and goes on. `WebSearch` and `WebFetch` run only when the request allows
   hosted web access.
-- **Your own settings.** Grok also reads the instructions, rules, skills, hooks and MCP servers
-  that you set up for Claude Code and Cursor. Liftgate turns that off. What you set up for Grok
-  itself still applies: its instructions and skills are part of the prompt, its hooks run on the
-  gateway, and the model can list its MCP servers and read their resources.
+- **Your own settings.** The MCP servers that you set up for Grok, also with plugins, stay out of
+  these sessions. To use such a server, set it up in the harness. Grok also reads the instructions,
+  rules, skills, hooks and MCP servers that you set up for Claude Code and Cursor. Liftgate turns
+  that off. Grok's own instructions, skills and hooks still apply. The first two are part of the
+  prompt, and the hooks run on the gateway.
 - **Long input.** Grok takes 40,000 bytes of a tool result and about 100,000 of a prompt. Liftgate
   shortens anything longer, and the model reads the rest with `read_context_spill`. This also
   applies in passthrough mode.
@@ -332,8 +342,8 @@ lg cx -P omp                                     # Codex on Oh My Pi's models
 - **Models and quota.** The catalog is what `omp models` lists for the instance's sign-ins,
   named and selected as for Pi. **Plan quota** shows what `omp usage` reports for each account, with account
   names masked; providers signed in to with a key report none.
-- **Tools and prompt.** Oh My Pi's own tools, LSP, PTY, extensions, skills, rules, context files,
-  title generation and prewalk are off; so are, for the run only (your `config.yml` is never
+- **Tools and prompt.** Oh My Pi's own tools, LSP, PTY, extensions, MCP servers, skills, rules,
+  context files, title generation and prewalk are off; so are, for the run only (your `config.yml` is never
   written), its retries and model fallback, magic keywords, cache warming and idle compaction.
   The harness's tools are registered through the RPC itself (`set_host_tools`), and a tool call
   waits in Oh My Pi until the harness ran the tool; a bridge extension Liftgate writes
@@ -648,14 +658,13 @@ switches:
 | Spill | per provider | writes oversized tool output to `~/.liftgate/spills/` and keeps head and tail in context; automatic only where the provider has a per-turn limit (`agy`) |
 
 On agy ACP, a custom policy with tool virtualization off keeps direct tool
-names. Liftgate also offers read-only `search_client_tools` while a slot is
-available. Use `{"names":["edit"]}` to inspect an active tool's input schema
-without reading host files. At the slot limit, the prompt lists optional
-keys where space permits. The universal dispatcher stays off. Before
-forwarding calls, the bridge rejects definite schema violations such as
-invalid array items, enum values and string lengths, with the field path.
-The client remains authoritative for unsupported constraints. Raw
-passthrough adds neither the lookup nor the extra validation.
+names. Liftgate also offers read-only `search_client_tools`. Use
+`{"names":["edit"]}` to inspect an active tool's input schema without reading
+host files. The universal dispatcher stays off. Before forwarding calls, the
+bridge rejects definite schema violations such as invalid array items, enum
+values and string lengths, with the field path. The client remains
+authoritative for unsupported constraints. Raw passthrough adds neither the
+lookup nor the extra validation.
 
 `passthrough` turns everything off and forwards the harness context verbatim
 while still recording telemetry, which makes it easy to compare a harness's

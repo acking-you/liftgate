@@ -276,6 +276,10 @@ pub enum Commands {
         args: Vec<std::ffi::OsString>,
     },
 
+    /// Answers `agy` about a call while it draws a picture.
+    #[command(name = "__agy-image-hook", hide = true)]
+    InternalAgyImageHook,
+
     /// Internal Windows MSIX in-container launcher that injects environment variables across the
     /// out-of-process `IDesktopAppXActivator` COM boundary.
     #[command(name = "__desktop-msix-launch", hide = true)]

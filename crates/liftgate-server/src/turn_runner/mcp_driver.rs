@@ -983,7 +983,6 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                         outbound_diag_blocks: next_diag_blocks,
                                         response_id: next_resp_id,
                                         tool_replies,
-                                        vision_offload_usage: next_vis_usage,
                                         events_tx: next_ev_tx,
                                         step_cancel: next_cancel,
                                         spill_store: next_spill,
@@ -1005,7 +1004,6 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                     step.route_meta = next_rmeta;
                                     step.outbound_blocks = next_diag_blocks;
                                     step.response_id = next_resp_id;
-                                    step.vision_usage = next_vis_usage;
                                     step.events_tx = next_ev_tx;
                                     cur_cancel = next_cancel;
                                     cur_spill_store = next_spill;

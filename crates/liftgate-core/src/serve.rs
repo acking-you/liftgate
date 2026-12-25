@@ -1,4 +1,6 @@
-use liftgate_provider_instances::{AgyClientWorkspace, build_agy_extra_args, ensure_instance_dir};
+use liftgate_provider_instances::{
+    agy_home, agy_session_args, agy_session_folder, ensure_instance_dir,
+};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -259,33 +261,6 @@ async fn serve_inner(
         return Err(CliError::AgyBinaryNotFound);
     }
     let (_, isolated_session_cwd) = prepare_isolated_session_cwd(args.acp_cwd)?;
-    // The service owns the directory. Recycled workers and outstanding
-    // references to the backend must not determine the profile lifetime.
-    let forced = args.agy_client_workspace == AgyWorkspace::Client;
-    let client_workspace =
-        if maybe_binary_path.is_some() && args.agy_client_workspace != AgyWorkspace::Builtin {
-            let parent = isolated_session_cwd.clone();
-            match tokio::task::spawn_blocking(move || AgyClientWorkspace::create_in(&parent))
-                .await
-                .map_err(std::io::Error::other)
-                .and_then(std::convert::identity)
-            {
-                Ok(workspace) => Some(workspace),
-                Err(source) if forced => {
-                    return Err(liftgate_server::platform::SessionCwdError::CreateDir {
-                        path: isolated_session_cwd,
-                        source,
-                    }
-                    .into());
-                }
-                Err(source) => {
-                    tracing::warn!(%source, "could not prepare the optional agy client workspace");
-                    None
-                }
-            }
-        } else {
-            None
-        };
     let spill_dir = state_paths.ensure_spill_dir()?;
 
     // Bind TCP listeners BEFORE spawning `agy acp` so port conflicts fail instantaneously
@@ -350,17 +325,14 @@ async fn serve_inner(
             let config = LiveAcpConfig {
                 binary_path: binary_path.clone(),
                 extra_args: Vec::new(),
-                client_workspace: forced,
-                session_cwd: client_workspace
-                    .as_ref()
-                    .filter(|_| forced)
-                    .map_or(isolated_session_cwd.as_path(), AgyClientWorkspace::path)
-                    .to_owned(),
+                client_workspace: args.agy_client_workspace == AgyWorkspace::Client,
+                session_cwd: isolated_session_cwd.clone(),
                 spill_dir: Some(spill_dir.clone()),
                 limits,
                 agy_proxy: builtin_agy_proxy.clone(),
                 auto_update_enabled,
                 home: None,
+                folder: crate::agy_manager::builtin_session_folder(state_paths),
             };
             // A built-in instance the person turned off starts no process of its own.
             let enabled = provider_registry
@@ -371,10 +343,8 @@ async fn serve_inner(
             } else {
                 LiveAcpClient::standby(config)
             };
-            if !forced && let Some(workspace) = &client_workspace {
-                workspace_backend = Some(Arc::new(Some(
-                    client.add_workspace_peer(workspace.path().to_owned()),
-                )));
+            if args.agy_client_workspace == AgyWorkspace::Auto {
+                workspace_backend = Some(Arc::new(Some(client.add_workspace_peer())));
             }
             Some(Arc::new(client))
         }
@@ -496,13 +466,12 @@ async fn serve_inner(
                         ),
                     })?;
                 let root = Some(state_root.as_path());
-                let extra_args = build_agy_extra_args(&profile, data_dir.as_deref(), root);
                 // An isolated instance runs in its own home, with its own sign-in.
-                let home =
-                    liftgate_provider_instances::agy_home(&profile, data_dir.as_deref(), root);
+                let home = agy_home(&profile, data_dir.as_deref(), root);
+                let folder = agy_session_folder(&profile, data_dir.as_deref(), root);
                 let client = LiveAcpClient::spawn_and_init(LiveAcpConfig {
                     binary_path,
-                    extra_args,
+                    extra_args: agy_session_args(&profile),
                     client_workspace: false,
                     session_cwd,
                     spill_dir: Some(spill_dir),
@@ -510,6 +479,7 @@ async fn serve_inner(
                     agy_proxy: proxy,
                     auto_update_enabled: false,
                     home,
+                    folder,
                 })
                 .await?;
                 Ok(Arc::new(Some(Arc::new(client))))
@@ -744,7 +714,6 @@ async fn serve_inner(
     pool.clear_for_shutdown();
     pool.flush_resumable_sessions().await;
     drop(app_state);
-    drop(client_workspace);
 
     serve_res
 }

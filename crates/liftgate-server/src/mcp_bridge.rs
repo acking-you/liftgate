@@ -150,7 +150,10 @@ pub enum ResolvedMcpIncoming {
 }
 
 enum McpPeer {
-    Agy,
+    /// `declare`: no prompt of the gateway describes the tools, so agy has to.
+    Agy {
+        declare: bool,
+    },
     Standard,
     Grok,
     CodeBuddy(watch::Sender<bool>),
@@ -168,7 +171,9 @@ impl RegisteredMcpSession {
     async fn await_hang_up(&self, shutdown_rx: &mut watch::Receiver<bool>) {
         let grace = match self.peer {
             McpPeer::Grok => GROK_CANCEL_SOCKET_GRACE,
-            McpPeer::Agy | McpPeer::Standard | McpPeer::CodeBuddy(_) => MCP_CANCEL_SOCKET_GRACE,
+            McpPeer::Agy { .. } | McpPeer::Standard | McpPeer::CodeBuddy(_) => {
+                MCP_CANCEL_SOCKET_GRACE
+            }
         };
         let _ = tokio::time::timeout(grace, wait_mcp_shutdown(shutdown_rx)).await;
     }
@@ -435,8 +440,8 @@ impl McpSessionHandle {
         }
     }
 
-    /// A lazy MCP host can omit its server heading. Bind this registration's
-    /// public name in the first request, outside the reusable system prompt.
+    /// A lazy MCP host can omit its server heading, as agy does for the client agent. Bind this
+    /// registration's public name in the first request, outside the reusable system prompt.
     /// Without it the model guesses a name, and the host refuses the call.
     /// After `session/resume` the restored calls still show the previous name.
     pub(crate) fn append_workspace(
@@ -445,9 +450,8 @@ impl McpSessionHandle {
         constraints: Option<&liftgate_types::canonical::ToolCallConstraints>,
         restored: bool,
     ) {
-        let codex = self.catalog.prompt_spec().is_codex;
         // A named choice already supplies its own exact server and tool.
-        if self.catalog.is_empty() || constraints.and_then(|c| c.named()).is_some() {
+        if self.catalog.declared_tool_count == 0 || constraints.and_then(|c| c.named()).is_some() {
             return;
         }
         let text = directive.get_or_insert_with(String::new);
@@ -460,7 +464,7 @@ impl McpSessionHandle {
             "Lazy MCP tools use `call_mcp_tool` with ServerName=`{}`, ToolName and Arguments.",
             self.server_config().name
         );
-        if codex {
+        if self.catalog.prompt_spec().is_codex {
             self.append_codex_inputs(text);
         }
         text.push_str("</caller_workspace>\n");
@@ -791,8 +795,12 @@ impl LoopbackMcpServer {
         self.register_session_internal(catalog, McpPeer::Standard)
     }
 
-    pub(crate) fn register_agy_session(&self, catalog: McpSessionCatalog) -> Arc<McpSessionHandle> {
-        self.register_session_internal(catalog, McpPeer::Agy)
+    pub(crate) fn register_agy_session(
+        &self,
+        catalog: McpSessionCatalog,
+        declare: bool,
+    ) -> Arc<McpSessionHandle> {
+        self.register_session_internal(catalog, McpPeer::Agy { declare })
     }
 
     /// CodeBuddy can answer session/new before fetching its first tool list.
@@ -830,7 +838,7 @@ impl LoopbackMcpServer {
         // for a different capability URL silently changes the registered name.
         // The public scope and ordinal are independent of the endpoint secret.
         let name = match &peer {
-            McpPeer::Agy => format!("lg{:04x}{slot_id:x}", self.name_scope),
+            McpPeer::Agy { .. } => format!("lg{:04x}{slot_id:x}", self.name_scope),
             McpPeer::Standard | McpPeer::Grok | McpPeer::CodeBuddy(_) => {
                 LOOPBACK_MCP_SERVER_NAME.to_owned()
             }
@@ -1142,6 +1150,26 @@ fn json_rpc_error_response(id: &RawValue, code: i64, message: &'static str) -> R
         .into_response()
 }
 
+/// By itself agy names these tools to the model, which has to read their schemas from files on this
+/// machine. Its session may not read any, so agy declares them in full where it has the room. It
+/// drops what goes beyond about 58 KB.
+fn declared_up_front(tools: &[McpWireTool]) -> serde_json::Value {
+    const ROOM: usize = 48 * 1024;
+    let mut used = 0;
+    tools
+        .iter()
+        .map(|tool| {
+            let mut tool = json!(tool);
+            let size = tool.to_string().len();
+            if used + size <= ROOM {
+                used += size;
+                tool["_meta"] = json!({"antigravity/alwaysLoad": true});
+            }
+            tool
+        })
+        .collect()
+}
+
 async fn wait_mcp_shutdown(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|&stop| stop).await;
 }
@@ -1192,7 +1220,7 @@ async fn handle_mcp_post(
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "instructions": match &session.peer {
-                    McpPeer::Agy => AGY_MCP_INSTRUCTIONS,
+                    McpPeer::Agy { .. } => AGY_MCP_INSTRUCTIONS,
                     McpPeer::CodeBuddy(_) => CODEBUDDY_MCP_INSTRUCTIONS,
                     McpPeer::Standard => LOOPBACK_MCP_INSTRUCTIONS,
                     McpPeer::Grok => GROK_MCP_INSTRUCTIONS,
@@ -1201,8 +1229,13 @@ async fn handle_mcp_post(
         ),
         "ping" => json_rpc_result_response(&req_id, json!({})),
         "tools/list" => {
-            let response =
-                json_rpc_result_response(&req_id, json!({"tools": &*session.wire_tools}));
+            let listed = match &session.peer {
+                McpPeer::Agy { declare: true } => {
+                    json!({"tools": declared_up_front(&session.wire_tools)})
+                }
+                _ => json!({"tools": &*session.wire_tools}),
+            };
+            let response = json_rpc_result_response(&req_id, listed);
             if let McpPeer::CodeBuddy(listed) = &session.peer {
                 listed.send_replace(true);
             }

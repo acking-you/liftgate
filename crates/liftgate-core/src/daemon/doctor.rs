@@ -412,6 +412,15 @@ pub async fn inspect_doctor(
                         ),
                     });
                 }
+                AgyAuthStatus::Refused { detail } => {
+                    has_warn = true;
+                    checks.push(DoctorCheckItem {
+                        name: "ACP Auth/Models",
+                        status: "not usable",
+                        tone: ReportTone::Warn,
+                        detail,
+                    });
+                }
                 AgyAuthStatus::NotInstalled | AgyAuthStatus::Skipped => {}
             }
         }

@@ -42,7 +42,7 @@ stdio 工具将文件保存到客户端的 `<state-dir>/images/`。`reference_im
 
 标签页、应用句柄和审批由本机桌面端管理。做集成验证时，先通过桌面端创建聊天，再在窗口里打开。仅在获准展示该聊天时使用 `navigate_to_codex_page`。单独用 `thread/start` 新建的线程可能没有本地浏览器权限。遇到 `Browser is not available: iab` 时，确认已完成 App 初始设置并打开了项目和目标会话。macOS 首次启动时可用 `lg cxa --no-bypass -- .` 打开当前项目。如果 `open_in_codex` 只返回 `queued`，先等目标会话在窗口中显示，再检查 `cua_repl` 是否可用。首次调用按当前工具说明只执行一个入口操作，后续在同一个持久化 REPL 中复用对象。独立的 `exec` 环境里没有 `cua` 对象。
 
-Codex 在工具结果里以 `input_image` 返回截图时，Liftgate 会把截图作为 ACP 提示中的图片块交给 Antigravity。较大的 MCP 结果如果直接内联，可能被上游替换成网关机器上的文件路径。验证时可在测试页画布中绘制随机数字，让模型读图后再和页面记录比对。
+客户端在工具结果里返回图片时（例如 Codex 以 `input_image` 返回的截图），Liftgate 会把图片作为 ACP 提示中的图片块交给 Antigravity。如果放在 MCP 结果里，agy 会把图片存成网关机器上的文件，只把路径告诉模型。验证时可在测试页画布中绘制随机数字，让模型读图后再和页面记录比对。
 
 在 macOS 上隔离测试配置时，保留系统原有的 `HOME`，使用 `lg --state-dir <目录> cxa --no-bypass`。本地实测将 `HOME` 指向空临时目录后，浏览器可以使用，原生应用返回 `Sky Computer Use native pipe startup failed`。恢复原有主目录并重启测试窗口后，原生应用恢复可用。应用权限仍由桌面端和 macOS 管理。
 

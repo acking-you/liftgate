@@ -471,7 +471,7 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 
 ### 由客户端处理工作区操作
 
-内置 `agy` 实例默认使用 `--agy-client-workspace auto`。新建会话时，Liftgate 会检查客户端声明的工具。如果客户端同时提供终端和文件编辑或补丁工具，网关会通过[自定义主智能体](https://antigravity.google/docs/subagents/)把工作区操作交给客户端，由客户端执行权限检查。直连工具和 Code Mode 中明确声明的工具都可以。工具不全或 CLI 不支持时，沿用 Antigravity 默认智能体。
+内置 `agy` 实例默认使用 `--agy-client-workspace auto`。新建会话时，Liftgate 会检查客户端声明的工具。如果客户端同时提供终端和文件编辑或补丁工具，网关会通过[自定义主智能体](https://antigravity.google/docs/subagents/)把工作区操作交给客户端，由客户端执行权限检查。直连工具和 Code Mode 中明确声明的工具都可以。工具不全或使用透传模式时，改用一个通用智能体。这两个智能体在网关主机上都没有自己的工具。agy 太旧、不支持这两个智能体时，Liftgate 不会使用它，并会报错提示运行 `lg agy update`。
 
 不同客户端可以共用同一网关。续轮即使省略工具列表，也会沿用原会话的选择。其他 `agy` 实例保留各自的启动设置。Code Mode 可独立开关。
 
@@ -479,9 +479,9 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 | --- | --- |
 | `--agy-client-workspace auto` | 按新会话的工具声明自动选择 |
 | `--agy-client-workspace true` 或只写参数名 | 强制所有会话使用客户端工作区 |
-| `--agy-client-workspace false` | 始终使用 Antigravity 默认智能体 |
+| `--agy-client-workspace false` | 始终使用通用智能体 |
 
-普通重启会保留原设置，包括旧版保存的布尔值。已有后台服务可运行 `lg restart --agy-client-workspace auto` 恢复自动选择。切换到不兼容的配置后会新建 ACP 会话。临时智能体只写入 ACP 工作目录的临时子目录，不修改项目和全局配置。
+普通重启会保留原设置，包括旧版保存的布尔值。已有后台服务可运行 `lg restart --agy-client-workspace auto` 恢复自动选择。切换到不兼容的配置后会新建 ACP 会话。智能体只写在 Liftgate 自己的 `~/.liftgate/agy-sessions/` 里，不修改项目和全局配置。
 
 ## 快捷生成本地或全局配置文件（`liftgate config`）
 
@@ -743,7 +743,7 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 | `--default-model`（请求未知或通用模型名时使用） | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
 | `--acp-mode`（`auto`、`accept-edits`、`default`、`plan`） | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | 系统临时目录下的独立空目录 |
-| `--agy-client-workspace` | — | 默认 `auto` 按工具选择，`true` 强制使用客户端工具，`false` 沿用默认智能体 |
+| `--agy-client-workspace` | — | 默认 `auto` 按工具选择，`true` 强制使用客户端工具，`false` 使用通用智能体 |
 | `--api-key`（以 `Authorization: Bearer` 或 `x-api-key` 校验） | `AGY_GATEWAY_API_KEY` | 默认回环免密，非回环监听须配置密钥 |
 | `--web-origin` | `LIFTGATE_WEB_ORIGIN` | 默认关闭。配置 HTTPS 地址时需要[反向代理](remote.zh-CN.md) |
 | `--ui-dir` | `AGY_UI_DIR` | 编译期内嵌的 `web/dist` |

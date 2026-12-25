@@ -1,3 +1,5 @@
+use liftgate_provider_instances::{AgyHome, AgySessionFolder};
+
 use super::*;
 
 /// Queries `<agy> --version` with bounded timeout and returns the normalized version string.
@@ -64,17 +66,18 @@ pub(super) async fn small_host_models(
         return client.fetch_agy_catalog().await;
     }
 
-    standalone_models(agy_path, proxy, None).await
+    standalone_models(agy_path, proxy, None, builtin_session_folder(state_paths)).await
 }
 
 /// A login check must use the exact requested home, never a previous gateway catalog.
 pub(super) async fn standalone_models(
     agy_path: &Path,
     proxy: Option<&ProxyUrl>,
-    home: Option<&liftgate_provider_instances::AgyHome>,
+    home: Option<&AgyHome>,
+    folder: Option<AgySessionFolder>,
 ) -> Result<Vec<liftgate_types::acp::AvailableModel>, CliError> {
     use liftgate_server::acp_client::AcpBackend;
-    standalone_read(agy_path, proxy, home, async |client| {
+    standalone_read(agy_path, proxy, home, folder, async |client| {
         let session = client.create_session("").await?;
         let _ = client.close_session(&session.session_id).await;
         Ok(session.models.available_models)
@@ -105,7 +108,8 @@ pub async fn local_acp_quota(
             .fetch_quota(Some(&ProviderId::agy()), true, false)
             .await;
     }
-    let reading = standalone_read(&agy, proxy.as_ref(), None, async |client| {
+    let folder = builtin_session_folder(paths);
+    let reading = standalone_read(&agy, proxy.as_ref(), None, folder, async |client| {
         let permit = liftgate_resource_budget::Permit::try_turn().ok_or(CliError::AgyMemoryBusy)?;
         Ok(client.read_plan_quota(&permit).await)
     })
@@ -137,7 +141,8 @@ pub fn use_acp_for_usage() -> bool {
 async fn standalone_read<T>(
     agy_path: &Path,
     proxy: Option<&ProxyUrl>,
-    home: Option<&liftgate_provider_instances::AgyHome>,
+    home: Option<&AgyHome>,
+    folder: Option<AgySessionFolder>,
     read: impl AsyncFnOnce(&Arc<LiveAcpClient>) -> Result<T, CliError>,
 ) -> Result<T, CliError> {
     use liftgate_server::acp_client::LiveAcpConfig;
@@ -155,6 +160,7 @@ async fn standalone_read<T>(
             agy_proxy: proxy.cloned(),
             auto_update_enabled: false,
             home: home.cloned(),
+            folder,
         })
         .await?,
     );
@@ -182,6 +188,11 @@ pub async fn probe_agy_auth(
             }) => AgyAuthStatus::NotSignedIn {
                 detail: "No account models available. Open `lg web` and check Providers.".into(),
             },
+            Err(CliError::AcpInit {
+                source: err @ liftgate_server::error::AcpError::NotIsolated { .. },
+            }) => AgyAuthStatus::Refused {
+                detail: format_error_chain(&err),
+            },
             Err(_) => AgyAuthStatus::NetworkError {
                 detail: "Could not check the Antigravity catalog. Retry when the gateway is idle."
                     .into(),
@@ -202,12 +213,21 @@ pub async fn probe_agy_auth(
     let Ok(_slot) = liftgate_resource_budget::WorkerPermit::acquire() else {
         return AgyAuthStatus::Skipped;
     };
-    let mut cmd = Command::new(agy_path);
+    let folder = builtin_session_folder(state_paths);
+    let mut cmd = match agy_command(agy_path, proxy, None, folder).await {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            let err = match err {
+                CliError::AcpInit { source } => format_error_chain(&source),
+                other => format_error_chain(&other),
+            };
+            return AgyAuthStatus::Refused { detail: err };
+        }
+    };
     cmd.arg("models")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_acp_child_env(&mut cmd, proxy);
     suppress_windows_console(&mut cmd);
 
     match run_command_bounded(&mut cmd, Duration::from_secs(10)).await {

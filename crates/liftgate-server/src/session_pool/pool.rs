@@ -222,6 +222,18 @@ impl SessionPool {
         Some(record)
     }
 
+    /// Puts back a record that was taken for a session that did not open.
+    pub(crate) fn keep_resumable(&self, record: ResumableSessionRecord) {
+        let should_spawn = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_completion(&self.resumable_flusher, Some(record), None);
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
+    }
+
     /// Purges persisted `session/resume` snapshots owned by `provider_id` (when it signs in again
     /// or is removed), and keeps sessions that are still running from adding new ones.
     pub fn forget_provider_resumable_sessions(&self, provider_id: &str) {
@@ -642,20 +654,21 @@ impl SessionPool {
         (guard.active_leases.len(), guard.idle_sessions.len())
     }
 
-    /// A continuation may omit or temporarily restrict the original tools.
-    /// Peek before pinning a worker. Checkout rechecks the owner under the lock.
-    pub(crate) fn client_workspace_for(
+    /// The agent that the conversation of `req` runs on. A continuation may omit or temporarily
+    /// restrict the original tools. Peek before pinning a worker. Checkout rechecks the owner
+    /// under the lock.
+    pub(crate) fn owner_of(
         &self,
         provider: &str,
         req: &NormalizedTurnRequest,
         plan: Option<&SessionRoutingPlan>,
-    ) -> Option<bool> {
+    ) -> Option<Owner> {
         let pool = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(marker) = req.pi_replay.as_ref().filter(|m| m.step > 1) {
-            return pool.pi_workspace_for(provider, marker);
+            return pool.pi_owner(provider, marker);
         }
         let suspended = pool.suspended_sessions.iter().rev().filter(|s| {
             s.pi_replay.is_none()
@@ -668,21 +681,32 @@ impl SessionPool {
             .iter()
             .rev()
             .filter(|s| s.pi_replay.is_none() && s.provider_id == provider);
+        let waiting = |client_agent| Owner {
+            client_agent,
+            waiting: true,
+        };
+        let resting = |client_agent| Owner {
+            client_agent,
+            waiting: false,
+        };
         if let Some(id) = req.previous_response_id.as_deref() {
             return suspended
                 .filter(|s| {
                     !s.accumulated_messages.is_empty() && s.last_response_id.as_deref() == Some(id)
                 })
-                .map(|s| s.resumable_config.client_workspace)
+                .map(|s| waiting(s.resumable_config.client_workspace))
                 .chain(
                     idle.filter(|s| {
                         !s.accumulated_messages.is_empty()
                             && s.last_response_id.as_deref() == Some(id)
                     })
-                    .map(|s| s.resumable_config.client_workspace),
+                    .map(|s| resting(s.resumable_config.client_workspace)),
                 )
                 .next()
-                .or_else(|| pool.replay(provider, id).map(|h| h.client_workspace));
+                .or_else(|| {
+                    let history = pool.replay(provider, id)?;
+                    Some(resting(history.client_workspace))
+                });
         }
         let plan = plan?;
         let prefix = plan.prefix_lookup.map(|p| p.0);
@@ -700,7 +724,7 @@ impl SessionPool {
                     || compact == Some(s.post_turn_dialogue_hash)
                     || compact == Some(s.pre_step_dialogue_hash)
             })
-            .map(|s| s.resumable_config.client_workspace)
+            .map(|s| waiting(s.resumable_config.client_workspace))
             .chain(
                 idle.filter(|s| {
                     prefix == Some(s.post_turn_hash)
@@ -708,10 +732,14 @@ impl SessionPool {
                         || (prefix.is_some() && prefix == s.alt_post_turn_hash)
                         || compact == Some(s.post_turn_dialogue_hash)
                 })
-                .map(|s| s.resumable_config.client_workspace),
+                .map(|s| resting(s.resumable_config.client_workspace)),
             )
             .next()
-            .or_else(|| pool.resumable_ledger.client_workspace_for(provider, plan))
+            .or_else(|| {
+                pool.resumable_ledger
+                    .client_workspace_for(provider, plan)
+                    .map(resting)
+            })
     }
 
     /// Pin before looking for an idle victim. Another cold checkout can

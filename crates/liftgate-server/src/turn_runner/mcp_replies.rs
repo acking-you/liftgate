@@ -1,61 +1,5 @@
 use super::*;
 
-pub(super) fn delta_messages_to_vision_blocks(delta: &[CanonicalMessage]) -> Vec<AcpPromptBlock> {
-    let mut blocks = Vec::new();
-    for msg in delta {
-        for part in &msg.parts {
-            match part {
-                CanonicalPart::Text(t) if !t.trim().is_empty() => {
-                    blocks.push(AcpPromptBlock::Text { text: t.clone() });
-                }
-                CanonicalPart::ToolResult { output, .. } if !output.trim().is_empty() => {
-                    blocks.push(AcpPromptBlock::Text {
-                        text: output.clone(),
-                    });
-                }
-                CanonicalPart::ImageBase64 {
-                    media_type, data, ..
-                } => {
-                    blocks.push(AcpPromptBlock::Image {
-                        data: data.clone(),
-                        mime_type: media_type.clone(),
-                    });
-                }
-                _ => {}
-            }
-        }
-    }
-    blocks
-}
-
-pub(super) fn replace_delta_images_with_vision_text(
-    delta: &mut Vec<CanonicalMessage>,
-    replacement_blocks: &[AcpPromptBlock],
-) {
-    for msg in &mut *delta {
-        msg.parts
-            .retain(|part| !matches!(part, CanonicalPart::ImageBase64 { .. }));
-    }
-    let mut report_only = String::new();
-    for block in replacement_blocks {
-        if let AcpPromptBlock::Text { text } = block
-            && let Some(pos) = text.find("<ephemeral_vision_inspection")
-            && let Some(tail) = text.get(pos..)
-        {
-            if !report_only.is_empty() {
-                report_only.push('\n');
-            }
-            report_only.push_str(tail.trim());
-        }
-    }
-    if !report_only.is_empty() {
-        delta.push(CanonicalMessage {
-            role: CanonicalRole::User,
-            parts: vec![CanonicalPart::Text(report_only)],
-        });
-    }
-}
-
 pub(super) fn mcp_followup(
     history: ResentHistory,
     messages: &[CanonicalMessage],
@@ -368,7 +312,6 @@ pub(super) fn build_mcp_tool_replies_with_policy(
     // original ID (the pending ID may use a different call_ prefix).
     let mut matched_results = HashMap::with_capacity(pending_calls.len());
     let mut extra_xml_results = Vec::new();
-    let mut followup_images: Vec<(String, String)> = Vec::new();
 
     for msg in delta_messages {
         for part in &msg.parts {
@@ -396,12 +339,9 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                         extra_xml_results.push((call_id.as_str(), output.as_str(), *is_error));
                     }
                 }
-                CanonicalPart::ImageBase64 {
-                    media_type, data, ..
-                } => {
-                    followup_images.push((media_type.clone(), data.clone()));
-                }
-                CanonicalPart::Text(_)
+                // A step with a picture never resumes in place.
+                CanonicalPart::ImageBase64 { .. }
+                | CanonicalPart::Text(_)
                 | CanonicalPart::Reasoning(_)
                 | CanonicalPart::SignedThinking { .. }
                 | CanonicalPart::RedactedThinking { .. }
@@ -571,12 +511,6 @@ pub(super) fn build_mcp_tool_replies_with_policy(
             }
             if let Some(text) = extras.followup.take() {
                 content.push(McpContentItem::Text { text });
-            }
-            for (mime_type, data) in &followup_images {
-                content.push(McpContentItem::Image {
-                    data: data.clone(),
-                    mime_type: mime_type.clone(),
-                });
             }
         }
 

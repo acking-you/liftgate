@@ -38,14 +38,23 @@ pub(crate) struct AgyTurn<'a> {
     pub(crate) native_web_search: bool,
     /// `true` when the session's `systemPrompt.append` is not empty.
     pub(crate) has_session_prompt: bool,
+    /// `true` for the client agent, without `agy`'s prompt sections. The general one has some.
+    pub(crate) client_agent: bool,
 }
 
-/// `agy acp` keeps its own host prompt and tools and appends the session prompt after them.
+/// `agy acp` keeps the prompt and tools of its main agent, one of the gateway's two, and appends the
+/// session prompt after them.
 pub(crate) fn agy_trace(turn: AgyTurn<'_>) -> ProviderHostPromptTrace {
     let forbidden = AGY_FORBIDDEN_HOST_TOOLS.replace('`', "");
+    let sections = if turn.client_agent {
+        "none"
+    } else {
+        "<user_information>, <mcp_servers>, <messaging>, <artifacts>, <skills>, <guidelines>, <communication_style>"
+    };
     let mut host_components = vec![
-        "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>".to_owned(),
-        format!("Host built-in tools: {forbidden}, call_mcp_tool, search_web"),
+        format!("Host prompt sections: {sections}"),
+        "Host built-in tools: search_web, call_mcp_tool, list_resources, read_resource, manage_task"
+            .to_owned(),
     ];
     if let Some(server) = turn.mcp_server {
         host_components.push(format!(
@@ -59,7 +68,10 @@ pub(crate) fn agy_trace(turn: AgyTurn<'_>) -> ProviderHostPromptTrace {
         AgyBridgeRules::Xml => Some("`call_mcp_tool` and every `mcp_*` tool"),
         AgyBridgeRules::Passthrough => None,
     };
-    let mut suppressed_or_neutralized = Vec::new();
+    let mut suppressed_or_neutralized = vec![
+        "MCP servers, plugins, rules, hooks and skills from the user's `~/.gemini/config` not loaded (`--gemini-dir`)".to_owned(),
+        "Host commands, file tools, workflows and subagents left out (`--agent`)".to_owned(),
+    ];
     if let Some(mcp_rule) = mcp_rule {
         suppressed_or_neutralized.push(format!(
             "Bridge rules forbid host tools {forbidden} and {mcp_rule}"
@@ -109,9 +121,10 @@ pub(crate) struct CodexTurn<'a> {
 /// takes the session prompt as developer instructions.
 pub(crate) fn codex_trace(turn: CodexTurn<'_>) -> ProviderHostPromptTrace {
     let context_off = CODEX_SUPPRESSED_THREAD_CONTEXT.join("=false, ");
-    let mut suppressed_or_neutralized = vec![format!(
-        "`thread/start.config` context off: {context_off}=false"
-    )];
+    let mut suppressed_or_neutralized = vec![
+        format!("`thread/start.config` context off: {context_off}=false"),
+        "MCP servers from the user's settings off (`thread/start.config.mcp_servers`)".to_owned(),
+    ];
     let features_off = codex_disabled_features(turn.args);
     if !features_off.is_empty() {
         suppressed_or_neutralized.push(format!("Features off: {}", features_off.join(", ")));
@@ -233,6 +246,12 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
         "Rules in the session's folder deny commands, file access and MCP servers other than `lg`{}",
         if turn.native_web_search { "" } else { ", WebSearch and WebFetch" }
     ));
+    if turn.native {
+        suppressed_or_neutralized.push(
+            "MCP servers from the user's settings off (`.grok/config.toml` in the session's folder)"
+                .to_owned(),
+        );
+    }
     suppressed_or_neutralized
         .push("`_meta.agentProfile` requests discoverSkills=false, agentsMd=false".to_owned());
     suppressed_or_neutralized.push(format!(
@@ -318,7 +337,7 @@ pub(crate) fn pi_trace(turn: PiTurn) -> ProviderHostPromptTrace {
 pub(crate) fn omp_trace(turn: PiTurn) -> ProviderHostPromptTrace {
     let mut suppressed_or_neutralized = vec![
         "CLI flags off: --no-session, --tools \"\", --no-lsp, --no-pty, --no-extensions, --no-skills, --no-rules, --no-context-files, --no-title, --no-prewalk, PI_AUTO_QA=0".to_owned(),
-        "Settings off for the run (`--config`): magic keywords, retries and model fallback, cache warming, idle compaction".to_owned(),
+        "Settings off for the run (`--config`): magic keywords, retries and model fallback, cache warming, idle compaction, MCP servers from the user's settings".to_owned(),
         "Prompt text escaped: no slash command runs, no `@path` is read into the prompt".to_owned(),
     ];
     if turn.has_session_prompt {

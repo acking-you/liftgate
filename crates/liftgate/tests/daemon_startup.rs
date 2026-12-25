@@ -389,12 +389,24 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
 
 #[cfg(unix)]
 fn start_cold_gateway(args: &[&str]) -> Gateway {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let gateway = Gateway::new();
     let peer = gateway.dir.join("agy");
     fs::write(&peer, include_bytes!("fixtures/agy.py")).unwrap();
     fs::set_permissions(&peer, fs::Permissions::from_mode(0o700)).unwrap();
+    // What the user set up for agy, with a server that no session may start.
+    let chosen = gateway.dir.join("chosen");
+    for folder in [&gateway.dir.join(".gemini"), &chosen] {
+        for (file, text) in [
+            ("antigravity-cli/kept", ""),
+            ("config/mcp_config.json", r#"{"mcpServers":{"mine":{}}}"#),
+        ] {
+            let file = folder.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+    }
     let run = |action, args: &[&str]| success(gateway.command(action).args(args).output().unwrap());
     run(
         "resources",
@@ -409,10 +421,21 @@ fn start_cold_gateway(args: &[&str]) -> Gateway {
             "min_start_mib=0",
         ],
     );
-    for id in ["second", "third"] {
-        run("provider", &["fork", "agy", id]);
-    }
-    run("start", args);
+    run("provider", &["fork", "agy", "second"]);
+    let third = ["add", "third", "--driver", "agy-acp", "--data-dir"];
+    run(
+        "provider",
+        &[&third[..], &[chosen.to_str().unwrap()]].concat(),
+    );
+    // An older gateway let a model leave something in the folder that sessions run in.
+    let tmp = gateway.dir.join("tmp");
+    let uid = fs::metadata(&gateway.dir).unwrap().uid();
+    let sessions = tmp.join(format!("liftgate-cwd-{uid}"));
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("AGENTS.md"), "").unwrap();
+    let mut start = gateway.command("start");
+    start.env_remove("AGY_ACP_CWD").env("TMPDIR", &tmp);
+    success(start.args(args).output().unwrap());
     gateway
 }
 

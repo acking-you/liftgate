@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use liftgate_server::error::AcpError;
 use liftgate_server::provider_runtime::login::{
     self, LoginFailureKind, LoginFailureStage, LoginSessionId, LoginState, LoginStatus,
 };
@@ -274,7 +275,10 @@ fn failure_of(err: &CliError) -> (LoginFailureStage, LoginFailureKind) {
         CliError::HarnessSpawn { .. } => (Stage::Spawn, Kind::SpawnFailed),
         CliError::AgySignInUnavailable { .. }
         | CliError::AgySignInShared { .. }
-        | CliError::AgyHome { .. } => (Stage::Preflight, Kind::IsolationUnavailable),
+        | CliError::AgyHome { .. }
+        | CliError::AcpInit {
+            source: AcpError::NotIsolated { .. },
+        } => (Stage::Preflight, Kind::IsolationUnavailable),
         CliError::AgySignInLeaked { .. } => (Stage::SignInVerify, Kind::IsolationUnavailable),
         CliError::ProviderNotSignedIn { .. } | CliError::AgyUsageNoAnswer => {
             (Stage::SignInVerify, Kind::NotSignedInAfterCli)

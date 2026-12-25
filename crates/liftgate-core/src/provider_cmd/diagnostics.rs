@@ -65,7 +65,9 @@ pub(super) async fn probe_one(
             .and_then(|p| resolve_effective_agy_bin(Some(p), &settings))
             .or_else(|| resolve_effective_agy_bin(None, &settings));
         if let (Some(bin), Some(home)) = (&bin, &home) {
-            match crate::agy_manager::agy_usage_answers(bin, proxy.as_ref(), Some(home)).await {
+            let answers =
+                crate::agy_manager::agy_usage_answers(state_paths, bin, proxy.as_ref(), Some(home));
+            match answers.await {
                 Ok(true) => {}
                 Ok(false) => {
                     return probe_failure_row(

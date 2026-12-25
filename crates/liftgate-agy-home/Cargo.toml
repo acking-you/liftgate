@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-agy-home"
-description = "A home of its own for each Antigravity CLI instance: its data, its keychain and its sign-in"
+description = "Where the gateway runs the Antigravity CLI: a home of its own for each instance and a folder that keeps its sessions apart from the user's setup"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,4 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+liftgate-home-links = { workspace = true }
+liftgate-state-file = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }

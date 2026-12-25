@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_provider_instances::HomeError;
 
 impl LiveAcpClient {
     /// Starts the supervised CLI and probes its catalog, deferring both on small hosts.
@@ -14,58 +15,48 @@ impl LiveAcpClient {
                 source,
             })?
         };
-        let initial_gen = match slot {
-            Some(slot) => {
-                WorkerState::Running(Arc::new(LiveAcpGeneration::start(1, &cfg, slot).await?))
+        let client = Self::standby(cfg);
+        if let Some(slot) = slot {
+            match LiveAcpGeneration::start(1, &client.cfg, slot).await {
+                Ok(worker) => {
+                    client.install(Arc::new(worker));
+                    let _ = client.probe_catalog().await;
+                }
+                // The other providers work without it. Each turn tries again and says why.
+                Err(err @ AcpError::NotIsolated { .. }) => {
+                    tracing::warn!(error = %format_error_chain(&err), "Antigravity cannot be used");
+                    client.replace_worker(WorkerState::Offline);
+                }
+                Err(err) => return Err(err),
             }
-            None => WorkerState::Standby,
-        };
-        let started = matches!(initial_gen, WorkerState::Running(_));
-        let client = Self::new(cfg, initial_gen);
-        if started {
-            let _ = client.probe_catalog().await;
         }
         Ok(client)
+    }
+
+    /// Register a second profile without starting a process or reserving a worker.
+    #[must_use]
+    pub fn add_workspace_peer(&mut self) -> Arc<Self> {
+        let cfg = LiveAcpConfig {
+            client_workspace: true,
+            ..self.cfg.clone()
+        };
+        let peer = Arc::new(Self::standby(cfg));
+        self.workspace_peer = Some(Arc::clone(&peer));
+        peer
     }
 
     /// The CLI without a process: the first turn or catalog read starts it.
     #[must_use]
     pub fn standby(cfg: LiveAcpConfig) -> Self {
-        Self::new(cfg, WorkerState::Standby)
-    }
-
-    /// Register a second profile without starting a process or reserving a worker.
-    #[must_use]
-    pub fn add_workspace_peer(&mut self, session_cwd: PathBuf) -> Arc<Self> {
-        let cfg = LiveAcpConfig {
-            client_workspace: true,
-            session_cwd,
-            ..self.cfg.clone()
-        };
-        let mut peer = Self::new(cfg, WorkerState::Standby);
-        peer.workspace_enabled = Mutex::new(None);
-        let peer = Arc::new(peer);
-        self.workspace_peer = Some(Arc::clone(&peer));
-        peer
-    }
-
-    pub(super) fn workspace_enabled(&self) -> std::sync::MutexGuard<'_, Option<bool>> {
-        self.workspace_enabled
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn new(cfg: LiveAcpConfig, initial_gen: WorkerState) -> Self {
         let (models_tx, models_rx) = watch::channel::<Arc<[AvailableModel]>>(Arc::from([]));
         let initial_auto_update = cfg.auto_update_enabled;
 
         Self {
             cfg,
             workspace_peer: None,
-            workspace_enabled: Mutex::new(Some(true)),
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
-            generation: std::sync::RwLock::new(initial_gen),
+            generation: std::sync::RwLock::new(WorkerState::Standby),
             worker_gate: (liftgate_resource_budget::limits().max_workers != 0)
                 .then(Default::default),
             respawn_lock: tokio::sync::Mutex::new(()),
@@ -241,7 +232,6 @@ impl LiveAcpClient {
                 if let Some((peer, retry, _)) = &mut peer_state {
                     **retry = None;
                     peer.models_tx.send_replace(Arc::from([]));
-                    *peer.workspace_enabled() = None;
                 }
                 let fresh = Arc::new(fresh_raw);
                 if !liftgate_resource_budget::limits().lazy_workers
@@ -323,7 +313,12 @@ impl LiveAcpClient {
 
     pub(super) async fn ensure_generation(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         let failed = match self.active_gen() {
-            Some(active) if !active.cancel.is_cancelled() => return Ok(active),
+            Some(active) if !active.cancel.is_cancelled() => {
+                // Each session runs in a process of its own, of the agy that is installed now and
+                // with what is in the folder now.
+                LiveAcpGeneration::prepare(&self.cfg, None).await?;
+                return Ok(active);
+            }
             Some(active) => Some(active.id),
             None => None,
         };
@@ -357,8 +352,11 @@ impl LiveAcpClient {
         let fresh = match self.spawn_and_handshake(new_id, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
-                if liftgate_resource_budget::limits().lazy_workers
-                    && !matches!(&err, AcpError::SpawnProcess { source, .. } if source.kind() == std::io::ErrorKind::WouldBlock)
+                let busy = matches!(&err, AcpError::SpawnProcess { source, .. }
+                    if source.kind() == std::io::ErrorKind::WouldBlock);
+                if !busy
+                    && (liftgate_resource_budget::limits().lazy_workers
+                        || self.active_gen().is_none())
                 {
                     self.replace_worker(WorkerState::Offline);
                 }
@@ -381,7 +379,7 @@ impl LiveAcpClient {
         if !self.models_rx.borrow().is_empty() {
             return Ok(());
         }
-        if let Some(failed) = *retry
+        if let Some(failed) = &*retry
             && Instant::now() < failed.until
         {
             return Err(failed.class);
@@ -395,6 +393,7 @@ impl LiveAcpClient {
             let _ = active.inner.close(&session.session_id).await;
             Ok::<_, AcpError>(())
         };
+        let mut reason = String::from("agy did not answer in time");
         let class = match timeout(Duration::from_secs(policy.catalog_timeout_secs), probe).await {
             Ok(Ok(())) => {
                 *retry = None;
@@ -408,16 +407,29 @@ impl LiveAcpClient {
                 *retry = None;
                 return Err(ErrorClass::UpstreamUnavailable);
             }
-            Ok(Err(err)) => crate::error::acp_error_class(&err).unwrap_or(ErrorClass::Connection),
+            // The turn itself says what to do.
+            Ok(Err(AcpError::NotIsolated {
+                source: HomeError::NoAgents,
+                ..
+            })) => {
+                *retry = None;
+                return Err(ErrorClass::Connection);
+            }
+            Ok(Err(err)) => {
+                reason = format_error_chain(&err);
+                crate::error::acp_error_class(&err).unwrap_or(ErrorClass::Connection)
+            }
             Err(_) => ErrorClass::Timeout,
         };
         tracing::warn!(
             ?class,
+            reason,
             "Antigravity catalog unavailable. Check Providers in `lg web`"
         );
         *retry = Some(CatalogBackoff {
             until: Instant::now() + Duration::from_secs(policy.catalog_backoff_secs),
             class,
+            reason: reason.into(),
         });
         if liftgate_resource_budget::limits().lazy_workers {
             let _guard = self.respawn_lock.lock().await;
@@ -431,13 +443,15 @@ impl LiveAcpClient {
     async fn generation_for_session(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         if liftgate_resource_budget::limits().lazy_workers
             && self.models_rx.borrow().is_empty()
-            && let Some(failed) = *self.catalog_probe.lock().await
+            && let Some(failed) = &*self.catalog_probe.lock().await
             && tokio::time::Instant::now() < failed.until
         {
             return Err(AcpError::UpstreamFailed {
                 class: failed.class,
-                detail: "Antigravity catalog unavailable. Check Providers in `lg web` and retry shortly."
-                    .into(),
+                detail: format!(
+                    "Antigravity catalog unavailable: {}. Check Providers in `lg web` and retry shortly.",
+                    failed.reason
+                ),
             });
         }
         self.ensure_generation().await
@@ -544,10 +558,6 @@ impl AcpBackend for Arc<LiveAcpClient> {
         self.quota_session().await
     }
 
-    fn workspace_supported(&self) -> bool {
-        *self.workspace_enabled() != Some(false)
-    }
-
     fn needs_worker(&self) -> bool {
         self.active_gen()
             .is_none_or(|worker| worker.cancel.is_cancelled())
@@ -581,6 +591,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
             binary: self.cfg.binary_path.clone(),
             proxy: self.cfg.agy_proxy.clone(),
             home: self.cfg.home.as_ref().map(|home| home.dir().to_owned()),
+            folder: self.cfg.folder.clone(),
         })
     }
 
@@ -667,8 +678,14 @@ impl AcpBackend for Arc<LiveAcpClient> {
         session_id: &SessionId,
         prompt: &[AcpPromptBlock],
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
-        tools: PromptTools,
+        mut tools: PromptTools,
     ) -> Result<PromptTurnResult, AcpError> {
+        // The provider searches and reads the web, not this machine. Only the client agent waits
+        // for a client that asks for it.
+        if !self.cfg.client_workspace {
+            tools.web.enable_native_web_search = true;
+            tools.web.enable_native_web_fetch = true;
+        }
         let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
         active
             .inner

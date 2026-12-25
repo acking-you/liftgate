@@ -6,6 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ## [0.3.62] - 2026-12-25
 
+### Changed
+
+- Requests to Antigravity take about 14,000 fewer input tokens each, because agy's own agent no longer adds its long prompt and 18 tools. This does not change requests that bring a shell and an editor to the built-in instance, which went without them before. After the update, each Antigravity conversation starts over once from the client's history.
+
+### Security
+
+- The MCP servers that you set up for Antigravity, Codex, Grok or Oh My Pi stay out of Liftgate's sessions, and these CLIs no longer start them there. This includes the servers of Antigravity, Codex and Grok plugins. Until now the model saw them next to the client's tools. On Antigravity and Oh My Pi it could run their tools and on Codex those marked as read-only, and the client did not see it. On Grok it could read their resources. To use such a server, set it up in the client. A new Grok conversation takes about 0.1 seconds longer, because Grok is asked each time which servers there are.
+- Antigravity's model no longer has tools of its own on the gateway host. It could run commands and workflows there, change files, and start agy's subagents, one of which works in the Chrome that is open there. This was open to requests without a shell and an editor among their tools, and to every request on another instance than the built-in one. The other requests lost their protection when the system cleaned the temporary folder, which macOS does with files that nothing read for three days. The client did not see any of it. Sessions now run with an agent of Liftgate's own, which has agy's web search and the client's tools. An agy that is too old for that is no longer used: requests, quota and drawing fail with an error that says to run `lg agy update`. The rules, plugins, hooks and skills that you set up for agy no longer load in Liftgate's sessions either, except the skills in `~/.gemini/antigravity-cli/skills`. Your agy settings, conversations and sign-in stay.
+- Drawing with Antigravity uses only the pictures that come with the request. agy also opened any picture on the gateway host that a prompt named, and the result showed it. Drawing now needs agy 1.5.30 or newer.
+- Sessions no longer start in a folder that has something left in it. Antigravity's model could write to the folder that all sessions run in, and agy loads instructions, hooks and MCP servers from there. On Linux, other users of the computer could also put such files in `/tmp` for it.
+
 ### Fixed
 
 - An Antigravity account that used up its weekly quota is no longer tried again every 5 minutes. Liftgate now reads the reset time from Antigravity's message ("Resets in 73h3m40s"), and a reset more than a day away no longer falls back to 5 minutes. The account is passed over until its quota resets; when that is days away, it is tried again once a day. The wait also survives a gateway restart and ends when you sign in to the account again. ([#161](https://github.com/acking-you/liftgate/issues/161))
@@ -15,6 +26,11 @@ All notable changes to this project will be documented in this file.
 - [WrongStack](https://github.com/WrongStack/wrongstack) (`wstack`) keeps its session and prompt cache on `/v1/messages` and `/v1/responses`. It changes messages that it already sent: the live state at the end of your message is gone from the next request, and so are the suggested next steps of a finished reply. Liftgate took that for another conversation and sent everything again, about 26,000 uncached tokens for each tool call in the report. It now recognizes the conversation on Antigravity, Codex app-server, Grok, Grok Bot, CodeBuddy, Pi and Oh My Pi. On Antigravity, a tool result brings only the live state that changed. ([#165](https://github.com/acking-you/liftgate/issues/165))
 - Antigravity finds the client's tools when it lists them by name only, which it seems to do for a client with many tools. Such a call has to name Liftgate's tool server, and only Codex was told that name in a new conversation. The model of any other client had to guess it and could get "tool is not enabled for server". ([#165](https://github.com/acking-you/liftgate/issues/165))
 - WrongStack with all of its tools is no longer taken for DeepSeek Harness, whose instructions came before its own.
+- Pictures in tool results reach the model on Antigravity from every client, such as an image that Claude Code reads. Until now that worked only for Codex. For other clients agy saved any picture over about 10 KB on the gateway host and told the model just the path.
+- Antigravity's model gets client tools with very long names, as some MCP servers have. agy silently dropped a tool with 52 or more characters once the gateway had opened about 15 sessions. Liftgate now shortens such names further.
+- In passthrough mode and with tool virtualization off, Antigravity's model gets all of the client's tools. Beyond about 40, they were left out without notice.
+- In passthrough mode, Antigravity's model gets the client's tools with their arguments, up to 48 KB of them, and the names of the rest. It used to get only names, and nothing at all when the client brought a shell and an editor. It also tried agy's own tools first, which work on the gateway host.
+- In passthrough mode, Antigravity's model gets tool results of up to about 170 KB in full. agy keeps one over 10 KB in a file on the gateway host and shows only its beginning and end. When the client brought a shell and an editor, the model could not open that file.
 
 ## [0.3.61] - 2026-12-24
 

@@ -119,7 +119,9 @@ escape sequences and carriage-return progress-bar overwrites on the wire while
 persisting raw unmodified bytes on spill, and schema-aware argument coercion
 unwraps JSON-stringified `array` / `object` tool fields and `null` envelopes.
 Multimodal images inside both user turns and tool outputs (`view_image`, `Read`)
-become native ACP image blocks by default (`vision_offload = false`), and can
+become native ACP image blocks by default (`vision_offload = false`). A step
+suspended on an MCP call is cancelled for that, because agy saves a picture in
+an MCP result as a file on the gateway and gives the model only its path. They can
 optionally offload to a zero-history `-low`-effort ephemeral ACP sub-session on
 warm `>=300k`-token coding sessions when `vision_offload` is enabled.
 
@@ -136,15 +138,51 @@ The client executes forwarded tools under its own permissions. Liftgate
 serves `web_search` and `web_fetch` directly. The fetcher blocks private,
 loopback and link-local addresses.
 
-In `auto` mode the built-in account can run two main agents. A new conversation
-with a declared shell and an editor or patch tool can start the
-`--agent=liftgate-client` worker on demand. The gateway checks `agy acp --help`
-for `--agent` in the first reserved slot for that worker. A busy process pool
-leaves the check pending. The agent definition lives in a temporary directory owned by
-the service. It excludes default components and keeps hosted web tools.
-If the empty catalog probe cannot connect, a new turn can fall back before
-sending a prompt. Both workers share the process budget. Checkout, eviction
-and restoration track the agent that owns each session.
+The CLIs load instructions, hooks and MCP servers from the directory they run
+in. The default one is therefore the first `liftgate-cwd-<uid>[-n]` in the
+temporary directory that belongs to the user and has nothing left in it (on
+Windows `liftgate-empty-cwd[-n]`). On Linux an empty `.git` file there keeps agy
+from also loading what anyone puts into `/tmp`.
+
+agy's own main agent has commands, file tools, workflows and subagents that work
+on the gateway host, and agy's permission rules do not hold all of them. Its
+`browser` subagent reads the pages in the Chrome of the person there by itself,
+and several others send the model any picture there that a prompt names. So the
+gateway runs two main agents of its own, with only agy's web search and the
+client's tools. Both are defined in the session folder (below). The general one,
+`--agent=liftgate`, keeps the part of agy's prompt that lists the MCP servers.
+
+agy says nothing when it does not find the agent that it is told to run, and
+takes its own. So each installed agy first has to name both agents in `agy
+agents`, asked for the session folder, and to accept the options that `agy acp`
+gets. Otherwise the gateway opens no session, reads no quota and draws nothing
+with it, and the error says to update agy. The gateway still starts, for the
+other providers and for that update. The answer holds until the file of agy
+changes. The gateway looks at it before each session, because agy starts a new
+process for one, and puts back what is missing in the folder. The folder and the
+agent come last on the command line, so an instance's own arguments cannot
+replace them.
+
+A conversation stays with the agent it began with. Older gateways did not notice
+when that was agy's own, so their conversations start over once from the
+client's history.
+
+In `auto` mode the built-in account can run both. A new conversation with a
+declared shell and an editor or patch tool can start the
+`--agent=liftgate-client` worker on demand. This agent excludes agy's default
+components. If the empty catalog probe cannot connect, a new turn can fall back
+to the general agent before sending a prompt.
+Both workers share the process budget. Checkout, eviction and restoration track
+the agent that owns each session. The client agent's prompt lists no MCP server,
+so the first prompt of a session names the gateway's. In passthrough mode
+nothing in the prompt describes the client's tools. These requests go to the
+general agent, which lists them all, and the gateway marks up to 48 KB of them
+for agy to declare with their full schemas. In a conversation that began with
+the client agent they stay there while a call waits for its result, or if they
+name only the last answer, because only that session has the history. The client
+agent shows just the marked tools. Nothing shortens a tool result
+to agy's limit there either. agy keeps one over 10 KB in a file on the gateway,
+so the step is cancelled and the result goes on in a prompt, as a picture does.
 
 Grok sessions run in `grok-sessions/` under the state root. Grok reads
 permission rules from the folder a session runs in, and these deny its own
@@ -152,11 +190,33 @@ shell, file and web tools and every MCP server but `lg`. The gateway writes them
 before each session, and refuses to open one if it cannot. What no rule covers
 is asked for, and only a tool of `lg` is allowed.
 
-With the client profile, the gateway can select `allow_once` only for
-an active prompt's registered MCP server and tool, or for a web operation
-enabled on that prompt. Other requests are cancelled. The client still
-decides whether a forwarded tool can run. Both normal session restore and
-compaction require the recorded main agent profile to match the live backend.
+The MCP servers that the user set up for a CLI stay out of the gateway's
+sessions, and the CLI does not start them. Pi, Oh My Pi and CodeBuddy have an
+option for that. Codex names its servers in `config/read`, and the thread's
+settings switch each off, together with plugins. `grok inspect --json` names
+Grok's, and the session's folder switches each off. Both are asked again for
+every new session, because the settings can change while the process runs.
+
+agy looks up MCP servers, plugins, rules, skills, hooks and permission rules in
+`config` in its Gemini folder. The gateway starts it with a folder of its own
+in `agy-sessions/` under the state root, as `--gemini-dir`. There
+`antigravity-cli` links to the data in the instance's Gemini folder, also in
+one that the user chose, so the settings, conversations and sign-in file stay.
+Instances on the same data share a folder. An empty `config/.migrated`
+keeps agy from copying what its older versions left there into `config`. The
+two agents are in `config/agents/`. The folder's rules deny commands and file
+tools to any other agent, such as the one that draws. agy tells the model so and
+the turn goes on. agy's workflows are Python scripts that these rules do not
+always cover, so in sessions `ANTIGRAVITY_PYTHON` also names an interpreter that
+does not exist. Plan quota reads and image drawing use the same folder.
+
+The gateway answers what agy still asks for. For an active prompt it selects
+`allow_once` for each call to the prompt's registered MCP server, which itself
+rejects a tool that the client does not have, and for agy's own web tools. The
+client agent gets those only if the prompt enables them. Other requests are
+cancelled, which ends the turn. The client still decides whether a forwarded
+tool can run. Both normal session restore and compaction require the recorded
+main agent profile to match the live backend.
 
 The official agy 1.6.1 ACP client can append a second literal `/compact` to
 the end of a request when a standalone token appears in a text block, even
@@ -354,7 +414,12 @@ Liftgate does not depend on the app bundle or its UI protocol.
 With agy, the official [headless CLI](https://antigravity.google/docs/cli/headless/)
 receives the prompt on stdin in a private workspace. Only newly written
 raster files under the conversation identified by both structured CLI
-events are eligible. Model text never identifies a file to read. The stdio
+events are eligible. Model text never identifies a file to read. agy's drawing
+tool would open any picture on the host that a prompt names. A hook in the
+workspace therefore asks the gateway's binary about each call. It allows the
+request's references, the pictures that agy drew for it and the
+`image-generator` subagent. Before 1.5.30 agy did not follow what a hook answers
+for these calls, so the gateway does not draw with an older one. The stdio
 client independently chooses the local result filename.
 
 ## Provider activity and transcript delivery
@@ -518,7 +583,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-response-images` | Hosted Responses image tool options, planner arguments, references and result items |
 | `crates/liftgate-image-files` | Private local image storage and bounded reads of provider artifacts and saved references |
 | `crates/liftgate-provider-instances` | Shared instance defaults, managed state paths, how each Antigravity instance signs in (`AgySignIn`: the user's own sign-in, one of its own in its home, or none) and official Antigravity argument policy. No registry, terminal, HTTP or async dependencies. |
-| `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus; on Windows `USERPROFILE` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Windows Credential Manager is bypassed. agy then keeps the instance's sign-in apart from the user's. No async runtime or HTTP. |
+| `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus; on Windows `USERPROFILE` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Windows Credential Manager is bypassed. agy then keeps the instance's sign-in apart from the user's. Also the Gemini folder that the gateway's sessions run with, which keeps the user's own setup and agy's own commands out of them. No async runtime or HTTP. |
 | `crates/liftgate-agy-instances` | Revisioned, cancel-safe lifecycle pool for AGY backends. |
 | `crates/liftgate-agy-catalogs` | the models each Antigravity instance last listed (`agy-catalogs.json`), which routing goes by until the instance runs again; no async runtime or HTTP |
 | `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, instance resolution (with each instance's outbound proxy), which instances automatic pools take in, and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
@@ -556,7 +621,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-chat-completions` | Client-side Chat Completions request, response and SSE translation over Responses |
 | `crates/liftgate-provider-http` | dual-mode HTTP/SSE transport and streaming codecs for OpenAI Responses, Anthropic Messages and Gemini |
 | `crates/liftgate-harness` | synchronous per-harness client adapters (`claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`), structure-preserving YAML/TOML/JSON editors, displaced-config ledger, invocation classifiers, and executable & Windows shim discovery: no async runtime, HTTP or server dependencies |
-| `crates/liftgate-home-links` | links from the homes `lg cx` and `lg wb` run their harness in to the user's own home (Windows: directory junctions): history directories created there when missing, other entries linked once they exist, a dangling link removed, and the home's id |
+| `crates/liftgate-home-links` | links from the homes `lg cx` and `lg wb` run their harness in, and from the folder of agy sessions, to the user's own home (Windows: directory junctions): history directories created there when missing, other entries linked once they exist, a dangling link removed, and the home's id |
 | `crates/liftgate-codex-home` | the private `CODEX_HOME` of `lg cx`, one per native home and endpoint: the native `config.toml` and `-p` profile without endpoint or login keys, the gateway's API-key `auth.json`, recorded project trust, and links (Windows: directory junctions) to the native history, skills and instructions; also which `-c` keys belong to the gateway |
 | `crates/liftgate-workbuddy-home` | the persistent `WORKBUDDY_CONFIG_DIR` of `lg wb` / `lg wba`, one per build, native home and endpoint: links (Windows: directory junctions) to the native history, plans, skills, agents and instructions, its own settings, MCP config and approvals, and the `models.json` merge that keeps the gateway's OpenAI Responses entries current while the user's entries and edits survive; never reads CodeBuddy credentials |
 | `crates/liftgate-package-manager` | ownership-verified Homebrew (`brew` Formulae and Casks) and Node (`npm`, `pnpm`, `bun`, including plain-text `cmd-shim` unwrapping) fallback chains for coding harnesses; no async runtime or HTTP |
@@ -643,7 +708,7 @@ liftgate-tool-parser -> liftgate-v4a
 liftgate-prompt-compact -> liftgate-ts-sdk-compact
 liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, JSON-RPC),
                               liftgate-agy-home
-liftgate-provider-instances -> liftgate-agy-home
+liftgate-provider-instances -> liftgate-agy-home -> liftgate-home-links -> liftgate-state-file
 liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry,
                               liftgate-agy-catalogs
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types

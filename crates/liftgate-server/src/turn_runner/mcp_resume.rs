@@ -39,7 +39,9 @@ pub(super) fn prepare_mcp_continuation(
     optimization: &OptimizationPolicy,
     spill: &mut Option<SpillStore>,
 ) -> Option<(Vec<CanonicalMessage>, McpReplyExtras)> {
-    use liftgate_types::provider::AGY_ACP_MIN_CELL_PREVIEW_BYTES;
+    use liftgate_types::provider::{
+        AGY_ACP_MIN_CELL_PREVIEW_BYTES, AGY_ACP_TOOL_RESULT_SPILL_BYTES,
+    };
     let pending_calls = &entry.pending_calls;
     let last = pending_calls.last()?;
     let history = ResentHistory::of(&req.messages);
@@ -66,11 +68,11 @@ pub(super) fn prepare_mcp_continuation(
         usize::MAX
     };
     let mut xml_framing = 0usize;
-    let mut last_bytes = 0usize;
     let mut xml_bytes = 0usize;
+    // The size of the result of each call.
     let mut received: HashMap<_, _> = pending_calls
         .iter()
-        .map(|call| (call.nonce_suffix.as_str(), false))
+        .map(|call| (call.nonce_suffix.as_str(), None::<usize>))
         .collect();
     for msg in delta.iter() {
         for part in &msg.parts {
@@ -81,42 +83,28 @@ pub(super) fn prepare_mcp_continuation(
                     is_error,
                 } => {
                     let norm = strip_call_prefix(call_id);
-                    if let Some(seen) = received.get_mut(norm) {
-                        *seen = !norm.is_empty();
-                        if norm == last.nonce_suffix && !output.is_empty() {
-                            last_bytes += output.len() + usize::from(last_bytes != 0);
-                        }
+                    if let Some(bytes) = received.get_mut(norm) {
+                        // Two outputs of one call are joined with a newline.
+                        let joined = bytes
+                            .filter(|&bytes| bytes != 0)
+                            .map_or(0, |bytes| bytes + 1);
+                        *bytes = (!norm.is_empty()).then_some(joined + output.len());
                     } else {
                         let wrapper = xml_result_parts(call_id, *is_error, "");
                         xml_framing += 1 + wrapper.into_iter().map(str::len).sum::<usize>();
                         xml_bytes += output.len().min(preview);
                     }
                 }
-                // agy can turn MCP image results into private host file paths.
-                // Unwind this step and deliver Codex screenshots as actual ACP
-                // prompt image blocks. Text-only calls still resume in place.
-                CanonicalPart::ImageBase64 { .. }
-                    if pending_calls.iter().any(|p| {
-                        matches!(
-                            p.client_name.as_str(),
-                            "mcp__cua_repl.js"
-                                | "mcp__cua_repl__js"
-                                | "mcp__node_repl.js"
-                                | "mcp__node_repl__js"
-                                | "view_image"
-                                | "exec"
-                        )
-                    }) =>
-                {
-                    return None;
-                }
+                // agy saves a picture in an MCP result as a file on this machine, and all but
+                // tiny ones reach the model as nothing but the path. Unwind the step and send
+                // the picture in a prompt. Text-only results still resume in place.
+                CanonicalPart::ImageBase64 { .. } => return None,
                 _ => {}
             }
         }
     }
-    if received.values().any(|&seen| !seen) {
-        return None;
-    }
+    let last_bytes = received.get(last.nonce_suffix.as_str()).copied()??;
+    let longest = received.into_values().try_fold(0, |a, b| Some(a.max(b?)))?;
     let extras = McpReplyExtras {
         followup: mcp_followup(history, &delta, optimization),
         xml_framing,
@@ -131,10 +119,13 @@ pub(super) fn prepare_mcp_continuation(
     // Short results only need their actual size. Leave each long result
     // enough space for a useful preview and a reference to its full output.
     let minimum = last_bytes.min(preview) + xml_bytes;
-    if mcp_reply_limit(optimization).is_some_and(|limit| extras.bytes() + minimum > limit) {
-        return None;
-    }
-    Some((delta.into_owned(), extras))
+    let fits = match mcp_reply_limit(optimization) {
+        Some(limit) => extras.bytes() + minimum <= limit,
+        // Nothing shortens these results. agy keeps a longer one in a file on
+        // this machine, out of the model's reach, so it goes on in a prompt.
+        None => longest.max(extras.bytes() + minimum) <= AGY_ACP_TOOL_RESULT_SPILL_BYTES,
+    };
+    fits.then(|| (delta.into_owned(), extras))
 }
 
 pub(super) fn abort_suspended_checkout<B: AcpBackend>(
@@ -378,6 +369,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
             session_reused,
             native_web_search: web_cfg.enable_native_web_search,
             has_session_prompt: !session_prompt.is_empty(),
+            client_agent: backend.uses_client_workspace(),
         }),
         session_prompt,
     );
@@ -392,14 +384,12 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
     backend: Arc<B>,
     mut promoted: PromotedMcpSession,
     step_lease: SessionLeaseGuard<B>,
-    vision_offload_enabled: bool,
     task_guard: ActiveTaskGuard,
-    (mut delta_for_reply, mut extras): (Vec<CanonicalMessage>, McpReplyExtras),
+    (delta_for_reply, extras): (Vec<CanonicalMessage>, McpReplyExtras),
     delta_start_index: usize,
     req: NormalizedTurnRequest,
     web_cfg: WebToolBridgeConfig,
     resolved_model: ModelId,
-    acp_mode: AcpModeId,
     response_id: String,
     deadline: Instant,
     timeout_secs: u64,
@@ -470,66 +460,8 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
     let cancel_guard = turn_cancel.clone().drop_guard();
     let (events_tx, events_rx) = mpsc::channel::<TurnEvent>(channel_cap);
     let worker_resp_id = response_id.clone();
-    let worker_model = resolved_model.clone();
 
     let worker = tokio::spawn(async move {
-        let mut vision_offload_usage = AcpUsage::default();
-        let has_delta_images = delta_for_reply.iter().any(|m| {
-            m.parts
-                .iter()
-                .any(|p| matches!(p, CanonicalPart::ImageBase64 { .. }))
-        });
-        if vision_offload_enabled
-            && promoted.last_context_used >= LONG_CONTEXT_VISION_OFFLOAD_THRESHOLD_TOKENS
-            && has_delta_images
-        {
-            let vision_blocks = delta_messages_to_vision_blocks(&delta_for_reply);
-            match offload_images_via_ephemeral_session(
-                &backend,
-                &vision_blocks,
-                &worker_model,
-                &acp_mode,
-                deadline,
-                channel_cap,
-                &mut spill_store,
-                &turn_cancel,
-            )
-            .await
-            {
-                VisionOffloadOutcome::Replaced {
-                    text_blocks,
-                    usage,
-                    image_count,
-                } => {
-                    vision_offload_usage = usage;
-                    task_guard.record_vision_offload(image_count);
-                    replace_delta_images_with_vision_text(&mut delta_for_reply, &text_blocks);
-                    extras.followup = mcp_followup(
-                        ResentHistory::of(&full_messages),
-                        &delta_for_reply,
-                        &optimization,
-                    );
-                }
-                VisionOffloadOutcome::FallbackOriginal => {}
-                VisionOffloadOutcome::RateLimited(err) => {
-                    step_lease.finish_ephemeral();
-                    task_guard.fail_with_context(
-                        format_error_chain(&err),
-                        Some(turn_diagnostics(
-                            &route_meta,
-                            &req,
-                            web_cfg,
-                            &[],
-                            &full_messages,
-                        )),
-                    );
-                    let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
-                    return;
-                }
-                VisionOffloadOutcome::Cancelled => return,
-            }
-        }
-
         let built_replies = build_mcp_tool_replies_with_policy(
             &promoted.pending_calls,
             &delta_for_reply,
@@ -554,7 +486,6 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
             outbound_diag_blocks: built_replies.diag_blocks,
             response_id: worker_resp_id,
             tool_replies: built_replies.replies,
-            vision_offload_usage,
             events_tx,
             step_cancel: turn_cancel,
             spill_store,

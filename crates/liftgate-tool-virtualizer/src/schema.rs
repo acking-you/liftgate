@@ -462,16 +462,17 @@ pub fn extract_schema_metadata(parameters_json: Option<&str>) -> ExtractedSchema
     }
 }
 
-/// Sanitizes an arbitrary client tool identifier into a unique MCP tool name (`[a-zA-Z_][a-zA-Z0-9_-]{0,51}`).
+/// Sanitizes an arbitrary client tool identifier into a unique MCP tool name
+/// (`[a-zA-Z_][a-zA-Z0-9_-]*`) of up to `max` characters.
 #[must_use]
-pub fn sanitize_mcp_tool_name(raw_name: &str, used: &mut HashSet<String>) -> String {
+pub fn sanitize_mcp_tool_name(raw_name: &str, max: usize, used: &mut HashSet<String>) -> String {
     let base_raw = if let Some(after_dunder) = raw_name.strip_prefix("__") {
         format!("lg_internal_{after_dunder}")
     } else {
         raw_name.to_owned()
     };
 
-    let mut clean = String::with_capacity(base_raw.len().min(52));
+    let mut clean = String::with_capacity(base_raw.len());
     for ch in base_raw.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
             clean.push(ch);
@@ -489,21 +490,14 @@ pub fn sanitize_mcp_tool_name(raw_name: &str, used: &mut HashSet<String>) -> Str
     {
         clean.insert_str(0, "tool_");
     }
-    if clean.len() > 52
-        && let Some(cut) = clean.get(..52)
-    {
-        clean = cut.to_owned();
-    }
+    clean.truncate(max);
 
     if used.insert(clean.clone()) {
         return clean;
     }
 
-    let stem = if clean.len() > 46 {
-        clean.get(..46).unwrap_or(&clean).to_owned()
-    } else {
-        clean
-    };
+    let mut stem = clean;
+    stem.truncate(max.saturating_sub(6));
     let mut suffix = 2u32;
     loop {
         let candidate = format!("{stem}_{suffix}");

@@ -152,6 +152,16 @@ impl ProviderRuntimeRegistry {
                 source,
             },
         };
+        let is_grok_native = grok && is_grok_cli_program(&program);
+        let mut cwd = spawn.cwd.clone();
+        // Here too, Grok would start the MCP servers that the user set up.
+        if let Some(root) = self.core.state_root().filter(|_| is_grok_native)
+            && let Ok(folder) =
+                super::grok::session_folder(&root, profile.id.as_str(), false, false)
+        {
+            super::grok::hide_own_servers(&spawn, &folder, false, false).await;
+            cwd = folder;
+        }
         let peer = StdioRpcPeer::spawn(&spawn).map_err(failed)?;
         let input = StatefulTurnInput {
             dialect,
@@ -160,13 +170,12 @@ impl ProviderRuntimeRegistry {
             system_instructions: None,
             prompt_text: String::new(),
             images: Vec::new(),
-            cwd: spawn.cwd.clone(),
+            cwd,
             mcp_servers: Vec::new(),
             dynamic_tools: Vec::new(),
             base_url: None,
         };
-        let opened =
-            start_dialect_session(&peer, &input, false, grok && is_grok_cli_program(&program));
+        let opened = start_dialect_session(&peer, &input, false, is_grok_native);
         let session = tokio::time::timeout(ACP_PROBE_TIMEOUT, opened)
             .await
             .map_err(|_| StatefulRpcError::Timeout {

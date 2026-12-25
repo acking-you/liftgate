@@ -5,17 +5,19 @@ use super::*;
 #[test]
 fn sanitizes_names_bijectively_and_preserves_standard_identifiers() {
     let mut used = HashSet::new();
-    assert_eq!(sanitize_mcp_tool_name("exec", &mut used), "exec");
-    assert_eq!(sanitize_mcp_tool_name("wait", &mut used), "wait");
-    assert_eq!(
-        sanitize_mcp_tool_name("mcp__node_repl.js", &mut used),
-        "mcp__node_repl__js"
-    );
-    assert_eq!(
-        sanitize_mcp_tool_name("__codex_local_shell", &mut used),
-        "lg_internal_codex_local_shell"
-    );
-    assert_eq!(sanitize_mcp_tool_name("exec", &mut used), "exec_2");
+    let max = VirtualizationTargetMode::AgyAcp.max_tool_name();
+    let mut name = |raw: &str| sanitize_mcp_tool_name(raw, max, &mut used);
+    assert_eq!(name("exec"), "exec");
+    assert_eq!(name("wait"), "wait");
+    assert_eq!(name("mcp__node_repl.js"), "mcp__node_repl__js");
+    assert_eq!(name("__codex_local_shell"), "lg_internal_codex_local_shell");
+    assert_eq!(name("exec"), "exec_2");
+    // agy drops a tool with more than 64 characters, those of the server included.
+    let long = "mcp__issues__".repeat(5);
+    for n in 0..12 {
+        let full = format!("mcp_lgffff{:x}_{}", 0xf_ffff, name(&format!("{long}{n}")));
+        assert!(full.len() <= 64, "{full}");
+    }
 }
 
 #[test]
@@ -437,6 +439,7 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
             &live,
             VirtualizerPlanConfig {
                 target_mode: VirtualizationTargetMode::AgyAcp,
+                enable_lazy_schemas: true,
                 disable_virtualization,
                 ..Default::default()
             },
@@ -449,10 +452,8 @@ fn custom_tool_schema_and_forwarding_match_the_active_harness()
             "test",
             &mut NoopSpillSink,
         );
-        assert_eq!(
-            rules.contains("update_plan.explanation"),
-            disable_virtualization
-        );
+        // The signatures leave out optional keys, so both modes offer a lookup.
+        assert!(rules.contains("inspect the tool with `search_client_tools`"));
         let route = |name, args: &Value| catalog.routing_table.resolve_call(name, args, &live);
         let bad = json!({"plan":[{"step":"x","status":"done"}]});
         let rejected = |decision| {

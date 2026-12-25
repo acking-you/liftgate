@@ -1220,6 +1220,9 @@ dependencies = [
 name = "liftgate-agy-home"
 version = "0.3.62"
 dependencies = [
+ "liftgate-home-links",
+ "liftgate-state-file",
+ "serde_json",
  "thiserror",
 ]
 
@@ -2139,7 +2142,6 @@ version = "0.3.62"
 dependencies = [
  "liftgate-agy-home",
  "liftgate-types",
- "tempfile",
  "windows-sys 0.61.2",
 ]
 
@@ -2565,6 +2567,7 @@ dependencies = [
  "liftgate-cli-args",
  "liftgate-cli-ui",
  "liftgate-core",
+ "liftgate-provider-agy-images",
  "liftgate-routing",
  "liftgate-routing-cli",
  "liftgate-server",

@@ -145,9 +145,11 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
     use liftgate_resumable_sessions::ResumableSessionLedger;
     use liftgate_types::{provider::ProviderId, telemetry::ClientToolTransport};
 
+    #[derive(PartialEq)]
     enum Before {
         Nothing,
         Restart,
+        Upgrade,
         SignIn,
     }
     let tool = |name: &str, properties: Value| {
@@ -187,8 +189,10 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
     ] {
         let dir = TestDir::new()?;
         let path = dir.0.join("resumable-sessions.json");
-        let backend = Arc::new(MockAcpBackend::new(Vec::new()));
+        let mut backend = MockAcpBackend::new(Vec::new());
+        backend.client_agent = !codex;
         backend.resume_enabled.store(true, Ordering::SeqCst);
+        let backend = Arc::new(backend);
         let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
         let mut messages = vec![json!({"role":"user","content":"Ready?"})];
         let hub = Arc::clone(&state.telemetry);
@@ -198,7 +202,11 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
                -> Result<_, Box<dyn std::error::Error>> {
             match before {
                 Before::Nothing => {}
-                Before::Restart => {
+                Before::Restart | Before::Upgrade => {
+                    if before == Before::Upgrade {
+                        let saved = std::fs::read_to_string(&path)?;
+                        std::fs::write(&path, saved.replace("own_agent", "unknown"))?;
+                    }
                     state.pool = Arc::new(SessionPool::with_resumable_store_path(
                         state.config.limits,
                         path.clone(),
@@ -249,6 +257,12 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
                 StatusCode::OK
             );
             assert!(!ResumableSessionLedger::open(path.clone())?.is_empty());
+            // A conversation of an older gateway can have agy's own main agent, so it starts over.
+            messages.extend([ok.clone(), json!({"role":"user","content":"Go on"})]);
+            assert_eq!(
+                send(&messages, choice, Before::Upgrade).await?,
+                StatusCode::OK
+            );
             // A session can stay live across a sign-in, but must not outlive its worker.
             messages.extend([ok, json!({"role":"user","content":"Once more"})]);
             assert_eq!(
@@ -278,15 +292,19 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
         assert!(restored.contains(&format!("ServerName=`{live}`")));
         assert_eq!(restored.contains("Inline limit"), codex, "{tools:?}");
         assert!(!prompts[2].text_joined.contains("<caller_workspace>"));
-        assert_eq!(prompts[3].session_id, prompts[2].session_id);
+        assert_ne!(prompts[3].session_id, prompts[2].session_id);
+        assert_eq!(prompts[4].session_id, prompts[3].session_id);
     }
     Ok(())
 }
 
 /// agy sends the calls of one model step in separate responses. The later ones
 /// consumed nothing, yet each client must still see how full the context is.
+/// A picture in a result goes on in a prompt, and so does a long text that the
+/// gateway may not shorten: agy keeps the ones in MCP results on this machine,
+/// out of the model's reach.
 #[tokio::test]
-async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
+async fn mcp_siblings_report_the_context_and_deliver_pictures()
 -> Result<(), Box<dyn std::error::Error>> {
     let step = |usage_used, path: &str| McpMockStep::CallTool {
         usage_used,
@@ -296,22 +314,42 @@ async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
         arguments: json!({"file_path":path}),
         expect_reply_substrings: vec!["contents"],
     };
-    let wires = ["/v1/responses", "/v1/chat/completions", "/v1/messages"];
-    let backend = Arc::new(MockAcpBackend::new(
-        wires
-            .iter()
-            .map(|_| MockScript::McpInteractive {
-                steps: vec![step(9_800, "a.rs"), step(0, "b.rs")],
-                cancelled_usage: AcpUsage::default(),
-            })
-            .collect(),
-    ));
-    let app = build_router(test_state_with_mcp(backend, 30, None).await);
+    const VERBATIM: &str = "/p/agy@passthrough";
+    let paths = [
+        "/p/agy@passthrough/v1/messages",
+        "/v1/responses",
+        "/v1/chat/completions",
+        "/v1/messages",
+    ];
+    let backend = Arc::new(MockAcpBackend::new(Vec::new()));
+    backend.soft_cancel_enabled.store(true, Ordering::SeqCst);
+    let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
     let schema = json!({"type":"object","properties":{"file_path":{"type":"string"}}});
-    for wire in wires {
+    let long = vec!["contents"; 1_200].join(" ");
+    for path in paths {
+        let script = MockScript::McpInteractive {
+            steps: vec![step(9_800, "a.rs"), step(0, "b.rs")],
+            cancelled_usage: AcpUsage::default(),
+        };
+        backend.scripts.lock().unwrap().push_back(script);
+        let wire = path.trim_start_matches(VERBATIM);
         let mut turns = vec![json!({"role":"user","content":"Compare a.rs and b.rs"})];
         let mut usage = Vec::new();
-        for _ in 0..2 {
+        let rounds = if wire == "/v1/messages" { 3 } else { 2 };
+        for round in 0..rounds {
+            if round == 2 {
+                let last = turns.last_mut().ok_or("missing result")?;
+                last["content"][0]["content"] = if path == wire {
+                    json!([
+                        {"type":"text", "text":"contents"},
+                        {"type":"image", "source":{
+                            "type":"base64", "media_type":"image/png", "data":"iVBORw0KGgo="
+                        }}
+                    ])
+                } else {
+                    json!(long)
+                };
+            }
             let mut body = json!({"model":"gemini-4-carbon-high","max_tokens":1024});
             let (history, tool) = match wire {
                 "/v1/responses" => (
@@ -329,7 +367,7 @@ async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
             let response = app
                 .clone()
                 .oneshot(
-                    Request::post(wire)
+                    Request::post(path)
                         .header("content-type", "application/json")
                         .body(Body::from(body.to_string()))?,
                 )
@@ -382,6 +420,31 @@ async fn mcp_siblings_report_the_context_without_repeating_its_tokens()
         assert_ne!(usage[0], expected, "{wire}");
         assert_eq!(usage[1], expected, "{wire}");
     }
+    // A verbatim prompt describes no tool, so agy has to declare each in full.
+    for (listed, path) in backend.listed_tools.lock().unwrap().iter().zip(paths) {
+        let tool = &listed.as_array().ok_or("missing tools")?[0];
+        let declared = tool["_meta"]["antigravity/alwaysLoad"] == true;
+        assert_eq!(declared, path.starts_with(VERBATIM), "{path} {tool}");
+    }
+    let prompts = backend.recorded_prompts.lock().unwrap();
+    let [_, resent, .., asked, seen] = prompts.as_slice() else {
+        panic!("expected a prompt with the long text and one with the picture");
+    };
+    assert!(resent.text_joined.contains(&long));
+    assert!(asked.images.is_empty());
+    assert_eq!(asked.session_id, seen.session_id);
+    assert_eq!(
+        seen.images,
+        [("image/png".to_owned(), "iVBORw0KGgo=".to_owned())]
+    );
+    // The client agent lists no server, so the prompt has to name it.
+    let servers = backend.session_mcp_servers.lock().unwrap();
+    let (_, servers) = servers
+        .iter()
+        .find(|(id, _)| *id == asked.session_id)
+        .ok_or("missing server")?;
+    let named = format!("ServerName=`{}`", servers[0].name);
+    assert!(asked.text_joined.contains(&named));
     Ok(())
 }
 
@@ -1838,7 +1901,7 @@ async fn pi_replay_requires_one_scoped_predecessor_and_exact_tool_results()
 #[cfg(unix)]
 #[tokio::test]
 async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std::error::Error>> {
-    use liftgate_provider_instances::AgyClientWorkspace;
+    use liftgate_provider_instances::AgySessionFolder;
     use liftgate_server::{
         acp_client::{BinarySwapGuard, LiveAcpClient, LiveAcpConfig},
         agy_instances::AgyBackendPool,
@@ -1846,16 +1909,21 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     use std::{fs, os::unix::fs::PermissionsExt};
 
     let dir = TestDir::new()?;
-    let workspace = AgyClientWorkspace::create_in(&dir.0)?;
+    let data = dir.0.join(".gemini/antigravity-cli");
+    fs::create_dir_all(&data)?;
+    fs::write(data.join("kept"), "")?;
     let program = dir.0.join("agy");
     let current = include_str!("../../../liftgate/tests/fixtures/agy.py");
     let broken = "#!/bin/sh\nexit 1\n";
-    let legacy = current.replace("  --agent ", "  --agent-log ");
+    // Each would run its own main agent. The first says nothing about it.
+    let [blind, old] = ["FINDS_AGENTS", "TAKES_AGENT"]
+        .map(|name| current.replace(&format!("{name} = True"), &format!("{name} = False")));
     let install = |source: &str| {
         fs::write(&program, source)?;
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700))
     };
-    install(&legacy)?;
+    install(&blind)?;
+    let folder = AgySessionFolder::new(&dir.0, data);
     let mut primary = LiveAcpClient::spawn_and_init(LiveAcpConfig {
         binary_path: program.clone(),
         extra_args: vec![],
@@ -1866,9 +1934,10 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         agy_proxy: None,
         auto_update_enabled: false,
         home: None,
+        folder: Some(folder.clone()),
     })
     .await?;
-    let peer = primary.add_workspace_peer(workspace.path().to_owned());
+    let peer = primary.add_workspace_peer();
     let primary = Arc::new(primary);
     let mut state = test_state_with_mcp(Arc::new(Arc::clone(&primary)), 30, None).await;
     state.agy_backends = Arc::new(
@@ -1877,13 +1946,22 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
     );
     let pool = Arc::clone(&state.pool);
     let app = build_router(state);
-    for (replacement, expected) in [
-        (None, "gateway-pong"),
-        (Some(current), "client-pong"),
-        (Some(broken), "client-pong"),
-        (Some(&legacy), "gateway-pong"),
+    let refusal = "this agy does not take Liftgate's agents";
+    let starts = || fs::read_to_string(dir.0.join("starts")).map_or(0, |log| log.lines().count());
+    for (by_gateway, replacement, expected) in [
+        (true, None, refusal),
+        (true, Some(&*old), refusal),
+        (true, Some(current), "client-pong"),
+        (true, Some(broken), "client-pong"),
+        (true, Some(&*blind), "client-pong"),
+        // Someone else replaces it while it runs. A new session is a process of the new file.
+        (false, Some(&*blind), refusal),
+        (false, Some(current), "client-pong"),
     ] {
-        if let Some(source) = replacement {
+        if let Some(source) = replacement.filter(|_| !by_gateway) {
+            install(source)?;
+        }
+        if let Some(source) = replacement.filter(|_| by_gateway) {
             let swapped = primary
                 .hot_swap_binary_when_idle(
                     &pool,
@@ -1898,10 +1976,10 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
                     },
                 )
                 .await;
-            if source == broken {
-                assert!(swapped.is_err());
-            } else {
+            if source == current {
                 assert!(swapped?.is_some());
+            } else {
+                assert!(swapped.is_err());
             }
         }
         let body = json!({
@@ -1913,18 +1991,37 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
                 {"type":"function","function":{"name":"write","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}}}
             ]
         });
-        let res = app
-            .clone()
-            .oneshot(
-                Request::post("/v1/chat/completions")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))?,
-            )
-            .await?;
-        let json: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
-        assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
+        // A verbatim prompt describes no tool. Only the usual agent names them all.
+        let verbatim = if expected == refusal {
+            refusal
+        } else {
+            "gateway-pong"
+        };
+        let before = starts();
+        for (path, expected) in [
+            ("/p/agy@passthrough/v1/chat/completions", verbatim),
+            ("/v1/chat/completions", expected),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::post(path)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))?,
+                )
+                .await?;
+            let json: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+            if expected == refusal {
+                let message = json["error"]["message"].as_str().unwrap_or_default();
+                assert!(message.contains(refusal), "{json}");
+                // No session started without the agent.
+                assert_eq!(starts(), before);
+                continue;
+            }
+            assert_eq!(json["choices"][0]["message"]["content"], expected, "{json}");
+        }
 
-        if replacement != Some(current) {
+        if !by_gateway || replacement != Some(current) {
             continue;
         }
         // The first notice extends this client's ordinary session with a
@@ -1967,6 +2064,35 @@ async fn workspace_routing_tracks_the_installed_cli() -> Result<(), Box<dyn std:
         }
         assert_eq!(pool.snapshot().total_sessions_reused, reused + 2);
     }
+    // Only the client agent has the history of a request that names just the last answer. The
+    // folder is there again for each new session.
+    fs::remove_dir_all(dir.0.join("agy-sessions"))?;
+    let mut previous = Value::Null;
+    for mode in ["agy", "agy@passthrough"] {
+        let request = json!({
+            "model": "gemini-4-carbon-high", "input":"ping", "previous_response_id":previous,
+            "tools":[
+                {"type":"function","name":"bash","parameters":{"type":"object","properties":{"command":{"type":"string"}}}},
+                {"type":"function","name":"write","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}}
+            ]
+        });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/p/{mode}/v1/responses"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(request.to_string()))?,
+            )
+            .await?;
+        let reply: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+        assert_eq!(
+            reply["output"][0]["content"][0]["text"], "client-pong",
+            "{mode}: {reply}"
+        );
+        previous = reply["id"].clone();
+    }
+    let agents = folder.path().join("config/agents");
+    assert_eq!(fs::read_dir(agents)?.count(), 2);
     peer.shutdown().await;
     primary.shutdown().await;
     Ok(())

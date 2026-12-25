@@ -16,12 +16,13 @@ use liftgate_types::{
         ClientCapabilities, ClientInfo, FsCapabilities, IncomingRpcFrame, InitializeParams,
         InitializeResult, JsonRpcErrorPayload, JsonRpcNotification, JsonRpcRequest,
         JsonRpcResponseOut, McpServerConfig, PermissionOutcome, PromptTurnResult,
-        RequestPermissionParams, RequestPermissionResult, SessionCancelParams, SessionCloseParams,
-        SessionNewMeta, SessionNewParams, SessionNewResult, SessionPromptParams,
-        SessionResumeParams, SessionSetModeParams, SessionSetModelParams,
-        SessionUpdateNotification, SessionUpdatePayload, SystemPromptAppendMeta,
+        RequestPermissionResult, SessionCancelParams, SessionCloseParams, SessionNewMeta,
+        SessionNewParams, SessionNewResult, SessionPromptParams, SessionResumeParams,
+        SessionSetModeParams, SessionSetModelParams, SessionUpdateNotification,
+        SessionUpdatePayload, SystemPromptAppendMeta,
     },
     config::{AcpModeId, GatewayLimits, ModelId, ProxyUrl, SessionId},
+    error::format_error_chain,
     quota::{QuotaFailure, QuotaFailureKind, QuotaSnapshot},
     telemetry::{AcpProcessTelemetry, StderrLogEntry},
 };
@@ -42,7 +43,7 @@ use tokio_util::{
 use crate::{
     error::AcpError,
     job::{ProcessGroupGuard, configure_command_group},
-    platform::configure_acp_child_env,
+    platform::configure_acp_std_child_env,
     session_pool::SessionPool,
     telemetry::unix_timestamp_ms,
 };
@@ -58,6 +59,7 @@ pub struct AgyLaunch {
     pub binary: PathBuf,
     pub proxy: Option<ProxyUrl>,
     pub home: Option<PathBuf>,
+    pub folder: Option<liftgate_provider_instances::AgySessionFolder>,
 }
 
 /// Static-dispatch trait abstracting ACP agent operations so HTTP handlers & session pooling
@@ -68,11 +70,6 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
     /// The main agent determines the tool and permission surface of saved sessions.
     fn uses_client_workspace(&self) -> bool {
         false
-    }
-
-    /// An optional main agent may be unavailable on older CLIs.
-    fn workspace_supported(&self) -> bool {
-        true
     }
 
     /// A turn pins its worker before checkout, including the gap before its
@@ -250,10 +247,6 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
 impl<T: AcpBackend> AcpBackend for Option<T> {
     fn uses_client_workspace(&self) -> bool {
         self.as_ref().is_some_and(AcpBackend::uses_client_workspace)
-    }
-
-    fn workspace_supported(&self) -> bool {
-        self.as_ref().is_some_and(AcpBackend::workspace_supported)
     }
 
     fn available_models(&self) -> Vec<AvailableModel> {
@@ -526,7 +519,8 @@ struct SessionStreamMap {
 pub struct LiveAcpConfig {
     pub binary_path: PathBuf,
     pub extra_args: Vec<String>,
-    /// Use a workspace-local custom main agent without host file and shell tools.
+    /// Use the client agent of `folder` instead of the general one. Neither has file and shell
+    /// tools of the host.
     pub client_workspace: bool,
     pub session_cwd: PathBuf,
     pub spill_dir: Option<PathBuf>,
@@ -536,6 +530,9 @@ pub struct LiveAcpConfig {
     /// The home an isolated instance runs in, with its own sign-in: made ready before every
     /// (re)start and set as `HOME`. `None` keeps the user's own `agy` state.
     pub home: Option<liftgate_provider_instances::AgyHome>,
+    /// The Gemini folder of the gateway's own, also made ready before every (re)start. `None` for
+    /// a sign-in check, which runs no turn.
+    pub folder: Option<liftgate_provider_instances::AgySessionFolder>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -601,9 +598,6 @@ pub struct LiveAcpClient {
     cfg: LiveAcpConfig,
     /// Both main agents must release the same executable for an idle update.
     workspace_peer: Option<Arc<Self>>,
-    /// Explicit profiles are always enabled. Only the automatic peer starts
-    /// unchecked and caches its answer until the executable is replaced.
-    workspace_enabled: Mutex<Option<bool>>,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     generation: std::sync::RwLock<WorkerState>,
@@ -616,10 +610,10 @@ pub struct LiveAcpClient {
     auto_update_state: Mutex<AutoUpdateTelemetryState>,
 }
 
-#[derive(Clone, Copy)]
 struct CatalogBackoff {
     until: tokio::time::Instant,
     class: liftgate_route_graph::ErrorClass,
+    reason: Box<str>,
 }
 
 #[derive(Clone)]

@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use liftgate_provider_instances::HomeError;
 use liftgate_provider_registry::{ProviderRegistryError, ProxyRegistryError};
 use liftgate_route_graph::ErrorClass;
 use liftgate_routing::{NoRoute, RouteError};
@@ -29,6 +30,14 @@ pub enum AcpError {
         path: PathBuf,
         #[source]
         source: std::io::Error,
+    },
+
+    /// `agy` could not be kept apart from what the user set up for it and from its own tools.
+    #[error("Antigravity CLI `{}` was not started", path.display())]
+    NotIsolated {
+        path: PathBuf,
+        #[source]
+        source: HomeError,
     },
 
     #[error("failed to attach ACP subprocess to OS process group / Job Object")]
@@ -447,6 +456,7 @@ impl GatewayError {
             | AcpError::EmptyUpstreamResponse { .. }
             | AcpError::Cancelled
             | AcpError::SpawnProcess { .. }
+            | AcpError::NotIsolated { .. }
             | AcpError::ProcessGroup { .. }
             | AcpError::MissingStdioPipe { .. }
             | AcpError::TransportClosed
@@ -486,6 +496,7 @@ impl GatewayError {
             | AcpError::UnclosedToolCallStream { .. }
             | AcpError::Cancelled
             | AcpError::SpawnProcess { .. }
+            | AcpError::NotIsolated { .. }
             | AcpError::ProcessGroup { .. }
             | AcpError::MissingStdioPipe { .. }
             | AcpError::TransportClosed
@@ -574,6 +585,7 @@ impl GatewayError {
                 _ => ("api_error", "upstream_error"),
             },
             AcpError::SpawnProcess { .. }
+            | AcpError::NotIsolated { .. }
             | AcpError::ProcessGroup { .. }
             | AcpError::MissingStdioPipe { .. }
             | AcpError::TransportClosed
@@ -608,6 +620,7 @@ impl GatewayError {
             | AcpError::AgentNotInstalled { .. }
             | AcpError::UpstreamFailed { .. }
             | AcpError::SpawnProcess { .. }
+            | AcpError::NotIsolated { .. }
             | AcpError::ProcessGroup { .. }
             | AcpError::MissingStdioPipe { .. }
             | AcpError::TransportClosed
@@ -714,6 +727,7 @@ impl GatewayError {
                 Some((max_tokens + 1, max_tokens))
             }
             AcpError::SpawnProcess { .. }
+            | AcpError::NotIsolated { .. }
             | AcpError::ProcessGroup { .. }
             | AcpError::MissingStdioPipe { .. }
             | AcpError::TransportClosed
@@ -845,6 +859,7 @@ pub fn acp_error_class(source: &AcpError) -> Option<ErrorClass> {
         AcpError::ContextLengthExceeded { .. } => Some(ErrorClass::ContextOverflow),
         AcpError::TurnTimeout { .. } => Some(ErrorClass::Timeout),
         AcpError::SpawnProcess { .. }
+        | AcpError::NotIsolated { .. }
         | AcpError::ProcessGroup { .. }
         | AcpError::MissingStdioPipe { .. }
         | AcpError::TransportClosed

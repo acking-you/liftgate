@@ -406,6 +406,7 @@ async fn local_status(paths: &StatePaths, client: Client) -> Option<bool> {
             env_remove: local_remove_vars(client).map(str::to_owned).collect(),
             login: ProbeLogin::Cli,
             home: None,
+            folder: None,
             limits: QuotaLimits {
                 timeout,
                 ..Default::default()

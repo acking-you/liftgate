@@ -4,13 +4,15 @@ use liftgate_acp_catalog::{Model as AcpModel, Models as AcpModels, effort_id};
 
 /// `thread/start.config` switches the gateway turns off: the caller harness brings its own
 /// environment, permissions, apps, collaboration and skills context, and `codex app-server`'s own
-/// versions describe the isolated gateway directory and its read-only sandbox instead.
-pub const CODEX_SUPPRESSED_THREAD_CONTEXT: [&str; 5] = [
+/// versions describe the isolated gateway directory and its read-only sandbox instead. The user's
+/// plugins would add MCP servers and skills of theirs.
+pub const CODEX_SUPPRESSED_THREAD_CONTEXT: [&str; 6] = [
     "include_permissions_instructions",
     "include_environment_context",
     "include_apps_instructions",
     "include_collaboration_mode_instructions",
     "skills.include_instructions",
+    "features.plugins",
 ];
 
 /// Grok host tools a gateway session never allows (`_meta.agentProfile.disallowedTools`). Grok 2
@@ -412,7 +414,32 @@ where
 /// The variable that holds the key of a Codex instance.
 pub const CODEX_KEY_ENV: &str = "CODEX_API_KEY";
 
-fn build_codex_thread_config(input: &StatefulTurnInput, enable_native_web_search: bool) -> Value {
+/// The names of the MCP servers that the user set up for Codex. A thread would start them and show
+/// them to the model. The settings can hold secrets, so nothing else of them is kept.
+async fn own_codex_servers(
+    peer: &StdioRpcPeer,
+    input: &StatefulTurnInput,
+) -> Result<Vec<String>, StatefulRpcError> {
+    let wanted = json!({
+        "cwd": input.cwd.to_string_lossy(),
+        "includeLayers": false,
+        "excludeOrigins": true,
+    });
+    let settings = match peer.ask_before_opening("config/read", &wanted).await {
+        // Settings that Codex cannot read do not open a thread either, and that error says more.
+        Err(StatefulRpcError::Rpc { .. }) => Value::Null,
+        settings => settings?,
+    };
+    let servers = settings.pointer("/config/mcp_servers");
+    let servers = servers.and_then(Value::as_object).into_iter().flatten();
+    Ok(servers.map(|(name, _)| name.clone()).collect())
+}
+
+fn build_codex_thread_config(
+    input: &StatefulTurnInput,
+    enable_native_web_search: bool,
+    own_servers: Vec<String>,
+) -> Value {
     let mut cfg = serde_json::Map::new();
     // Pin upstream model_provider to `openai` so `codex app-server` never loops back into
     // Liftgate when the user's global `~/.codex/config.toml` has `model_provider = "liftgate"`.
@@ -448,7 +475,8 @@ fn build_codex_thread_config(input: &StatefulTurnInput, enable_native_web_search
             .to_owned(),
         ),
     );
-    let mut servers = serde_json::Map::new();
+    let off = |name| (name, json!({ "enabled": false }));
+    let mut servers: serde_json::Map<_, _> = own_servers.into_iter().map(off).collect();
     for srv in &input.mcp_servers {
         if let Some(ref url) = srv.url {
             servers.insert(srv.name.clone(), json!({ "url": url }));
@@ -641,13 +669,14 @@ pub async fn open_dialect_session(
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
     match input.dialect {
         StatefulDialect::CodexAppServer => {
+            let own_servers = own_codex_servers(peer, input).await?;
             let mut thread_params = json!({
                 "model": input.model,
                 "cwd": input.cwd.to_string_lossy(),
                 "sandbox": "read-only",
                 "approvalPolicy": "never",
                 "ephemeral": true,
-                "config": build_codex_thread_config(input, enable_native_web_search),
+                "config": build_codex_thread_config(input, enable_native_web_search, own_servers),
             });
             if let Some(obj) = thread_params.as_object_mut() {
                 if let Some(sys) = input

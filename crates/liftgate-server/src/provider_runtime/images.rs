@@ -3,8 +3,9 @@
 
 use liftgate_images::{ImageModel, ImageProvider, ImageRequest, ImageResponse};
 use liftgate_provider_agy_images as agy;
-use liftgate_provider_instances::AgySignIn;
+use liftgate_provider_instances::{AgySignIn, HomeError, prepare_command, require_version};
 use liftgate_resource_budget::{Permit, WorkerPermit};
+use liftgate_types::error::format_error_chain;
 use liftgate_types::provider::{ProviderDriverKind, ProviderProfileConfig};
 
 use super::{ProviderRegistry, ProviderRuntimeRegistry};
@@ -136,6 +137,8 @@ pub(crate) enum Error {
     Busy,
     #[error("Image generator unavailable for this instance")]
     Unavailable,
+    #[error(transparent)]
+    NotIsolated(HomeError),
     #[error("Invalid image input")]
     Input(#[from] liftgate_images::InvalidRequest),
     #[error("Could not prepare the image worker")]
@@ -161,10 +164,24 @@ impl Error {
                     message: err.to_string(),
                 };
             }
+            Self::NotIsolated(err) => {
+                return GatewayError::UpstreamProviderHttp {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    openai_type: "server_error",
+                    openai_code: "image_provider_unavailable",
+                    anthropic_type: "api_error",
+                    message: format_error_chain(err),
+                };
+            }
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "image_provider_unavailable",
                 "Select a configured image provider. Antigravity requires a signed-in agy with a standard or Liftgate-managed home.",
+            ),
+            Self::Antigravity(agy::Error::Helper(_)) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "image_provider_unavailable",
+                "Liftgate's own program was moved or renamed, and drawing needs it. Restart Liftgate.",
             ),
             Self::Antigravity(agy::Error::Capacity) => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -179,7 +196,7 @@ impl Error {
             Self::Prepare(_) | Self::Antigravity(_) => (
                 StatusCode::BAD_GATEWAY,
                 "image_generation_failed",
-                "Image generation did not return a usable artifact. Check agy version, sign-in and image quota before trying again.",
+                "Image generation did not return a usable artifact. A picture to edit has to come with the request. Otherwise check agy version, sign-in and image quota before trying again.",
             ),
             Self::Render(liftgate_images::RenderError::Opaque) => (
                 StatusCode::BAD_GATEWAY,
@@ -237,17 +254,13 @@ async fn agy_provider<B: AcpBackend>(
         .map_err(|_| Error::Unavailable)?
         .agy_launch()
         .ok_or(Error::Unavailable)?;
-    let mut command = tokio::process::Command::new(launch.binary);
-    crate::platform::configure_acp_child_env(&mut command, launch.proxy.as_ref());
+    let mut command = std::process::Command::new(launch.binary);
+    crate::platform::configure_acp_std_child_env(&mut command, launch.proxy.as_ref());
     command.env_remove("LIFTGATE_API_KEY");
-    let home = match sign_in {
+    let (own, home) = match sign_in {
         AgySignIn::Own(home) => {
-            home.apply_env(command.as_std_mut());
             let dir = home.dir().to_owned();
-            tokio::task::spawn_blocking(move || home.prepare())
-                .await?
-                .map_err(|_| Error::Unavailable)?;
-            dir
+            (Some(home), dir)
         }
         AgySignIn::Shared => {
             let dir = launch
@@ -255,14 +268,24 @@ async fn agy_provider<B: AcpBackend>(
                 .or_else(std::env::home_dir)
                 .ok_or(Error::Unavailable)?;
             command.env("HOME", &dir);
-            dir
+            (None, dir)
         }
         AgySignIn::Unavailable => return Err(Error::Unavailable),
     };
+    // The model that draws would otherwise see the user's own MCP servers.
+    let folder = launch.folder;
+    let command = tokio::task::spawn_blocking(move || {
+        require_version(&command, agy::hook::OLDEST_AGY)?;
+        prepare_command(&mut command, own.as_ref(), folder.as_ref()).map(|()| command)
+    })
+    .await?
+    .map_err(Error::NotIsolated)?;
     let max_bytes = state.config.limits.max_body_bytes().get();
     tokio::task::spawn_blocking(move || {
         let references = request.options.take_reference_pngs()?;
-        let provider = agy::AgyImages::prepare(command, home, max_bytes, references)?;
+        let helper = liftgate_executable_path::own_program().map_err(agy::Error::Io)?;
+        let provider =
+            agy::AgyImages::prepare(command.into(), home, max_bytes, references, &helper)?;
         Ok((provider, request, permit))
     })
     .await?

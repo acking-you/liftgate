@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use liftgate_types::config::ProxyUrl;
 use thiserror::Error;
@@ -41,51 +42,103 @@ pub use liftgate_executable_path::{
 
 /// Prepares an isolated working directory for ACP sessions across Windows, Linux, and macOS.
 ///
-/// On multi-user Unix systems (Linux & macOS), `/tmp` is shared across UIDs; the default directory
-/// is therefore scoped by effective UID (`liftgate-cwd-<uid>`) and created with mode `0o700`
-/// to prevent cross-user permission collisions.
+/// The CLIs load instructions, hooks and MCP servers from the directory they run in, and models
+/// could once write there. The default is therefore the first one of a series in the temporary
+/// directory that holds nothing but what gateways put there. On Unix it also belongs to this user.
 pub fn prepare_isolated_session_cwd(
     explicit: Option<PathBuf>,
 ) -> Result<(PathBuf, PathBuf), SessionCwdError> {
-    let target = explicit.unwrap_or_else(default_isolated_cwd_path);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder
-            .create(&target)
-            .map_err(|source| SessionCwdError::CreateDir {
-                path: target.clone(),
-                source,
-            })?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::create_dir_all(&target).map_err(|source| SessionCwdError::CreateDir {
-            path: target.clone(),
-            source,
-        })?;
-    }
-
+    let target = explicit.map_or_else(default_isolated_cwd, |dir| {
+        match private_dir_builder().recursive(true).create(&dir) {
+            Ok(()) => Ok(dir),
+            Err(source) => Err(SessionCwdError::CreateDir { path: dir, source }),
+        }
+    })?;
     let canonical = canonicalize_clean(&target);
     Ok((target, canonical))
 }
 
-fn default_isolated_cwd_path() -> PathBuf {
-    #[cfg(unix)]
-    {
-        // SAFETY: `geteuid` is thread-safe, infallible, and takes no pointers.
-        let uid = unsafe { libc::geteuid() };
-        std::env::temp_dir().join(format!("liftgate-cwd-{uid}"))
-    }
+/// An empty file of this name ends the search of `agy` for a repository. On Linux it would otherwise
+/// load what anyone puts into `/tmp`. Elsewhere the temporary directory is the user's own, and the
+/// file would only make `agy` run `git`, which a Mac without developer tools offers to install.
+const REPOSITORY_END: &str = ".git";
 
+fn default_isolated_cwd() -> Result<PathBuf, SessionCwdError> {
+    const MAX: usize = 1_000;
+    #[cfg(unix)]
+    let name = format!("liftgate-cwd-{}", effective_uid());
     #[cfg(not(unix))]
-    {
-        std::env::temp_dir().join("liftgate-empty-cwd")
+    let name = String::from("liftgate-empty-cwd");
+    let parent = std::env::temp_dir();
+    let error = |path: &Path, source| SessionCwdError::CreateDir {
+        path: path.to_owned(),
+        source,
+    };
+    fs::create_dir_all(&parent).map_err(|source| error(&parent, source))?;
+    for n in 1..=MAX {
+        let dir = if n == 1 {
+            parent.join(&name)
+        } else {
+            parent.join(format!("{name}-{n}"))
+        };
+        let usable = match private_dir_builder().create(&dir) {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => is_own_and_empty(&dir),
+            made => made.map(|()| true),
+        };
+        if usable.map_err(|source| error(&dir, source))? {
+            if cfg!(target_os = "linux") {
+                let end = dir.join(REPOSITORY_END);
+                fs::write(&end, "").map_err(|source| error(&end, source))?;
+                keep(&dir);
+            }
+            return Ok(dir);
+        }
     }
+    let taken = io::Error::from(io::ErrorKind::DirectoryNotEmpty);
+    Err(error(&parent.join(name), taken))
+}
+
+/// systemd cleans `/tmp` by age and skips a folder that someone holds a lock on (tmpfiles.d(5)).
+/// Without one the file above would go while the gateway runs, and later the folder itself.
+fn keep(dir: &Path) {
+    static KEPT: OnceLock<Option<fs::File>> = OnceLock::new();
+    KEPT.get_or_init(|| {
+        let folder = fs::File::open(dir).ok()?;
+        folder.lock_shared().ok().map(|()| folder)
+    });
+}
+
+fn private_dir_builder() -> fs::DirBuilder {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has modes"))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+fn is_own_and_empty(path: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::uid(&meta) != effective_uid() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if entry.file_name() != REPOSITORY_END || !meta.is_file() || meta.len() != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn effective_uid() -> u32 {
+    // SAFETY: `geteuid` is thread-safe, infallible, and takes no pointers.
+    unsafe { libc::geteuid() }
 }
 
 /// Non-interactive git and third-party Antigravity plugin hygiene variables injected into every

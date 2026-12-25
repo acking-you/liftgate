@@ -1,5 +1,7 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use liftgate_provider_agy_images::{AgyImages, hook::answer};
+use liftgate_provider_instances::AgySessionFolder;
 use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
@@ -16,6 +18,16 @@ async fn images_and_mcp_share_the_selected_cli_without_accepting_paths_from_mode
         r#"#!/bin/sh
 set -eu
 case "$*" in *private-prompt*|*--dangerously-skip-permissions*) exit 11 ;; esac
+lacks=$(cat "$HOME/lacks" 2>/dev/null || true)
+if test "$*" = --version; then
+  test "$lacks" = hooks && echo 1.5.29 || echo 1.5.30; exit 0
+fi
+case "$*" in "acp --gemini-dir $HOME/agy-sessions/"*" --agent=liftgate --help") exit 0 ;; esac
+# The folder without the user's own MCP servers, for each command that takes one.
+case "$1" in "--gemini_dir=$HOME/agy-sessions/"*) ;; *) exit 14 ;; esac
+if test "$2" = agents; then
+  test "$lacks" = agents || printf 'liftgate\nliftgate-client\n'; exit 0
+fi
 case "$*" in *--no-server*--input-format*stream-json*--settings*strict*) ;; *) exit 12 ;; esac
 IFS= read -r line
 case "$line" in *private-prompt*) ;; *) exit 13 ;; esac
@@ -25,6 +37,9 @@ case "$line" in
     if test -f "$HOME/attempts"; then line=at-capacity; fi
     printf 'x' >>"$HOME/attempts" ;;
 esac
+# agy has to ask before it draws, and refuses what nobody answers.
+grep 'generate_image|invoke_subagent' .agents/hooks.json | grep -q ' __agy-image-hook || cat deny.json"'
+grep -q '"decision":"deny"' .agents/deny.json
 case "$line" in
   *reference_1.png*) test -s reference_1.png; touch "$HOME/used-reference" ;;
   *at-capacity*) id=05433e5e-861c-47a3-94b1-0d4ebade3da8 ;;
@@ -46,6 +61,47 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
 "#,
     )?;
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+    // What it asks: the model may use this request's pictures and the agent that draws.
+    let workspace = home.0.join("workspace");
+    let hooks = workspace.join(".agents");
+    let brain = home.0.join("data/brain");
+    let [main, painter] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&hooks)?;
+    std::fs::create_dir_all(brain.join(&main))?;
+    let [reference, first_try, private] = [
+        workspace.join("reference_1.png"),
+        brain.join(&main).join("icon.png"),
+        home.0.join("private.png"),
+    ];
+    for picture in [&reference, &first_try, &private] {
+        std::fs::write(picture, "")?;
+    }
+    let allows = |tool: &str, args: Value| {
+        let call = json!({
+            "artifactDirectoryPath":brain.join(&painter), "conversationId":painter,
+            "rootConversationId":main, "toolCall":{"name":tool,"args":args}
+        });
+        answer(call.to_string().as_bytes(), &hooks) == json!({})
+    };
+    assert!(allows("generate_image", json!({"Prompt":"An icon"})));
+    let pictures = json!({"ImagePaths":[reference, "./reference_1.png", first_try]});
+    assert!(allows("generate_image", pictures));
+    for picture in [
+        private,
+        workspace.join("../private.png"),
+        "../private.png".into(),
+    ] {
+        assert!(!allows("generate_image", json!({"ImagePaths":[picture]})));
+    }
+    // agy lets a call through when it cannot run the hook, so no shell may stumble over its name.
+    let replaced = home.0.join("liftgate (deleted)");
+    std::fs::write(&replaced, "")?;
+    let agy = tokio::process::Command::new(&binary);
+    let draws = AgyImages::prepare(agy, home.0.clone(), 1, vec![], &replaced);
+    assert!(draws.is_err());
+    let subagent = |name: &str| allows("invoke_subagent", json!({"TypeName":name}));
+    assert!(subagent("image-generator") && !subagent("browser"));
+
     let generate = |prompt: &str, pre_text_templates| MockScript::McpInteractive {
         steps: vec![McpMockStep::CallTool {
             usage_used: 128,
@@ -71,6 +127,10 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         binary,
         proxy: None,
         home: Some(home.0.clone()),
+        folder: Some(AgySessionFolder::new(
+            &home.0,
+            home.0.join(".gemini/antigravity-cli"),
+        )),
     });
     let mut state = mcp_protocol::test_state_with_mcp(Arc::new(backend), 30, None).await;
     state.config.api_key = Some(Arc::from("test-key"));
@@ -131,6 +191,17 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
         send(path, "Bearer invalid", basic.clone()).await.0,
         StatusCode::UNAUTHORIZED
     );
+    // An agy that does not find the gateway's agents would load the user's servers, and an older one
+    // goes on with a call that a hook refuses.
+    let lacks = home.0.join("lacks");
+    for missing in ["agents", "hooks"] {
+        std::fs::write(&lacks, missing)?;
+        let (status, bytes) = send(path, key, basic.clone()).await;
+        let refused = String::from_utf8_lossy(&bytes);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        assert!(refused.contains("lg agy update"), "{refused}");
+    }
+    std::fs::remove_file(lacks)?;
     for options in [
         json!({"size":"512x512", "aspect_ratio":"16:9"}),
         json!({"n":0}),
@@ -151,7 +222,7 @@ printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","u
             "{options}"
         );
     }
-    assert!(!home.0.join(".gemini").exists());
+    assert!(!home.0.join(".gemini/antigravity-cli/brain").exists());
     let (status, bytes) = send(
         path,
         key,

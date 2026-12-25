@@ -50,7 +50,7 @@ impl AgyMcpRegistration {
                 spill_store,
             )
         };
-        let handle = server.register_agy_session(catalog);
+        let handle = server.register_agy_session(catalog, config.passthrough);
         Self {
             handle,
             system_append,
@@ -95,6 +95,7 @@ impl<'a> ColdSessionPlan<'a> {
         let resumable_config = ResumableSessionConfig {
             // Filled when the session is opened on its selected backend.
             client_workspace: false,
+            own_agent: true,
             mcp_enabled: bridge.is_some(),
             relative_mcp_prompt: bridge.is_some(),
             passthrough: matches!(

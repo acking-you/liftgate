@@ -10,7 +10,6 @@ repository.workspace = true
 [dependencies]
 liftgate-agy-home = { workspace = true }
 liftgate-types = { workspace = true }
-tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }

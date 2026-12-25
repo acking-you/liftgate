@@ -82,21 +82,30 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     // and idle checkouts, unless a response ID supplies more history below.
     let initial_routing = (!is_ephemeral_aux && req.previous_response_id.is_none())
         .then(|| routing_plan(&req, &cfg.default_model.get()));
+    // Without the gateway's prompt only the usual agent names every tool to the model.
+    let verbatim = matches!(
+        optimization.mode(),
+        liftgate_types::provider::OptimizationMode::Passthrough
+    );
     let peer = agy_backends
         .as_ref()
         .filter(|_| !is_ephemeral_aux)
-        .and_then(|p| p.client_workspace_for(&backend))
-        .filter(|client| client.workspace_supported());
+        .and_then(|p| p.client_workspace_for(&backend));
     if !scoped_pi && let Some(plan) = &initial_routing {
         pool.wait_for_routing(plan).await;
     }
-    let owner =
-        peer.and_then(|_| pool.client_workspace_for(&provider_id, &req, initial_routing.as_ref()));
+    let owner = peer.and_then(|_| pool.owner_of(&provider_id, &req, initial_routing.as_ref()));
     let selected = peer
-        .filter(|_| {
-            owner.unwrap_or_else(|| {
-                liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
-            })
+        .filter(|_| match owner {
+            // Only the owner has the history of a request that names just the last answer, and only
+            // it can end a call that waits there.
+            Some(owner) if !verbatim || owner.waiting || req.previous_response_id.is_some() => {
+                owner.client_agent
+            }
+            _ => {
+                !verbatim
+                    && liftgate_tool_virtualizer::profile::provides_workspace(&req.client_tools)
+            }
         })
         .unwrap_or(&backend);
     if ProviderRuntimeRegistry::single_cli()
@@ -113,11 +122,9 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         .prepare_worker(selected, agy_backends.as_deref(), permit)
         .await;
     // Only fall back during the empty catalog probe, before any prompt.
-    // A downgraded CLI can no longer restore a persisted client session.
     let (backend, available) = match selected.live_catalog().await {
         Err(liftgate_route_graph::ErrorClass::Connection)
-            if !Arc::ptr_eq(selected, &backend)
-                && (owner.is_none() || !selected.workspace_supported()) =>
+            if !Arc::ptr_eq(selected, &backend) && owner.is_none() =>
         {
             tracing::warn!(
                 "could not start the optional agy client agent, using the default agent"
@@ -155,10 +162,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         config.is_compatible_with(
             backend.uses_client_workspace(),
             mcp_enabled && cfg.mcp_server.is_some(),
-            matches!(
-                optimization.mode(),
-                liftgate_types::provider::OptimizationMode::Passthrough
-            ),
+            verbatim,
             optimization.tool_virtualization,
             optimization.code_mode_enhancements,
         )
@@ -238,14 +242,12 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     backend,
                     promoted,
                     step_lease,
-                    vision_offload_enabled,
                     task_guard,
                     continuation,
                     delta_start_index,
                     req,
                     web_cfg,
                     resolved_model,
-                    cfg.acp_mode.clone(),
                     response_id,
                     deadline,
                     timeout_secs,
@@ -470,14 +472,12 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                             backend,
                             promoted,
                             step_lease,
-                            vision_offload_enabled,
                             task_guard,
                             continuation,
                             delta_start,
                             req,
                             web_cfg,
                             resolved_model,
-                            cfg.acp_mode.clone(),
                             response_id,
                             deadline,
                             timeout_secs,
@@ -1187,7 +1187,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     // Compaction sends no tools, but a resumed MCP append must still be valid
     // for its new endpoint. Passthrough sessions never received bridge rules.
     let compat_compaction = |rec: &ResumableSessionRecord| {
-        rec.config.client_workspace == client_workspace
+        rec.config.fits_agent(client_workspace)
             && (!rec.config.mcp_enabled
                 || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt)))
     };
@@ -1274,6 +1274,14 @@ async fn try_resume_persisted_session<B: AcpBackend>(
 
     let resumed = match resume_res {
         Ok(Ok(res)) => res,
+        Ok(Err(err @ AcpError::NotIsolated { .. })) => {
+            // A new session would fail the same way. This one can go on once agy is updated. A
+            // stored branch was not taken from the ledger.
+            if matched_hash.is_some() {
+                pool.keep_resumable(record);
+            }
+            return Err(err.into());
+        }
         Ok(Err(err)) => {
             tracing::warn!(
                 session_id = %record.session_id,

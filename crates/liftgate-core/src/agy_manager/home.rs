@@ -1,7 +1,9 @@
 //! The CLI's own `agy` runs for an isolated instance: making its home ready, running `agy` in it,
 //! and asking the CLI whether a home is signed in.
 
-use liftgate_provider_instances::AgyHome;
+use liftgate_provider_instances::{AgyHome, AgySessionFolder, agy_session_folder, prepare_command};
+use liftgate_server::error::AcpError;
+use liftgate_types::provider::{ProviderDriverKind, ProviderId, ProviderProfileConfig};
 
 use super::*;
 
@@ -18,6 +20,13 @@ pub fn session_cwd() -> PathBuf {
         .map_or_else(|_| std::env::temp_dir(), |(_, canonical)| canonical)
 }
 
+/// The folder that keeps what the user set up for `agy` out of the built-in instance's sessions.
+#[must_use]
+pub fn builtin_session_folder(state_paths: &StatePaths) -> Option<AgySessionFolder> {
+    let agy = ProviderProfileConfig::builtin(ProviderId::agy(), ProviderDriverKind::AgyAcp);
+    agy_session_folder(&agy, None, Some(state_paths.root()))
+}
+
 /// Makes `home` ready off the async workers: on macOS its own keychain, unlocked.
 pub async fn prepare_agy_home(home: &AgyHome) -> Result<(), CliError> {
     let ready = home.clone();
@@ -29,6 +38,42 @@ pub async fn prepare_agy_home(home: &AgyHome) -> Result<(), CliError> {
             source: io::Error::other(join),
         })?
         .map_err(|source| CliError::AgyHome { path, source })
+}
+
+/// `agy` about to run another command than `acp`, in `home` and with `folder`, both made ready off
+/// the async workers.
+pub(super) async fn agy_command(
+    agy_bin: &Path,
+    proxy: Option<&ProxyUrl>,
+    home: Option<&AgyHome>,
+    folder: Option<AgySessionFolder>,
+) -> Result<Command, CliError> {
+    let mut agy = std::process::Command::new(agy_bin);
+    liftgate_server::platform::configure_acp_std_child_env(&mut agy, proxy);
+    let home = home.cloned();
+    let ready = tokio::task::spawn_blocking(move || {
+        prepare_command(&mut agy, home.as_ref(), folder.as_ref()).map(|()| agy)
+    })
+    .await
+    .map_err(|join| CliError::StateIo {
+        path: agy_bin.to_owned(),
+        source: io::Error::other(join),
+    })?;
+    let agy = ready.map_err(|source| AcpError::NotIsolated {
+        path: agy_bin.to_owned(),
+        source,
+    })?;
+    Ok(agy.into())
+}
+
+/// Fails before a sign-in with an `agy` that Liftgate would not use afterwards.
+pub(crate) async fn require_usable_agy(
+    state_paths: &StatePaths,
+    agy_bin: &Path,
+    proxy: Option<&ProxyUrl>,
+) -> Result<(), CliError> {
+    let folder = builtin_session_folder(state_paths);
+    agy_command(agy_bin, proxy, None, folder).await.map(drop)
 }
 
 /// The environment of an `agy` child: the one every `agy` gets, and in `home` that home's.
@@ -81,12 +126,13 @@ pub(crate) enum AgyLoginCheck {
 impl AgyLoginCheck {
     pub(crate) async fn signed_in(
         self,
+        state_paths: &StatePaths,
         bin: &Path,
         proxy: Option<&ProxyUrl>,
         home: Option<&AgyHome>,
     ) -> Result<bool, CliError> {
         if matches!(self, Self::Legacy) {
-            return agy_usage_answers(bin, proxy, home).await;
+            return agy_usage_answers(state_paths, bin, proxy, home).await;
         }
         let home = home.ok_or(CliError::AgyUsageNoAnswer)?;
         prepare_agy_home(home).await?;
@@ -117,12 +163,18 @@ impl AgyLoginCheck {
 /// did not start or finish, or reported another failure. Older clients lack
 /// `login --status`. Never use `agy -p /usage`, which opens a login when signed out.
 pub async fn agy_usage_answers(
+    state_paths: &StatePaths,
     agy_bin: &Path,
     proxy: Option<&ProxyUrl>,
     home: Option<&AgyHome>,
 ) -> Result<bool, CliError> {
+    // The user's own state comes with the servers that they set up for `agy`.
+    let folder = match home {
+        Some(_) => None,
+        None => builtin_session_folder(state_paths),
+    };
     if !liftgate_resource_budget::limits().agy_usage {
-        return match probe::standalone_models(agy_bin, proxy, home).await {
+        return match probe::standalone_models(agy_bin, proxy, home, folder).await {
             Ok(models) if !models.is_empty() => Ok(true),
             Err(CliError::AcpInit {
                 source: liftgate_server::error::AcpError::Rpc { code: -32000, .. },
@@ -131,19 +183,15 @@ pub async fn agy_usage_answers(
             Err(err) => Err(err),
         };
     }
-    if let Some(home) = home {
-        prepare_agy_home(home).await?;
-    }
     let _slot =
         liftgate_resource_budget::WorkerPermit::acquire().map_err(|_| CliError::AgyMemoryBusy)?;
-    let mut cmd = Command::new(agy_bin);
+    let mut cmd = agy_command(agy_bin, proxy, home, folder).await?;
     cmd.args(liftgate_provider_quota::AGY_USAGE_ARGS)
         .current_dir(session_cwd())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    configure_agy_env(&mut cmd, proxy, home);
     suppress_windows_console(&mut cmd);
     let mut child = cmd.spawn().map_err(|source| CliError::HarnessSpawn {
         tool: "agy",
@@ -188,7 +236,7 @@ pub(crate) async fn a_new_agy_home_is_signed_in(
         .join("tmp")
         .join(format!("agy-home-check-{}", Uuid::new_v4().simple()));
     let answered = check
-        .signed_in(agy_bin, proxy, Some(&AgyHome::new(&dir)))
+        .signed_in(state_paths, agy_bin, proxy, Some(&AgyHome::new(&dir)))
         .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     answered

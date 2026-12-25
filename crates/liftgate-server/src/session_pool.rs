@@ -129,7 +129,6 @@ pub(crate) struct McpResumedStepInput {
     pub outbound_diag_blocks: Arc<[liftgate_types::acp::AcpPromptBlock]>,
     pub response_id: String,
     pub tool_replies: Vec<(String, McpToolCallReply)>,
-    pub vision_offload_usage: AcpUsage,
     pub events_tx: tokio::sync::mpsc::Sender<crate::turn_runner::TurnEvent>,
     pub step_cancel: tokio_util::sync::CancellationToken,
     pub spill_store: Option<crate::spill_store::SpillStore>,
@@ -285,6 +284,14 @@ struct ActiveLeaseMeta {
     last_response_id: Option<String>,
     mcp_summary: Option<SessionMcpSummary>,
     mcp_handle: Option<Arc<McpSessionHandle>>,
+}
+
+/// The agent of `agy` that a conversation runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Owner {
+    pub(crate) client_agent: bool,
+    /// A call of the conversation waits there for its result.
+    pub(crate) waiting: bool,
 }
 
 /// A repaired XML reply can be replayed but the original ACP worker

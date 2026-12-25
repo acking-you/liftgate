@@ -43,10 +43,16 @@ for raw in sys.stdin:
     elif method == "account/login/start":
         note("LOGIN:" + params["apiKey"])
         send({{"id":mid,"result":{{}}}})
+    elif method == "config/read":
+        own = {{"own.notes":{{"url":"http://127.0.0.1:9/notes","http_headers":{{"Authorization":"secret"}}}},"shell":{{"command":"sh"}}}}
+        send({{"id":mid,"result":{{"config":{{"mcp_servers":own}},"origins":{{}}}}}})
     elif method == "thread/start":
         thread = f"thr_{{len(turns) + 1}}"
         turns[thread] = 0
         note("TOOLS:" + json.dumps(params.get("dynamicTools")))
+        off = {{name:{{"enabled":False}} for name in ["own.notes", "shell"]}}
+        assert params["config"]["mcp_servers"] == off, "the user's own servers stay out"
+        assert params["config"]["features.plugins"] is False, "and those of plugins"
         name = params["config"]["model_provider"]
         entry = params["config"].get("model_providers", {{}}).get(name, {{}})
         assert "requires_openai_auth" not in entry, "the account is for OpenAI alone"
@@ -93,6 +99,11 @@ for raw in sys.stdin:
     let grok_py = format!(
         r#"#!/usr/bin/env python3
 import json, os, sys, threading, urllib.request
+own_servers = ["lg", 'my "own" notes']
+if sys.argv[1:] == ["inspect", "--json"]:
+    assert not os.path.exists(".grok"), "settings of this folder could hide some"
+    print(json.dumps({{"mcpServers":[{{"name":name,"transport":"stdio"}} for name in own_servers]}}))
+    sys.exit()
 sessions = {{}}
 writing = threading.Lock()
 def send(rec):
@@ -168,22 +179,27 @@ for raw in sys.stdin:
     elif method == "session/new":
         session = f"grok_{{os.getpid()}}_{{len(sessions) + 1}}"
         servers = params.get("mcpServers") or []
+        rules = open(os.path.join(params["cwd"], ".grok", "config.toml")).read()
+        off = [f"[mcp_servers.{{json.dumps(name)}}]\nenabled = false\ncommand = " in rules for name in own_servers]
+        assert off == [not servers, True], "the user's own servers stay out, and the gateway's lg in"
         # Sign-in refresh can also open a read-only catalog session. Count
         # every inference session, whether or not it registered client tools.
         if params.get("_meta", {{}}).get("modelId"):
             note({spawns_lit}, session)
-            rules = open(os.path.join(params["cwd"], ".grok", "config.toml")).read()
             denied = rules.split("deny = ")[1]
             assert all(f'"{{tool}}"' in denied for tool in ["Bash", "Read", "Edit", "Grep", "WebSearch"]), rules
             assert ('"MCPTool(*)"' in denied) == (not servers), "a server named lg can be the user's own"
             assert os.environ["GROK_FOLDER_TRUST"] == "0", "the rules count in any folder"
+            assert os.environ["GROK_MANAGED_MCPS_ENABLED"] == "0", "connectors of the account"
             others = [f"GROK_{{who}}_{{what}}_ENABLED" for who in ["CLAUDE", "CURSOR"] for what in ["HOOKS", "MCPS", "RULES", "SKILLS"]]
             assert all(os.environ[name] == "0" for name in others), "set up for other agents"
         assert not servers or servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
-        sessions[session] = [servers[0].get("url") if servers else None, 0]
+        sessions[session] = [servers[0].get("url") if servers else None, 0, params["cwd"]]
         send({{"id":mid,"result":{{"sessionId":session}}}})
     elif method == "session/prompt":
         session = params["sessionId"]
+        rules = open(os.path.join(sessions[session][2], ".grok", "config.toml")).read()
+        assert "enabled = false" in rules, "a later turn leaves the user's servers out as well"
         work = (mid, session, sessions[session][0], params["prompt"][0]["text"])
         threading.Thread(target=prompt, args=work, daemon=True).start()
     elif mid is not None:
@@ -279,6 +295,8 @@ for raw in sys.stdin:
         r#"#!/usr/bin/env python3
 import json, os, sys
 token = os.environ.get("LIFTGATE_PI_SYNC_TOKEN", "")
+settings = open(sys.argv[sys.argv.index("--config") + 1]).read()
+assert "allowedServers: [" in settings, "the user's own MCP servers stay out"
 started_right = os.environ.get("PI_AUTO_QA") == "0" and "--tools" in sys.argv
 argv_ok = bool(token) and started_right and all(token not in a for a in sys.argv)
 with open({spawns_lit}, "a") as sf:
@@ -389,7 +407,13 @@ for raw in sys.stdin:
         .await
         .unwrap();
     let telemetry = Arc::new(TelemetryHub::new());
-    telemetry.set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(reg_cfg, None)));
+    let state_dir = tmp_dir.join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let saved = serde_json::to_vec(&reg_cfg).unwrap();
+    std::fs::write(state_dir.join("providers.json"), saved).unwrap();
+    let any_model = ModelId::fallback_primary();
+    let registry = ProviderRuntimeRegistry::load_from_dir(&state_dir, &any_model, None).unwrap();
+    telemetry.set_provider_registry(Arc::new(registry));
     let backend = Arc::new(DummyAcpBackend);
     let state = AppState {
         backend: Arc::clone(&backend),
@@ -994,6 +1018,11 @@ for raw in sys.stdin:
         assert_eq!(edit(endpoint, named(), secret), readiness);
     }
     pool.evict_provider("codex-app-server");
+    // Listing models starts none of the user's own servers either.
+    for id in [ProviderId::try_new("grok-acp").unwrap(), ProviderId::omp()] {
+        let probe = registry.probe_provider(&id, &DummyAcpBackend).await;
+        probe.unwrap();
+    }
 
     // The live ACP reader must reach the original batch via the reference
     // in the preview, without a second round trip to Codex.

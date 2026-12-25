@@ -26,7 +26,7 @@ use tokio_util::{
 
 use crate::job::{ProcessGroupError, ProcessGroupGuard, configure_command_group};
 use crate::sessions::{
-    Delivery, Inbox, Listener, MAX_UNREAD_BYTES, Outcome, Requests, Routes, SessionKind,
+    Delivery, Inbox, Listener, MAX_UNREAD_BYTES, Opening, Outcome, Requests, Routes, SessionKind,
 };
 
 /// Typed errors produced by a stateful JSON-RPC stdio session.
@@ -222,6 +222,24 @@ pub struct StdioSpawnConfig {
     pub framing: RpcFraming,
 }
 
+impl StdioSpawnConfig {
+    /// The program with everything but its arguments.
+    pub(crate) fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.current_dir(&self.cwd)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_PAGER", "cat");
+        for k in &self.env_remove {
+            cmd.env_remove(k);
+        }
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        configure_command_group(&mut cmd);
+        cmd
+    }
+}
+
 /// How a stdio child frames the records it writes, one JSON object per line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RpcFraming {
@@ -382,21 +400,11 @@ impl Drop for StdioRpcPeer {
 impl StdioRpcPeer {
     /// Spawns a supervised child process in its own OS process group and starts framing tasks.
     pub fn spawn(cfg: &StdioSpawnConfig) -> Result<Self, StatefulRpcError> {
-        let mut cmd = Command::new(&cfg.program);
+        let mut cmd = cfg.command();
         cmd.args(&cfg.args)
-            .current_dir(&cfg.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_PAGER", "cat");
-        for k in &cfg.env_remove {
-            cmd.env_remove(k);
-        }
-        for (k, v) in &cfg.env {
-            cmd.env(k, v);
-        }
-        configure_command_group(&mut cmd);
+            .stderr(Stdio::null());
 
         let mut child = cmd.spawn().map_err(|source| StatefulRpcError::Spawn {
             program: cfg.program.display().to_string(),
@@ -690,19 +698,19 @@ impl StdioRpcPeer {
             || self.inbox.get().is_some_and(|inbox| inbox.has_ended())
     }
 
-    /// Sends `message` as request `id`. The session it opens goes to `opens_for`.
+    /// Sends `message` as request `id`.
     async fn send_request(
         &self,
         id: u64,
         message: &Value,
-        opens_for: Option<Listener>,
+        opening: Opening,
     ) -> Result<oneshot::Receiver<Outcome>, StatefulRpcError> {
         let line = Outbox::line(message)?;
         let Connection { out, routes, .. } = &*self.connection;
         // Nothing waits for an answer before its request is certain to go out.
         let room = out.tx.reserve().await;
         let room = room.map_err(|_| StatefulRpcError::ChannelClosed)?;
-        let answer = lock(routes).wait(id, opens_for);
+        let answer = lock(routes).wait(id, opening);
         let answer = answer.ok_or(StatefulRpcError::ChannelClosed)?;
         room.send(line);
         Ok(answer)
@@ -712,10 +720,37 @@ impl StdioRpcPeer {
         &self,
         method: &str,
         params: &P,
-        opens_for: Option<Listener>,
+        opening: Opening,
     ) -> Result<oneshot::Receiver<Outcome>, StatefulRpcError> {
         let id = self.connection.out.next_id();
-        self.send_request(id, &request(id, method, params), opens_for)
+        self.send_request(id, &request(id, method, params), opening)
+            .await
+    }
+
+    /// The answer to a request that belongs to the opening of a session. A CLI that takes too long
+    /// for it may hang.
+    async fn opening_request<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        opening: Opening,
+    ) -> Result<Value, StatefulRpcError> {
+        let answered = async {
+            let answer = self.start_rpc(method, params, opening).await?;
+            answer.await.map_err(|_| StatefulRpcError::ChannelClosed)?
+        };
+        tokio::time::timeout(START_ANSWER_TIMEOUT, answered)
+            .await
+            .map_err(|_| StatefulRpcError::timeout(START_ANSWER_TIMEOUT))?
+    }
+
+    /// Asks for what has to be known before [`Self::open_session`].
+    pub(crate) async fn ask_before_opening<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+    ) -> Result<Value, StatefulRpcError> {
+        self.opening_request(method, params, Opening::Prepares)
             .await
     }
 
@@ -739,13 +774,8 @@ impl StdioRpcPeer {
             sender,
             inbox,
         };
-        let opened = async {
-            let answer = self.start_rpc(method, params, Some(listener)).await?;
-            answer.await.map_err(|_| StatefulRpcError::ChannelClosed)?
-        };
-        tokio::time::timeout(START_ANSWER_TIMEOUT, opened)
+        self.opening_request(method, params, Opening::For(listener))
             .await
-            .map_err(|_| StatefulRpcError::timeout(START_ANSWER_TIMEOUT))?
     }
 
     /// Dispatches a JSON-RPC 2.0 request and returns a `'static` response receiver so callers
@@ -755,7 +785,7 @@ impl StdioRpcPeer {
         method: &str,
         params: &P,
     ) -> Result<oneshot::Receiver<Outcome>, StatefulRpcError> {
-        self.start_rpc(method, params, None).await
+        self.start_rpc(method, params, Opening::No).await
     }
 
     /// Sends a JSON-RPC 2.0 request and awaits the correlated response.
@@ -832,7 +862,9 @@ impl StdioRpcPeer {
         let mut record = fields.as_object().cloned().unwrap_or_default();
         record.insert("id".to_owned(), Value::String(sent_id.clone()));
         record.insert("type".to_owned(), Value::String(command.to_owned()));
-        let rx = self.send_request(id, &Value::Object(record), None).await?;
+        let rx = self
+            .send_request(id, &Value::Object(record), Opening::No)
+            .await?;
         let data = rx.await.map_err(|_| StatefulRpcError::ChannelClosed)??;
         Ok((sent_id, data))
     }

@@ -1320,8 +1320,8 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       session_reused: turn > 1,
       session_wire_field: "session/new → _meta.antigravity.systemPrompt.append",
       host_components: [
-        "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>",
-        `Host built-in tools: ${AGY_FORBIDDEN_HOST_TOOLS}, call_mcp_tool, search_web`,
+        "Host prompt sections: <user_information>, <mcp_servers>, <messaging>, <artifacts>, <skills>, <guidelines>, <communication_style>",
+        "Host built-in tools: search_web, call_mcp_tool, list_resources, read_resource, manage_task",
         `Loopback MCP server \`${demoMcpServer(session)}\` in \`mcpServers\`. Direct tools use \`mcp_${demoMcpServer(session)}_*\`. Lazy tools use \`call_mcp_tool\` with \`ServerName=${demoMcpServer(session)}\`.`,
       ],
       suppressed_or_neutralized: session.passthrough

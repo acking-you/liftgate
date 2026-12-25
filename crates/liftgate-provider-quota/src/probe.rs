@@ -5,7 +5,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use liftgate_agy_home::AgyHome;
+use liftgate_agy_home::{AgyHome, AgySessionFolder};
 use liftgate_provider_stateful::adapters::StatefulDialect;
 use liftgate_types::{provider::ProviderDriverKind, quota::QuotaSnapshot};
 use serde_json::{Value, json};
@@ -68,6 +68,8 @@ pub struct QuotaProbe {
     /// The home an isolated agy instance runs in: made ready (its keychain unlocked) before the
     /// CLI starts with it as `HOME`.
     pub home: Option<AgyHome>,
+    /// The folder that keeps agy from starting the user's own MCP servers for each read.
+    pub folder: Option<AgySessionFolder>,
     pub login: ProbeLogin,
     pub limits: QuotaLimits,
 }
@@ -497,6 +499,7 @@ mod tests {
             env: Vec::new(),
             env_remove: Vec::new(),
             home: None,
+            folder: None,
             login: ProbeLogin::Cli,
             limits: QuotaLimits::default(),
         }

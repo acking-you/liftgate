@@ -23,6 +23,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+pub mod hook;
+
 pub struct AgyImages {
     command: Command,
     home: PathBuf,
@@ -35,6 +37,8 @@ pub struct AgyImages {
 pub enum Error {
     #[error("Could not start agy")]
     Launch(#[source] io::Error),
+    #[error("Liftgate's own program is not at `{}`", .0.display())]
+    Helper(PathBuf),
     #[error("Could not supervise agy")]
     Group(#[from] ProcessGroupError),
     #[error("Could not communicate with agy or read its image")]
@@ -146,11 +150,13 @@ const SETTINGS: &str = r#"{"toolPermission":"strict","permissions":{"deny":["com
 impl AgyImages {
     /// Prepare once on the blocking pool. Use an independent private working
     /// directory, never the workspace or a filename supplied by the caller.
+    /// `helper` is the binary with the [`hook::COMMAND`].
     pub fn prepare(
         mut command: Command,
         home: PathBuf,
         max_bytes: usize,
         references: Vec<Vec<u8>>,
+        helper: &Path,
     ) -> Result<Self, Error> {
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
@@ -166,6 +172,7 @@ impl AgyImages {
                 bytes,
             )?;
         }
+        hook::install(command.as_std_mut(), workspace.path(), helper)?;
         command
             .current_dir(workspace.path())
             .args([

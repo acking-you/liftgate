@@ -15,6 +15,7 @@ liftgate-auto-update-tui = { workspace = true }
 liftgate-core = { workspace = true }
 liftgate-routing-cli = { workspace = true }
 liftgate-cli-ui = { workspace = true }
+liftgate-provider-agy-images = { workspace = true }
 liftgate-server = { workspace = true }
 liftgate-types = { workspace = true }
 liftgate-routing = { workspace = true }

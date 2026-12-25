@@ -125,6 +125,9 @@ fn bootstrap(
         runtime.shutdown_background();
         return status;
     }
+    if matches!(cli.command, Some(Commands::InternalAgyImageHook)) {
+        return Ok(answer_image_hook());
+    }
     let state_paths = StatePaths::resolve(cli.state_dir.take())?;
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if !matches!(
@@ -157,6 +160,15 @@ fn bootstrap(
         bare_interactive_invocation,
         bin_name,
     ))
+}
+
+/// `agy` takes the refusal next to the hook if this does not succeed.
+fn answer_image_hook() -> i32 {
+    let answered = std::env::current_dir().and_then(|dir| {
+        let answer = liftgate_provider_agy_images::hook::answer(std::io::stdin(), &dir);
+        writeln!(std::io::stdout(), "{answer}")
+    });
+    i32::from(answered.is_err())
 }
 
 async fn dispatch(
@@ -276,6 +288,7 @@ async fn dispatch(
         Some(Commands::Dsh(args)) => render::run_dsh_cli(&state_paths, args).await,
         #[cfg(unix)]
         Some(Commands::InternalCodexAppStdio { args }) => desktop::run_codex_app_stdio(&args).await,
+        Some(Commands::InternalAgyImageHook) => Ok(answer_image_hook()),
         Some(Commands::InternalDesktopWatch(args)) => {
             desktop::run_desktop_watch(args).await?;
             Ok(0)

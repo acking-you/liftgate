@@ -150,6 +150,7 @@ struct RecordedPrompt {
 }
 
 struct MockAcpBackend {
+    client_agent: bool,
     launch: Option<liftgate_server::acp_client::AgyLaunch>,
     catalog: Vec<AvailableModel>,
     slow_catalog_calls: Option<AtomicUsize>,
@@ -167,6 +168,7 @@ struct MockAcpBackend {
     recorded_system_appends: Mutex<Vec<String>>,
     recorded_models: Mutex<Vec<String>>,
     recorded_prompts: Mutex<Vec<RecordedPrompt>>,
+    listed_tools: Mutex<Vec<Value>>,
     scripts: Mutex<VecDeque<MockScript>>,
     immediate_result: PromptTurnResult,
     completion_delay: Option<std::time::Duration>,
@@ -175,6 +177,7 @@ struct MockAcpBackend {
 impl MockAcpBackend {
     fn new(scripts: Vec<MockScript>) -> Self {
         Self {
+            client_agent: false,
             launch: None,
             catalog: mock_available_models(),
             slow_catalog_calls: None,
@@ -192,6 +195,7 @@ impl MockAcpBackend {
             recorded_system_appends: Mutex::new(Vec::new()),
             recorded_models: Mutex::new(Vec::new()),
             recorded_prompts: Mutex::new(Vec::new()),
+            listed_tools: Mutex::new(Vec::new()),
             scripts: Mutex::new(VecDeque::from(scripts)),
             completion_delay: None,
             immediate_result: PromptTurnResult {
@@ -216,6 +220,10 @@ impl MockAcpBackend {
 impl liftgate_server::agy_instances::ManagedAgyBackend for MockAcpBackend {}
 
 impl AcpBackend for MockAcpBackend {
+    fn uses_client_workspace(&self) -> bool {
+        self.client_agent
+    }
+
     fn agy_launch(&self) -> Option<liftgate_server::acp_client::AgyLaunch> {
         self.launch.clone()
     }
@@ -516,7 +524,9 @@ impl AcpBackend for MockAcpBackend {
                 )
                 .await;
                 assert_eq!(list_status, 200);
-                assert!(list_body.unwrap()["result"]["tools"].is_array());
+                let tools = list_body.unwrap()["result"]["tools"].take();
+                assert!(tools.is_array());
+                self.listed_tools.lock().unwrap().push(tools);
 
                 for (step_idx, step) in steps.into_iter().enumerate() {
                     match step {

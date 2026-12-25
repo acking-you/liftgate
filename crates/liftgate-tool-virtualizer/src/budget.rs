@@ -17,6 +17,15 @@ impl VirtualizationTargetMode {
         matches!(self, Self::AcpLoopbackMcp | Self::AgyAcp)
     }
 
+    /// The longest name of a tool. agy drops a tool whose `mcp_<server>_<tool>` is longer than 64
+    /// characters, and the name of its server grows with the number of sessions.
+    pub(crate) const fn max_tool_name(self) -> usize {
+        match self {
+            Self::AgyAcp => 48,
+            Self::AcpLoopbackMcp | Self::NativeApiTools => 52,
+        }
+    }
+
     /// Prefix used in generated tool references. A lazy agy ToolName is always bare.
     #[must_use]
     pub const fn wire_prefix(self) -> &'static str {
@@ -40,7 +49,7 @@ impl VirtualizationTargetMode {
 /// orchestrators (`exec`, `execute`, `eval`, `Bash`) are never dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VirtualizerBudget {
-    /// Hard ceiling on total MCP tools exposed in `lg` `tools/list` (including hubs + dispatchers).
+    /// Ceiling on the MCP tools that a virtualized session lists on `lg` (including hubs + dispatchers).
     pub max_eager_tools: usize,
     /// Soft wire byte cap (names + descriptions + JSON schemas) used during slack-slot backfill.
     pub max_eager_wire_bytes: usize,
