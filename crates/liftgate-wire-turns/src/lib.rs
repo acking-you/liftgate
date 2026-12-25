@@ -24,7 +24,7 @@ struct Reply<'a> {
     results: Vec<Option<Cow<'a, CanonicalPart>>>,
     /// Which of these are for calls with this ID.
     calls: HashMap<&'a str, Vec<usize>>,
-    /// The numbers of the results, counted from 1, in the order in which they came.
+    /// The calls that have a result, in the order in which these came.
     came: Vec<usize>,
     /// All else, and where it stood.
     others: Vec<(Place, Cow<'a, CanonicalPart>)>,
@@ -34,9 +34,9 @@ struct Reply<'a> {
 enum Place {
     /// Behind so many results.
     Behind(usize),
-    /// In the result with this number, as a picture.
+    /// In the result of this call, as a picture.
     In(usize),
-    /// Anywhere, as more output of a call of an earlier step.
+    /// Anywhere, as output of a call that is not of this step.
     Late,
     /// In such output, as a picture. This line says so.
     InLate(String),
@@ -110,7 +110,7 @@ impl<'a> Reply<'a> {
         let calls = self.calls.get(id)?;
         let waits = |call: &&usize| self.results.get(**call).is_some_and(Option::is_none);
         let call = *calls.iter().find(waits).or(calls.last())?;
-        Some((call + 1, self.results.get_mut(call)?))
+        Some((call, self.results.get_mut(call)?))
     }
 
     fn add(&mut self, parts: &'a [CanonicalPart], names: &HashMap<&str, &str>) {
@@ -123,20 +123,23 @@ impl<'a> Reply<'a> {
                     output,
                     is_error,
                 } => {
-                    last = Some(if let Some((number, slot)) = self.slot(call_id) {
+                    last = Some(if let Some((call, slot)) = self.slot(call_id) {
                         if let Some(result) = slot {
                             join(result, output, *is_error);
                         } else {
                             *slot = Some(Cow::Borrowed(part));
-                            self.came.push(number);
+                            self.came.push(call);
                         }
-                        Place::In(number)
+                        Place::In(call)
                     } else {
-                        let call = names.get(call_id.as_str()).map_or_else(
-                            || format!("the earlier tool call {call_id}"),
-                            |name| format!("the earlier call of `{name}` ({call_id})"),
-                        );
-                        let what = if *is_error { "Error" } else { "More output" };
+                        let (what, call) = match names.get(call_id.as_str()) {
+                            Some(name) => (
+                                "More output",
+                                format!("the earlier call of `{name}` ({call_id})"),
+                            ),
+                            None => ("Output", format!("the earlier tool call {call_id}")),
+                        };
+                        let what = if *is_error { "Error" } else { what };
                         let text = CanonicalPart::Text(format!("[{what} from {call}]\n{output}"));
                         self.others.push((Place::Late, Cow::Owned(text)));
                         Place::InLate(format!("[Image from {call}]"))
@@ -157,11 +160,14 @@ impl<'a> Reply<'a> {
     /// The results come first. What stood between two of them gets a line that says so, and so does
     /// each picture if it is not clear any more which result it belongs to.
     fn into_parts(self) -> Vec<Cow<'a, CanonicalPart>> {
-        let count = self.results.len();
-        let last = self.came.iter().max();
+        let mut calls = self.came.clone();
+        calls.sort_unstable();
+        // Only the results that are there count.
+        let number = |call: usize| calls.partition_point(|other| *other <= call);
+        let count = calls.len();
         let is_clear = self.others.iter().all(|(place, _)| match place {
-            Place::Behind(results) => *results == self.came.len(),
-            Place::In(result) => Some(result) == last,
+            Place::Behind(results) => *results == count,
+            Place::In(call) => number(*call) == count,
             Place::Late | Place::InLate(_) => false,
         });
         let mut parts: Vec<_> = self.results.into_iter().flatten().collect();
@@ -180,12 +186,18 @@ impl<'a> Reply<'a> {
                 Place::Behind(results) => {
                     let around = results.checked_sub(1).map(|before| before..=results);
                     match around.and_then(|around| self.came.get(around)) {
-                        Some([a, b]) => Some(format!("[Between tool results {a} and {b}]")),
+                        Some([a, b]) => {
+                            let (a, b) = (number(*a), number(*b));
+                            Some(format!("[Between tool results {a} and {b}]"))
+                        }
                         _ => None,
                     }
                 }
                 Place::In(_) if is_clear => None,
-                Place::In(result) => Some(format!("[Image from tool result {result} of {count}]")),
+                Place::In(call) => {
+                    let result = number(call);
+                    Some(format!("[Image from tool result {result} of {count}]"))
+                }
                 Place::Late => {
                     let host = host.and_then(|host| parts.get_mut(host));
                     if let (Some(result), CanonicalPart::Text(text)) = (host, part.as_ref()) {
