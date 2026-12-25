@@ -127,13 +127,13 @@ pub(super) fn build_anthropic_messages_request(
             }
         };
 
-    for msg in &input.messages {
-        for part in &msg.parts {
+    for (role, parts) in turns_with_results_first(&input.messages) {
+        for part in parts {
             match part {
                 CanonicalPart::Text(t) => {
                     if !t.is_empty() {
                         push_block(
-                            msg.role,
+                            role,
                             json!({ "type": "text", "text": t }),
                             &mut wire_messages,
                         );

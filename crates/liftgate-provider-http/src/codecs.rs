@@ -128,6 +128,30 @@ pub enum NativeStreamEvent {
     },
 }
 
+/// The parts of each turn: first the results of tools, then their pictures, then all else.
+/// Anthropic and Gemini want the results right behind the calls. But Codex puts there what its tool
+/// hooks add, and between two results there can be a picture, or the note for an old one.
+fn turns_with_results_first(
+    messages: &[CanonicalMessage],
+) -> impl Iterator<Item = (CanonicalRole, impl Iterator<Item = &CanonicalPart>)> {
+    let place = |part: &CanonicalPart| match part {
+        CanonicalPart::ToolResult { .. } => 0,
+        CanonicalPart::ImageBase64 {
+            in_tool_result: true,
+            ..
+        } => 1,
+        _ => 2,
+    };
+    let turns = messages.chunk_by(|one, next| one.role == next.role);
+    turns.filter_map(move |turn| {
+        let parts = (0..=2).flat_map(move |wanted| {
+            let parts = turn.iter().flat_map(|msg| &msg.parts);
+            parts.filter(move |part| place(part) == wanted)
+        });
+        Some((turn.first()?.role, parts))
+    })
+}
+
 /// Builds the outbound [`HttpRequestSpec`] and wire telemetry metrics for input.
 pub fn build_driver_http_request(
     input: &NativeDriverInput,

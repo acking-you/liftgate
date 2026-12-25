@@ -281,10 +281,11 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
 
     // Exercise the same restricted catalog on each native wire, including a
     // model where sending a forced choice would reject the entire turn.
-    let encode = |driver, model: &str| -> Value {
+    let encode_all = |driver, model: &str, messages: &[CanonicalMessage]| -> Value {
         let trial = NativeDriverInput {
             driver,
             model: model.to_owned(),
+            messages: messages.to_vec(),
             tool_constraints: Some(std::sync::Arc::new(ToolCallConstraints {
                 choice: ClientToolChoice::Named("Bash".to_owned()),
                 parallel: false,
@@ -295,6 +296,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         let (spec, _) = crate::build_driver_http_request(&trial).unwrap();
         serde_json::from_slice(spec.body.as_deref().unwrap()).unwrap()
     };
+    let encode = |driver, model| encode_all(driver, model, &input.messages);
     assert_eq!(
         encode(ProviderDriverKind::AnthropicMessages, "claude-sonnet-4-6")["tool_choice"],
         json!({"type":"tool","name":"Bash","disable_parallel_tool_use":true})
@@ -307,6 +309,72 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         encode(ProviderDriverKind::GoogleGemini, "gemini-2.5-pro")["toolConfig"]["functionCallingConfig"],
         json!({"mode":"ANY","allowedFunctionNames":["Bash"]})
     );
+
+    // Codex puts what its tool hooks add between a call and its result. Between two results there
+    // can be a picture, or a note. Both providers want the results first.
+    let text = |text: &str| CanonicalPart::Text(text.to_owned());
+    let call = |id: &str| CanonicalPart::ToolCall {
+        call_id: id.to_owned(),
+        name: "Bash".to_owned(),
+        arguments: "{}".to_owned(),
+        is_custom: false,
+    };
+    let result = |id: &str| CanonicalPart::ToolResult {
+        call_id: id.to_owned(),
+        output: "ok".to_owned(),
+        is_error: false,
+    };
+    let picture = CanonicalPart::ImageBase64 {
+        media_type: "image/png".to_owned(),
+        data: "iVBORw0KGgo=".to_owned(),
+        declared_media_type: None,
+        in_tool_result: true,
+    };
+    let messages = [
+        (CanonicalRole::User, vec![text("Look at both")]),
+        (CanonicalRole::Assistant, vec![call("a")]),
+        (
+            CanonicalRole::User,
+            vec![text("a hook"), result("a"), picture],
+        ),
+        (CanonicalRole::Assistant, vec![call("b"), call("c")]),
+        (
+            CanonicalRole::User,
+            vec![result("b"), text("a note"), result("c")],
+        ),
+        (CanonicalRole::User, vec![text("What now?")]),
+    ]
+    .map(|(role, parts)| CanonicalMessage { role, parts });
+    for (driver, model, turns, parts, expected) in [
+        (
+            ProviderDriverKind::AnthropicMessages,
+            "claude-sonnet-4-6",
+            "messages",
+            "content",
+            "text | tool_use | tool_result image text | tool_use tool_use | \
+             tool_result tool_result text text",
+        ),
+        (
+            ProviderDriverKind::GoogleGemini,
+            "gemini-2.5-pro",
+            "contents",
+            "parts",
+            "text | functionCall | functionResponse inlineData | text | functionCall functionCall | \
+             functionResponse functionResponse | text text",
+        ),
+    ] {
+        let body = encode_all(driver, model, &messages);
+        let kinds = |turn: &Value| {
+            let parts = turn[parts].as_array().unwrap().iter();
+            let kinds = parts.map(|part| match part["type"].as_str() {
+                Some(kind) => kind.to_owned(),
+                None => part.as_object().unwrap().keys().next().unwrap().clone(),
+            });
+            kinds.collect::<Vec<_>>().join(" ")
+        };
+        let turns = body[turns].as_array().unwrap().iter().map(kinds);
+        assert_eq!(turns.collect::<Vec<_>>().join(" | "), expected);
+    }
 
     let (tx, mut rx) = mpsc::channel(32);
     let metrics = execute_driver_sse_step(&DefaultHttpTransport, &input, &tx)

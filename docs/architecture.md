@@ -87,13 +87,14 @@ Two provider families then diverge:
 - **Stateless HTTP APIs** (`/v1/responses`, `/v1/messages`,
   `streamGenerateContent`) receive the full conversation each step. Liftgate
   replays Gemini thought signatures and Anthropic signed thinking on tool
-  continuations, aligns Anthropic `cache_control` breakpoints, and answers
-  gateway-local tool calls (tool search, `web_fetch`) as automatic 0-RTT
-  continuation steps on the same client stream. Plain `http://` endpoints use a
-  pure-Rust HTTP/1.1 client; `https://` goes through a supervised `curl` that
-  reads its config, including the key, from stdin. Upstream bodies, chunks and
-  SSE frames are size-bounded, and a stream that ends without its terminal event
-  is an error, never a truncated success.
+  continuations, puts tool results right behind their calls for both, aligns
+  Anthropic `cache_control` breakpoints, and answers gateway-local tool calls
+  (tool search, `web_fetch`) as automatic 0-RTT continuation steps on the same
+  client stream. Plain `http://` endpoints use a pure-Rust HTTP/1.1 client;
+  `https://` goes through a supervised `curl` that reads its config, including
+  the key, from stdin. Upstream bodies, chunks and SSE frames are size-bounded,
+  and a stream that ends without its terminal event is an error, never a
+  truncated success.
 
 A request that names a response in `previous_response_id` gets the conversation
 of that response in front and is then one like any other. Only messages at its

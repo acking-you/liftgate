@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex works on Anthropic providers with tool hooks that add context. Codex puts what a hook adds between the tool call and its result, and Anthropic refuses a request that has text there. Liftgate now sends the results first.
+- On Anthropic and Gemini providers, a conversation goes on after more than 10 pictures if the model read several of them at once. Liftgate forwards the 10 most recent ones and puts a note in the place of each older one. This note stood between the results of the parallel calls, where these providers do not take it, so every further request failed.
+
 ## [0.3.63] - 2026-12-25
 
 ### Fixed
