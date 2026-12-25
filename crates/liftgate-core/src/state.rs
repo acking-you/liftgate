@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -358,23 +357,17 @@ impl StatePaths {
     }
 
     pub fn read_settings(&self) -> Result<LiftgateSettings, CliError> {
-        self.read_settings_as()
-    }
-
-    /// The settings that `settings.json` has a value for, be it the default one.
-    pub(crate) fn saved_setting_names(&self) -> Result<BTreeSet<String>, CliError> {
-        let values: BTreeMap<String, serde::de::IgnoredAny> = self.read_settings_as()?;
-        Ok(values.into_keys().collect())
-    }
-
-    fn read_settings_as<T: serde::de::DeserializeOwned + Default>(&self) -> Result<T, CliError> {
         let path = self.settings_file();
         let bytes = match fs::read(&path) {
             Ok(b) => b,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(LiftgateSettings::default());
+            }
             Err(source) => return Err(CliError::StateIo { path, source }),
         };
-        serde_json::from_slice(&bytes).map_err(|source| CliError::StateJson { path, source })
+        let parsed = serde_json::from_slice(&bytes)
+            .map_err(|source| CliError::StateJson { path, source })?;
+        Ok(parsed)
     }
 
     /// Apply a short edit to the latest on-disk settings. Other terminals and

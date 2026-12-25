@@ -632,11 +632,7 @@ pub fn serve_args_from_daemon_state(
     let defaults = ServeArgs::default();
     let given = match &old.command_line {
         Some(given) => given.clone(),
-        None => StartOptions::given_before(
-            old,
-            &state_paths.read_settings()?,
-            &state_paths.saved_setting_names()?,
-        ),
+        None => StartOptions::given_before(old, &state_paths.read_settings()?),
     };
     // A daemon started with the previous built-in limits picks up the new defaults on restart
     // or upgrade; limits a user chose explicitly are kept.

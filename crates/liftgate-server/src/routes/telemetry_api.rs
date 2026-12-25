@@ -1,4 +1,5 @@
 use super::*;
+use crate::telemetry::change_settings;
 
 fn build_telemetry_snapshot<B: AcpBackend>(state: &AppState<B>) -> GatewayTelemetrySnapshot {
     let default_model = state.config.default_model.get();
@@ -234,22 +235,17 @@ pub(super) async fn handle_set_vision_offload<B: AcpBackend>(
         None
     };
 
-    let next = match query_opt.or(body_opt) {
-        Some(explicit) => {
-            state
-                .config
-                .vision_offload
-                .store(explicit, Ordering::Release);
-            explicit
-        }
-        None => !state
-            .config
-            .vision_offload
-            .fetch_xor(true, Ordering::AcqRel),
-    };
-    if let Some(ref settings_path) = state.config.settings_path {
-        crate::telemetry::sync_settings_json_bool_field(settings_path, "vision_offload", next);
-    }
+    let switch = &state.config.vision_offload;
+    let next = change_settings(state.config.settings_path.as_deref(), || {
+        let next = match query_opt.or(body_opt) {
+            Some(explicit) => {
+                switch.store(explicit, Ordering::Release);
+                explicit
+            }
+            None => !switch.fetch_xor(true, Ordering::AcqRel),
+        };
+        (next, vec![("vision_offload", next.into())])
+    });
     state.telemetry.notify_change();
     Json(json!({ "vision_offload_enabled": next })).into_response()
 }
@@ -290,22 +286,17 @@ pub(super) async fn handle_set_mcp_tool_bridge<B: AcpBackend>(
         None
     };
 
-    let next = match query_opt.or(body_opt) {
-        Some(explicit) => {
-            state
-                .config
-                .mcp_tool_bridge
-                .store(explicit, Ordering::Release);
-            explicit
-        }
-        None => !state
-            .config
-            .mcp_tool_bridge
-            .fetch_xor(true, Ordering::AcqRel),
-    };
-    if let Some(ref settings_path) = state.config.settings_path {
-        crate::telemetry::sync_settings_json_bool_field(settings_path, "mcp_tool_bridge", next);
-    }
+    let switch = &state.config.mcp_tool_bridge;
+    let next = change_settings(state.config.settings_path.as_deref(), || {
+        let next = match query_opt.or(body_opt) {
+            Some(explicit) => {
+                switch.store(explicit, Ordering::Release);
+                explicit
+            }
+            None => !switch.fetch_xor(true, Ordering::AcqRel),
+        };
+        (next, vec![("mcp_tool_bridge", next.into())])
+    });
     state.telemetry.notify_change();
     Json(json!({ "mcp_tool_bridge_enabled": next })).into_response()
 }

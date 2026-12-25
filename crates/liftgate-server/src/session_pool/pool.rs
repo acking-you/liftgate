@@ -1,3 +1,5 @@
+use liftgate_types::provider::ProviderId;
+
 use super::*;
 
 impl SessionPool {
@@ -859,19 +861,27 @@ impl SessionPool {
     }
 
     /// Ends the process of a worker and the cached sessions of its instance, unless something uses
-    /// it. No instance owns a worker whose place another one has taken.
+    /// it. A worker without an `id` belonged to the built-in instance before another one took its
+    /// place.
     pub(crate) async fn park_worker<B: AcpBackend>(&self, id: Option<&str>, backend: &Arc<B>) {
-        // A turn pins the worker before it has its first lease.
-        let exclusive = backend.worker_gate().map(|gate| gate.try_park());
-        if matches!(exclusive, Some(None))
-            || id.is_some_and(|id| self.is_worker_in_use(id, backend.as_ref()))
-        {
+        // No turn runs or starts while this is held.
+        let Some(permit) = liftgate_resource_budget::Permit::maintenance() else {
+            return;
+        };
+        if self.is_worker_in_use(id.unwrap_or(ProviderId::AGY), backend.as_ref()) {
             return;
         }
+        // The process can take a while to end. Turns only have to wait for that where the number of
+        // workers is limited and the next one needs the place of this one.
+        let is_limited = backend.worker_gate().is_some();
+        let mut permit = Some(permit);
         backend
             .park_if_idle(|| {
                 if let Some(id) = id {
                     self.evict_provider_sessions(id, backend.as_ref());
+                }
+                if !is_limited {
+                    permit = None;
                 }
             })
             .await;

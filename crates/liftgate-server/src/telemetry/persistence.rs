@@ -218,11 +218,24 @@ pub(super) fn persist_cache_file_atomic(
     write_compact_json_private(target, payload)
 }
 
-/// Atomically updates a single boolean field inside `settings.json` (creating the file if absent)
-/// while preserving all existing settings keys, and synchronizes any active sibling `daemon.json`
-/// owned by the current process (`pid == std::process::id()`).
-pub fn sync_settings_json_bool_field(settings_path: &Path, key: &str, value: bool) {
-    sync_settings_json_fields(settings_path, &[(key, serde_json::Value::from(value))]);
+/// Settings by their names in `settings.json`.
+pub type SettingValues = Vec<(&'static str, serde_json::Value)>;
+
+/// Changes settings of the running gateway with `apply`, and saves the values that it returns.
+/// The next change waits until this one is saved, so the files end up with what came last.
+pub fn change_settings<T>(
+    settings_path: Option<&Path>,
+    apply: impl FnOnce() -> (T, SettingValues),
+) -> T {
+    static CHANGE: Mutex<()> = Mutex::new(());
+    let _change = CHANGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (result, fields) = apply();
+    if let Some(path) = settings_path.filter(|_| !fields.is_empty()) {
+        save_settings(path, &fields);
+    }
+    result
 }
 
 fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
@@ -246,13 +259,8 @@ fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) ->
 /// Atomically sets `fields` inside `settings.json` (creating the file if absent) while preserving
 /// all other keys, and mirrors them into a sibling `daemon.json` owned by this process. There they
 /// no longer count as given by the command line, so a restart keeps the new values.
-pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
-    // Two changes at the same time must not write over each other in `daemon.json`.
-    static SAVING: Mutex<()> = Mutex::new(());
-    let _saving = SAVING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if fields.is_empty() || !persist_settings_fields(settings_path, fields) {
+fn save_settings(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
+    if !persist_settings_fields(settings_path, fields) {
         return;
     }
 

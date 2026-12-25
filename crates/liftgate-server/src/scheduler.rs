@@ -378,8 +378,7 @@ fn note_agy_catalogs<B: AcpBackend>(state: &AppState<B>) {
 }
 
 /// Ends the idle processes of Antigravity instances that no new turn can go to: they were turned
-/// off, maybe only tested, or another process has taken the place of this one. A turn on another
-/// instance does not have to wait for this.
+/// off, maybe only tested, or another process has taken the place of this one.
 async fn park_unused_agy<B: AcpBackend>(state: &AppState<B>) {
     let registry = state.telemetry.provider_registry();
     for (id, worker) in state.agy_backends.worker_candidates() {
@@ -387,7 +386,7 @@ async fn park_unused_agy<B: AcpBackend>(state: &AppState<B>) {
             .as_deref()
             .and_then(|id| registry.profile(&ProviderId::try_new(id).ok()?))
             .is_some_and(|profile| profile.enabled);
-        if !is_on {
+        if !is_on && !worker.needs_worker() {
             state.pool.park_worker(id.as_deref(), &worker).await;
         }
     }

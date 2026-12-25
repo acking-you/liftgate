@@ -11,17 +11,16 @@ use liftgate_route_graph::InstanceDirectory as _;
 use liftgate_types::config::{ModelId, ProxyUrl, is_proxy_disable_keyword};
 
 use super::*;
+use crate::telemetry::{SettingValues, change_settings};
 
-/// Writes `fields` into `settings.json` off the async workers.
-pub(super) async fn persist_settings_fields<B: AcpBackend>(
+/// Changes settings as [`change_settings`] does, off the async workers.
+pub(super) async fn change_settings_off_worker<B: AcpBackend>(
     state: &AppState<B>,
-    fields: Vec<(&'static str, Value)>,
+    apply: impl FnOnce() -> SettingValues + Send + 'static,
 ) {
-    let Some(path) = state.config.settings_path.clone() else {
-        return;
-    };
+    let path = state.config.settings_path.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        crate::telemetry::sync_settings_json_fields(&path, &fields);
+        change_settings(path.as_deref(), || ((), apply()));
     })
     .await;
 }
@@ -76,8 +75,13 @@ pub(super) async fn handle_set_default_model<B: AcpBackend>(
             ));
         }
     }
-    state.config.default_model.set(model.clone());
-    persist_settings_fields(&state, vec![("default_model", json!(model.as_str()))]).await;
+    let (live, next) = (state.config.default_model.clone(), model.clone());
+    change_settings_off_worker(&state, move || {
+        let value = json!(next.as_str());
+        live.set(next);
+        vec![("default_model", value)]
+    })
+    .await;
     state.telemetry.notify_change();
     Ok(Json(json!({ "default_model": model })).into_response())
 }

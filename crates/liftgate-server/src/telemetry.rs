@@ -16,7 +16,9 @@ use liftgate_types::{
         AuxiliaryTaskKind, CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolKind,
         CanonicalToolSpec, NormalizedTurnRequest, ProtocolDeveloperSlot, ReasoningEffort,
     },
-    config::{CacheHitThresholdBps, LowCacheRecordLimit},
+    config::{
+        CacheHitThresholdBps, ContextCaptureDiskMib, ContextCaptureRecordLimit, LowCacheRecordLimit,
+    },
     harness_prompt::{DetectedHarness, explain_developer_slot_rewrites},
     pricing::{
         ModelPrice, PricingResponse, UsageResponse, UsageSeriesResponse, UsageSummary, UsageTokens,

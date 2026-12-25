@@ -3,8 +3,6 @@
 //! `daemon.json` keeps what was given, so that a restart and an update can tell it from what came
 //! from the file. A change in the dashboard is saved in the file and takes the option away.
 
-use std::collections::BTreeSet;
-
 use liftgate_types::config::{
     CacheHitThresholdBps, ContextCaptureDiskMib, ContextCaptureRecordLimit, LowCacheRecordLimit,
     ModelId,
@@ -71,74 +69,52 @@ impl StartOptions {
         })
     }
 
-    /// What was given to a gateway from before v0.3.64, which did not write it down: whatever is
-    /// not as `settings` say. `saved` are the names in that file.
-    pub(crate) fn given_before(
-        old: &DaemonState,
-        settings: &LiftgateSettings,
-        saved: &BTreeSet<String>,
-    ) -> Self {
-        // An option that gives the default cannot be told from an edit of the file, which the
-        // gateway did not read. The edit is more likely.
-        fn other<T: PartialEq>(used: T, saved: T, unset: T) -> Option<T> {
-            (used != saved && used != unset).then_some(used)
+    /// What a gateway from before v0.3.64 keeps of its last start. It did not write down what was
+    /// given, so this goes by what can have set each value.
+    pub(crate) fn given_before(old: &DaemonState, settings: &LiftgateSettings) -> Self {
+        // Only the user can have set another value than the default in the file, so that counts.
+        // Without one, the last start was given what it used.
+        fn option<T: PartialEq>(used: T, saved: T, unset: T) -> Option<T> {
+            (saved == unset && used != unset).then_some(used)
         }
-        let is_saved = |name: &str| saved.contains(name);
         // The contents of requests stay out of files if one of the two says so.
-        let capture = |name: &str, was_on: bool, is_on: bool| {
-            (was_on != is_on && !(was_on && is_saved(name))).then_some(was_on)
-        };
+        let capture = |was_on: bool, is_on: bool| (!was_on && is_on).then_some(false);
         let unset = LiftgateSettings::default();
         let fallback = ModelId::fallback_primary();
-        let model = Some(old.default_model.as_str()).filter(|model| !model.is_empty());
-        let model = model.and_then(|model| {
-            let saved = settings.saved_default_model().unwrap_or(fallback.as_str());
-            other(model, saved, fallback.as_str())
-        });
+        let model = option(
+            old.default_model.as_str(),
+            settings.saved_default_model().unwrap_or(fallback.as_str()),
+            fallback.as_str(),
+        );
         Self {
-            default_model: model.map(str::to_owned),
-            vision_offload: other(
+            default_model: model.filter(|m| !m.is_empty()).map(str::to_owned),
+            vision_offload: option(
                 old.vision_offload,
                 settings.vision_offload,
                 unset.vision_offload,
             ),
-            mcp_tool_bridge: other(
+            mcp_tool_bridge: option(
                 old.mcp_tool_bridge,
                 settings.mcp_tool_bridge,
                 unset.mcp_tool_bridge,
             ),
-            max_context_captures: other(
+            // The Cache page changed only the file.
+            max_low_cache_records: None,
+            low_cache_threshold_bps: None,
+            capture_low_cache_request_details: capture(
+                old.capture_low_cache_request_details,
+                settings.capture_low_cache_request_details,
+            ),
+            capture_full_context: capture(old.capture_full_context, settings.capture_full_context),
+            max_context_captures: option(
                 old.max_context_captures,
                 settings.max_context_captures,
                 unset.max_context_captures,
             ),
-            max_context_capture_mib: other(
+            max_context_capture_mib: option(
                 old.max_context_capture_mib,
                 settings.max_context_capture_mib,
                 unset.max_context_capture_mib,
-            ),
-            // What the Cache page changed was only in the file.
-            max_low_cache_records: other(
-                old.max_low_cache_records,
-                settings.max_low_cache_records,
-                unset.max_low_cache_records,
-            )
-            .filter(|_| !is_saved("max_low_cache_records")),
-            low_cache_threshold_bps: other(
-                old.low_cache_threshold_bps,
-                settings.low_cache_threshold_bps,
-                unset.low_cache_threshold_bps,
-            )
-            .filter(|_| !is_saved("low_cache_threshold_bps")),
-            capture_low_cache_request_details: capture(
-                "capture_low_cache_request_details",
-                old.capture_low_cache_request_details,
-                settings.capture_low_cache_request_details,
-            ),
-            capture_full_context: capture(
-                "capture_full_context",
-                old.capture_full_context,
-                settings.capture_full_context,
             ),
         }
     }

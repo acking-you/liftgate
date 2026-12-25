@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::Value;
@@ -404,7 +404,7 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
     // A restart keeps what the command line gave, unless the page changed it since, and takes the
     // rest from the user's file. Only what the page changed gets into that file.
     let settings = gateway.dir.join("settings.json");
-    let edit = |path: &std::path::Path, change: &dyn Fn(&mut Value)| {
+    let edit = |path: &Path, change: &dyn Fn(&mut Value)| {
         let mut json: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         change(&mut json);
         fs::write(path, json.to_string()).unwrap();
@@ -413,42 +413,71 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
         success(gateway.command("restart").args(args).output().unwrap());
         gateway.api("GET", "/api/telemetry/snapshot", "")
     };
-    restart(&[
-        "--capture-full-context",
-        "true",
-        "--low-cache-threshold-pct",
-        "40",
+    let first = restart(&[
+        "--vision-offload=true",
+        "--capture-full-context=true",
+        "--max-context-captures=3",
+        "--low-cache-capture-payload=true",
+        "--low-cache-threshold-pct=40",
+        "--default-model=start-choice",
     ]);
-    gateway.api(
-        "POST",
-        "/api/telemetry/cache-config",
-        r#"{"capture_request_details":false,"low_cache_threshold_bps":8550}"#,
-    );
-    gateway.api(
-        "PUT",
-        "/api/settings/default-model",
-        r#"{"model":"page-choice","force":true}"#,
-    );
-    edit(&settings, &|file| file["max_context_captures"] = 7.into());
+    // The form of the page sends both of its values. All requests come at the same time.
+    let limit = &first["cache_telemetry"]["max_low_cache_records"];
+    let form = format!(r#"{{"max_low_cache_records":{limit},"low_cache_threshold_bps":8550}}"#);
+    let cache = "/api/telemetry/cache-config";
+    std::thread::scope(|scope| {
+        for (method, path, body) in [
+            ("POST", cache, &*form),
+            ("POST", cache, r#"{"capture_request_details":false}"#),
+            (
+                "POST",
+                "/api/telemetry/context-capture",
+                r#"{"max_records":7}"#,
+            ),
+            (
+                "PUT",
+                "/api/settings/default-model",
+                r#"{"model":"page-choice","force":true}"#,
+            ),
+        ] {
+            let gateway = &gateway;
+            scope.spawn(move || gateway.api(method, path, body));
+        }
+    });
+    edit(&settings, &|file| {
+        for name in [
+            "capture_full_context",
+            "max_low_cache_records",
+            "vision_offload",
+        ] {
+            assert!(file.get(name).is_none(), "{name}: {file}");
+        }
+        file["max_low_cache_records"] = 9.into();
+    });
     for is_earlier_version in [false, true] {
         if is_earlier_version {
-            // It left the old value here, and did not say what the command line gave.
-            edit(&gateway.dir.join("daemon.json"), &|file| {
-                file["capture_low_cache_request_details"] = true.into();
-                file.as_object_mut().unwrap().remove("command_line");
+            // It did not say what the command line gave, and kept old values of the page here.
+            edit(&gateway.dir.join("daemon.json"), &|state| {
+                state.as_object_mut().unwrap().remove("command_line");
+                state["default_model"] = "launch-choice".into();
+                state["low_cache_threshold_bps"] = 4000.into();
+                state["capture_low_cache_request_details"] = true.into();
+                state["capture_full_context"] = false.into();
+            });
+            edit(&settings, &|file| {
+                file["capture_full_context"] = true.into()
             });
         }
         let live = restart(&[]);
         let (cache, context) = (&live["cache_telemetry"], &live["context_capture"]);
-        assert_eq!(cache["capture_request_details"], false);
+        assert_eq!(cache["max_low_cache_records"], 9);
         assert_eq!(cache["low_cache_threshold_bps"], 8550);
         assert_eq!(context["max_records"], 7);
-        assert_eq!(context["enabled"], true);
+        assert_eq!(live["vision_offload_enabled"], true);
         assert_eq!(live["acp_process"]["default_model"], "page-choice");
-    }
-    let file: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
-    for name in ["capture_full_context", "max_low_cache_records"] {
-        assert!(file.get(name).is_none(), "{name}: {file}");
+        // The contents of requests are only saved if nothing said no.
+        assert_eq!(cache["capture_request_details"], false);
+        assert_eq!(context["enabled"], !is_earlier_version);
     }
 
     success(gateway.command("stop").output().unwrap());

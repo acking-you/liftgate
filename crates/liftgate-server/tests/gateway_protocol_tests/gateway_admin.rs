@@ -159,6 +159,38 @@ async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
     Ok(())
 }
 
+#[test]
+fn the_settings_file_keeps_the_later_of_two_changes() -> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_server::telemetry::change_settings;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let dir = std::env::temp_dir().join(format!("lg-settings-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("settings.json");
+    let live = AtomicU64::new(0);
+    let apply = |value| {
+        live.store(value, Ordering::Release);
+        ((), vec![("max_low_cache_records", value.into())])
+    };
+    let (saved, other) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        change_settings(Some(&path), || {
+            let first = apply(1);
+            let (apply, path) = (&apply, &path);
+            scope.spawn(move || {
+                change_settings(Some(path), || apply(2));
+                saved.send(())
+            });
+            // If the second one could get in between, it would do so now.
+            let _ = other.recv_timeout(std::time::Duration::from_millis(200));
+            first
+        });
+    });
+    let file: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(file["max_low_cache_records"], live.load(Ordering::Acquire));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn assistant_requires_the_local_dashboard_origin_and_gateway_key()
 -> Result<(), Box<dyn std::error::Error>> {

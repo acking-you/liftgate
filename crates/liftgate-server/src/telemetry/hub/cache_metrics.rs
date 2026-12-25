@@ -56,48 +56,41 @@ impl TelemetryHub {
         capture_request_details: Option<bool>,
     ) -> CacheTelemetrySummary {
         let now_ms = unix_timestamp_ms();
-        let changed = [
-            max_low_cache_records.map(|limit| ("max_low_cache_records", limit.get().into())),
-            low_cache_threshold_bps.map(|bps| ("low_cache_threshold_bps", bps.get().into())),
-            capture_request_details.map(|on| ("capture_low_cache_request_details", on.into())),
-        ];
-        let (summary, prepared, settings_path, evicted, payload_dir) = {
-            let mut guard = match self.inner.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            let mut evicted = Vec::new();
-            if let Some(limit) = max_low_cache_records {
-                guard.cache_store.max_low_cache_records = limit;
-                evicted = trim_records_to_cap(
-                    &mut guard.cache_store.file_state.low_cache_records,
-                    limit.get(),
-                );
-            }
-            if let Some(threshold) = low_cache_threshold_bps {
-                guard.cache_store.low_cache_threshold_bps = threshold;
-            }
-            if let Some(capture) = capture_request_details {
-                guard.cache_store.capture_request_details = capture;
-            }
-            guard.cache_store.revision = guard.cache_store.revision.saturating_add(1);
-            let prepared = guard.cache_store.prepare_persist_payload(now_ms);
-            let settings_path = guard.cache_store.settings_path.clone();
-            let payload_dir = guard.cache_store.payload_dir.clone();
-            (
-                guard.cache_store.summary(),
-                prepared,
-                settings_path,
-                evicted,
-                payload_dir,
-            )
-        };
+        let settings_path = self.lock_inner().cache_store.settings_path.clone();
+        let (summary, prepared, evicted, payload_dir) =
+            change_settings(settings_path.as_deref(), || {
+                let mut guard = self.lock_inner();
+                let store = &mut guard.cache_store;
+                let mut evicted = Vec::new();
+                let mut changed = Vec::new();
+                if let Some(limit) =
+                    max_low_cache_records.filter(|limit| *limit != store.max_low_cache_records)
+                {
+                    store.max_low_cache_records = limit;
+                    evicted =
+                        trim_records_to_cap(&mut store.file_state.low_cache_records, limit.get());
+                    changed.push(("max_low_cache_records", limit.get().into()));
+                }
+                if let Some(threshold) =
+                    low_cache_threshold_bps.filter(|bps| *bps != store.low_cache_threshold_bps)
+                {
+                    store.low_cache_threshold_bps = threshold;
+                    changed.push(("low_cache_threshold_bps", threshold.get().into()));
+                }
+                if let Some(capture) =
+                    capture_request_details.filter(|on| *on != store.capture_request_details)
+                {
+                    store.capture_request_details = capture;
+                    changed.push(("capture_low_cache_request_details", capture.into()));
+                }
+                store.revision = store.revision.saturating_add(1);
+                let prepared = store.prepare_persist_payload(now_ms);
+                let payload_dir = store.payload_dir.clone();
+                ((store.summary(), prepared, evicted, payload_dir), changed)
+            });
 
         remove_payload_files(payload_dir.as_deref(), &evicted);
         self.flush_prepared_persist(prepared);
-        if let Some(path) = settings_path {
-            sync_settings_json_fields(&path, &changed.into_iter().flatten().collect::<Vec<_>>());
-        }
         self.notify_change();
         summary
     }
