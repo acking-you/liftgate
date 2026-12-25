@@ -89,14 +89,15 @@ impl ResponseHistory {
         };
         let base = req.take_base_instructions();
         req.drop_first_messages(exchange::repeated(&req.messages, &stored));
-        // The first `instructions` of a conversation stay. New ones wait for the next question if a
-        // result comes first, because nothing may stand between a call and its result.
+        // The first `instructions` of a conversation stay. New ones wait for the next question,
+        // because nothing may stand between a call and its result.
         let mut slots = stored.developer_slots.iter();
-        if let Some((message, slot)) = base
+        let mut messages = req.messages.iter();
+        if let Some(base) = base
             && !slots.any(ProtocolDeveloperSlot::is_base)
-            && !req.messages.first().is_some_and(exchange::has_result)
+            && let Some(at) = messages.position(|msg| !exchange::has_result(msg))
         {
-            req.prepend_history_with_slots(vec![message], vec![slot]);
+            req.insert_base_instructions(at, base);
         }
         let messages = stored.messages.len();
         req.prepend_history_with_slots(stored.messages, stored.developer_slots);

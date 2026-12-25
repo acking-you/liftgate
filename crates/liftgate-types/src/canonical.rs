@@ -720,12 +720,11 @@ impl NormalizedTurnRequest {
         }
     }
 
-    /// Takes out the top-level instructions. [`Self::prepend_history_with_slots`] can put them back,
-    /// in front of what is left then.
-    pub fn take_base_instructions(&mut self) -> Option<(CanonicalMessage, ProtocolDeveloperSlot)> {
+    /// Takes out the top-level instructions, as a message of their own.
+    pub fn take_base_instructions(&mut self) -> Option<CanonicalMessage> {
         let mut slots = self.developer_slots.iter();
         let at = slots.position(ProtocolDeveloperSlot::is_base)?;
-        let mut base = self.developer_slots.remove(at);
+        let base = self.developer_slots.remove(at);
         let msg = self.messages.get_mut(base.msg_index)?;
         let part =
             (base.part_index < msg.parts.len()).then(|| msg.parts.remove(base.part_index))?;
@@ -744,8 +743,24 @@ impl NormalizedTurnRequest {
                 slot.msg_index -= 1;
             }
         }
-        (base.msg_index, base.part_index) = (0, 0);
-        Some((taken, base))
+        Some(taken)
+    }
+
+    /// Puts the top-level instructions back, in front of the message at `msg_index`.
+    pub fn insert_base_instructions(&mut self, msg_index: usize, instructions: CanonicalMessage) {
+        let next = self
+            .developer_slots
+            .partition_point(|slot| slot.msg_index < msg_index);
+        for slot in self.developer_slots.iter_mut().skip(next) {
+            slot.msg_index += 1;
+        }
+        let slot = ProtocolDeveloperSlot {
+            msg_index,
+            part_index: 0,
+            kind: ProtocolDeveloperSlotKind::PrimaryBase,
+        };
+        self.developer_slots.insert(next, slot);
+        self.messages.insert(msg_index, instructions);
     }
 
     /// Takes out the first messages, for a history that has them already.

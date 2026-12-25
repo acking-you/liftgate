@@ -2248,7 +2248,7 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
     let registry = state.telemetry.provider_registry();
     registry.responses().flush().await;
 
-    let (backend, _, app) = start((0..7).map(|_| says("Hello.")).collect()).await?;
+    let (backend, _, app) = start((0..8).map(|_| says("Hello.")).collect()).await?;
     steps.extend(refer(read["output"].as_array().unwrap().clone()));
     steps.push(json!({"role":"user","content":"After the restart"}));
     let mut whole = vec![json!({"role":"user","content":"The word is BLUEBIRD"})];
@@ -2293,6 +2293,13 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
     let prompt = last_prompt(&backend);
     assert!(prompt.contains("What was the word?"), "{prompt}");
     assert!(!prompt.contains("BLUEBIRD"), "{prompt}");
+    // The first instructions stand in front of the question, not between a call and its result.
+    let mut input = answered(&note, "a bird").split_off(2);
+    input.push(json!({"role":"user","content":"What was the word?"}));
+    ask(&app, &note["id"], json!(input)).await?;
+    let prompt = last_prompt(&backend);
+    let places = ["notes.md", "a bird", "Be brief.", "What was"].map(|part| prompt.find(part));
+    assert!(places[0].is_some() && places.is_sorted(), "{prompt}");
     // The model gets a note for an answer that is not stored, but none for its thoughts. A result
     // keeps a call in front of it. An ID can be anything where it is no reference.
     let mut lost = ["msg_unknown", "msg_unknown", "rs_unknown", "fc_unknown"]
@@ -2312,7 +2319,7 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
     let (status, refused) = ask(&app, &unknown, json!("Hello?")).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"]["code"], "previous_response_not_found");
-    assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 7);
+    assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 8);
     Ok(())
 }
 

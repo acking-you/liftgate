@@ -4,10 +4,10 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use liftgate_types::canonical::{
-    CanonicalMessage, CanonicalPart, CanonicalRole, ProtocolDeveloperSlot, normalize_tool_call_stem,
+    CanonicalMessage, CanonicalPart, CanonicalRole, normalize_tool_call_stem,
 };
 use liftgate_types::openai::HOSTED_IMAGE_TOOL;
-use liftgate_types::session_key::{ResentHistory, canonical_arguments};
+use liftgate_types::session_key::ResentHistory;
 
 use crate::store::{Conversation, HOSTED_IMAGE_RESULT, is_large_picture, without_large_pictures};
 
@@ -51,66 +51,82 @@ fn is_same(sent: &CanonicalMessage, stored: &CanonicalMessage) -> bool {
 /// answer, and send the question, the calls and their results again.
 pub(crate) fn repeated(sent: &[CanonicalMessage], stored: &Conversation) -> usize {
     let history = ResentHistory::of(&stored.messages);
+    let mut end = 0;
+    let mine = runs(sent).filter_map(|run| {
+        end += run.len();
+        Some((end, mark(history, run, None)?))
+    });
+    let mut mine: Vec<_> = mine.collect();
+    // The last one is always new.
+    mine.pop();
     let base = stored.developer_slots.iter().find(|slot| slot.is_base());
-    // Something has to be new.
-    let mine = marks(history, sent, None).filter(|&(end, _)| end < sent.len());
-    let mine: Vec<_> = mine.collect();
-    let theirs = marks(history, &stored.messages, base).rev();
+    let base = base.and_then(|slot| {
+        stored
+            .messages
+            .get(slot.msg_index)?
+            .parts
+            .get(slot.part_index)
+    });
+    let theirs = runs(&stored.messages)
+        .rev()
+        .filter_map(|run| mark(history, run, base));
     let theirs: Vec<_> = theirs.take(mine.len()).collect();
     let mut beginnings = (1..=theirs.len()).rev().filter_map(|len| mine.get(..len));
     let longest = beginnings.find(|mine| {
         let mut pairs = mine.iter().rev().zip(&theirs);
-        pairs.all(|((_, mine), (_, stored))| mine == stored)
+        pairs.all(|((_, mine), stored)| mine == stored)
     });
     longest.and_then(<[_]>::last).map_or(0, |&(end, _)| end)
 }
 
-/// The place after each message that a client can send again, and a mark to know it by. The `base`
-/// instructions are no part of the messages. Neither are thoughts and what the gateway drew itself.
-fn marks<'a>(
+/// An answer stands in more than one message if the client began it.
+fn runs(messages: &[CanonicalMessage]) -> impl DoubleEndedIterator<Item = &[CanonicalMessage]> {
+    let is_answer = |msg: &CanonicalMessage| msg.role == CanonicalRole::Assistant;
+    messages.chunk_by(move |one, next| is_answer(one) && is_answer(next))
+}
+
+/// By this mark a message is known again, if a client can send anything of it. Thoughts do not count,
+/// nor pictures that the gateway drew itself. The `base` instructions are no part of the messages.
+fn mark(
     history: ResentHistory,
-    messages: &'a [CanonicalMessage],
-    base: Option<&'a ProtocolDeveloperSlot>,
-) -> impl DoubleEndedIterator<Item = (usize, u64)> + 'a {
+    run: &[CanonicalMessage],
+    base: Option<&CanonicalPart>,
+) -> Option<u64> {
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
-    messages.iter().enumerate().filter_map(move |(at, msg)| {
-        let base = base.filter(|slot| slot.msg_index == at);
-        let parts = history.lasting_parts(msg).iter().enumerate();
-        let parts = parts.filter(|(at, _)| base.is_none_or(|slot| slot.part_index != *at));
-        let mut text = String::new();
-        let others = parts.filter_map(|(_, part)| match part {
-            // A client can join texts that stand apart here.
-            CanonicalPart::Text(part) => {
-                text.push_str(&history.stable_text(msg.role, part));
-                None
-            }
-            CanonicalPart::ImageBase64 {
-                media_type, data, ..
-            } => Some(hasher.hash_one((media_type, data))),
-            CanonicalPart::ToolCall {
-                call_id,
-                name,
-                arguments,
-                ..
-            } if name != HOSTED_IMAGE_TOOL => {
-                let arguments = canonical_arguments(name, arguments);
-                Some(hasher.hash_one((normalize_tool_call_stem(call_id), name, arguments)))
-            }
-            CanonicalPart::ToolResult {
-                call_id,
-                output,
-                is_error,
-            } if output != HOSTED_IMAGE_RESULT => {
-                Some(hasher.hash_one((normalize_tool_call_stem(call_id), output, is_error)))
-            }
-            _ => None,
-        });
-        let others: Vec<_> = others.collect();
-        // Some clients leave out what was said before a call.
-        let text = Some(text.trim()).filter(|text| !text.is_empty() && calls(msg).next().is_none());
-        (text.is_some() || !others.is_empty())
-            .then(|| (at + 1, hasher.hash_one((msg.role, others, text))))
-    })
+    let role = run.first()?.role;
+    let is_base = |part: &CanonicalPart| base.is_some_and(|base| std::ptr::eq(base, part));
+    let parts = run.iter().flat_map(|msg| history.lasting_parts(msg));
+    let parts: Vec<_> = parts.filter(|part| !is_base(part)).collect();
+    let others = parts.iter().filter_map(|part| match part {
+        CanonicalPart::ImageBase64 {
+            media_type, data, ..
+        } => Some(hasher.hash_one((media_type, data))),
+        CanonicalPart::ToolCall { call_id, name, .. } if name != HOSTED_IMAGE_TOOL => {
+            Some(hasher.hash_one((normalize_tool_call_stem(call_id), name)))
+        }
+        CanonicalPart::ToolResult {
+            call_id,
+            output,
+            is_error,
+        } if output != HOSTED_IMAGE_RESULT => {
+            Some(hasher.hash_one((normalize_tool_call_stem(call_id), output, is_error)))
+        }
+        _ => None,
+    });
+    let others: Vec<_> = others.collect();
+    let text = match role {
+        // The ID of a call names the answer. Some clients leave out what was said before it.
+        CanonicalRole::Assistant if !others.is_empty() => String::new(),
+        CanonicalRole::Assistant => history.stable_answer(parts),
+        CanonicalRole::User => {
+            let texts = parts.into_iter().filter_map(|part| match part {
+                CanonicalPart::Text(text) => Some(history.stable_text(role, text)),
+                _ => None,
+            });
+            texts.collect::<String>().trim().to_owned()
+        }
+    };
+    (!others.is_empty() || !text.is_empty()).then(|| hasher.hash_one((role, others, text)))
 }
 
 /// Whether a request has more than one turn of the user, so that it can do without a stored part.

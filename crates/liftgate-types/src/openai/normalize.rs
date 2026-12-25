@@ -63,19 +63,18 @@ pub fn normalize_responses_request_with_options(
         }
     }
 
-    if let Some(json_directive) = response_format_directive(req.text.as_ref())
-        && let Some(wrapped) =
-            wrap_developer_instructions_block_with_options(&json_directive, false)
-    {
-        push_part(
-            &mut messages,
-            CanonicalRole::User,
-            CanonicalPart::Text(wrapped),
-        );
-    }
+    // The format of the answer comes first. But nothing may stand between a call and its result.
+    let mut format = response_format_directive(req.text.as_ref())
+        .and_then(|format| wrap_developer_instructions_block_with_options(&format, false));
+    let mut push_format = |messages: &mut Vec<CanonicalMessage>| {
+        if let Some(format) = format.take() {
+            push_part(messages, CanonicalRole::User, CanonicalPart::Text(format));
+        }
+    };
 
     match &req.input {
         Some(ResponseInput::Text(text)) => {
+            push_format(&mut messages);
             has_conversational_input = true;
             messages.push(CanonicalMessage {
                 role: CanonicalRole::User,
@@ -87,6 +86,9 @@ pub fn normalize_responses_request_with_options(
                 let kind = item.item_type.as_deref().unwrap_or("message");
                 if kind != "agent_message" {
                     trailing_agent_messages = 0;
+                }
+                if !kind.ends_with("_output") {
+                    push_format(&mut messages);
                 }
                 if let Some(id) = item.reference() {
                     // The gateway has put every item that it has in the place of its reference.
@@ -331,6 +333,7 @@ pub fn normalize_responses_request_with_options(
         }
         None => {}
     }
+    push_format(&mut messages);
 
     if let Some(compaction_inst) = deferred_compaction_instructions
         && let Some(wrapped) =

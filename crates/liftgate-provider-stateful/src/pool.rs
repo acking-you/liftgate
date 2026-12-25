@@ -605,9 +605,13 @@ fn hash_message(history: ResentHistory, message: &CanonicalMessage, hasher: &mut
     let calls = parts
         .iter()
         .any(|part| matches!(part, CanonicalPart::ToolCall { .. }));
+    let is_answer = message.role == CanonicalRole::Assistant;
+    if is_answer && !calls {
+        history.stable_answer(parts).hash(hasher);
+    }
     for part in parts {
         match part {
-            CanonicalPart::Text(_) if calls => {}
+            CanonicalPart::Text(_) if is_answer => {}
             CanonicalPart::Text(t) => {
                 let stable = history.stable_text(message.role, t);
                 // A harness drops a part that it leaves nothing of.

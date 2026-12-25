@@ -299,7 +299,7 @@ fn feed_message_hash(history: ResentHistory, hasher: &mut Sha256, msg: &Canonica
                 hasher.update(if *is_custom { b"ctool:" } else { b"ftool:" });
                 hasher.update(name.as_bytes());
                 hasher.update(b":");
-                hasher.update(canonical_arguments(name, arguments).as_bytes());
+                hasher.update(canonicalize_tool_call_for_hash(name, arguments).as_bytes());
                 hasher.update(b"\x1d");
             }
             CanonicalPart::ToolResult {
@@ -359,7 +359,7 @@ fn feed_dialogue_message_hash(history: ResentHistory, hasher: &mut Sha256, msg: 
                 hasher.update(if *is_custom { b"ctool:" } else { b"ftool:" });
                 hasher.update(name.as_bytes());
                 hasher.update(b":");
-                hasher.update(canonical_arguments(name, arguments).as_bytes());
+                hasher.update(canonicalize_tool_call_for_hash(name, arguments).as_bytes());
                 hasher.update(b"\x1d");
             }
             CanonicalPart::ToolResult {
@@ -663,9 +663,7 @@ pub fn request_resend_fingerprint(
     hasher.finalize().into()
 }
 
-/// The arguments of a call as they stay the same, however a client writes them.
-#[must_use]
-pub fn canonical_arguments(name: &str, raw: &str) -> String {
+fn canonicalize_tool_call_for_hash(name: &str, raw: &str) -> String {
     if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) {
         if name == INTERNAL_CODEX_LOCAL_SHELL_TOOL
             && let serde_json::Value::Object(map) = &mut val

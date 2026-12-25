@@ -81,6 +81,20 @@ impl ResentHistory {
         }
     }
 
+    /// What an answer says, to know it again. The gateway cuts the line breaks between the texts of
+    /// an answer, and a client can join them.
+    #[must_use]
+    pub fn stable_answer<'a>(self, parts: impl IntoIterator<Item = &'a CanonicalPart>) -> String {
+        let mut said = String::new();
+        for part in parts {
+            if let CanonicalPart::Text(text) = part {
+                let text = self.stable_text(CanonicalRole::Assistant, text);
+                said.extend(text.split(['\r', '\n']));
+            }
+        }
+        said.trim().to_owned()
+    }
+
     /// Whether `message` holds nothing but a question on the side, which the client leaves out of
     /// the next request together with its answer.
     #[must_use]

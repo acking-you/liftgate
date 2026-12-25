@@ -194,6 +194,24 @@ fn agents_sdk_responses_bodies_are_accepted() -> Result<(), Box<dyn std::error::
     )));
     assert!(norm.tool_constraints.is_none());
     let mut next = req;
+    // Next to a named response only the result is new. The format of the answer may not stand
+    // between it and its call.
+    next.input = Some(serde_json::from_value(json!([
+        { "type": "function_call_output", "call_id": "call_1", "output": "hello" }
+    ]))?);
+    next.text = Some(serde_json::from_value(
+        json!({ "format": { "type": "json_object" } }),
+    )?);
+    let norm = normalize_responses_request(&next)?;
+    let parts: Vec<_> = norm.messages.iter().flat_map(|msg| &msg.parts).collect();
+    assert!(
+        matches!(parts[..], [
+            CanonicalPart::Text(instructions),
+            CanonicalPart::ToolResult { .. },
+            CanonicalPart::Text(format),
+        ] if instructions.contains("WorkBuddy") && format.contains("JSON object")),
+        "{parts:?}"
+    );
     next.tool_choice = Some(json!({"type":"custom","name":"read_file"}));
     assert!(matches!(
         normalize_responses_request(&next),
