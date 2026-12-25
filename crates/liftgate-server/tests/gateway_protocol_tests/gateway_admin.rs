@@ -108,6 +108,8 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
 #[tokio::test]
 async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_types::provider::ProviderId;
+
     let probe = "/api/telemetry/agy/models";
     let model = AvailableModel {
         model_id: "gemini-4-carbon-high".to_owned(),
@@ -116,7 +118,9 @@ async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
     for catalog in [Vec::new(), vec![model.clone()]] {
         let mut backend = MockAcpBackend::new(Vec::new());
         backend.catalog.clone_from(&catalog);
-        let app = test_app_with_key(Arc::new(backend), 30, Some("test-key"));
+        let state = test_state(Arc::new(backend), 30, Some("test-key"));
+        let registry = state.telemetry.provider_registry();
+        let app = build_router(state);
         let anonymous = app
             .clone()
             .oneshot(Request::get(probe).body(Body::empty())?)
@@ -141,6 +145,16 @@ async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
                 assert_eq!(menu["data"][0]["id"], model.model_id);
             }
         }
+        // The question does not start an instance that is turned off.
+        registry.set_active_provider(&ProviderId::try_new("codex-app-server")?)?;
+        registry.set_provider_enabled(&ProviderId::agy(), false)?;
+        let request = Request::get(probe)
+            .header("authorization", "Bearer test-key")
+            .header("x-liftgate-client", "cli")
+            .header("host", "127.0.0.1")
+            .body(Body::empty())?;
+        let response = app.oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
     Ok(())
 }

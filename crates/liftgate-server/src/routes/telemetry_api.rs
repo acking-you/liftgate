@@ -511,6 +511,7 @@ fn private_dashboard_denial(req: &Request, api_key: Option<&str>) -> Option<Resp
 
 /// Return only the built-in account's ACP models. The public model menu also
 /// includes overrides and a synthetic default, neither of which proves login.
+/// An instance that is turned off is not started for this.
 pub(super) async fn handle_agy_catalog<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,
@@ -522,7 +523,7 @@ pub(super) async fn handle_agy_catalog<B: AcpBackend>(
         .telemetry
         .provider_registry()
         .profile(&liftgate_types::provider::ProviderId::agy())
-        .filter(|p| p.driver == ProviderDriverKind::AgyAcp)
+        .filter(|p| p.enabled && p.driver == ProviderDriverKind::AgyAcp)
     else {
         return StatusCode::NOT_FOUND.into_response();
     };

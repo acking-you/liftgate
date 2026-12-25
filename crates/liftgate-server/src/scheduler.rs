@@ -404,6 +404,27 @@ async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
         );
         state.telemetry.notify_change();
     }
+    // An instance that was turned off, or only tested, keeps no process.
+    for profile in state
+        .telemetry
+        .provider_registry()
+        .config_snapshot()
+        .providers
+    {
+        if !profile.enabled
+            && profile.driver == ProviderDriverKind::AgyAcp
+            && let Some(backend) = state.agy_backends.cached_backend(profile.id.as_str())
+        {
+            for worker in
+                std::iter::once(&backend).chain(state.agy_backends.client_workspace_for(&backend))
+            {
+                state
+                    .pool
+                    .park_worker(profile.id.as_str(), worker.as_ref())
+                    .await;
+            }
+        }
+    }
     if limits.park_idle_worker
         && state.pool.idle_and_active_counts() == (0, 0)
         && state.pool.suspended_count() == 0

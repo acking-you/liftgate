@@ -822,21 +822,11 @@ impl SessionPool {
             let Some(_exclusive) = gate.try_park() else {
                 continue;
             };
-            if let Some(id) = &id {
-                let pool = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if pool.active_leases.values().any(|lease| {
-                    &lease.provider_id == id
-                        && lease.client_workspace == backend.uses_client_workspace()
-                }) || pool.suspended_sessions.iter().any(|entry| {
-                    &entry.provider_id == id
-                        && entry.resumable_config.client_workspace
-                            == backend.uses_client_workspace()
-                }) {
-                    continue;
-                }
+            if id
+                .as_ref()
+                .is_some_and(|id| self.is_worker_in_use(id, backend.as_ref()))
+            {
+                continue;
             }
             let mut released = false;
             backend
@@ -851,6 +841,33 @@ impl SessionPool {
                 break;
             }
         }
+    }
+
+    /// Whether a live lease or a pending tool result needs the worker of this instance.
+    fn is_worker_in_use<B: AcpBackend>(&self, id: &str, backend: &B) -> bool {
+        let client = backend.uses_client_workspace();
+        let pool = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.active_leases
+            .values()
+            .any(|lease| lease.provider_id == id && lease.client_workspace == client)
+            || pool.suspended_sessions.iter().any(|entry| {
+                entry.provider_id == id && entry.resumable_config.client_workspace == client
+            })
+    }
+
+    /// Ends the process of an instance and its cached sessions, unless something uses it.
+    pub(crate) async fn park_worker<B: AcpBackend>(&self, id: &str, backend: &B) {
+        if self.is_worker_in_use(id, backend) {
+            return;
+        }
+        backend
+            .park_if_idle(|| {
+                self.evict_provider_sessions(id, backend);
+            })
+            .await;
     }
 
     /// Whether retiring the idle cache would interrupt a live lease or a

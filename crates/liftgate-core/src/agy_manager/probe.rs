@@ -1,4 +1,5 @@
 use liftgate_provider_instances::{AgyHome, AgySessionFolder};
+use liftgate_types::provider::ProviderId;
 
 use super::*;
 
@@ -38,11 +39,21 @@ fn extract_version_token(raw: &str) -> Option<String> {
     Some(first_line.to_owned())
 }
 
+/// The running gateway that uses this `agy` with the built-in instance. If that one is turned off,
+/// the gateway does not run it, and the CLI is asked itself.
 fn matching_gateway(
     state_paths: &StatePaths,
     agy_path: &Path,
     proxy: Option<&ProxyUrl>,
 ) -> Option<GatewayClient> {
+    let registry = state_paths.read_provider_registry();
+    if registry
+        .providers
+        .iter()
+        .any(|p| p.id == ProviderId::agy() && !p.enabled)
+    {
+        return None;
+    }
     let running = state_paths.read_daemon().ok()??;
     let same_bin = running
         .agy_bin
@@ -93,7 +104,7 @@ pub async fn local_acp_quota(
 ) -> Result<liftgate_types::quota::QuotaReport, CliError> {
     use liftgate_server::acp_client::AcpBackend;
     use liftgate_types::{
-        provider::{ProviderDriverKind, ProviderId},
+        provider::ProviderDriverKind,
         quota::{ProviderQuota, QuotaReport},
     };
     let settings = paths.read_settings()?;
