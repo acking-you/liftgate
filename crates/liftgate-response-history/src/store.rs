@@ -30,6 +30,8 @@ const MAX_FILE_ANSWERS: usize = 1024;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Pictures with more base64 than this are left out of the file.
 const MAX_FILE_PICTURE_BYTES: usize = 256 * 1024;
+/// What the model gets for a picture that the gateway drew for it.
+pub(crate) const HOSTED_IMAGE_RESULT: &str = "The user has the picture.";
 
 /// A conversation up to an answer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,7 +60,7 @@ impl Conversation {
                 CanonicalPart::ToolCall { call_id, name, .. } if name == HOSTED_IMAGE_TOOL => {
                     Some(CanonicalPart::ToolResult {
                         call_id: call_id.clone(),
-                        output: "The user has the picture.".to_owned(),
+                        output: HOSTED_IMAGE_RESULT.to_owned(),
                         is_error: false,
                     })
                 }

@@ -2176,6 +2176,7 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         sources(),
         says("Eight letters."),
         says("It was BLUEBIRD."),
+        says("A bird."),
         sources(),
     ])
     .await?;
@@ -2194,20 +2195,23 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         })
     };
     let (_, note) = ask(&app, &Value::Null, json!("The word is BLUEBIRD")).await?;
-    let result = answered(&note, "a bird").pop();
-    let (_, first) = ask(&app, &note["id"], json!([result])).await?;
+    // This client also repeats the answer that it names.
+    let (_, first) = ask(&app, &note["id"], json!(answered(&note, "a bird"))).await?;
     let question = json!({"role":"user","content":"Read the library"});
     let (_, waiting) = ask(&app, &first["id"], json!([question])).await?;
-    // Two others go on from the first answer, while a call of its conversation waits.
+    // Three others go on from the first answer, while a call of its conversation waits.
     let last_prompt = |backend: &MockAcpBackend| {
         let prompts = backend.recorded_prompts.lock().unwrap();
         prompts.last().unwrap().text_joined.clone()
     };
     let recall = json!({"role":"user","content":"What was the word?"});
-    for (input, noted) in [
-        (json!([recall]), 1),
+    let noted = json!({"role":"assistant","content":"Noted."});
+    for (input, more) in [
+        (json!([recall]), 0),
         // This one repeats the answer that it names. That is not the whole conversation.
-        (json!([{"role":"assistant","content":"Noted."}, recall]), 2),
+        (json!([noted, recall]), 0),
+        // The same answer to another question is another one.
+        (json!([{"role":"user","content":"Go on"}, noted, recall]), 1),
     ] {
         let (status, reply) = ask(&app, &first["id"], input).await?;
         assert_eq!(status, StatusCode::OK, "{reply}");
@@ -2215,12 +2219,14 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         for part in ["BLUEBIRD", "Be brief.", "What was the word?"] {
             assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
         }
-        assert_eq!(prompt.matches("Noted.").count(), noted, "{prompt}");
+        for (part, count) in [("Noted.", 1 + more), ("Go on", more)] {
+            assert_eq!(prompt.matches(part).count(), count, "{part}: {prompt}");
+        }
         assert!(!prompt.contains("Read the library"), "{prompt}");
         // The instructions first came with a result. They wait for the next question.
         assert!(prompt.find("Be brief.") > prompt.find("Noted."), "{prompt}");
     }
-    // A third asks the same question, so an equal call waits in its session.
+    // Another one asks the same question, so an equal call waits in its session.
     ask(&app, &first["id"], json!([question])).await?;
     // Some clients name the same answer at each step of a loop, and send all that came after it,
     // but not what was said before a call.
@@ -2234,16 +2240,22 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
     let registry = state.telemetry.provider_registry();
     registry.responses().flush().await;
 
-    let (backend, _, app) = start((0..5).map(|_| says("Hello.")).collect()).await?;
+    let (backend, _, app) = start((0..7).map(|_| says("Hello.")).collect()).await?;
+    steps.extend(refer(read["output"].as_array().unwrap().clone()));
+    steps.push(json!({"role":"user","content":"After the restart"}));
     let mut whole = vec![json!({"role":"user","content":"The word is BLUEBIRD"})];
     whole.extend(refer(answered(&note, "a bird")));
     whole.extend(refer(first["output"].as_array().unwrap().clone()));
+    let all = [whole.as_slice(), &steps].concat();
     whole.push(json!({"role":"user","content":"After the restart"}));
     let unknown = json!("resp_unknown");
     let mut last = Value::Null;
     for (previous, input, others) in [
         (&read["id"], json!("After the restart"), true),
-        // Whoever sends the whole conversation needs no name for it.
+        // This one repeats the end of the conversation, but not how it began. The next ones send
+        // all of it, and then need no name for it.
+        (&read["id"], json!(steps), true),
+        (&read["id"], json!(all), true),
         (&first["id"], json!(whole), false),
         (&unknown, json!(whole), false),
     ] {
@@ -2254,6 +2266,7 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
         for part in [
             "Be brief.",
             "BLUEBIRD",
+            "notes.md",
             "a bird",
             "Noted.",
             "After the restart",
@@ -2261,7 +2274,8 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
             assert_eq!(prompt.matches(part).count(), 1, "{part}: {prompt}");
         }
         for part in ["Read the library", "pub mod", "fn main", "Read."] {
-            assert_eq!(prompt.contains(part), others, "{part}: {prompt}");
+            let count = prompt.matches(part).count();
+            assert_eq!(count, usize::from(others), "{part}: {prompt}");
         }
     }
     // The session that has the conversation gets only what is new.
@@ -2290,7 +2304,7 @@ async fn a_named_answer_brings_its_conversation() -> Result<(), Box<dyn std::err
     let (status, refused) = ask(&app, &unknown, json!("Hello?")).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"]["code"], "previous_response_not_found");
-    assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 5);
+    assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 7);
     Ok(())
 }
 

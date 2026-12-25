@@ -427,6 +427,12 @@ pub struct ProtocolDeveloperSlot {
 }
 
 impl ProtocolDeveloperSlot {
+    /// Whether this is where the top-level instructions of a request stand.
+    #[must_use]
+    pub const fn is_base(&self) -> bool {
+        matches!(self.kind, ProtocolDeveloperSlotKind::PrimaryBase)
+    }
+
     /// Estimates structural plus heap bytes retained by this slot metadata.
     #[must_use]
     pub fn estimated_heap_bytes(&self) -> usize {
@@ -714,21 +720,19 @@ impl NormalizedTurnRequest {
         }
     }
 
-    /// Takes the top-level instructions out again, for a conversation that has some already.
-    pub fn drop_base_instructions(&mut self) {
-        let is_base = |slot: &ProtocolDeveloperSlot| {
-            matches!(slot.kind, ProtocolDeveloperSlotKind::PrimaryBase)
+    /// Takes out the top-level instructions. [`Self::prepend_history_with_slots`] can put them back,
+    /// in front of what is left then.
+    pub fn take_base_instructions(&mut self) -> Option<(CanonicalMessage, ProtocolDeveloperSlot)> {
+        let mut slots = self.developer_slots.iter();
+        let at = slots.position(ProtocolDeveloperSlot::is_base)?;
+        let mut base = self.developer_slots.remove(at);
+        let msg = self.messages.get_mut(base.msg_index)?;
+        let part =
+            (base.part_index < msg.parts.len()).then(|| msg.parts.remove(base.part_index))?;
+        let taken = CanonicalMessage {
+            role: msg.role,
+            parts: vec![part],
         };
-        let Some(at) = self.developer_slots.iter().position(is_base) else {
-            return;
-        };
-        let base = self.developer_slots.remove(at);
-        let Some(msg) = self.messages.get_mut(base.msg_index) else {
-            return;
-        };
-        if base.part_index < msg.parts.len() {
-            msg.parts.remove(base.part_index);
-        }
         let empty = msg.parts.is_empty();
         if empty {
             self.messages.remove(base.msg_index);
@@ -739,6 +743,18 @@ impl NormalizedTurnRequest {
             } else if empty && slot.msg_index > base.msg_index {
                 slot.msg_index -= 1;
             }
+        }
+        (base.msg_index, base.part_index) = (0, 0);
+        Some((taken, base))
+    }
+
+    /// Takes out the first messages, for a history that has them already.
+    pub fn drop_first_messages(&mut self, count: usize) {
+        let count = count.min(self.messages.len());
+        self.messages.drain(..count);
+        self.developer_slots.retain(|slot| slot.msg_index >= count);
+        for slot in &mut self.developer_slots {
+            slot.msg_index -= count;
         }
     }
 

@@ -96,15 +96,17 @@ Two provider families then diverge:
   is an error, never a truncated success.
 
 A request that names a response in `previous_response_id` gets the conversation
-of that response in front, and is then one like any other. An `item_reference`
-gives way to the message or call that it refers to, before the request is
-normalized. `liftgate-response-history` keeps the conversations and these items
-for both families, in memory and in `continuations.json`. Every tool call ends
-a response, so the responses of a conversation share its messages. A stateful
-provider goes on in the session that ended with the named response, or in one
-with the same history, and otherwise starts a new session from the history. A
-session that has gone on since then, or was stopped after another question, is
-another branch. Where a call waits in it, only its result goes there.
+of that response in front and is then one like any other. Only messages at its
+start that are the end of that conversation again, word for word, are left out.
+An `item_reference` gives way to the message or call that it refers to, before
+the request is normalized. `liftgate-response-history` keeps the conversations
+and these items for both families, in memory and in `continuations.json`. Every
+tool call ends a response, so the responses of a conversation share its
+messages. A stateful provider goes on in the session that ended with the named
+response, or in one with the same history, and otherwise starts a new session
+from the history. A session that has gone on since then, or was stopped after
+another question, is another branch. Where a call waits in it, only its result
+goes there.
 
 Every request records a three-stage summary — raw harness input, gateway
 optimization, final upstream wire — for the dashboard's full-context captures.

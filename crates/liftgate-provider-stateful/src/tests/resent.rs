@@ -64,7 +64,7 @@ fn a_session_is_kept_by_what_wrongstack_sends_again() {
         assert_eq!(other.resent(), (read.len(), other.whole()));
     }
 
-    // Other clients leave out the words before a call, or send several texts as one.
+    // Other clients leave out the words before a call. An answer that they changed is another one.
     let with_call = |parts: &[&str], id: &str| {
         let mut answer = message(Assistant, parts);
         answer.parts.push(CanonicalPart::ToolCall {
@@ -81,7 +81,7 @@ fn a_session_is_kept_by_what_wrongstack_sends_again() {
     let call = whole(&with_call(&["One moment."], "call_1"));
     assert_eq!(call, whole(&with_call(&[], "call_1")));
     assert_ne!(call, whole(&with_call(&["One moment."], "call_2")));
-    let parts = whole(&message(Assistant, &["It is ", "done."]));
-    assert_eq!(parts, whole(&message(Assistant, &["It is done."])));
-    assert_ne!(parts, whole(&message(Assistant, &["It is not done."])));
+    let code = whole(&message(Assistant, &["if ready:\n    a()\n    b()"]));
+    let edited = whole(&message(Assistant, &["if ready:\n    a()\nb()"]));
+    assert_ne!(code, edited);
 }

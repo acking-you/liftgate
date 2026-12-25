@@ -19,10 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use liftgate_state_file::write_compact_json_private;
-use liftgate_types::canonical::{
-    CanonicalPart, CanonicalToolSpec, NormalizedTurnRequest, ProtocolDeveloperSlot,
-    ProtocolDeveloperSlotKind,
-};
+use liftgate_types::canonical::{CanonicalToolSpec, NormalizedTurnRequest, ProtocolDeveloperSlot};
 use liftgate_types::openai::{ResponseInputItem, ResponseOutputItem};
 use serde_json::value::to_raw_value;
 use thiserror::Error;
@@ -74,27 +71,32 @@ impl ResponseHistory {
     }
 
     /// Puts the stored conversation of the answer that `req.previous_response_id` names in front of
-    /// what the client sent. A request that brings its whole conversation is treated like any
-    /// other instead, and loses the name.
+    /// what is new in the request. If nobody knows the answer, a request that has a past of its own
+    /// only loses the name.
     pub fn restore(&self, req: &mut NormalizedTurnRequest) -> Result<Restored, UnknownResponse> {
         let Some(named) = req.previous_response_id.as_deref() else {
             return Ok(Restored::default());
         };
         let stored = lock(&self.store).get(named);
-        if exchange::is_whole(&req.messages, stored.as_ref().map(|c| &c.messages[..])) {
-            req.previous_response_id = None;
-            return Ok(Restored {
-                messages: 0,
-                client_tools: stored.map(|c| c.client_tools).unwrap_or_default(),
-            });
-        }
         let Some(stored) = stored else {
+            if exchange::has_a_past(&req.messages) {
+                req.previous_response_id = None;
+                return Ok(Restored::default());
+            }
             return Err(UnknownResponse {
                 response_id: named.to_owned(),
             });
         };
-        if stored.developer_slots.iter().any(is_base) || begins_with_a_result(req) {
-            req.drop_base_instructions();
+        let base = req.take_base_instructions();
+        req.drop_first_messages(exchange::repeated(&req.messages, &stored));
+        // The first `instructions` of a conversation stay. New ones wait for the next question if a
+        // result comes first, because nothing may stand between a call and its result.
+        let mut slots = stored.developer_slots.iter();
+        if let Some((message, slot)) = base
+            && !slots.any(ProtocolDeveloperSlot::is_base)
+            && !req.messages.first().is_some_and(exchange::has_result)
+        {
+            req.prepend_history_with_slots(vec![message], vec![slot]);
         }
         let messages = stored.messages.len();
         req.prepend_history_with_slots(stored.messages, stored.developer_slots);
@@ -195,20 +197,4 @@ impl ResponseHistory {
     pub fn retained_bytes(&self) -> usize {
         lock(&self.store).retained_bytes()
     }
-}
-
-/// Whether this is where the `instructions` of a request stand.
-const fn is_base(slot: &ProtocolDeveloperSlot) -> bool {
-    matches!(slot.kind, ProtocolDeveloperSlotKind::PrimaryBase)
-}
-
-/// Whether the client first sends the result of a call. Nothing may stand between the two, so new
-/// `instructions` wait for the next question.
-fn begins_with_a_result(req: &NormalizedTurnRequest) -> bool {
-    let instructions = usize::from(req.developer_slots.iter().any(is_base));
-    let mut parts = req.messages.iter().flat_map(|msg| &msg.parts);
-    matches!(
-        parts.nth(instructions),
-        Some(CanonicalPart::ToolResult { .. })
-    )
 }
