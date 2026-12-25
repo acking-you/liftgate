@@ -858,14 +858,21 @@ impl SessionPool {
             })
     }
 
-    /// Ends the process of an instance and its cached sessions, unless something uses it.
-    pub(crate) async fn park_worker<B: AcpBackend>(&self, id: &str, backend: &B) {
-        if self.is_worker_in_use(id, backend) {
+    /// Ends the process of a worker and the cached sessions of its instance, unless something uses
+    /// it. No instance owns a worker whose place another one has taken.
+    pub(crate) async fn park_worker<B: AcpBackend>(&self, id: Option<&str>, backend: &Arc<B>) {
+        // A turn pins the worker before it has its first lease.
+        let exclusive = backend.worker_gate().map(|gate| gate.try_park());
+        if matches!(exclusive, Some(None))
+            || id.is_some_and(|id| self.is_worker_in_use(id, backend.as_ref()))
+        {
             return;
         }
         backend
             .park_if_idle(|| {
-                self.evict_provider_sessions(id, backend);
+                if let Some(id) = id {
+                    self.evict_provider_sessions(id, backend.as_ref());
+                }
             })
             .await;
     }

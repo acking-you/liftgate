@@ -56,7 +56,12 @@ impl TelemetryHub {
         capture_request_details: Option<bool>,
     ) -> CacheTelemetrySummary {
         let now_ms = unix_timestamp_ms();
-        let (summary, prepared, settings_sync, evicted, payload_dir) = {
+        let changed = [
+            max_low_cache_records.map(|limit| ("max_low_cache_records", limit.get().into())),
+            low_cache_threshold_bps.map(|bps| ("low_cache_threshold_bps", bps.get().into())),
+            capture_request_details.map(|on| ("capture_low_cache_request_details", on.into())),
+        ];
+        let (summary, prepared, settings_path, evicted, payload_dir) = {
             let mut guard = match self.inner.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
@@ -77,19 +82,12 @@ impl TelemetryHub {
             }
             guard.cache_store.revision = guard.cache_store.revision.saturating_add(1);
             let prepared = guard.cache_store.prepare_persist_payload(now_ms);
-            let settings_sync = guard.cache_store.settings_path.clone().map(|p| {
-                (
-                    p,
-                    guard.cache_store.max_low_cache_records,
-                    guard.cache_store.low_cache_threshold_bps,
-                    guard.cache_store.capture_request_details,
-                )
-            });
+            let settings_path = guard.cache_store.settings_path.clone();
             let payload_dir = guard.cache_store.payload_dir.clone();
             (
                 guard.cache_store.summary(),
                 prepared,
-                settings_sync,
+                settings_path,
                 evicted,
                 payload_dir,
             )
@@ -97,8 +95,8 @@ impl TelemetryHub {
 
         remove_payload_files(payload_dir.as_deref(), &evicted);
         self.flush_prepared_persist(prepared);
-        if let Some((settings_path, limit, threshold, capture)) = settings_sync {
-            sync_settings_json_cache_fields(&settings_path, limit, threshold, capture);
+        if let Some(path) = settings_path {
+            sync_settings_json_fields(&path, &changed.into_iter().flatten().collect::<Vec<_>>());
         }
         self.notify_change();
         summary

@@ -34,6 +34,7 @@ use crate::daemon::{
     serve_args_from_daemon_state,
 };
 use crate::error::CliError;
+use crate::start_options::StartOptions;
 use crate::state::{
     DaemonPhase, StatePaths, format_connect_url, resolve_effective_agy_auto_update,
     resolve_effective_agy_bin, resolve_effective_capture_full_context,
@@ -152,7 +153,11 @@ pub async fn run_serve_with_hook(
 /// through shutdown. The launching terminal can disconnect at any point.
 pub async fn run_managed_serve(paths: &StatePaths) -> Result<(), CliError> {
     let mut launch = ManagedLaunch::claim(paths).await?;
-    let mut args = serve_args_from_daemon_state(&launch.state, &paths.read_settings()?);
+    let mut args = serve_args_from_daemon_state(paths, &launch.state)?;
+    if launch.state.command_line.is_none() {
+        // The launcher of an earlier version wrote down what it would have used itself.
+        StartOptions::given(&args)?.note_in(&mut launch.state, &paths.read_settings()?);
+    }
     args.agy_proxy = Some(
         launch
             .state

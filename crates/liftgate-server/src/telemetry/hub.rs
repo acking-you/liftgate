@@ -847,7 +847,7 @@ impl TelemetryHub {
     /// Updates capture settings at runtime, enforcing a smaller quota immediately and syncing
     /// `settings.json` (and this process' `daemon.json`).
     pub fn update_context_capture(&self, update: ContextCaptureUpdate) -> ContextCaptureSummary {
-        let (summary, evicted, prepared, dir, settings) = {
+        let (summary, evicted, prepared, dir) = {
             let mut guard = self.lock_inner();
             let evicted = guard.context_store.update_config(update);
             let prepared = if evicted.is_empty() {
@@ -860,7 +860,6 @@ impl TelemetryHub {
                 evicted,
                 prepared,
                 guard.context_store.dir().map(Path::to_path_buf),
-                guard.context_store.settings(),
             )
         };
         remove_capture_files(dir.as_deref(), &evicted);
@@ -871,25 +870,14 @@ impl TelemetryHub {
                 capture_failures,
                 max_records,
                 max_disk,
-            } = settings;
-            sync_settings_json_fields(
-                path,
-                &[
-                    ("capture_full_context", serde_json::Value::from(enabled)),
-                    (
-                        "capture_failed_turns",
-                        serde_json::Value::from(capture_failures),
-                    ),
-                    (
-                        "max_context_captures",
-                        serde_json::Value::from(max_records.map(ContextCaptureRecordLimit::get)),
-                    ),
-                    (
-                        "max_context_capture_mib",
-                        serde_json::Value::from(max_disk.map(ContextCaptureDiskMib::get)),
-                    ),
-                ],
-            );
+            } = update;
+            let changed = [
+                enabled.map(|on| ("capture_full_context", on.into())),
+                capture_failures.map(|on| ("capture_failed_turns", on.into())),
+                max_records.map(|limit| ("max_context_captures", limit.get().into())),
+                max_disk.map(|quota| ("max_context_capture_mib", quota.get().into())),
+            ];
+            sync_settings_json_fields(path, &changed.into_iter().flatten().collect::<Vec<_>>());
         }
         self.notify_change();
         summary

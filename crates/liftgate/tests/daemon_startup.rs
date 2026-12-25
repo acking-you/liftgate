@@ -402,7 +402,7 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
     );
 
     // A restart keeps what the command line gave, unless the page changed it since, and takes the
-    // rest from the user's file. The options do not get into that file.
+    // rest from the user's file. Only what the page changed gets into that file.
     let settings = gateway.dir.join("settings.json");
     let edit = |path: &std::path::Path, change: &dyn Fn(&mut Value)| {
         let mut json: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -447,7 +447,9 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
         assert_eq!(live["acp_process"]["default_model"], "page-choice");
     }
     let file: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
-    assert!(file.get("capture_full_context").is_none(), "{file}");
+    for name in ["capture_full_context", "max_low_cache_records"] {
+        assert!(file.get(name).is_none(), "{name}: {file}");
+    }
 
     success(gateway.command("stop").output().unwrap());
     assert!(TcpListener::bind(gateway.addr).is_ok());

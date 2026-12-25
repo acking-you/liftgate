@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::net::SocketAddr;
@@ -32,9 +31,10 @@ use crate::harness::{
     resolve_opencode_command, resolve_pi_command,
 };
 use crate::serve::{ENV_ALLOW_NO_AGY, ENV_SHUTDOWN_TOKEN, active_embedded_ui};
+use crate::start_options::StartOptions;
 use crate::state::{
-    DaemonPhase, DaemonState, EffectiveTargetMode, LiftgateSettings, StatePaths,
-    format_connect_url, now_unix_ms, resolve_effective_agy_auto_update, resolve_effective_agy_bin,
+    DaemonPhase, DaemonState, EffectiveTargetMode, StatePaths, format_connect_url, now_unix_ms,
+    resolve_effective_agy_auto_update, resolve_effective_agy_bin,
     resolve_effective_capture_full_context, resolve_effective_default_model,
     resolve_effective_lg_auto_update, resolve_effective_low_cache_capture_payload,
     resolve_effective_low_cache_threshold_bps, resolve_effective_max_context_capture_mib,
@@ -278,7 +278,7 @@ pub(crate) async fn start_locked(
         normalize_optional_api_key(serve.api_key.as_deref()).is_some(),
     )?;
     let settings = state_paths.read_settings()?;
-    let command_line = given_settings(&serve);
+    let command_line = StartOptions::given(&serve)?;
     let effective_default_model =
         resolve_effective_default_model(serve.default_model.as_deref(), &settings)?;
     let effective_proxy =
@@ -623,71 +623,21 @@ async fn wait_for_exit(
     Ok(true)
 }
 
-/// The settings that these arguments give, by their names in `settings.json`.
-fn given_settings(serve: &ServeArgs) -> BTreeSet<String> {
-    [
-        ("default_model", serve.default_model.is_some()),
-        (
-            "vision_offload",
-            serve.vision_offload.is_some() || serve.no_vision_offload,
-        ),
-        (
-            "mcp_tool_bridge",
-            serve.mcp_tool_bridge.is_some() || serve.no_mcp_tool_bridge,
-        ),
-        (
-            "max_low_cache_records",
-            serve.max_low_cache_records.is_some(),
-        ),
-        (
-            "low_cache_threshold_bps",
-            serve.low_cache_threshold_pct.is_some(),
-        ),
-        (
-            "capture_low_cache_request_details",
-            serve.low_cache_capture_payload.is_some() || serve.no_low_cache_capture_payload,
-        ),
-        (
-            "capture_full_context",
-            serve.capture_full_context.is_some() || serve.no_capture_full_context,
-        ),
-        ("max_context_captures", serve.max_context_captures.is_some()),
-        (
-            "max_context_capture_mib",
-            serve.max_context_capture_mib.is_some(),
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, is_given)| *is_given)
-    .map(|(name, _)| name.to_owned())
-    .collect()
-}
-
 /// The arguments that start this gateway again. What the command line did not give is left out,
 /// so that it comes from `settings.json`.
-pub fn serve_args_from_daemon_state(old: &DaemonState, settings: &LiftgateSettings) -> ServeArgs {
+pub fn serve_args_from_daemon_state(
+    state_paths: &StatePaths,
+    old: &DaemonState,
+) -> Result<ServeArgs, CliError> {
     let defaults = ServeArgs::default();
-    let unset = LiftgateSettings::default();
-    macro_rules! given {
-        ($name:ident) => {
-            old.command_line
-                .as_ref()
-                .map_or_else(
-                    // An earlier version did not write it down. A value that is not the default
-                    // and not from `settings.json` is from the command line.
-                    || settings.$name == unset.$name && old.$name != unset.$name,
-                    |names| names.contains(stringify!($name)),
-                )
-                .then_some(old.$name)
-        };
-    }
-    let is_model_given = old.command_line.as_ref().map_or_else(
-        || {
-            settings.default_model.is_none()
-                && old.default_model != ModelId::fallback_primary().as_str()
-        },
-        |names| names.contains("default_model"),
-    );
+    let given = match &old.command_line {
+        Some(given) => given.clone(),
+        None => StartOptions::given_before(
+            old,
+            &state_paths.read_settings()?,
+            &state_paths.saved_setting_names()?,
+        ),
+    };
     // A daemon started with the previous built-in limits picks up the new defaults on restart
     // or upgrade; limits a user chose explicitly are kept.
     let legacy_limits = old.phase == DaemonPhase::Legacy
@@ -714,12 +664,11 @@ pub fn serve_args_from_daemon_state(old: &DaemonState, settings: &LiftgateSettin
         },
         |active| active.command_line,
     );
-    ServeArgs {
+    Ok(ServeArgs {
         listen: old.listen,
         ui_listen: old.ui_listen,
         web_origin: old.web_origin.clone(),
-        default_model: (is_model_given && !old.default_model.is_empty())
-            .then(|| old.default_model.clone()),
+        default_model: given.default_model,
         acp_mode: if old.acp_mode.is_empty() {
             defaults.acp_mode
         } else {
@@ -730,16 +679,21 @@ pub fn serve_args_from_daemon_state(old: &DaemonState, settings: &LiftgateSettin
         acp_cwd: old.acp_cwd.clone(),
         agy_client_workspace: old.agy_client_workspace.into(),
         ui_dir: old.ui_dir.clone(),
-        vision_offload: given!(vision_offload),
-        mcp_tool_bridge: given!(mcp_tool_bridge),
-        max_low_cache_records: given!(max_low_cache_records).map(LowCacheRecordLimit::get),
+        vision_offload: given.vision_offload,
+        mcp_tool_bridge: given.mcp_tool_bridge,
+        max_low_cache_records: given.max_low_cache_records.map(LowCacheRecordLimit::get),
         // The command line gives whole percents.
-        low_cache_threshold_pct: given!(low_cache_threshold_bps)
+        low_cache_threshold_pct: given
+            .low_cache_threshold_bps
             .and_then(|bps| u8::try_from(bps.get() / 100).ok()),
-        low_cache_capture_payload: given!(capture_low_cache_request_details),
-        capture_full_context: given!(capture_full_context),
-        max_context_captures: given!(max_context_captures).map(ContextCaptureRecordLimit::get),
-        max_context_capture_mib: given!(max_context_capture_mib).map(ContextCaptureDiskMib::get),
+        low_cache_capture_payload: given.capture_low_cache_request_details,
+        capture_full_context: given.capture_full_context,
+        max_context_captures: given
+            .max_context_captures
+            .map(ContextCaptureRecordLimit::get),
+        max_context_capture_mib: given
+            .max_context_capture_mib
+            .map(ContextCaptureDiskMib::get),
         max_line_bytes: flags.max_line_bytes,
         max_body_bytes: flags.max_body_bytes,
         channel_capacity: flags.channel_capacity,
@@ -747,7 +701,7 @@ pub fn serve_args_from_daemon_state(old: &DaemonState, settings: &LiftgateSettin
         max_stored_responses: flags.max_stored_responses,
         turn_timeout_secs: flags.turn_timeout_secs,
         ..defaults
-    }
+    })
 }
 
 pub async fn restart_daemon(
@@ -755,12 +709,10 @@ pub async fn restart_daemon(
     args: RestartArgs,
 ) -> Result<DaemonStartOutcome, CliError> {
     let control = registration::control_lock(state_paths).await?;
-    let settings = state_paths.read_settings()?;
-    let mut serve = state_paths
-        .read_daemon()?
-        .map_or_else(ServeArgs::default, |prev| {
-            serve_args_from_daemon_state(&prev, &settings)
-        });
+    let mut serve = match state_paths.read_daemon()? {
+        Some(prev) => serve_args_from_daemon_state(state_paths, &prev)?,
+        None => ServeArgs::default(),
+    };
 
     if let Some(listen) = args.listen {
         serve.listen = listen;

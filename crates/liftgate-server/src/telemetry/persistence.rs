@@ -247,7 +247,12 @@ fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) ->
 /// all other keys, and mirrors them into a sibling `daemon.json` owned by this process. There they
 /// no longer count as given by the command line, so a restart keeps the new values.
 pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
-    if !persist_settings_fields(settings_path, fields) {
+    // Two changes at the same time must not write over each other in `daemon.json`.
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if fields.is_empty() || !persist_settings_fields(settings_path, fields) {
         return;
     }
 
@@ -264,9 +269,9 @@ pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_js
             }
             if let Some(given) = daemon_map
                 .get_mut("command_line")
-                .and_then(serde_json::Value::as_array_mut)
+                .and_then(serde_json::Value::as_object_mut)
             {
-                given.retain(|name| fields.iter().all(|(key, _)| name != key));
+                given.retain(|name, _| fields.iter().all(|(key, _)| name != key));
             }
             if let Ok(mut daemon_json) = serde_json::to_vec_pretty(&daemon_map) {
                 daemon_json.push(b'\n');
@@ -291,28 +296,6 @@ pub(super) fn remove_capture_files(dir: Option<&Path>, records: &[ContextCapture
             let _ = fs::remove_file(dir.join(name));
         }
     }
-}
-
-pub(super) fn sync_settings_json_cache_fields(
-    settings_path: &Path,
-    max_low_cache_records: LowCacheRecordLimit,
-    low_cache_threshold_bps: CacheHitThresholdBps,
-    capture_request_details: bool,
-) {
-    sync_settings_json_fields(
-        settings_path,
-        &[
-            ("max_low_cache_records", max_low_cache_records.get().into()),
-            (
-                "low_cache_threshold_bps",
-                low_cache_threshold_bps.get().into(),
-            ),
-            (
-                "capture_low_cache_request_details",
-                capture_request_details.into(),
-            ),
-        ],
-    );
 }
 
 /// Serializes cumulative ledger snapshots off the async runtime, holding one pending snapshot.

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::CliError;
+use crate::start_options::StartOptions;
 
 const MAX_LOG_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -357,17 +358,23 @@ impl StatePaths {
     }
 
     pub fn read_settings(&self) -> Result<LiftgateSettings, CliError> {
+        self.read_settings_as()
+    }
+
+    /// The settings that `settings.json` has a value for, be it the default one.
+    pub(crate) fn saved_setting_names(&self) -> Result<BTreeSet<String>, CliError> {
+        let values: BTreeMap<String, serde::de::IgnoredAny> = self.read_settings_as()?;
+        Ok(values.into_keys().collect())
+    }
+
+    fn read_settings_as<T: serde::de::DeserializeOwned + Default>(&self) -> Result<T, CliError> {
         let path = self.settings_file();
         let bytes = match fs::read(&path) {
             Ok(b) => b,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(LiftgateSettings::default());
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
             Err(source) => return Err(CliError::StateIo { path, source }),
         };
-        let parsed = serde_json::from_slice(&bytes)
-            .map_err(|source| CliError::StateJson { path, source })?;
-        Ok(parsed)
+        serde_json::from_slice(&bytes).map_err(|source| CliError::StateJson { path, source })
     }
 
     /// Apply a short edit to the latest on-disk settings. Other terminals and
@@ -483,9 +490,9 @@ pub struct LiftgateSettings {
     /// Periodic idle auto-update check interval in minutes (`30` by default).
     #[serde(default)]
     pub auto_update_interval_mins: AutoUpdateIntervalMins,
-    /// Model for requests that name none (`gemini-4-carbon-high` by default).
+    /// Model for requests that name none. See [`Self::saved_default_model`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_model: Option<ModelId>,
+    pub default_model: Option<String>,
     /// Offload incoming `Image` blocks on `>=300k`-token warm sessions to an ephemeral sub-session (`false` by default).
     #[serde(default)]
     pub vision_offload: bool,
@@ -573,6 +580,13 @@ impl Default for LiftgateSettings {
 }
 
 impl LiftgateSettings {
+    /// The model for requests that name none, if the user saved one.
+    #[must_use]
+    pub fn saved_default_model(&self) -> Option<&str> {
+        let model = self.default_model.as_deref()?.trim();
+        (!model.is_empty()).then_some(model)
+    }
+
     /// Returns whether idle auto-update is enabled for `target`.
     #[must_use]
     pub const fn is_auto_update_enabled(&self, target: AutoUpdateTarget) -> bool {
@@ -806,10 +820,9 @@ pub fn resolve_effective_default_model(
     cli_override: Option<&str>,
     settings: &LiftgateSettings,
 ) -> Result<ModelId, CliError> {
-    match (cli_override, &settings.default_model) {
-        (Some(raw), _) => Ok(ModelId::try_new(raw)?),
-        (None, Some(saved)) => Ok(saved.clone()),
-        (None, None) => Ok(ModelId::fallback_primary()),
+    match cli_override.or(settings.saved_default_model()) {
+        Some(raw) => Ok(ModelId::try_new(raw)?),
+        None => Ok(ModelId::fallback_primary()),
     }
 }
 
@@ -1005,10 +1018,10 @@ pub struct DaemonState {
     pub max_context_captures: ContextCaptureRecordLimit,
     #[serde(default)]
     pub max_context_capture_mib: ContextCaptureDiskMib,
-    /// The settings that the command line gave, by their names in `settings.json`. A restart
-    /// keeps these and takes the others from the file again. Missing before v0.3.64.
+    /// What the command line gave of the settings above. A restart keeps this, and takes the rest
+    /// from `settings.json` again. Missing before v0.3.64.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_line: Option<BTreeSet<String>>,
+    pub command_line: Option<StartOptions>,
     /// Resolved by the service inside its own cgroup. Only command-line
     /// overrides are reapplied on restart, so automatic limits remain adaptive.
     #[serde(default, skip_serializing_if = "Option::is_none")]

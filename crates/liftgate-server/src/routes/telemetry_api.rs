@@ -2,9 +2,13 @@ use super::*;
 
 fn build_telemetry_snapshot<B: AcpBackend>(state: &AppState<B>) -> GatewayTelemetrySnapshot {
     let default_model = state.config.default_model.get();
-    let acp_process = state
-        .backend
-        .process_telemetry(default_model.as_str(), state.config.acp_mode.as_str());
+    // Another process takes the place of the first one when the proxy or the command changes.
+    let built_in = state
+        .agy_backends
+        .cached_backend(liftgate_types::provider::ProviderId::AGY)
+        .unwrap_or_else(|| Arc::clone(&state.backend));
+    let acp_process =
+        built_in.process_telemetry(default_model.as_str(), state.config.acp_mode.as_str());
     let session_pool = state.pool.snapshot();
     let (metrics, cache_telemetry, active_tasks, recent_tasks) = state.telemetry.snapshot_tasks();
     let elastic_io = state.telemetry.elastic_io_snapshot();
