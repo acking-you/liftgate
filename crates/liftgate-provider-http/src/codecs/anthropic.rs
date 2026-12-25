@@ -127,7 +127,7 @@ pub(super) fn build_anthropic_messages_request(
             }
         };
 
-    for (role, parts) in turns_with_results_first(&input.messages) {
+    for (role, parts) in wire_turns(&input.messages) {
         for part in parts {
             match part.as_ref() {
                 CanonicalPart::Text(t) => {

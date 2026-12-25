@@ -1,6 +1,5 @@
 //! Streaming wire codecs for OpenAI /v1/responses, Anthropic /v1/messages, and Google Gemini streamGenerateContent.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -127,49 +126,6 @@ pub enum NativeStreamEvent {
     Completed {
         stop_reason: String,
     },
-}
-
-/// The parts of each turn: first the results of tools, then their pictures, then all else.
-/// Anthropic and Gemini want the results right behind the calls. But Codex puts there what its tool
-/// hooks add, and between two results there can be a picture, or the note for an old one. What
-/// leaves its result comes with a line that says which one it was.
-fn turns_with_results_first(
-    messages: &[CanonicalMessage],
-) -> impl Iterator<Item = (CanonicalRole, impl Iterator<Item = Cow<'_, CanonicalPart>>)> {
-    let is_picture = |part: &CanonicalPart| {
-        matches!(
-            part,
-            CanonicalPart::ImageBase64 {
-                in_tool_result: true,
-                ..
-            }
-        )
-    };
-    let turns = messages.chunk_by(|one, next| one.role == next.role);
-    turns.filter_map(move |turn| {
-        let parts = turn.iter().flat_map(|msg| &msg.parts);
-        let (mut results, mut others) = (Vec::new(), Vec::new());
-        for part in parts {
-            match part {
-                CanonicalPart::ToolResult { .. } => results.push(Cow::Borrowed(part)),
-                _ => others.push((results.len(), part)),
-            }
-        }
-        others.sort_by_key(|(_, part)| !is_picture(part));
-        let count = results.len();
-        let others = others.into_iter().flat_map(move |(result, part)| {
-            let origin = if is_picture(part) && count > 1 {
-                Some(format!("[Image from tool result {result} of {count}]"))
-            } else if (1..count).contains(&result) {
-                Some(format!("[After tool result {result} of {count}]"))
-            } else {
-                None
-            };
-            let origin = origin.map(|origin| Cow::Owned(CanonicalPart::Text(origin)));
-            origin.into_iter().chain([Cow::Borrowed(part)])
-        });
-        Some((turn.first()?.role, results.into_iter().chain(others)))
-    })
 }
 
 /// Builds the outbound [`HttpRequestSpec`] and wire telemetry metrics for input.
@@ -523,6 +479,9 @@ fn parse_model_list(driver: ProviderDriverKind, body: &Value) -> Vec<DiscoveredH
         | ProviderDriverKind::GeminiApp => Vec::new(),
     }
 }
+
+mod turns;
+use turns::wire_turns;
 
 mod openai;
 use openai::*;

@@ -173,7 +173,7 @@ pub(super) fn build_google_gemini_request(
             }
         };
 
-    for (role, parts) in turns_with_results_first(&input.messages) {
+    for (role, parts) in wire_turns(&input.messages) {
         let role = match role {
             CanonicalRole::User => "user",
             CanonicalRole::Assistant => "model",

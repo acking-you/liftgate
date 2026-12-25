@@ -310,9 +310,9 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         json!({"mode":"ANY","allowedFunctionNames":["Bash"]})
     );
 
-    // Codex puts what its tool hooks add between a call and its result. Between two results there
-    // can be a picture, or a note. Both providers want the results first, but the model still has
-    // to know which one these belong to.
+    // Both providers want one result for each call of a step, right behind the calls. Codex puts what
+    // its tool hooks add in front of a result or between two calls, and can send more output for a
+    // call, also for an earlier one. Between two results there can be a picture, or a note.
     let text = |text: &str| CanonicalPart::Text(text.to_owned());
     let call = |id: &str| CanonicalPart::ToolCall {
         call_id: id.to_owned(),
@@ -338,11 +338,14 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
             CanonicalRole::User,
             vec![text("a hook"), result("a"), picture.clone()],
         ),
-        (CanonicalRole::Assistant, vec![call("b"), call("c")]),
+        (CanonicalRole::Assistant, vec![call("b")]),
+        (CanonicalRole::User, vec![text("a hook")]),
+        (CanonicalRole::Assistant, vec![call("c")]),
         (
             CanonicalRole::User,
             vec![result("b"), picture, text("a note"), result("c")],
         ),
+        (CanonicalRole::User, vec![result("a"), result("c")]),
         (CanonicalRole::User, vec![text("What now?")]),
     ]
     .map(|(role, parts)| CanonicalMessage { role, parts });
@@ -353,7 +356,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
             "messages",
             "content",
             "text | tool_use | tool_result image text | tool_use tool_use | \
-             tool_result tool_result text image text text text",
+             tool_result tool_result text image text text text text",
         ),
         (
             ProviderDriverKind::GoogleGemini,
@@ -361,7 +364,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
             "contents",
             "parts",
             "text | functionCall | functionResponse inlineData | text | functionCall functionCall | \
-             functionResponse functionResponse | text inlineData text text text",
+             functionResponse functionResponse | text inlineData text text text text",
         ),
     ] {
         let body = encode_all(driver, model, &messages);
@@ -375,15 +378,12 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         };
         let turns = body[turns].as_array().unwrap().iter().map(kinds);
         assert_eq!(turns.collect::<Vec<_>>().join(" | "), expected);
-        for place in [
+        for once in [
             "[Image from tool result 1 of 2]",
-            "[After tool result 1 of 2]",
+            "[Between tool results 1 and 2]",
+            r"ok\nok\n[More output of the earlier tool call a]\nok",
         ] {
-            assert_eq!(
-                body.to_string().matches(place).count(),
-                1,
-                "{place}: {body}"
-            );
+            assert_eq!(body.to_string().matches(once).count(), 1, "{once}: {body}");
         }
     }
 
