@@ -1,5 +1,3 @@
-use liftgate_types::provider::ProviderId;
-
 use super::*;
 
 impl SessionPool {
@@ -54,6 +52,7 @@ impl SessionPool {
                 pi_branches: Default::default(),
                 records_cleared_at: Default::default(),
             }),
+            ending_worker: tokio::sync::Mutex::default(),
             codex_rollovers: RolloverLedger::default(),
             resumable_enabled,
             resumable_flusher: Arc::new(ResumableFlusher::new()),
@@ -801,6 +800,11 @@ impl SessionPool {
         &self,
         backends: &crate::agy_instances::AgyBackendPool<B>,
     ) {
+        // A process that is just ending makes room, too.
+        if self.ending_worker.try_lock().is_err() {
+            let _ended = self.ending_worker.lock().await;
+            return;
+        }
         let mut candidates = backends.worker_candidates();
         candidates.retain(|(_, backend)| !backend.needs_worker());
         {
@@ -861,30 +865,26 @@ impl SessionPool {
     }
 
     /// Ends the process of a worker and the cached sessions of its instance, unless something uses
-    /// it. A worker without an `id` belonged to the built-in instance before another one took its
-    /// place.
+    /// it. No instance owns a worker whose place another one has taken.
     pub(crate) async fn park_worker<B: AcpBackend>(&self, id: Option<&str>, backend: &Arc<B>) {
-        // No turn runs or starts while this is held.
-        let Some(permit) = liftgate_resource_budget::Permit::maintenance() else {
-            return;
-        };
-        if self.is_worker_in_use(id.unwrap_or(ProviderId::AGY), backend.as_ref()) {
+        // A turn pins the worker before it has its first lease.
+        let exclusive = backend.worker_gate().map(|gate| gate.try_park());
+        if matches!(exclusive, Some(None))
+            || id.is_some_and(|id| self.is_worker_in_use(id, backend.as_ref()))
+        {
             return;
         }
-        // The process can take a while to end. Turns only have to wait for that where the number of
-        // workers is limited and the next one needs the place of this one.
-        let is_limited = backend.worker_gate().is_some();
-        let mut permit = Some(permit);
+        // Whoever needs the place of this process waits until it has ended.
+        let mut ending = None;
         backend
             .park_if_idle(|| {
                 if let Some(id) = id {
                     self.evict_provider_sessions(id, backend.as_ref());
                 }
-                if !is_limited {
-                    permit = None;
-                }
+                ending = self.ending_worker.try_lock().ok();
             })
             .await;
+        drop(ending);
     }
 
     /// Whether retiring the idle cache would interrupt a live lease or a

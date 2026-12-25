@@ -1,8 +1,11 @@
 use super::*;
 
 use liftgate_state_file::{
-    StateFileError, create_private_dir_all, write_compact_json_private, write_private,
+    StateFileError, create_private_dir_all, update_json_private, write_compact_json_private,
+    write_private,
 };
+
+type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct PersistedCacheTelemetryFile {
@@ -41,7 +44,7 @@ pub(super) struct PersistedCacheTelemetryFile {
     #[serde(default)]
     pub(super) low_cache_records: VecDeque<Arc<LowCacheHitRecord>>,
     #[serde(flatten)]
-    extra: serde_json::Map<String, serde_json::Value>,
+    extra: JsonObject,
 }
 
 pub(super) struct CacheTelemetryStore {
@@ -239,16 +242,12 @@ pub fn change_settings<T>(
 }
 
 fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
-    use liftgate_state_file::{StateFileError, update_json_private};
-    let result = update_json_private::<serde_json::Map<String, serde_json::Value>, StateFileError>(
-        path,
-        |map| {
-            for (key, value) in fields {
-                map.insert((*key).to_owned(), value.clone());
-            }
-            Ok(())
-        },
-    );
+    let result = update_json_private::<JsonObject, StateFileError>(path, |map| {
+        for (key, value) in fields {
+            map.insert((*key).to_owned(), value.clone());
+        }
+        Ok(())
+    });
     if let Err(error) = result {
         tracing::warn!(path = %path.display(), ?error, "failed to persist runtime settings");
         return false;
@@ -264,34 +263,26 @@ fn save_settings(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
         return;
     }
 
-    if let Some(parent) = settings_path.parent() {
-        let daemon_path = parent.join("daemon.json");
-        if let Ok(daemon_bytes) = fs::read(&daemon_path)
-            && let Ok(mut daemon_map) =
-                serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&daemon_bytes)
-            && daemon_map.get("pid").and_then(serde_json::Value::as_u64)
-                == Some(u64::from(std::process::id()))
-        {
-            for (key, value) in fields {
-                daemon_map.insert((*key).to_owned(), value.clone());
+    let state_path = settings_path.with_file_name("daemon.json");
+    let mirrored =
+        update_json_private::<JsonObject, Option<StateFileError>>(&state_path, |state| {
+            let owner = state.get("pid").and_then(serde_json::Value::as_u64);
+            if owner != Some(u64::from(std::process::id())) {
+                return Err(None);
             }
-            if let Some(given) = daemon_map
+            for (key, value) in fields {
+                state.insert((*key).to_owned(), value.clone());
+            }
+            if let Some(given) = state
                 .get_mut("command_line")
                 .and_then(serde_json::Value::as_object_mut)
             {
                 given.retain(|name, _| fields.iter().all(|(key, _)| name != key));
             }
-            if let Ok(mut daemon_json) = serde_json::to_vec_pretty(&daemon_map) {
-                daemon_json.push(b'\n');
-                if let Err(err) = write_bytes_atomic_private(&daemon_path, &daemon_json) {
-                    tracing::warn!(
-                        path = %daemon_path.display(),
-                        error = ?err,
-                        "failed to persist updated runtime settings to daemon.json"
-                    );
-                }
-            }
-        }
+            Ok(())
+        });
+    if let Err(Some(error)) = mirrored {
+        tracing::warn!(path = %state_path.display(), ?error, "failed to persist runtime settings");
     }
 }
 

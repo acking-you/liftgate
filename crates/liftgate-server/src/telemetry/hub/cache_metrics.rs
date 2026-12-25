@@ -63,23 +63,17 @@ impl TelemetryHub {
                 let store = &mut guard.cache_store;
                 let mut evicted = Vec::new();
                 let mut changed = Vec::new();
-                if let Some(limit) =
-                    max_low_cache_records.filter(|limit| *limit != store.max_low_cache_records)
-                {
+                if let Some(limit) = max_low_cache_records {
                     store.max_low_cache_records = limit;
                     evicted =
                         trim_records_to_cap(&mut store.file_state.low_cache_records, limit.get());
                     changed.push(("max_low_cache_records", limit.get().into()));
                 }
-                if let Some(threshold) =
-                    low_cache_threshold_bps.filter(|bps| *bps != store.low_cache_threshold_bps)
-                {
+                if let Some(threshold) = low_cache_threshold_bps {
                     store.low_cache_threshold_bps = threshold;
                     changed.push(("low_cache_threshold_bps", threshold.get().into()));
                 }
-                if let Some(capture) =
-                    capture_request_details.filter(|on| *on != store.capture_request_details)
-                {
+                if let Some(capture) = capture_request_details {
                     store.capture_request_details = capture;
                     changed.push(("capture_low_cache_request_details", capture.into()));
                 }

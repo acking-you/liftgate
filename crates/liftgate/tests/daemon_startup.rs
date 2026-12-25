@@ -413,21 +413,19 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
         success(gateway.command("restart").args(args).output().unwrap());
         gateway.api("GET", "/api/telemetry/snapshot", "")
     };
-    let first = restart(&[
+    restart(&[
         "--vision-offload=true",
         "--capture-full-context=true",
         "--max-context-captures=3",
-        "--low-cache-capture-payload=true",
+        "--no-low-cache-capture-payload",
         "--low-cache-threshold-pct=40",
         "--default-model=start-choice",
     ]);
-    // The form of the page sends both of its values. All requests come at the same time.
-    let limit = &first["cache_telemetry"]["max_low_cache_records"];
-    let form = format!(r#"{{"max_low_cache_records":{limit},"low_cache_threshold_bps":8550}}"#);
+    // All at the same time. One of them asks for what the command line gave already.
     let cache = "/api/telemetry/cache-config";
     std::thread::scope(|scope| {
         for (method, path, body) in [
-            ("POST", cache, &*form),
+            ("POST", cache, r#"{"low_cache_threshold_bps":8550}"#),
             ("POST", cache, r#"{"capture_request_details":false}"#),
             (
                 "POST",
@@ -445,6 +443,7 @@ fn concurrent_starts_share_the_instance_and_reject_foreign_ownership() {
         }
     });
     edit(&settings, &|file| {
+        assert_eq!(file["capture_low_cache_request_details"], false);
         for name in [
             "capture_full_context",
             "max_low_cache_records",

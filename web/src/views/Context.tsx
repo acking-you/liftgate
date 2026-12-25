@@ -476,16 +476,13 @@ function CaptureControls({
   const { m } = useI18n();
   const t = m.context.control;
   const [open, setOpen] = useState(false);
-  const [maxRecords, setMaxRecords] = useState(String(summary.max_records));
-  const [maxMb, setMaxMb] = useState(String(Math.round(summary.max_total_bytes / MB)));
-  const [dirty, setDirty] = useState(false);
+  // What the reader typed. The other field follows the gateway, and is not saved.
+  const [typedRecords, setTypedRecords] = useState<string>();
+  const [typedMb, setTypedMb] = useState<string>();
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (dirty) return;
-    setMaxRecords(String(summary.max_records));
-    setMaxMb(String(Math.round(summary.max_total_bytes / MB)));
-  }, [dirty, summary.max_records, summary.max_total_bytes]);
+  const maxRecords = typedRecords ?? String(summary.max_records);
+  const maxMb = typedMb ?? String(Math.round(summary.max_total_bytes / MB));
+  const dirty = typedRecords !== undefined || typedMb !== undefined;
 
   const apply = async (action: () => Promise<unknown>, done: string): Promise<boolean> => {
     setBusy(true);
@@ -516,10 +513,16 @@ function CaptureControls({
       return;
     }
     void apply(
-      () => client.updateContextCapture({ max_records: records, max_total_mib: mb }),
+      () =>
+        client.updateContextCapture({
+          max_records: typedRecords === undefined ? undefined : records,
+          max_total_mib: typedMb === undefined ? undefined : mb,
+        }),
       t.quotaSaved(formatNumber(records), formatNumber(mb)),
     ).then((ok) => {
-      if (ok) setDirty(false);
+      if (!ok) return;
+      setTypedRecords(undefined);
+      setTypedMb(undefined);
     });
   };
 
@@ -622,10 +625,7 @@ function CaptureControls({
                   type="number"
                   min={1}
                   value={maxRecords}
-                  onChange={(e) => {
-                    setMaxRecords(e.target.value);
-                    setDirty(true);
-                  }}
+                  onChange={(e) => setTypedRecords(e.target.value)}
                 />
               </Field>
               <Field label={t.maxMb} htmlFor="ctx-max-mb">
@@ -635,10 +635,7 @@ function CaptureControls({
                   type="number"
                   min={1}
                   value={maxMb}
-                  onChange={(e) => {
-                    setMaxMb(e.target.value);
-                    setDirty(true);
-                  }}
+                  onChange={(e) => setTypedMb(e.target.value)}
                 />
               </Field>
             </div>

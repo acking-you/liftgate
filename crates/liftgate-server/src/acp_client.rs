@@ -73,7 +73,7 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
     }
 
     /// A turn pins its worker before checkout, including the gap before its
-    /// first session lease. Only bounded process pools need this gate.
+    /// first session lease.
     fn worker_gate(&self) -> Option<&WorkerGate> {
         None
     }
@@ -601,7 +601,7 @@ pub struct LiveAcpClient {
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     generation: std::sync::RwLock<WorkerState>,
-    worker_gate: Option<WorkerGate>,
+    worker_gate: WorkerGate,
     catalog_probe: tokio::sync::Mutex<Option<CatalogBackoff>>,
     stopped: std::sync::atomic::AtomicBool,
     respawn_lock: tokio::sync::Mutex<()>,

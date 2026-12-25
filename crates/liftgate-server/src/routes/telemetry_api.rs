@@ -1,5 +1,4 @@
 use super::*;
-use crate::telemetry::change_settings;
 
 fn build_telemetry_snapshot<B: AcpBackend>(state: &AppState<B>) -> GatewayTelemetrySnapshot {
     let default_model = state.config.default_model.get();
@@ -236,16 +235,10 @@ pub(super) async fn handle_set_vision_offload<B: AcpBackend>(
     };
 
     let switch = &state.config.vision_offload;
-    let next = change_settings(state.config.settings_path.as_deref(), || {
-        let next = match query_opt.or(body_opt) {
-            Some(explicit) => {
-                switch.store(explicit, Ordering::Release);
-                explicit
-            }
-            None => !switch.fetch_xor(true, Ordering::AcqRel),
-        };
-        (next, vec![("vision_offload", next.into())])
-    });
+    let next = match set_switch(&state, "vision_offload", switch, query_opt.or(body_opt)).await {
+        Ok(next) => next,
+        Err(failed) => return failed,
+    };
     state.telemetry.notify_change();
     Json(json!({ "vision_offload_enabled": next })).into_response()
 }
@@ -287,16 +280,10 @@ pub(super) async fn handle_set_mcp_tool_bridge<B: AcpBackend>(
     };
 
     let switch = &state.config.mcp_tool_bridge;
-    let next = change_settings(state.config.settings_path.as_deref(), || {
-        let next = match query_opt.or(body_opt) {
-            Some(explicit) => {
-                switch.store(explicit, Ordering::Release);
-                explicit
-            }
-            None => !switch.fetch_xor(true, Ordering::AcqRel),
-        };
-        (next, vec![("mcp_tool_bridge", next.into())])
-    });
+    let next = match set_switch(&state, "mcp_tool_bridge", switch, query_opt.or(body_opt)).await {
+        Ok(next) => next,
+        Err(failed) => return failed,
+    };
     state.telemetry.notify_change();
     Json(json!({ "mcp_tool_bridge_enabled": next })).into_response()
 }
@@ -468,12 +455,16 @@ pub(super) async fn handle_set_cache_config<B: AcpBackend>(
         None
     };
 
-    let summary = state.telemetry.update_cache_config(
-        next_limit,
-        next_threshold,
-        parsed.capture_request_details,
-    );
-    Json(summary).into_response()
+    let telemetry = Arc::clone(&state.telemetry);
+    let capture = parsed.capture_request_details;
+    tokio::task::spawn_blocking(move || {
+        telemetry.update_cache_config(next_limit, next_threshold, capture)
+    })
+    .await
+    .map_or_else(
+        |_| StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        |summary| Json(summary).into_response(),
+    )
 }
 
 fn private_dashboard_denial(req: &Request, api_key: Option<&str>) -> Option<Response> {
