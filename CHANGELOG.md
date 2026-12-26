@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.64] - 2026-12-26
+
 ### Fixed
 
 - Codex works on Anthropic providers with tool hooks that add context. Codex puts what a hook adds between the tool call and its result, or between two calls. Anthropic refuses that, and Gemini refuses it between two calls. Liftgate now sends all calls of a step together, and their results right behind them.
