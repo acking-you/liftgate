@@ -15,7 +15,7 @@ use liftgate_cli_args::SidebarInstallArgs;
 use liftgate_core::state::{StatePaths, now_unix_ms};
 use liftgate_transfer_progress::{TransferProgress, TransferStage};
 use liftgate_upgrade::{
-    COMPILE_TARGET, DownloadProgressContext, compute_file_sha256,
+    COMPILE_TARGET, DownloadProgressContext, SemVer, compute_file_sha256,
     download_url_with_policy_and_progress, emit_progress, fetch_bytes_with_policy,
     lookup_sha256_in_sums,
 };
@@ -352,21 +352,21 @@ pub async fn install_sidebar_with_progress(
     .await
     .map_err(|_| Error::Timeout)??;
     let current = existing.manifest.as_ref().filter(|_| existing.installed);
-    let same = current.is_some_and(|m| {
-        m.repo == args.repo
-            && m.target_triple == r.target_triple
-            && (m.tag == r.tag
-                || args.version.is_none()
-                    && liftgate_upgrade::SemVer::parse(&m.version)
-                        > liftgate_upgrade::SemVer::parse(&r.version))
-    });
-    let mut status = if same {
-        "up_to_date"
-    } else {
+    let source = current.filter(|m| m.repo == args.repo && m.target_triple == r.target_triple);
+    let exact = source.filter(|m| m.tag == r.tag);
+    let newer = source.is_some_and(|m| SemVer::parse(&m.version) > SemVer::parse(&r.version));
+    // Switching back from a preview to an older stable build requires an
+    // explicit version. --force only reinstalls an otherwise identical bundle.
+    let update_available = exact.is_none() && (!newer || args.version.is_some());
+    let mut status = if update_available {
         "update_available"
+    } else if newer {
+        "newer_version_installed"
+    } else {
+        "up_to_date"
     };
     let mut installed = None;
-    if !args.check && (!same || args.force) {
+    if !args.check && (update_available || args.force && exact.is_some()) {
         // Avoid holding an exclusive installation lock over network I/O.
         drop(exclusive(paths)?);
         let root = paths.ensure_sidebar_dir()?;
@@ -393,10 +393,11 @@ pub async fn install_sidebar_with_progress(
             &r,
         );
         commit(paths, stage.path(), existing.manifest.as_ref(), &manifest)?;
-        status = if current.is_some() {
-            "upgraded"
-        } else {
-            "installed"
+        status = match source {
+            None => "installed",
+            Some(_) if exact.is_some() => "reinstalled",
+            Some(_) if newer => "downgraded",
+            Some(_) => "upgraded",
         };
         installed = Some(manifest);
     }
@@ -406,14 +407,12 @@ pub async fn install_sidebar_with_progress(
         installed_version: active.map(|m| m.version.clone()),
         target_version: r.version,
         installed: active.is_some(),
-        update_available: installed.is_none() && !same,
+        update_available: installed.is_none() && update_available,
         target_triple: r.target_triple,
         archive_name: r.archive_name,
         archive_url: r.archive_url,
         archive_size_bytes: r.archive_size_bytes,
-        sha256: active
-            .filter(|m| m.tag == r.tag && m.repo == args.repo)
-            .map(|m| m.sha256.clone()),
+        sha256: installed.as_ref().or(exact).map(|m| m.sha256.clone()),
         tag: r.tag,
         release_url: r.release_url,
         published_at: r.published_at,

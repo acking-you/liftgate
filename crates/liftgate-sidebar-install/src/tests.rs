@@ -147,7 +147,10 @@ async fn verified_install_preserves_the_last_good_bundle_and_user_files() {
     running.try_lock_shared().unwrap();
     assert!(matches!(uninstall_sidebar(&paths, true), Err(Error::InUse)));
     drop(running);
-    assert_eq!(install(&paths, ok, None).await.unwrap().status, "upgraded");
+    assert_eq!(
+        install(&paths, ok, None).await.unwrap().status,
+        "reinstalled"
+    );
     assert!(uninstall_sidebar(&paths, false).unwrap().removed_bundle);
     assert_eq!(fs::read(&prefs).unwrap(), b"user settings");
     assert!(uninstall_sidebar(&paths, true).unwrap().removed_prefs);

@@ -84,7 +84,8 @@ lg uninstall sidebar
 Quit the app from the tray before updating or removing it. `lg sidebar update`
 and `lg install sidebar` use the same installer. The default channel is stable.
 Use `--prerelease` to include previews or `--version sidebar-vX.Y.Z` to pin a
-release. `--force` reinstalls a damaged bundle. Use `--purge` on uninstall to
+release. A newer preview stays installed until a stable build catches up or you
+pin an older version. `--force` reinstalls the same version. Use `--purge` on uninstall to
 remove panel preferences. Gateway and provider settings stay in place.
 
 If the bar does not appear, check `lg sidebar status` and run

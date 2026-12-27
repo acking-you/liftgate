@@ -3,8 +3,8 @@ use super::*;
 use liftgate_core::error::{CommandError, CommandFailure};
 use liftgate_sidebar_core::{SidebarConfig, SidebarError, SnapshotOptions, fetch_snapshot};
 use liftgate_sidebar_install::{
-    SidebarInstallError, inspect_sidebar_status, install_sidebar_with_progress, launch_sidebar,
-    uninstall_sidebar,
+    SidebarInstallError, SidebarInstallOutcome, inspect_sidebar_status,
+    install_sidebar_with_progress, launch_sidebar, uninstall_sidebar,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -50,7 +50,7 @@ pub async fn run_sidebar(paths: &StatePaths, args: SidebarArgs) -> Result<(), Cl
         SidebarCommand::Launch(args) => {
             let launched = match launch_sidebar(paths, &args) {
                 Err(SidebarInstallError::NotInstalled) if args.install => {
-                    run_sidebar_install(paths, SidebarInstallArgs::for_launch()).await?;
+                    install(paths, &SidebarInstallArgs::for_launch()).await?;
                     launch_sidebar(paths, &args)
                 }
                 result => result,
@@ -65,10 +65,10 @@ pub async fn run_sidebar(paths: &StatePaths, args: SidebarArgs) -> Result<(), Cl
     }
 }
 
-pub async fn run_sidebar_install(
+async fn install(
     paths: &StatePaths,
-    args: SidebarInstallArgs,
-) -> Result<(), CliError> {
+    args: &SidebarInstallArgs,
+) -> Result<SidebarInstallOutcome, CliError> {
     let progress = (!args.json).then(|| {
         let (sender, receiver) = watch::channel(TransferProgress::checking(
             "Checking Sidebar releases…".to_owned(),
@@ -76,11 +76,18 @@ pub async fn run_sidebar_install(
         (sender, TransferProgressDisplay::start(receiver))
     });
     let result =
-        install_sidebar_with_progress(paths, &args, progress.as_ref().map(|(tx, _)| tx)).await;
+        install_sidebar_with_progress(paths, args, progress.as_ref().map(|(tx, _)| tx)).await;
     if let Some((_, display)) = progress {
         display.finish_and_clear().await;
     }
-    let report = result.map_err(failure)?;
+    result.map_err(failure)
+}
+
+pub async fn run_sidebar_install(
+    paths: &StatePaths,
+    args: SidebarInstallArgs,
+) -> Result<(), CliError> {
+    let report = install(paths, &args).await?;
     if args.launch {
         launch_sidebar(paths, &SidebarLaunchArgs::default()).map_err(failure)?;
     }
@@ -89,14 +96,16 @@ pub async fn run_sidebar_install(
     }
     ui::headline(
         Tone::Ok,
-        &format!(
-            "Liftgate Sidebar {} · {}",
-            report.tag,
-            report.status.replace('_', " ")
-        ),
+        &format!("Liftgate Sidebar · {}", report.status.replace('_', " ")),
     );
+    if let Some(version) = &report.installed_version {
+        ui::kv("Installed", version);
+    }
+    if report.update_available {
+        ui::kv("Available", &report.target_version);
+    }
     ui::kv("Target", &report.target_triple);
-    ui::kv("Release", &report.release_url);
+    ui::kv("Checked release", &report.release_url);
     if let Some(sha) = report.sha256 {
         ui::kv("SHA-256", &sha);
     }
@@ -105,7 +114,7 @@ pub async fn run_sidebar_install(
         if args.check && report.update_available {
             ui::cmd_hint(
                 "Install and open",
-                &format!("{bin} install sidebar --launch"),
+                &format!("{bin} install sidebar --version {} --launch", report.tag),
             );
         } else {
             ui::cmd_hint("Open the sidebar", &format!("{bin} sidebar"));
