@@ -478,7 +478,7 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
 #[tokio::test(start_paused = true)]
 async fn translations_route_only_to_the_confirmed_model_and_lease() {
     let backend = Arc::new(MockAcpBackend::new(
-        (0..3)
+        (0..4)
             .map(|_| MockScript::Immediate {
                 thoughts: vec!["not a translation".into()],
                 chunks_template: vec!["translated".into()],
@@ -510,9 +510,12 @@ async fn translations_route_only_to_the_confirmed_model_and_lease() {
                 .unwrap(),
         )
     };
-    for (i, isolated) in [false, true, false].into_iter().enumerate() {
+    for (i, isolated) in [false, true, false, false].into_iter().enumerate() {
         turn["action"] = json!(uuid::Uuid::new_v4().to_string());
         turn["independent"] = json!(isolated);
+        if i == 3 {
+            turn["purpose"] = json!("summarize");
+        }
         if i == 1 {
             turn["text"] = json!("a different draft");
             let mut stale = turn.clone();
@@ -536,7 +539,8 @@ async fn translations_route_only_to_the_confirmed_model_and_lease() {
         assert_eq!(send(&turn).await.unwrap().status(), StatusCode::CONFLICT);
     }
     let prompts = backend.recorded_prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts.len(), 4);
+    assert_ne!(prompts[2].session_id, prompts[3].session_id);
     assert_ne!(prompts[0].session_id, prompts[1].session_id);
     assert_eq!(prompts[0].session_id, prompts[2].session_id);
     assert!(!prompts[2].text_joined.contains("first private draft"));

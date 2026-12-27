@@ -5,9 +5,7 @@ use axum::{
     Extension,
     response::sse::{Event as SseEvent, KeepAlive, Sse},
 };
-use liftgate_translation::{
-    Catalog, Choice, Event, Lease, MAX_OUTPUT, RULES, Rejection, Sessions, Turn,
-};
+use liftgate_translation::{Catalog, Choice, Event, Lease, MAX_OUTPUT, Rejection, Sessions, Turn};
 use liftgate_types::{
     acp::{AcpPromptBlock, SessionUpdatePayload},
     config::{ModelId, SessionId},
@@ -16,6 +14,15 @@ use liftgate_types::{
 use tokio::task::JoinSet;
 use tokio_stream::StreamExt;
 
+mod http;
+pub(super) enum Saved<B: AcpBackend> {
+    Session(Warm<B>),
+    Cache { key: String, turns: u64 },
+}
+enum Driver<B: AcpBackend> {
+    Session(Arc<B>),
+    Http,
+}
 pub(super) struct Warm<B: AcpBackend> {
     backend: Arc<B>,
     id: SessionId,
@@ -29,33 +36,48 @@ impl<B: AcpBackend> Drop for Warm<B> {
     }
 }
 
-pub(super) fn sessions<B: AcpBackend>(state: &AppState<B>) -> Arc<Sessions<Warm<B>>> {
+pub(super) fn sessions<B: AcpBackend>(state: &AppState<B>) -> Arc<Sessions<Saved<B>>> {
     Sessions::new(state.config.limits.max_idle_sessions().get())
 }
 
 fn candidate<B: AcpBackend>(
     state: &AppState<B>,
     profile: ProviderProfileConfig,
-) -> Option<(Choice, Arc<B>)> {
-    if !profile.enabled || profile.driver != ProviderDriverKind::AgyAcp {
+) -> Option<(Choice, Driver<B>)> {
+    if !profile.enabled {
         return None;
     }
     let registry = state.telemetry.provider_registry();
-    let backend = state.agy_backends.cached_for(&registry, &profile)?;
-    if backend.uses_client_workspace() {
+    let (driver, models) = if profile.driver == ProviderDriverKind::AgyAcp {
+        let backend = state.agy_backends.cached_for(&registry, &profile)?;
+        if backend.uses_client_workspace() {
+            return None;
+        }
+        let models = backend
+            .available_models()
+            .into_iter()
+            .filter_map(|m| ModelId::try_new(m.model_id).ok())
+            .collect::<Vec<_>>();
+        (Driver::Session(backend), models)
+    } else if profile.driver == ProviderDriverKind::OpenAiResponses
+        && registry.configured_for_discovery(&profile)
+        && profile.effective_endpoint().is_some()
+    {
+        let models = registry
+            .catalog_for(&profile.id)?
+            .into_iter()
+            .filter_map(|m| ModelId::try_new(m.id).ok())
+            .collect::<Vec<_>>();
+        (Driver::Http, models)
+    } else {
         return None;
-    }
+    };
     let mut revision = liftgate_provider_registry::launch_revision(
         &profile,
         registry.effective_proxy_for(&profile).as_ref(),
     );
     registry.stamp_account(profile.id.as_str(), &mut revision);
     revision.push_str("-translate1");
-    let models = backend
-        .available_models()
-        .into_iter()
-        .filter_map(|m| ModelId::try_new(m.model_id).ok())
-        .collect::<Vec<_>>();
     let preferred = profile
         .title_model
         .filter(|id| models.contains(id))
@@ -72,7 +94,7 @@ fn candidate<B: AcpBackend>(
             models,
             preferred,
         },
-        backend,
+        driver,
     ))
 }
 
@@ -101,7 +123,7 @@ pub(super) async fn catalog<B: AcpBackend>(
     Json(Catalog { translation_v1 }).into_response()
 }
 
-fn resolve<B: AcpBackend>(state: &AppState<B>, id: &ProviderId, turn: &Turn) -> Option<Arc<B>> {
+fn resolve<B: AcpBackend>(state: &AppState<B>, id: &ProviderId, turn: &Turn) -> Option<Driver<B>> {
     let profile = state.telemetry.provider_registry().profile(id)?;
     let (choice, backend) = candidate(state, profile)?;
     (choice.revision == turn.revision && choice.models.contains(&turn.model)).then_some(backend)
@@ -109,7 +131,7 @@ fn resolve<B: AcpBackend>(state: &AppState<B>, id: &ProviderId, turn: &Turn) -> 
 
 pub(super) async fn reset<B: AcpBackend>(
     State(state): State<AppState<B>>,
-    Extension(pool): Extension<Arc<Sessions<Warm<B>>>>,
+    Extension(pool): Extension<Arc<Sessions<Saved<B>>>>,
     request: Request,
 ) -> Response {
     let bytes = match read_authenticated_body(&state, request).await {
@@ -125,7 +147,7 @@ pub(super) async fn reset<B: AcpBackend>(
 
 pub(super) async fn translate<B: AcpBackend>(
     State(state): State<AppState<B>>,
-    Extension(pool): Extension<Arc<Sessions<Warm<B>>>>,
+    Extension(pool): Extension<Arc<Sessions<Saved<B>>>>,
     Path(id): Path<ProviderId>,
     request: Request,
 ) -> Response {
@@ -181,13 +203,16 @@ async fn run<B: AcpBackend>(
     state: &AppState<B>,
     id: &ProviderId,
     turn: Turn,
-    mut lease: Lease<Warm<B>>,
+    mut lease: Lease<Saved<B>>,
     tx: &mpsc::Sender<Event>,
 ) -> Result<Event, &'static str> {
     let permit = liftgate_resource_budget::Permit::wait_for_turn()
         .await
         .ok_or("busy")?;
-    let backend = resolve(state, id, &turn).ok_or("stale")?;
+    let backend = match resolve(state, id, &turn).ok_or("stale")? {
+        Driver::Session(backend) => backend,
+        Driver::Http => return http::run(state, id, turn, lease, tx).await,
+    };
     let _worker = state
         .pool
         .prepare_worker(&backend, Some(&state.agy_backends), permit)
@@ -196,15 +221,15 @@ async fn run<B: AcpBackend>(
         let telemetry = backend.process_telemetry("", "");
         (telemetry.pid, telemetry.started_at_unix_ms)
     };
-    if lease.session.as_ref().is_some_and(|warm| {
-        !Arc::ptr_eq(&warm.backend, &backend) || warm.worker != worker() || backend.needs_worker()
-    }) {
+    let valid = matches!(&lease.session, Some(Saved::Session(warm))
+        if Arc::ptr_eq(&warm.backend, &backend) && warm.worker == worker() && !backend.needs_worker());
+    if !valid {
         lease.session = None;
     }
     let reused = lease.session.is_some();
     if !reused {
         let new = backend
-            .create_session(RULES)
+            .create_session(turn.purpose.rules())
             .await
             .map_err(|_| "unavailable")?;
         let warm = Warm {
@@ -227,10 +252,13 @@ async fn run<B: AcpBackend>(
                 .await
                 .map_err(|_| "model")?;
         }
-        lease.session = Some(warm);
+        lease.session = Some(Saved::Session(warm));
     }
-    let warm = lease.session.as_mut().ok_or("unavailable")?;
-    if !resolve(state, id, &turn).is_some_and(|current| Arc::ptr_eq(&current, &backend)) {
+    let Some(Saved::Session(warm)) = lease.session.as_mut() else {
+        return Err("unavailable");
+    };
+    if !matches!(resolve(state, id, &turn), Some(Driver::Session(current)) if Arc::ptr_eq(&current, &backend))
+    {
         return Err("stale");
     }
     let usage = stream_translation(
@@ -243,6 +271,7 @@ async fn run<B: AcpBackend>(
     warm.turns += 1;
     let event = Event::Completed {
         reused,
+        mode: None,
         turn: warm.turns,
         prompt_tokens: usage.total_prompt_tokens(),
         cached_tokens: usage.cached_read_tokens,

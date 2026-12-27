@@ -1,6 +1,71 @@
 use super::*;
 
 #[tokio::test]
+async fn translations_on_compatible_responses_send_one_document_without_history_or_tools() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let peer = tokio::spawn(async move {
+        for (source, other) in [("sample one", "sample two"), ("sample two", "sample one")] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let body = read_raw_http_body(&mut stream).await;
+            assert_eq!(body["store"], false);
+            assert!(body.get("prompt_cache_key").is_none());
+            assert!(body.get("previous_response_id").is_none());
+            assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+            assert!(body.to_string().contains(source));
+            assert!(!body.to_string().contains(other));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\ndata: [DONE]\n\n").await.unwrap();
+        }
+    });
+    let mut config = ProviderRegistryConfig::default();
+    let mut profile =
+        ProviderProfileConfig::builtin(ProviderId::openai(), ProviderDriverKind::OpenAiResponses);
+    profile.endpoint = Some(format!("http://{addr}/v1"));
+    profile.auth = ApiKeySource::None;
+    config.upsert(profile);
+    let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(config, None), None);
+    let menu = router
+        .clone()
+        .oneshot(
+            Request::get("/api/translation")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let catalog: Value =
+        serde_json::from_slice(&to_bytes(menu.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let choice = catalog["translation_v1"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["provider"] == "openai")
+        .unwrap();
+    let session = uuid::Uuid::new_v4().to_string();
+    for text in ["sample one", "sample two"] {
+        let turn = json!({"model":choice["preferred"],"revision":choice["revision"],"session":session,"action":uuid::Uuid::new_v4().to_string(),"target":"english","text":text});
+        let reply = router
+            .clone()
+            .oneshot(
+                Request::post("/p/openai/v1/translate")
+                    .body(Body::from(turn.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let output =
+            String::from_utf8(to_bytes(reply.into_body(), 1 << 20).await.unwrap().to_vec())
+                .unwrap();
+        assert!(
+            output.contains(r#""text":"ok""#) && output.contains(r#""mode":"stateless""#),
+            "{output}"
+        );
+    }
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namespace_hub() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

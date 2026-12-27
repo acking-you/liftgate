@@ -155,6 +155,7 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
         };
         let (spec, _) = crate::build_driver_http_request(&official).unwrap();
         let body: Value = serde_json::from_slice(spec.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["prompt_cache_key"], "sess_abc");
         if cacheable {
             assert_eq!(body["input"][0]["role"], "developer");
             assert_eq!(body["input"][0]["content"], "You are helpful.");
