@@ -98,6 +98,7 @@ class _TranslationViewState extends State<TranslationView> {
       return switch (error) {
         'unsupported' =>
           zh ? '网关不支持翻译，请升级 Liftgate' : 'Update Liftgate to enable translation',
+        'session_save' => zh ? '已重置，无法保存新会话。重启后请再次重置。' : 'Reset, but the new session could not be saved. Reset again after restarting.',
         'reset' =>
           zh
               ? '本机已重置，未能确认网关清理'

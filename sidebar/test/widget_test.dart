@@ -8,6 +8,8 @@ import 'package:liftgate_sidebar/main.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:liftgate_sidebar/features/gateway/backend.dart';
 import 'package:liftgate_sidebar/config/sidebar_config.dart';
+import 'package:liftgate_sidebar/config/preferences_store.dart';
+import 'package:liftgate_sidebar/features/translation/translation_controller.dart';
 import 'package:liftgate_sidebar/features/gateway/snapshot.dart';
 import 'package:liftgate_sidebar/platform/desktop_shell.dart';
 import 'package:liftgate_sidebar/app/sidebar_controller.dart';
@@ -91,6 +93,7 @@ class _TranslatingGateway extends _FakeBackend implements TranslationBackend {
       replies.add(Completer<JsonMap>());
       return {'ok': true};
     }
+    if (command.containsKey('reset')) return {'ok': true};
     if (command.containsKey('next')) return replies.last.future;
     throw StateError('Unexpected command');
   }
@@ -488,6 +491,28 @@ void main() {
         jsonDecode(file.readAsStringSync()),
         isNot(contains('target_override')),
       );
+      // A readable preferences file whose lock cannot be opened must not
+      // resurrect the session retired by a successful gateway reset.
+      final store = PreferencesStore(file.parent);
+      const target = (selected: null, origin: 'https://example.test');
+      const old = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      store.update((p) => p['translation_session:${target.origin}'] = old);
+      final lock = File('${file.path}.lock')..deleteSync();
+      Directory(lock.path).createSync();
+      final backend = _TranslatingGateway();
+      final controller = TranslationController(store)..attach(backend, target);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      await controller.reset();
+      expect(controller.failure, 'session_save');
+      expect(store.read('translation_session:${target.origin}'), old);
+      controller.editor.text = 'New session';
+      controller.submit();
+      expect(backend.starts.single['turn']['session'], isNot(old));
+      backend.complete();
+      await Future<void>.value();
+      Directory(lock.path).deleteSync();
+
       file.writeAsStringSync('invalid user data');
       reopened.togglePinned();
       expect(file.readAsStringSync(), 'invalid user data');

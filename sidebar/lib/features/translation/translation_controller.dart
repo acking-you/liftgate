@@ -103,6 +103,9 @@ class TranslationController extends ChangeNotifier {
   SidebarTarget? _target;
   TranslationBackend? _client;
   String? _session;
+  // A retired ID can still be readable if persisting its replacement failed.
+  // Keep that exception per gateway, including when switching away and back.
+  final _localSessions = <String, String>{};
   int _version = 0;
   int _load = 0;
   int? _outputVersion;
@@ -293,14 +296,15 @@ class TranslationController extends ChangeNotifier {
 
   String _sessionId({bool reset = false}) {
     final key = 'translation_session:${_target?.origin}';
-    String id = _session ?? _id();
     if (!reset) {
+      if (_localSessions[key] case final local?) return _session = local;
       final existing = _prefs?.read(key);
       if (existing is String && RegExp(r'^[0-9a-f]{32}$').hasMatch(existing)) {
         return _session = existing;
       }
       if (_session != null) return _session!;
     }
+    var id = _id();
     try {
       _prefs?.update((p) {
         final saved = p[key];
@@ -309,12 +313,12 @@ class TranslationController extends ChangeNotifier {
             RegExp(r'^[0-9a-f]{32}$').hasMatch(saved)) {
           id = saved;
         } else {
-          id = _id();
           p[key] = id;
         }
       });
+      _localSessions.remove(key);
     } on Exception {
-      if (reset) id = _id();
+      _localSessions[key] = id;
     }
     return _session = id;
   }
@@ -325,6 +329,10 @@ class TranslationController extends ChangeNotifier {
     final next = _sessionId(reset: true);
     independent = false;
     clear();
+    if (_localSessions.containsKey('translation_session:${_target?.origin}')) {
+      failure = 'session_save';
+      notifyListeners();
+    }
     try {
       final reply = await _client?.translation({
         'reset': {'destination': _destination, 'session': previous},

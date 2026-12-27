@@ -13,7 +13,9 @@ class PreferencesStore {
   Map<String, dynamic> _read() {
     if (!file.existsSync()) return {};
     if (file.lengthSync() > 65536) throw const FormatException();
-    return jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    final decoded = jsonDecode(file.readAsStringSync());
+    if (decoded is! Map<String, dynamic>) throw const FormatException();
+    return decoded;
   }
 
   SidebarPrefs load() {
