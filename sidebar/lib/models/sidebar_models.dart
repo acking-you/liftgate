@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'dart:io';
-import 'dart:ui' show Locale, PlatformDispatcher;
+import 'dart:ui' show PlatformDispatcher;
 
 enum DockPlacement {
   auto,
@@ -32,10 +32,9 @@ enum DockPlacement {
   }
 
   /// Resolves `auto` to macOS top-center bar or Windows/Linux bottom-right bar.
-  DockPlacement resolvedForHost({bool? isMacOsOverride}) {
+  DockPlacement resolvedForHost() {
     if (this != DockPlacement.auto) return this;
-    final isMac = isMacOsOverride ?? Platform.isMacOS;
-    return isMac ? DockPlacement.top : DockPlacement.bottomRight;
+    return Platform.isMacOS ? DockPlacement.top : DockPlacement.bottomRight;
   }
 }
 
@@ -83,58 +82,13 @@ enum SidebarLocale {
     return next == '-' || next == '_' || next == '.' || next == '@';
   }
 
-  /// Auto-detects whether the host OS prefers Chinese (`zh*`) or English.
-  static bool detectSystemZh({
-    Iterable<Locale>? platformLocales,
-    String? localeName,
-    Map<String, String>? environment,
-  }) {
-    final env = environment ?? Platform.environment;
-    final locales = platformLocales ?? PlatformDispatcher.instance.locales;
-    for (final loc in locales) {
-      final code = loc.languageCode.trim();
-      if (code.isNotEmpty) {
-        return code.toLowerCase() == 'zh';
-      }
+  bool resolveIsZh({bool? systemIsZhOverride}) {
+    if (this != SidebarLocale.auto) return this == SidebarLocale.zh;
+    if (systemIsZhOverride != null) return systemIsZhOverride;
+    for (final loc in PlatformDispatcher.instance.locales) {
+      if (loc.languageCode.isNotEmpty) return isChineseTag(loc.languageCode);
     }
-
-    final hostLocale = (localeName ?? Platform.localeName).trim();
-    if (hostLocale.isNotEmpty &&
-        hostLocale.toUpperCase() != 'C' &&
-        hostLocale.toUpperCase() != 'POSIX') {
-      return isChineseTag(hostLocale);
-    }
-
-    for (final key in const <String>['LC_ALL', 'LC_MESSAGES', 'LANG']) {
-      final value = env[key]?.trim();
-      if (value != null &&
-          value.isNotEmpty &&
-          value.toUpperCase() != 'C' &&
-          value.toUpperCase() != 'POSIX') {
-        return isChineseTag(value);
-      }
-    }
-
-    return false;
-  }
-
-  bool resolveIsZh({
-    bool? systemIsZhOverride,
-    Iterable<Locale>? platformLocales,
-    String? localeName,
-    Map<String, String>? environment,
-  }) {
-    return switch (this) {
-      SidebarLocale.zh => true,
-      SidebarLocale.en => false,
-      SidebarLocale.auto =>
-        systemIsZhOverride ??
-            detectSystemZh(
-              platformLocales: platformLocales,
-              localeName: localeName,
-              environment: environment,
-            ),
-    };
+    return isChineseTag(Platform.localeName);
   }
 }
 
@@ -383,9 +337,7 @@ class SidebarInstance extends SidebarUsage {
   SidebarInstance.fromJson(super.json)
     : id = json['id'] as String,
       displayName = json['display_name'] as String,
-      driver = json['driver'] as String,
       brandKey = json['brand_key'] as String,
-      enabled = json['enabled'] == true,
       active = json['active'] == true,
       loggedIn = json['logged_in'] == true,
       readiness = json['readiness'] as String,
@@ -396,7 +348,6 @@ class SidebarInstance extends SidebarUsage {
       creditsMilli = json['credits_milli'] as int? ?? 0,
       resetCredits = json['reset_credits'] as int?,
       quotaBlocked = json['quota_blocked'] == true,
-      quotaError = json['quota_error'] as String?,
       quotaErrorKind = json['quota_error_kind'] as String?,
       allMeters = [
         for (final group
@@ -410,9 +361,7 @@ class SidebarInstance extends SidebarUsage {
 
   final String id;
   final String displayName;
-  final String driver;
   final String brandKey;
-  final bool enabled;
   final bool active;
   final bool loggedIn;
   final String readiness;
@@ -423,8 +372,14 @@ class SidebarInstance extends SidebarUsage {
   final int creditsMilli;
   final int? resetCredits;
   final bool quotaBlocked;
-  final String? quotaError;
   final String? quotaErrorKind;
+  String? quotaMessage(bool zh) => switch (quotaErrorKind) {
+    null || 'unsupported' => null,
+    'not_installed' => zh ? '尚未安装客户端' : 'CLI not installed',
+    'signed_out' => zh ? '需要重新登录' : 'Sign in required',
+    'timeout' => zh ? '配额请求超时' : 'Quota request timed out',
+    _ => zh ? '暂时无法获取配额' : 'Quota unavailable',
+  };
   final List<SidebarQuotaMeter> allMeters;
   final SidebarQuotaMeter? primaryMeter;
 }
@@ -437,7 +392,6 @@ class SidebarQuotaMeter {
       label = json['label'] as String,
       windowMins = json['window_mins'] as int?,
       remainingPct = (json['remaining_pct'] as num?)?.toDouble(),
-      usedPct = (json['used_pct'] as num?)?.toDouble(),
       resetsAtUnixMs = json['resets_at_unix_ms'] as int?,
       windowUsd = (json['window_usd'] as num?)?.toDouble(),
       remainingUsd = (json['remaining_usd'] as num?)?.toDouble();
@@ -448,7 +402,6 @@ class SidebarQuotaMeter {
   final String label;
   final int? windowMins;
   final double? remainingPct;
-  final double? usedPct;
   final int? resetsAtUnixMs;
   final double? windowUsd;
   final double? remainingUsd;
@@ -468,6 +421,7 @@ class SidebarUsage {
       cacheSavings30dUsd =
           (json['cache_savings_30d_usd'] as num?)?.toDouble() ?? 0,
       calls30d = json['calls_30d'] as int?,
+      unpricedCalls30d = json['unpriced_calls_30d'] as int? ?? 0,
       _firstDay = json['first_day'] as String?,
       _count = (json['day_count'] as int? ?? 0).clamp(0, 182),
       _days = json['days'] as JsonMap? ?? const {};
@@ -479,6 +433,7 @@ class SidebarUsage {
   final double? cost30dUsd;
   final double cacheSavings30dUsd;
   final int? calls30d;
+  final int unpricedCalls30d;
   final String? _firstDay;
   final int _count;
   final JsonMap _days;
@@ -486,7 +441,7 @@ class SidebarUsage {
 
   late final List<SidebarDayPoint> heatmap = _buildDays();
   late final List<SidebarDayPoint> dailyCostBars = heatmap.sublist(
-    math.max(0, heatmap.length - 21),
+    math.max(0, heatmap.length - 30),
   );
   late final List<SidebarDayPoint> weeklySeries = _rollup(weekly: true);
   late final List<SidebarDayPoint> cumulativeSeries = _rollup(weekly: false);

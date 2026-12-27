@@ -4,8 +4,8 @@ import '../models/sidebar_models.dart';
 import '../state/sidebar_controller.dart';
 import '../theme/brand_icons.dart';
 import '../theme/obsidian_theme.dart';
-import 'activity_heatmap.dart';
-import 'cost_bar_chart.dart';
+import 'panel_button.dart';
+import 'usage_section.dart';
 
 /// Overview mode (`总览`) listing every logged-in account instance with live quota bars,
 /// quick Web jump links, and aggregate 30-day spend & token heatmap.
@@ -30,71 +30,60 @@ class OverviewView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (!snapshot.gateway.connected) ...<Widget>[
-            _buildOfflineBanner(zh),
+          if (!snapshot.gateway.connected)
+            _buildOfflineBanner(zh)
+          else ...[
+            UsageCounters(usage: overview, zh: zh),
             const SizedBox(height: 12),
-          ],
-          _buildSummaryStrip(zh, overview),
-          const SizedBox(height: 14),
-          Row(
-            children: <Widget>[
-              Text(
-                zh ? '账号实例' : 'Account Instances',
-                style: const TextStyle(
-                  color: ObsidianColors.textPrimary,
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  zh
-                      ? '${overview.loggedInCount} 已登录 / ${overview.totalCount} 总计'
-                      : '${overview.loggedInCount} ready / ${overview.totalCount} total',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: ObsidianColors.textMuted,
-                    fontSize: 11,
-                    fontFeatures: tabularDigits,
+            Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        zh ? '账号实例' : 'Account Instances',
+                        style: const TextStyle(
+                          color: ObsidianColors.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        zh
+                            ? '${overview.loggedInCount} 已登录 / ${overview.totalCount} 总计'
+                            : '${overview.loggedInCount} ready / ${overview.totalCount} total',
+                        style: const TextStyle(
+                          color: ObsidianColors.textMuted,
+                          fontSize: 11,
+                          fontFeatures: tabularDigits,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              _InlineLinkButton(
-                label: zh ? '在 Web 管理' : 'Manage in Web',
-                onTap: () => controller.openWebRoute('/providers'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (instances.isEmpty)
-            _buildEmptyInstances(zh)
-          else
-            Column(
-              children: <Widget>[
-                for (final inst in instances) ...<Widget>[
-                  _InstanceRowCard(
-                    instance: inst,
-                    zh: zh,
-                    onOpenDetail: () => controller.selectInstance(inst.id),
-                    onOpenWeb: () =>
-                        controller.openWebRoute('/providers/${inst.id}'),
-                  ),
-                  const SizedBox(height: 7),
-                ],
+                PanelButton(
+                  onTap: () => controller.openWebRoute('/providers'),
+                  child: Text(zh ? '在 Web 管理' : 'Manage in Web'),
+                ),
               ],
             ),
-          const SizedBox(height: 10),
-          if (overview.hasSeries) _buildAggregateCostRow(zh, overview),
-          const SizedBox(height: 16),
-          ActivityHeatmapSection(
-            mode: controller.activityMode,
-            onModeChanged: controller.setActivityMode,
-            usage: overview,
-            zh: zh,
-          ),
+            const SizedBox(height: 8),
+            if (instances.isEmpty) _buildEmptyInstances(zh),
+            for (final inst in instances) ...[
+              _InstanceRowCard(
+                instance: inst,
+                zh: zh,
+                onOpenDetail: () => controller.selectInstance(inst.id),
+                onOpenWeb: () =>
+                    controller.openWebRoute('/providers/${inst.id}'),
+              ),
+              const SizedBox(height: 7),
+            ],
+            const SizedBox(height: 10),
+            UsageSection(usage: overview, controller: controller),
+          ],
         ],
       ),
     );
@@ -186,58 +175,6 @@ class OverviewView extends StatelessWidget {
     );
   }
 
-  Widget _buildSummaryStrip(bool zh, SidebarOverview overview) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
-        color: ObsidianColors.cardSurface,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: ObsidianColors.borderSubtle, width: 0.9),
-      ),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: _KpiColumn(
-              label: zh ? '近 1 天 Tokens' : '1d Tokens',
-              value: formatCompactTokens(overview.tokens1d),
-            ),
-          ),
-          _divider(),
-          Expanded(
-            child: _KpiColumn(
-              label: zh ? '30 天 Tokens' : '30d Tokens',
-              value: formatCompactTokens(overview.tokens30d),
-            ),
-          ),
-          _divider(),
-          Expanded(
-            child: _KpiColumn(
-              label: zh ? '累计 Tokens' : 'All Tokens',
-              value: formatCompactTokens(overview.tokensAll),
-            ),
-          ),
-          _divider(),
-          Expanded(
-            child: _KpiColumn(
-              label: zh ? '30 天成本' : '30d Cost',
-              value: formatUsd(overview.cost30dUsd, compactLarge: true),
-              accent: true,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _divider() {
-    return Container(
-      width: 1,
-      height: 26,
-      margin: const EdgeInsets.symmetric(horizontal: 6),
-      color: ObsidianColors.borderSubtle,
-    );
-  }
-
   Widget _buildEmptyInstances(bool zh) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
@@ -256,7 +193,7 @@ class OverviewView extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              zh ? '暂无已登录的账号实例，点击右侧前往 Web 控制台添加或登录。' : 'No signed-in instances yet. Open the Web Dashboard to add or log in.',
+              zh ? '暂无已登录的账号实例。可前往 Web 控制台添加或登录。' : 'No signed-in instances yet. Open the Web Dashboard to add or log in.',
               style: const TextStyle(
                 color: ObsidianColors.textSecondary,
                 fontSize: 12,
@@ -265,87 +202,6 @@ class OverviewView extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildAggregateCostRow(bool zh, SidebarOverview overview) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: <Widget>[
-        SizedBox(
-          width: 94,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                zh ? '总成本估算' : 'Total Cost',
-                style: const TextStyle(
-                  color: ObsidianColors.textSecondary,
-                  fontSize: 11.5,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                formatUsd(overview.cost30dUsd, compactLarge: true),
-                style: const TextStyle(
-                  color: ObsidianColors.textPrimary,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: tabularDigits,
-                ),
-              ),
-              Text(
-                zh ? '近 30 天' : 'Last 30d',
-                style: const TextStyle(
-                  color: ObsidianColors.textMuted,
-                  fontSize: 10.5,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: CostBarChart(
-            points: overview.dailyCostBars,
-            zh: zh,
-            height: 46,
-          ),
-        ),
-        const SizedBox(width: 10),
-        SizedBox(
-          width: 72,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Text(
-                zh ? '近 1 天' : 'Last 1d',
-                style: const TextStyle(
-                  color: ObsidianColors.textSecondary,
-                  fontSize: 11,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                formatUsd(overview.cost1dUsd),
-                style: const TextStyle(
-                  color: ObsidianColors.textPrimary,
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: tabularDigits,
-                ),
-              ),
-              Text(
-                zh ? '估算值' : 'Est.',
-                style: const TextStyle(
-                  color: ObsidianColors.textMuted,
-                  fontSize: 10.5,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }
@@ -482,36 +338,31 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
                                 ),
                               ),
                               if (resetStr.isNotEmpty)
-                                Text(
-                                  resetStr,
-                                  style: const TextStyle(
-                                    color: ObsidianColors.textMuted,
-                                    fontSize: 10,
-                                    fontFeatures: tabularDigits,
+                                Flexible(
+                                  child: Text(
+                                    resetStr,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: ObsidianColors.textMuted,
+                                      fontSize: 10,
+                                      fontFeatures: tabularDigits,
+                                    ),
                                   ),
                                 ),
                             ],
                           ),
                           const SizedBox(height: 4),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(999),
-                            child: LinearProgressIndicator(
-                              value: (remaining / 100.0).clamp(0.0, 1.0),
-                              minHeight: 4.5,
-                              backgroundColor: ObsidianColors.quotaTrack,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                barColor,
-                              ),
-                            ),
-                          ),
+                          QuotaBar(remaining: remaining, color: barColor),
                         ],
                       )
                     : Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          inst.loggedIn
-                              ? '${formatCompactTokens(inst.tokens30d)} · ${formatUsd(inst.cost30dUsd)}'
-                              : (zh ? '待登录' : 'Sign in'),
+                          inst.quotaMessage(zh) ??
+                              (inst.loggedIn
+                                  ? (zh ? '暂无配额' : 'No quota data')
+                                  : localizedReadiness(inst.readiness, zh: zh)),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -565,86 +416,6 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _KpiColumn extends StatelessWidget {
-  const _KpiColumn({
-    required this.label,
-    required this.value,
-    this.accent = false,
-  });
-
-  final String label;
-  final String value;
-  final bool accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: ObsidianColors.textMuted,
-            fontSize: 10.2,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: accent
-                ? ObsidianColors.quotaHealthyStart
-                : ObsidianColors.textPrimary,
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-            fontFeatures: tabularDigits,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _InlineLinkButton extends StatelessWidget {
-  const _InlineLinkButton({required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              label,
-              style: const TextStyle(
-                color: ObsidianColors.textSecondary,
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(width: 3),
-            const Icon(
-              Icons.open_in_new_rounded,
-              size: 11.5,
-              color: ObsidianColors.textSecondary,
-            ),
-          ],
         ),
       ),
     );

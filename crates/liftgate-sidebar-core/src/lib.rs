@@ -22,6 +22,13 @@ use calendar::Calendar;
 pub use snapshot::*;
 pub use target::{SidebarError, open_web_route, set_active_provider, start_local_gateway};
 
+/// A loaded desktop library must keep its assets until the process exits.
+pub fn hold_bundle(config: &SidebarConfig) -> Result<std::fs::File, SidebarError> {
+    let file = StatePaths::resolve(config.state_dir.clone())?.open_sidebar_lock()?;
+    file.try_lock_shared().map_err(|_| SidebarError::Updating)?;
+    Ok(file)
+}
+
 /// Quota is optional. A failed time series must never turn a paid period into a free one.
 pub async fn fetch_snapshot(
     config: &SidebarConfig,
@@ -57,7 +64,7 @@ pub async fn fetch_snapshot(
         }
     };
     let Some(telemetry) = telemetry else {
-        if target.managed_local {
+        if target.managed_local && snap.gateway.error.as_deref() != Some("access_denied") {
             snap.instances = offline_instances(&paths);
         }
         snap.count_instances();
@@ -70,11 +77,7 @@ pub async fn fetch_snapshot(
     let calendar = Calendar::local(options.tz_offset_mins);
     let (series, quota, estimates) = tokio::join!(
         client.fetch_usage_series(&calendar.bounds),
-        client.fetch_quota(
-            None,
-            options.refresh_quota,
-            options.cache_only_quota && !options.refresh_quota
-        ),
+        client.fetch_quota(None, options.refresh_quota, !options.refresh_quota),
         client.fetch_quota_estimates(),
     );
     let mut activity = series.ok().and_then(|s| calendar.summarize(s));
@@ -228,7 +231,7 @@ fn account(
                         used_pct: remaining_pct.map(|rem| 100.0 - rem),
                         resets_at_unix_ms: m.resets_at_unix_ms,
                         status: m.status,
-                        note: m.note.clone(),
+
                         window_usd: estimate.and_then(|e| e.window_usd),
                         remaining_usd: estimate.and_then(|e| e.remaining_usd),
                         used_usd: estimate.and_then(|e| e.used_usd),
@@ -271,11 +274,11 @@ fn account(
         default_model: p.default_model.clone(),
         quota_fetched_at_unix_ms: quota.map(|q| q.fetched_at_unix_ms),
         quota_cached: quota.is_some_and(|q| q.cached),
-        quota_error: failure.map(|e| e.message.clone()),
+
         quota_error_kind: failure.map(|e| e.kind),
         plan: snapshot.and_then(|s| s.plan.clone()),
         quota_blocked: snapshot.is_some_and(|s| s.blocked),
-        quota_note: snapshot.and_then(|s| s.note.clone()),
+
         credits_balance: credits.and_then(|c| c.balance.clone()),
         credits_unlimited: credits.is_some_and(|c| c.unlimited),
         reset_credits: credits.and_then(|c| c.reset_credits),

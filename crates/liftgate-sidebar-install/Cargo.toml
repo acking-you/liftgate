@@ -21,7 +21,7 @@ tar.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tempfile.workspace = true
-uuid.workspace = true
+url.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]

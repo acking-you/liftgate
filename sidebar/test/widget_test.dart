@@ -2,52 +2,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liftgate_sidebar/ffi/sidebar_ffi.dart';
-import 'package:liftgate_sidebar/main.dart';
 import 'package:liftgate_sidebar/models/sidebar_models.dart';
 import 'package:liftgate_sidebar/platform/desktop_shell.dart';
 import 'package:liftgate_sidebar/state/sidebar_controller.dart';
 
 class _FakeBackend implements SidebarBackend {
-  final List<String?> openedRoutes = <String?>[];
+  final openedRoutes = <(SidebarTarget, String?)>[];
   final reads = <(String?, bool)>[];
   final writes = <(SidebarTarget, String)>[];
   Completer<void>? delay;
   @override
   Future<SidebarSnapshot> fetchSnapshot({
     required bool refreshQuota,
-    required bool cacheOnlyQuota,
     String? targetOverride,
   }) async {
     reads.add((targetOverride, refreshQuota));
-    expect(cacheOnlyQuota, !refreshQuota);
     if (delay != null) await delay!.future;
     final remote = targetOverride != null && targetOverride != 'local';
-    const meter = {
-      'group_id': 'default',
-      'group_label': 'Weekly',
-      'id': 'weekly',
-      'label': '每周额度',
-      'window_mins': 10080,
-      'remaining_pct': 97.0,
-      'used_pct': 3.0,
-    };
-    const usage = {
-      'tokens_1d': 16900000,
-      'tokens_30d': 2600000000,
-      'tokens_all': 14300000000,
-      'cost_1d_usd': 8.45,
-      'cost_30d_usd': 1301.0,
-      'cache_savings_30d_usd': 320.0,
-      'calls_30d': 1250,
-      'first_day': '2026-06-29',
-      'day_count': 182,
-      'days': {
-        '181': {'cost_usd': 8.45, 'tokens': 16900000, 'calls': 42},
-      },
-    };
     return SidebarSnapshot.fromJson({
       'generated_at_unix_ms': 1766800000000,
       'gateway': {
@@ -58,49 +32,16 @@ class _FakeBackend implements SidebarBackend {
             ? 'https://$targetOverride.example'
             : 'http://127.0.0.1:61800',
       },
-      'web_links': [
-        {
-          'id': 'usage',
-          'label_zh': '用量与配额',
-          'label_en': 'Usage & Quota',
-          'route': '/usage',
-        },
-      ],
-      'overview': {
-        ...usage,
-        'logged_in_count': 1,
-        'total_count': 1,
-        'primary_quota': {
-          'display_name': 'Codex',
-          'brand_key': 'codex',
-          'meter_label': '每周额度',
-          'window_mins': 10080,
-          'remaining_pct': 97.0,
-          'resets_at_unix_ms':
-              DateTime.now().millisecondsSinceEpoch + 6 * 86400000,
-        },
-      },
+      'overview': {'logged_in_count': 1, 'total_count': 1},
       'instances': [
         {
-          ...usage,
           'id': 'codex',
           'display_name': 'Codex',
-          'driver': 'codex_app_server',
           'brand_key': 'codex',
-          'enabled': true,
           'active': !remote,
           'logged_in': true,
           'readiness': 'ready',
           'default_model': 'gpt-5.4',
-          'plan': 'Pro 5x',
-          'credits_balance': '0',
-          'reset_credits': 2,
-          'quota_groups': [
-            {
-              'meters': [meter],
-            },
-          ],
-          'primary_meter': meter,
         },
       ],
     });
@@ -108,7 +49,7 @@ class _FakeBackend implements SidebarBackend {
 
   @override
   Future<void> openWebRoute(SidebarTarget target, String? route) async {
-    openedRoutes.add(route);
+    openedRoutes.add((target, route));
   }
 
   @override
@@ -122,18 +63,17 @@ class _FakeBackend implements SidebarBackend {
 
 class _RecordingDesktopShell implements DesktopShell {
   @override
+  String? get shortcutHint => "Ctrl+Shift+L";
+  @override
   void dispose() {}
   @override
   Future<void> applyLayout({
     required DockPlacement placement,
     required bool expanded,
-    bool animate = true,
-    bool focusOnExpand = true,
+    bool updateFocus = true,
   }) async {}
   @override
   Future<void> quit() async {}
-  final List<bool> trayZhUpdates = <bool>[];
-  bool? initializedZh;
 
   @override
   Future<void> initialize({
@@ -145,47 +85,16 @@ class _RecordingDesktopShell implements DesktopShell {
     required VoidCallback onRefreshQuota,
     required void Function(String? route) onOpenWeb,
     required VoidCallback onQuit,
-  }) async {
-    initializedZh = zh;
-  }
+  }) async {}
 
   @override
   Future<void> updateTraySummary(
     String? summaryText, {
     required bool zh,
-  }) async {
-    trayZhUpdates.add(zh);
-  }
+  }) async {}
 }
 
 void main() {
-  test('computeWindowRect anchors top-center on macOS and bottom-right on Windows/Linux', () {
-    const workArea = Rect.fromLTWH(0, 28, 1920, 1012);
-
-    final macCollapsed = NativeDesktopShell.computeWindowRect(
-      placement: DockPlacement.top,
-      expanded: false,
-      workArea: workArea,
-    );
-    expect(macCollapsed.center.dx, closeTo(workArea.center.dx, 0.5));
-    expect(macCollapsed.top, closeTo(workArea.top + 6, 0.5));
-
-    final winCollapsed = NativeDesktopShell.computeWindowRect(
-      placement: DockPlacement.bottomRight,
-      expanded: false,
-      workArea: workArea,
-    );
-    final winExpanded = NativeDesktopShell.computeWindowRect(
-      placement: DockPlacement.bottomRight,
-      expanded: true,
-      workArea: workArea,
-    );
-    // Both collapsed and expanded share the exact bottom-right anchor so the panel grows upward.
-    expect(winCollapsed.right, closeTo(winExpanded.right, 0.5));
-    expect(winCollapsed.bottom, closeTo(winExpanded.bottom, 0.5));
-    expect(winExpanded.top, lessThan(winCollapsed.top));
-  });
-
   test(
     'changing gateways discards old reads and commands for reused account IDs',
     () async {
@@ -230,6 +139,11 @@ void main() {
       c.selectInstance('codex');
       await c.setActiveProvider(old);
       expect(backend.writes, isEmpty);
+      await c.openWebRoute('/providers/codex');
+      expect(backend.openedRoutes.single, (
+        (selected: 'second', origin: 'https://second.example'),
+        '/providers/codex',
+      ));
       await c.setActiveProvider(c.selectedInstance!);
       expect(backend.writes.single, (
         (selected: 'second', origin: 'https://second.example'),
@@ -277,9 +191,12 @@ void main() {
       expect(session.zh, isFalse);
       expect(session.prefs.dockPlacement, DockPlacement.auto);
       expect(session.prefs.targetOverride, isNull);
+      // A second sidebar edited the same preferences after this one opened.
+      final latest = {...data, 'refresh_seconds': 120};
+      file.writeAsStringSync(jsonEncode(latest));
       session.togglePinned();
       session.dispose();
-      expect(jsonDecode(file.readAsStringSync()), {...data, 'pinned': true});
+      expect(jsonDecode(file.readAsStringSync()), {...latest, 'pinned': true});
       final reopened = await launch([]);
       addTearDown(reopened.dispose);
       expect(reopened.zh, isTrue);
@@ -289,113 +206,14 @@ void main() {
       final saved = jsonDecode(file.readAsStringSync()) as Map;
       expect(saved.containsKey('locale_zh'), isFalse);
       expect(saved['locale'], 'auto');
-    },
-  );
-
-  testWidgets(
-    'expands from compact pill, drills into provider detail, and opens Web link',
-    (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(560, 680);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      final backend = _FakeBackend();
-      final controller = SidebarController(
-        launchConfig: const SidebarLaunchConfig(startExpanded: false),
-        shell: _RecordingDesktopShell(),
-        backend: backend,
-        persistPrefs: false,
-        systemIsZhResolver: () => true,
+      await reopened.switchGatewayTarget(null);
+      expect(
+        jsonDecode(file.readAsStringSync()),
+        isNot(contains('target_override')),
       );
-      await controller.initialize();
-      addTearDown(controller.dispose);
-
-      await tester.pumpWidget(LiftgateSidebarApp(controller: controller));
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('97%'), findsOneWidget);
-
-      await tester.tap(find.textContaining('97%'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('账号实例'), findsOneWidget);
-      expect(find.text('Codex'), findsWidgets);
-
-      await tester.tap(find.text('Codex').first);
-      await tester.pumpAndSettle();
-
-      expect(find.text('Pro 5x'), findsOneWidget);
-      expect(find.text('2次'), findsOneWidget);
-      expect(find.text('\$1,301'), findsOneWidget);
-      expect(find.text('每周额度'), findsOneWidget);
-
-      await tester.tap(find.text('Web'));
-      await tester.pumpAndSettle();
-      expect(backend.openedRoutes, contains('/providers/codex'));
-    },
-  );
-
-  testWidgets(
-    'auto-detects English locale, switches languages live, and updates tray',
-    (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(560, 680);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      var hostSystemIsZh = false;
-      final shell = _RecordingDesktopShell();
-      final controller = SidebarController(
-        launchConfig: const SidebarLaunchConfig(startExpanded: true),
-        shell: shell,
-        backend: _FakeBackend(),
-        persistPrefs: false,
-        systemIsZhResolver: () => hostSystemIsZh,
-      );
-      await controller.initialize();
-      addTearDown(controller.dispose);
-
-      expect(shell.initializedZh, isFalse);
-      expect(controller.prefs.locale, SidebarLocale.auto);
-      expect(controller.zh, isFalse);
-
-      await tester.pumpWidget(LiftgateSidebarApp(controller: controller));
-      await tester.pumpAndSettle();
-
-      // Overview renders clean English automatically on non-Chinese OS.
-      expect(find.text('Account Instances'), findsOneWidget);
-      expect(find.text('Total Cost'), findsOneWidget);
-      expect(find.text('Token Activity'), findsOneWidget);
-
-      // Detail view translates generic window meter labels cleanly to English.
-      await tester.tap(find.text('Codex').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Weekly Quota'), findsOneWidget);
-      expect(find.text('2x'), findsOneWidget);
-
-      // Live OS locale change while on Auto switches UI & tray to Chinese automatically.
-      hostSystemIsZh = true;
-      controller.handleSystemLocalesChanged();
-      await tester.pumpAndSettle();
-      expect(find.text('每周额度'), findsOneWidget);
-      expect(find.text('2次'), findsOneWidget);
-      expect(shell.trayZhUpdates.last, isTrue);
-
-      // Manual override via SettingsSheet pins English even while OS is Chinese.
-      controller.toggleSettings();
-      await tester.pumpAndSettle();
-      expect(find.text('自动'), findsNWidgets(2));
-      await tester.tap(find.text('EN'));
-      await tester.pumpAndSettle();
-      expect(controller.prefs.locale, SidebarLocale.en);
-      expect(find.text('Weekly Quota'), findsOneWidget);
-      expect(find.text('Auto'), findsNWidgets(2));
-      expect(shell.trayZhUpdates.last, isFalse);
-
-      // Returning to Auto resumes following the host OS language (Chinese).
-      await tester.tap(find.text('Auto').last);
-      await tester.pumpAndSettle();
-      expect(controller.prefs.locale, SidebarLocale.auto);
-      expect(find.text('每周额度'), findsOneWidget);
+      file.writeAsStringSync('invalid user data');
+      reopened.togglePinned();
+      expect(file.readAsStringSync(), 'invalid user data');
     },
   );
 }

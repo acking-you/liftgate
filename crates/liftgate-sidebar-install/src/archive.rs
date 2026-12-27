@@ -1,380 +1,187 @@
-//! Safe archive extraction with traversal guards, symlink validation, and executable discovery.
+//! A fresh private staging directory, with no symlinks while files are written.
 
-use std::fs::{self, File};
-use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    path::{Component, Path, PathBuf},
+};
 
 use flate2::read::GzDecoder;
+use liftgate_executable_path::is_executable_file;
 use tar::{Archive, EntryType};
 use zip::ZipArchive;
 
-use crate::error::SidebarInstallError;
+const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 32_768;
 
-const MAX_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_ARCHIVE_ENTRIES: usize = 32_768;
-
-/// Extracts a verified `.tar.gz` or `.zip` sidebar bundle into `dest_dir`, rejecting path
-/// traversal, absolute paths, and symlinks escaping `dest_dir`.
-pub(crate) fn extract_bundle_archive(
-    archive_path: &Path,
-    archive_name: &str,
-    dest_dir: &Path,
-) -> Result<(), SidebarInstallError> {
-    fs::create_dir_all(dest_dir).map_err(|source| SidebarInstallError::Io {
-        path: dest_dir.to_path_buf(),
-        source,
-    })?;
-    if archive_name.ends_with(".zip") {
-        extract_zip(archive_path, archive_name, dest_dir)
+/// The installer and launcher agree on a fixed entry point. A receipt never
+/// supplies an arbitrary executable, even after moving the state directory.
+pub(crate) fn executable(root: &Path, target: &str) -> PathBuf {
+    root.join(if target.ends_with("-apple-darwin") {
+        "Liftgate Sidebar.app/Contents/MacOS/liftgate_sidebar"
+    } else if target.ends_with("-windows-msvc") {
+        "liftgate-sidebar/liftgate_sidebar.exe"
     } else {
-        extract_tar_gz(archive_path, archive_name, dest_dir)
-    }
-}
-
-/// Finds the main desktop executable inside an extracted sidebar bundle for `target`.
-pub(crate) fn locate_bundle_executable(
-    bundle_root: &Path,
-    target: &str,
-    archive_name: &str,
-) -> Result<PathBuf, SidebarInstallError> {
-    if target.contains("apple-darwin") {
-        for candidate in [
-            bundle_root.join("Liftgate Sidebar.app/Contents/MacOS/liftgate_sidebar"),
-            bundle_root.join("Liftgate Sidebar.app/Contents/MacOS/Liftgate Sidebar"),
-            bundle_root
-                .join("liftgate-sidebar/Liftgate Sidebar.app/Contents/MacOS/liftgate_sidebar"),
-            bundle_root
-                .join("liftgate-sidebar/Liftgate Sidebar.app/Contents/MacOS/Liftgate Sidebar"),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-        if let Some(found) = find_macos_app_executable(bundle_root) {
-            return Ok(found);
-        }
-    } else if target.contains("windows") {
-        for candidate in [
-            bundle_root.join("liftgate_sidebar.exe"),
-            bundle_root.join("liftgate-sidebar/liftgate_sidebar.exe"),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    } else {
-        for candidate in [
-            bundle_root.join("liftgate_sidebar"),
-            bundle_root.join("liftgate-sidebar/liftgate_sidebar"),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-
-    Err(SidebarInstallError::MissingExecutable {
-        asset: archive_name.to_owned(),
-        target: target.to_owned(),
+        "liftgate-sidebar/liftgate_sidebar"
     })
 }
 
-fn find_macos_app_executable(root: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(root).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() && path.extension().and_then(|e| e.to_str()) == Some("app") {
-            let macos_dir = path.join("Contents/MacOS");
-            if let Ok(bins) = fs::read_dir(macos_dir) {
-                for bin in bins.flatten() {
-                    let bin_path = bin.path();
-                    if bin_path.is_file() {
-                        return Some(bin_path);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn sanitize_relative_path(
-    raw: &Path,
-    archive_name: &str,
-) -> Result<Option<PathBuf>, SidebarInstallError> {
-    let mut clean = PathBuf::new();
-    for component in raw.components() {
-        match component {
-            Component::Normal(part) => clean.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(SidebarInstallError::UnsafeArchivePath {
-                    asset: archive_name.to_owned(),
-                    entry: raw.display().to_string(),
-                });
-            }
-        }
-    }
-    if clean.as_os_str().is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(clean))
-    }
-}
-
-fn validate_symlink_target(
-    entry_rel: &Path,
-    link_target: &Path,
-    archive_name: &str,
-) -> Result<(), SidebarInstallError> {
-    if link_target.is_absolute() {
-        return Err(SidebarInstallError::UnsafeArchivePath {
-            asset: archive_name.to_owned(),
-            entry: format!("{} -> {}", entry_rel.display(), link_target.display()),
-        });
-    }
-    let mut depth: isize = entry_rel
-        .parent()
-        .map(|p| p.components().count() as isize)
-        .unwrap_or(0);
-    for comp in link_target.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(SidebarInstallError::UnsafeArchivePath {
-                        asset: archive_name.to_owned(),
-                        entry: format!("{} -> {}", entry_rel.display(), link_target.display()),
-                    });
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(SidebarInstallError::UnsafeArchivePath {
-                    asset: archive_name.to_owned(),
-                    entry: format!("{} -> {}", entry_rel.display(), link_target.display()),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-fn extract_tar_gz(
-    archive_path: &Path,
-    archive_name: &str,
-    dest_dir: &Path,
-) -> Result<(), SidebarInstallError> {
-    let file = File::open(archive_path).map_err(|source| SidebarInstallError::Io {
-        path: archive_path.to_path_buf(),
-        source,
-    })?;
-    let decoder = GzDecoder::new(file);
-    let mut archive = Archive::new(decoder);
-    let entries = archive
-        .entries()
-        .map_err(|err| SidebarInstallError::ExtractFailed {
-            asset: archive_name.to_owned(),
-            message: err.to_string(),
-        })?;
-
-    let mut total_bytes: u64 = 0;
-    let mut entry_count: usize = 0;
-    for entry_res in entries {
-        entry_count += 1;
-        if entry_count > MAX_ARCHIVE_ENTRIES {
-            return Err(SidebarInstallError::ExtractFailed {
-                asset: archive_name.to_owned(),
-                message: "archive exceeds maximum entry count".to_owned(),
-            });
-        }
-        let mut entry = entry_res.map_err(|err| SidebarInstallError::ExtractFailed {
-            asset: archive_name.to_owned(),
-            message: err.to_string(),
-        })?;
-        let raw_path = entry
-            .path()
-            .map_err(|err| SidebarInstallError::ExtractFailed {
-                asset: archive_name.to_owned(),
-                message: err.to_string(),
-            })?
-            .into_owned();
-        let Some(rel) = sanitize_relative_path(&raw_path, archive_name)? else {
-            continue;
-        };
-        if rel
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| name.starts_with("._"))
-        {
-            continue;
-        }
-        let out_path = dest_dir.join(&rel);
-        let entry_type = entry.header().entry_type();
-        let mode = entry.header().mode().ok();
-
-        match entry_type {
-            EntryType::Directory => {
-                fs::create_dir_all(&out_path).map_err(|source| SidebarInstallError::Io {
-                    path: out_path,
-                    source,
-                })?;
-            }
-            EntryType::Regular | EntryType::Continuous => {
-                let size = entry.header().size().unwrap_or(0);
-                total_bytes = total_bytes.saturating_add(size);
-                if total_bytes > MAX_EXTRACTED_BYTES {
-                    return Err(SidebarInstallError::ExtractFailed {
-                        asset: archive_name.to_owned(),
-                        message: "archive exceeds maximum extracted size".to_owned(),
-                    });
-                }
-                if let Some(parent) = out_path.parent() {
-                    fs::create_dir_all(parent).map_err(|source| SidebarInstallError::Io {
-                        path: parent.to_path_buf(),
-                        source,
-                    })?;
-                }
-                let mut out_file =
-                    File::create(&out_path).map_err(|source| SidebarInstallError::Io {
-                        path: out_path.clone(),
-                        source,
-                    })?;
-                io::copy(&mut entry, &mut out_file).map_err(|source| SidebarInstallError::Io {
-                    path: out_path.clone(),
-                    source,
-                })?;
-                apply_unix_mode(&out_path, mode)?;
-            }
-            EntryType::Symlink => {
-                let Some(link_target) = entry
-                    .link_name()
-                    .map_err(|err| SidebarInstallError::ExtractFailed {
-                        asset: archive_name.to_owned(),
-                        message: err.to_string(),
-                    })?
-                    .map(|p| p.into_owned())
-                else {
-                    continue;
-                };
-                validate_symlink_target(&rel, &link_target, archive_name)?;
-                if let Some(parent) = out_path.parent() {
-                    fs::create_dir_all(parent).map_err(|source| SidebarInstallError::Io {
-                        path: parent.to_path_buf(),
-                        source,
-                    })?;
-                }
-                create_symlink(&link_target, &out_path)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn extract_zip(
-    archive_path: &Path,
-    archive_name: &str,
-    dest_dir: &Path,
-) -> Result<(), SidebarInstallError> {
-    let file = File::open(archive_path).map_err(|source| SidebarInstallError::Io {
-        path: archive_path.to_path_buf(),
-        source,
-    })?;
-    let mut zip = ZipArchive::new(file).map_err(|err| SidebarInstallError::ExtractFailed {
-        asset: archive_name.to_owned(),
-        message: err.to_string(),
-    })?;
-    if zip.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(SidebarInstallError::ExtractFailed {
-            asset: archive_name.to_owned(),
-            message: "archive exceeds maximum entry count".to_owned(),
-        });
-    }
-
-    let mut total_bytes: u64 = 0;
-    for index in 0..zip.len() {
-        let mut entry = zip
-            .by_index(index)
-            .map_err(|err| SidebarInstallError::ExtractFailed {
-                asset: archive_name.to_owned(),
-                message: err.to_string(),
-            })?;
-        let raw_name = entry
-            .name()
-            .map_err(|err| SidebarInstallError::ExtractFailed {
-                asset: archive_name.to_owned(),
-                message: err.to_string(),
-            })?
-            .into_owned();
-        let Some(rel) = sanitize_relative_path(Path::new(&raw_name), archive_name)? else {
-            continue;
-        };
-        let out_path = dest_dir.join(&rel);
-        if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|source| SidebarInstallError::Io {
-                path: out_path,
-                source,
-            })?;
-            continue;
-        }
-        total_bytes = total_bytes.saturating_add(entry.size());
-        if total_bytes > MAX_EXTRACTED_BYTES {
-            return Err(SidebarInstallError::ExtractFailed {
-                asset: archive_name.to_owned(),
-                message: "archive exceeds maximum extracted size".to_owned(),
-            });
-        }
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|source| SidebarInstallError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let mut out_file = File::create(&out_path).map_err(|source| SidebarInstallError::Io {
-            path: out_path.clone(),
-            source,
-        })?;
-        io::copy(&mut entry, &mut out_file).map_err(|source| SidebarInstallError::Io {
-            path: out_path.clone(),
-            source,
-        })?;
-        apply_unix_mode(&out_path, entry.unix_mode())?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn apply_unix_mode(path: &Path, mode: Option<u32>) -> Result<(), SidebarInstallError> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let Some(raw) = mode else {
-        return Ok(());
+pub(crate) fn complete(root: &Path, target: &str) -> bool {
+    let exe = executable(root, target);
+    let Some(dir) = exe.parent() else {
+        return false;
     };
-    let perms = fs::Permissions::from_mode(raw & 0o777);
-    fs::set_permissions(path, perms).map_err(|source| SidebarInstallError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    let required: &[&str] = if target.ends_with("-apple-darwin") {
+        &[
+            "../Frameworks/libliftgate_sidebar_ffi.dylib",
+            "../Frameworks/App.framework/App",
+            "../Frameworks/FlutterMacOS.framework/FlutterMacOS",
+            "../Frameworks/cnativeapi.framework/cnativeapi",
+        ]
+    } else if target.ends_with("-windows-msvc") {
+        &[
+            "liftgate_sidebar_ffi.dll",
+            "flutter_windows.dll",
+            "data/app.so",
+            "data/icudtl.dat",
+        ]
+    } else {
+        &[
+            "lib/libliftgate_sidebar_ffi.so",
+            "lib/libflutter_linux_gtk.so",
+            "lib/libapp.so",
+            "data/icudtl.dat",
+        ]
+    };
+    let regular = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+    is_executable_file(&exe)
+        && !exe.is_symlink()
+        && regular(&exe)
+        && required.iter().all(|name| regular(&dir.join(name)))
 }
 
-#[cfg(not(unix))]
-fn apply_unix_mode(_path: &Path, _mode: Option<u32>) -> Result<(), SidebarInstallError> {
-    Ok(())
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-#[cfg(unix)]
-fn create_symlink(target: &Path, link_path: &Path) -> Result<(), SidebarInstallError> {
-    if link_path.exists() || link_path.symlink_metadata().is_ok() {
-        let _ = fs::remove_file(link_path);
+fn relative(path: &Path) -> io::Result<()> {
+    let valid = !path.as_os_str().is_empty()
+        && path.components().all(|part| {
+            let Component::Normal(component) = part else {
+                return false;
+            };
+            // Reject alternate data streams and paths with different meanings on Windows.
+            component
+                .to_str()
+                .is_some_and(|s| !s.contains([':', '\\']) && !s.ends_with([' ', '.']))
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid("unsafe path in sidebar archive"))
     }
-    std::os::unix::fs::symlink(target, link_path).map_err(|source| SidebarInstallError::Io {
-        path: link_path.to_path_buf(),
-        source,
-    })
 }
 
-#[cfg(not(unix))]
-fn create_symlink(_target: &Path, _link_path: &Path) -> Result<(), SidebarInstallError> {
-    Ok(())
+struct Extraction<'a> {
+    root: &'a Path,
+    remaining: u64,
+}
+
+impl Extraction<'_> {
+    fn destination(&self, path: &Path) -> io::Result<PathBuf> {
+        relative(path)?;
+        let dest = self.root.join(path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Ok(dest)
+    }
+
+    fn file(&mut self, path: &Path, size: u64, mode: u32, reader: impl Read) -> io::Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(size)
+            .ok_or_else(|| invalid("sidebar archive too large"))?;
+        let mut file = File::create_new(self.destination(path)?)?;
+        if io::copy(&mut reader.take(size + 1), &mut file)? != size {
+            return Err(invalid("sidebar archive entry size mismatch"));
+        }
+        #[cfg(unix)]
+        if mode & 0o111 != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o755))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        Ok(())
+    }
+
+    fn unzip(&mut self, file: File) -> io::Result<()> {
+        let mut zip = ZipArchive::new(file)?;
+        if zip.len() > MAX_ENTRIES {
+            return Err(invalid("too many sidebar archive entries"));
+        }
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i)?;
+            let name = entry.name()?.into_owned();
+            let path = Path::new(&name);
+            if entry.is_symlink() {
+                return Err(invalid("unexpected symlink in ZIP"));
+            }
+            if entry.is_dir() {
+                relative(path)?;
+            } else {
+                self.file(path, entry.size(), 0o644, &mut entry)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn untar(&mut self, file: File) -> io::Result<()> {
+        let mut tar = Archive::new(GzDecoder::new(file));
+        #[cfg(unix)]
+        let mut links = Vec::new();
+        for (i, entry) in tar.entries()?.enumerate() {
+            if i >= MAX_ENTRIES {
+                return Err(invalid("too many sidebar archive entries"));
+            }
+            let mut entry = entry?;
+            let path = entry.path()?.into_owned();
+            match entry.header().entry_type() {
+                EntryType::Directory => relative(&path)?,
+                EntryType::Regular => {
+                    self.file(&path, entry.size(), entry.header().mode()?, &mut entry)?
+                }
+                // macOS framework aliases only descend through relative names.
+                #[cfg(unix)]
+                EntryType::Symlink => {
+                    let to = entry
+                        .link_name()?
+                        .ok_or_else(|| invalid("missing link target"))?;
+                    relative(&to)?;
+                    links.push((to.into_owned(), self.destination(&path)?));
+                }
+                _ => return Err(invalid("unsupported sidebar archive entry")),
+            }
+        }
+        #[cfg(unix)]
+        for (to, from) in links {
+            std::os::unix::fs::symlink(to, from)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn extract(path: &Path, root: &Path) -> io::Result<()> {
+    fs::create_dir(root)?;
+    let mut extraction = Extraction {
+        root,
+        remaining: MAX_BYTES,
+    };
+    let file = File::open(path)?;
+    if path.extension().is_some_and(|ext| ext == "zip") {
+        extraction.unzip(file)
+    } else {
+        extraction.untar(file)
+    }
 }

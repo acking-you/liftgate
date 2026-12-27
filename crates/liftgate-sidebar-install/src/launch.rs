@@ -4,11 +4,11 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use liftgate_cli_args::SidebarLaunchArgs;
-use liftgate_core::state::StatePaths;
+use liftgate_core::state::{StatePaths, resolve_effective_target_mode};
 use liftgate_executable_path::{canonicalize_clean, own_program};
 
 use crate::error::SidebarInstallError;
-use crate::read_installed_manifest;
+use crate::inspect_sidebar_status;
 
 /// Launches the installed Liftgate Sidebar desktop app (or `LIFTGATE_SIDEBAR_BIN` override).
 /// Never places API keys or secrets on `argv`.
@@ -34,6 +34,9 @@ pub fn launch_sidebar(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        // Validate before propagating the target to another process. Only a
+        // saved name or a gateway address without credentials belongs on argv.
+        resolve_effective_target_mode(None, Some(remote), None, &state_paths.read_settings()?)?;
         cmd.arg("--remote").arg(remote);
     }
     if let Some(edge) = args.edge {
@@ -95,12 +98,10 @@ fn resolve_launch_executable(state_paths: &StatePaths) -> Result<PathBuf, Sideba
             }
         }
     }
-    let manifest =
-        read_installed_manifest(state_paths)?.ok_or(SidebarInstallError::NotInstalled)?;
-    let exe = PathBuf::from(&manifest.executable_path);
-    if exe.is_file() {
-        Ok(exe)
-    } else {
-        Err(SidebarInstallError::NotInstalled)
-    }
+    let status = inspect_sidebar_status(state_paths)?;
+    let manifest = status
+        .manifest
+        .filter(|_| status.installed)
+        .ok_or(SidebarInstallError::NotInstalled)?;
+    Ok(PathBuf::from(manifest.executable_path))
 }

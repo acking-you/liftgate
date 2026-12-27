@@ -24,7 +24,6 @@ class SidebarController extends ChangeNotifier {
   final bool Function()? systemIsZhResolver;
 
   SidebarPrefs _prefs = const SidebarPrefs();
-  final _saved = <String, dynamic>{};
   int _revision = 0;
   bool? _pendingRefresh;
   Completer<void>? _inFlight;
@@ -47,6 +46,7 @@ class SidebarController extends ChangeNotifier {
   SidebarPrefs get prefs => _prefs;
   SidebarSnapshot? get snapshot => _snapshot;
   bool get expanded => _expanded;
+  String? get shortcutHint => _shell.shortcutHint;
   bool get refreshingQuota => _refreshingQuota;
   bool get startingGateway => _startingGateway;
   bool get showWebLinks => _showWebLinks;
@@ -144,7 +144,6 @@ class SidebarController extends ChangeNotifier {
         try {
           final next = await _backend!.fetchSnapshot(
             refreshQuota: force,
-            cacheOnlyQuota: !force,
             targetOverride: selected,
           );
           if (!_current(rev)) continue;
@@ -202,7 +201,7 @@ class SidebarController extends ChangeNotifier {
     setExpanded(!_expanded);
   }
 
-  void setExpanded(bool next, {bool focusOnExpand = true}) {
+  void setExpanded(bool next) {
     if (_disposed || _expanded == next) return;
     _expanded = next;
     if (!next) {
@@ -211,12 +210,7 @@ class SidebarController extends ChangeNotifier {
     }
     notifyListeners();
     unawaited(
-      _shell.applyLayout(
-        placement: _prefs.dockPlacement,
-        expanded: _expanded,
-        animate: true,
-        focusOnExpand: focusOnExpand,
-      ),
+      _shell.applyLayout(placement: _prefs.dockPlacement, expanded: _expanded),
     );
     if (_expanded) {
       unawaited(refresh());
@@ -278,13 +272,7 @@ class SidebarController extends ChangeNotifier {
 
   void setDockPlacement(DockPlacement placement) {
     _updatePrefs(_prefs.copyWith(dockPlacement: placement));
-    unawaited(
-      _shell.applyLayout(
-        placement: placement,
-        expanded: _expanded,
-        animate: true,
-      ),
-    );
+    unawaited(_shell.applyLayout(placement: placement, expanded: _expanded));
   }
 
   void setAutoCollapseOnBlur(bool enabled) {
@@ -311,7 +299,7 @@ class SidebarController extends ChangeNotifier {
     _restartPollTimer();
   }
 
-  Future<void> switchGatewayTarget(String targetId) {
+  Future<void> switchGatewayTarget(String? targetId) {
     _revision++;
     _pendingRefresh = null;
     _snapshot = null;
@@ -322,7 +310,12 @@ class SidebarController extends ChangeNotifier {
     _showWebLinks = false;
     _toastTimer?.cancel();
     _toastMessage = null;
-    _updatePrefs(_prefs.copyWith(targetOverride: targetId));
+    _updatePrefs(
+      _prefs.copyWith(
+        targetOverride: targetId,
+        clearTargetOverride: targetId == null,
+      ),
+    );
     _syncTraySummary();
     return refresh(afterChange: true);
   }
@@ -406,17 +399,17 @@ class SidebarController extends ChangeNotifier {
   File get _prefsFile =>
       File('${launchConfig.sidebarDirectory.path}/prefs.json');
 
-  bool _prefsReadable = true;
+  JsonMap _readPrefs(File file) {
+    if (!file.existsSync()) return {};
+    if (file.lengthSync() > 65536) throw const FormatException();
+    return jsonDecode(file.readAsStringSync()) as JsonMap;
+  }
+
   void _loadPrefs() {
     try {
-      final file = _prefsFile;
-      if (!file.existsSync()) return;
-      final data = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-      _prefs = SidebarPrefs.fromJson(data);
-      _saved.addAll(data);
+      _prefs = SidebarPrefs.fromJson(_readPrefs(_prefsFile));
     } catch (_) {
-      // Preserve incompatible files until the user has repaired them.
-      _prefsReadable = false;
+      // Keep incompatible files untouched. Editing will report the error.
     }
   }
 
@@ -425,23 +418,35 @@ class SidebarController extends ChangeNotifier {
     _prefs = next;
     notifyListeners();
     if (!_persistPrefs) return;
-    // Save only explicit UI edits. Keep unknown keys and one-time launch
-    // overrides such as --lang or --listen out of unrelated changes.
-    for (final entry in next.toJson().entries) {
-      if (entry.value != previous[entry.key]) _saved[entry.key] = entry.value;
-    }
-    if (_saved.containsKey('locale')) _saved.remove('locale_zh');
     try {
-      if (!_prefsReadable) throw const FormatException();
       final file = _prefsFile;
       file.parent.createSync(recursive: true);
-      final tmp = File('${file.path}.$pid.tmp');
-      tmp.createSync(exclusive: true);
+      // An explicit --listen or --remote can have its own window. Merge
+      // only the preferences edited here into the latest shared file.
+      final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
       try {
-        tmp.writeAsStringSync(jsonEncode(_saved), flush: true);
-        tmp.renameSync(file.path);
+        lock.lockSync(FileLock.exclusive);
+        final saved = _readPrefs(file);
+        SidebarPrefs.fromJson(saved);
+        final updated = next.toJson();
+        for (final key in {...previous.keys, ...updated.keys}) {
+          if (previous[key] == updated[key]) continue;
+          if (key == 'locale') saved.remove('locale_zh');
+          if (updated.containsKey(key)) {
+            saved[key] = updated[key];
+          } else {
+            saved.remove(key);
+          }
+        }
+        final tmp = File('${file.path}.$pid.tmp')..createSync(exclusive: true);
+        try {
+          tmp.writeAsStringSync(jsonEncode(saved), flush: true);
+          tmp.renameSync(file.path);
+        } finally {
+          if (tmp.existsSync()) tmp.deleteSync();
+        }
       } finally {
-        if (tmp.existsSync()) tmp.deleteSync();
+        lock.closeSync();
       }
     } catch (_) {
       showToast(zh ? '无法保存设置' : 'Could not save preferences');

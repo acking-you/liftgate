@@ -6,6 +6,7 @@ import '../theme/brand_icons.dart';
 import '../theme/obsidian_theme.dart';
 import 'collapsed_pill.dart';
 import 'overview_view.dart';
+import 'panel_button.dart';
 import 'provider_detail_view.dart';
 import 'settings_sheet.dart';
 import 'web_links_popover.dart';
@@ -145,38 +146,44 @@ class ExpandedHudPanel extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 13, 16, 8),
       child: Row(
         children: <Widget>[
-          if (inDetail)
-            _BackPillButton(
-              label: zh ? '返回总览' : 'Overview',
+          if (inDetail) ...[
+            PanelButton(
               onTap: controller.selectOverview,
-            )
-          else
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                const BrandIcon(brandKey: 'liftgate', size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  zh ? 'Liftgate' : 'Liftgate',
-                  style: const TextStyle(
-                    color: ObsidianColors.textPrimary,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.2,
-                  ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.arrow_back_rounded, size: 13),
+                  const SizedBox(width: 4),
+                  Text(zh ? '返回总览' : 'Overview'),
+                ],
+              ),
+            ),
+            const Spacer(),
+          ] else ...[
+            const BrandIcon(brandKey: 'liftgate', size: 20),
+            const SizedBox(width: 8),
+            const Text(
+              'Liftgate',
+              style: TextStyle(
+                color: ObsidianColors.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                zh ? '用量统计' : 'Usage & Quota',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: ObsidianColors.textSecondary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
                 ),
-              ],
+              ),
             ),
-          const SizedBox(width: 10),
-          Text(
-            zh ? '用量统计' : 'Usage & Quota',
-            style: const TextStyle(
-              color: ObsidianColors.textSecondary,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const Spacer(),
+          ],
           _CircleIconButton(
             icon: Icons.open_in_new_rounded,
             tooltip: zh ? '打开 Web 控制台' : 'Open Web Dashboard',
@@ -209,103 +216,64 @@ class ExpandedHudPanel extends StatelessWidget {
   Widget _buildProviderStrip(bool zh) {
     final instances = controller.visibleInstances;
     final selectedId = controller.selectedInstanceId;
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-      child: SizedBox(
-        height: 31,
-        child: Row(
-          children: <Widget>[
-            _SelectorPill(
-              selected: selectedId == null,
-              onTap: controller.selectOverview,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    Icons.segment_rounded,
-                    size: 13.5,
-                    color: selectedId == null
-                        ? ObsidianColors.textPrimary
-                        : ObsidianColors.textSecondary,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    zh ? '总览' : 'Overview',
-                    style: TextStyle(
-                      color: selectedId == null
-                          ? ObsidianColors.textPrimary
-                          : ObsidianColors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: selectedId == null
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
+      child: Row(
+        children: [
+          PanelButton(
+            selected: selectedId == null,
+            onTap: controller.selectOverview,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.segment_rounded, size: 13.5),
+                const SizedBox(width: 5),
+                Text(zh ? '总览' : 'Overview'),
+              ],
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: instances.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 6),
-                itemBuilder: (context, idx) {
-                  final inst = instances[idx];
-                  final selected = selectedId == inst.id;
-                  return _SelectorPill(
-                    selected: selected,
-                    onTap: () => controller.selectInstance(inst.id),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        BrandIcon(
-                          brandKey: inst.brandKey,
-                          size: 13,
-                          monochromeColor:
-                              inst.brandKey == 'antigravity' ||
-                                  inst.brandKey == 'gemini'
-                              ? null
-                              : (selected
-                                    ? ObsidianColors.textPrimary
-                                    : ObsidianColors.textSecondary),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          inst.displayName,
-                          style: TextStyle(
-                            color: selected
-                                ? ObsidianColors.textPrimary
-                                : ObsidianColors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: selected
-                                ? FontWeight.w600
-                                : FontWeight.w500,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                spacing: 6,
+                children: [
+                  for (final inst in instances)
+                    PanelButton(
+                      selected: selectedId == inst.id,
+                      onTap: () => controller.selectInstance(inst.id),
+                      tooltip: inst.displayName,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 5,
+                        children: [
+                          BrandIcon(brandKey: inst.brandKey, size: 13),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 160),
+                            child: Text(
+                              inst.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                        if (inst.loggedIn) ...<Widget>[
-                          const SizedBox(width: 5),
-                          Container(
-                            width: 5,
-                            height: 5,
-                            decoration: BoxDecoration(
+                          if (inst.loggedIn)
+                            Icon(
+                              Icons.circle,
+                              size: 5,
                               color: ObsidianColors.quotaColorForRemaining(
                                 inst.primaryMeter?.remainingPct,
                                 blocked: inst.quotaBlocked,
                               ),
-                              shape: BoxShape.circle,
                             ),
-                          ),
                         ],
-                      ],
+                      ),
                     ),
-                  );
-                },
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -391,7 +359,7 @@ class ExpandedHudPanel extends StatelessWidget {
     final updatedAt = snap != null
         ? formatClockHm(snap.generatedAtUnixMs)
         : '--:--';
-    final targetName = snap?.gateway.targetName ?? (zh ? '本地' : 'Local');
+    final targetName = snap?.gateway.targetName ?? '…';
     final connected = snap?.gateway.connected ?? false;
 
     return Container(
@@ -412,54 +380,38 @@ class ExpandedHudPanel extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          GestureDetector(
-            onTap: controller.toggleWebLinks,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: ObsidianColors.chipIdle,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: ObsidianColors.borderSubtle,
-                    width: 0.8,
-                  ),
-                ),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: PanelButton(
+                tooltip: targetName,
+                selected: controller.showWebLinks,
+                onTap: controller.toggleWebLinks,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: connected
-                            ? ObsidianColors.quotaHealthyStart
-                            : ObsidianColors.quotaWarn,
-                        shape: BoxShape.circle,
+                  spacing: 4,
+                  children: [
+                    Icon(
+                      Icons.circle,
+                      size: 6,
+                      color: connected
+                          ? ObsidianColors.quotaHealthyStart
+                          : ObsidianColors.quotaWarn,
+                    ),
+                    Flexible(
+                      child: Text(
+                        targetName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(width: 5),
-                    Text(
-                      targetName,
-                      style: const TextStyle(
-                        color: ObsidianColors.textSecondary,
-                        fontSize: 10.8,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const SizedBox(width: 3),
-                    const Icon(
-                      Icons.unfold_more_rounded,
-                      size: 12,
-                      color: ObsidianColors.textMuted,
-                    ),
+                    const Icon(Icons.unfold_more_rounded, size: 12),
                   ],
                 ),
               ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           _CircleIconButton(
             icon: Icons.language_rounded,
             active: controller.showWebLinks,
@@ -486,118 +438,7 @@ class ExpandedHudPanel extends StatelessWidget {
   }
 }
 
-class _BackPillButton extends StatefulWidget {
-  const _BackPillButton({required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  State<_BackPillButton> createState() => _BackPillButtonState();
-}
-
-class _BackPillButtonState extends State<_BackPillButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? ObsidianColors.chipActive
-                : ObsidianColors.chipIdle,
-            borderRadius: BorderRadius.circular(15),
-            border: Border.all(
-              color: _hovered
-                  ? ObsidianColors.borderActive
-                  : ObsidianColors.borderSubtle,
-              width: 0.85,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const Icon(
-                Icons.chevron_left_rounded,
-                size: 15,
-                color: ObsidianColors.textPrimary,
-              ),
-              const SizedBox(width: 2),
-              Text(
-                widget.label,
-                style: const TextStyle(
-                  color: ObsidianColors.textPrimary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SelectorPill extends StatefulWidget {
-  const _SelectorPill({
-    required this.selected,
-    required this.onTap,
-    required this.child,
-  });
-
-  final bool selected;
-  final VoidCallback onTap;
-  final Widget child;
-
-  @override
-  State<_SelectorPill> createState() => _SelectorPillState();
-}
-
-class _SelectorPillState extends State<_SelectorPill> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 130),
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-          decoration: BoxDecoration(
-            color: widget.selected
-                ? ObsidianColors.chipActive
-                : (_hovered
-                      ? ObsidianColors.cardElevated
-                      : ObsidianColors.chipIdle),
-            borderRadius: BorderRadius.circular(15),
-            border: Border.all(
-              color: widget.selected
-                  ? ObsidianColors.borderActive
-                  : ObsidianColors.borderSubtle,
-              width: 0.85,
-            ),
-          ),
-          child: widget.child,
-        ),
-      ),
-    );
-  }
-}
-
-class _CircleIconButton extends StatefulWidget {
+class _CircleIconButton extends StatelessWidget {
   const _CircleIconButton({
     required this.icon,
     required this.tooltip,
@@ -605,93 +446,22 @@ class _CircleIconButton extends StatefulWidget {
     this.active = false,
     this.spinning = false,
   });
-
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
-  final bool active;
-  final bool spinning;
+  final bool active, spinning;
 
   @override
-  State<_CircleIconButton> createState() => _CircleIconButtonState();
-}
-
-class _CircleIconButtonState extends State<_CircleIconButton>
-    with SingleTickerProviderStateMixin {
-  bool _hovered = false;
-  late final AnimationController _spinController = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
+  Widget build(BuildContext context) => PanelButton(
+    circle: true,
+    tooltip: tooltip,
+    selected: active,
+    onTap: spinning ? null : onTap,
+    child: spinning
+        ? const SizedBox.square(
+            dimension: 14,
+            child: CircularProgressIndicator(strokeWidth: 1.8),
+          )
+        : Icon(icon, size: 15),
   );
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.spinning) _spinController.repeat();
-  }
-
-  @override
-  void didUpdateWidget(covariant _CircleIconButton oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.spinning && !_spinController.isAnimating) {
-      _spinController.repeat();
-    } else if (!widget.spinning && _spinController.isAnimating) {
-      _spinController.stop();
-      _spinController.reset();
-    }
-  }
-
-  @override
-  void dispose() {
-    _spinController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final iconWidget = Icon(
-      widget.icon,
-      size: 14.5,
-      color: widget.active
-          ? ObsidianColors.quotaHealthyStart
-          : (_hovered
-                ? ObsidianColors.textPrimary
-                : ObsidianColors.textSecondary),
-    );
-
-    return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: widget.active
-                  ? ObsidianColors.quotaHealthyStart.withValues(alpha: 0.16)
-                  : (_hovered
-                        ? ObsidianColors.chipActive
-                        : ObsidianColors.chipIdle),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: widget.active
-                    ? ObsidianColors.quotaHealthyStart.withValues(alpha: 0.5)
-                    : ObsidianColors.borderSubtle,
-                width: 0.85,
-              ),
-            ),
-            alignment: Alignment.center,
-            child: widget.spinning
-                ? RotationTransition(turns: _spinController, child: iconWidget)
-                : iconWidget,
-          ),
-        ),
-      ),
-    );
-  }
 }

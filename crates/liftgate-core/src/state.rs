@@ -266,6 +266,18 @@ impl StatePaths {
         Ok(canonicalize_clean(&dir))
     }
 
+    /// The UI holds a shared lock. Bundle replacement and removal need it exclusively.
+    pub fn open_sidebar_lock(&self) -> Result<File, CliError> {
+        let path = self.ensure_sidebar_dir()?.join("install.lock");
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|source| CliError::StateIo { path, source })
+    }
+
     pub fn ensure_root_dir(&self) -> Result<(), CliError> {
         ensure_private_dir(&self.root)
     }

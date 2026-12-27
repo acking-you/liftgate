@@ -5,7 +5,7 @@ use liftgate_cli_args::{ServeArgs, parse_listen};
 use liftgate_core::{
     client::{GatewayClient, percent_encode_query_component},
     daemon::{
-        build_authenticated_dashboard_url, is_pid_alive, open_browser, resolve_client_api_key,
+        build_authenticated_dashboard_url, is_pid_alive, resolve_client_api_key,
         start_daemon_with_options,
     },
     error::CliError,
@@ -21,6 +21,8 @@ use crate::{SidebarConfig, SidebarGatewayInfo, SidebarTargetOption, SidebarWebLi
 
 #[derive(Debug, Error)]
 pub enum SidebarError {
+    #[error("The sidebar is being installed or removed. Try again when it finishes.")]
+    Updating,
     #[error("Expected a port or an IP address and port")]
     InvalidListen,
     #[error("The selected gateway changed. Refresh the sidebar and try again.")]
@@ -228,46 +230,20 @@ pub fn open_web_route(
         }
     }
     #[cfg(target_os = "macos")]
-    if url.contains("api_key=") {
-        return open_private_url(&url).map_err(|_| SidebarError::OpenBrowser);
+    {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::{NSString, NSURL};
+        // Launch Services accepts the URL in memory. A subprocess would put
+        // the dashboard fragment in the process list.
+        let url =
+            NSURL::URLWithString(&NSString::from_str(&url)).ok_or(SidebarError::OpenBrowser)?;
+        NSWorkspace::sharedWorkspace()
+            .openURL(&url)
+            .then_some(())
+            .ok_or(SidebarError::OpenBrowser)
     }
-    open_browser(&url).map_err(|_| SidebarError::OpenBrowser)
-}
-
-#[cfg(target_os = "macos")]
-fn open_private_url(url: &str) -> std::io::Result<()> {
-    use std::io::{self, Write};
-    use std::process::{Command, Stdio};
-    // Pass the URL on a private pipe directly to NSWorkspace. The script is fixed.
-    let mut child = Command::new("/usr/bin/osascript")
-        .args([
-            "-l",
-            "JavaScript",
-            "-e",
-            r#"
-            ObjC.import("AppKit");
-            const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
-            const url = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
-            if (!$.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString(url))) throw Error();
-        "#,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let written = child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(url.as_bytes());
-    let status = child.wait()?;
-    written?;
-    if !status.success() {
-        return Err(io::Error::other(
-            "NSWorkspace declined to open the dashboard",
-        ));
-    }
-    Ok(())
+    #[cfg(not(target_os = "macos"))]
+    liftgate_core::daemon::open_browser(&url).map_err(|_| SidebarError::OpenBrowser)
 }
 
 const fn link(
@@ -294,3 +270,45 @@ pub(crate) const LINKS: &[SidebarWebLink] = &[
     link("sessions", "会话池", "Sessions", "/sessions"),
     link("chat", "Web 对话", "Chat", "/chat"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SidebarSnapshot;
+
+    #[test]
+    fn action_and_credentials_stay_with_the_displayed_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = SidebarConfig {
+            state_dir: Some(dir.path().to_owned()),
+            listen: Some("127.0.0.1:61727".into()),
+            ..Default::default()
+        };
+        let paths = StatePaths::resolve(config.state_dir.clone()).unwrap();
+        let mut settings = paths.read_settings().unwrap();
+        let endpoint = "http://127.0.0.1:61728";
+        let credential = "sidebar-test-key";
+        settings.remotes = serde_json::from_value(serde_json::json!({
+            "work": { "endpoint": endpoint, "credential": credential }
+        }))
+        .unwrap();
+        paths.write_settings(&settings).unwrap();
+
+        let (_, remote) = displayed_target(&config, Some("work"), endpoint).unwrap();
+        assert!(!remote.managed_local);
+        assert_eq!(remote.key.as_deref(), Some(credential));
+        let snapshot = SidebarSnapshot {
+            gateway: remote.gateway,
+            web_links: LINKS,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&snapshot).unwrap();
+        assert!(!json.contains(credential) && !json.contains("api_key="));
+        assert!(matches!(
+            displayed_target(&config, Some("local"), endpoint),
+            Err(SidebarError::TargetChanged)
+        ));
+        let other = resolve(&paths, &config, Some("127.0.0.1:61729")).unwrap();
+        assert!(other.key.is_none());
+    }
+}

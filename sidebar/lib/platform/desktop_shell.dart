@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:nativeapi/nativeapi.dart' as na;
 import 'package:nativeapi_flutter/nativeapi_flutter.dart'
@@ -14,6 +13,8 @@ import '../models/sidebar_models.dart';
 /// Abstracts native window geometry, tray icon, and global shortcut management so widget tests
 /// can run headlessly without touching platform handles.
 abstract interface class DesktopShell {
+  String? get shortcutHint;
+
   Future<void> initialize({
     required DockPlacement placement,
     required bool expanded,
@@ -28,8 +29,7 @@ abstract interface class DesktopShell {
   Future<void> applyLayout({
     required DockPlacement placement,
     required bool expanded,
-    bool animate = true,
-    bool focusOnExpand = true,
+    bool updateFocus = true,
   });
 
   Future<void> updateTraySummary(String? summaryText, {required bool zh});
@@ -47,6 +47,12 @@ class NativeDesktopShell implements DesktopShell {
   na.Window? _window;
   na.TrayIcon? _tray;
   na.Shortcut? _shortcut;
+
+  @override
+  String? get shortcutHint => _shortcut?.isEnabled == true
+      ? (Platform.isMacOS ? '⇧⌘L' : 'Ctrl+Shift+L')
+      : null;
+
   na.ListenerId? _appListener, _windowListener, _displayListener, _trayListener;
   final _actions =
       <({na.MenuItem item, na.ListenerId listener, String zh, String en})>[];
@@ -122,8 +128,7 @@ class NativeDesktopShell implements DesktopShell {
       await applyLayout(
         placement: placement,
         expanded: expanded,
-        animate: false,
-        focusOnExpand: false,
+        updateFocus: false,
       );
       // The Windows runner reveals the tool window after its first frame.
       if (!Platform.isWindows) {
@@ -182,8 +187,8 @@ class NativeDesktopShell implements DesktopShell {
         menu.addItem(item);
       }
 
-      final keys = Platform.isMacOS ? '⇧⌘L' : accelerator;
-      final suffix = _shortcut == null ? '' : ' ($keys)';
+      final keys = shortcutHint;
+      final suffix = keys == null ? '' : ' ($keys)';
       action('显示 / 收起侧边栏$suffix', 'Toggle Sidebar$suffix', toggle);
       action('打开 Web 控制台', 'Open Web Dashboard', () => onOpenWeb('/overview'));
       action('用量与配额', 'Usage & Quota', () => onOpenWeb('/usage'));
@@ -204,8 +209,7 @@ class NativeDesktopShell implements DesktopShell {
         applyLayout(
           placement: _placement,
           expanded: _expanded,
-          animate: false,
-          focusOnExpand: false,
+          updateFocus: false,
         ),
       );
     });
@@ -215,8 +219,7 @@ class NativeDesktopShell implements DesktopShell {
   Future<void> applyLayout({
     required DockPlacement placement,
     required bool expanded,
-    bool animate = true,
-    bool focusOnExpand = true,
+    bool updateFocus = true,
   }) async {
     _placement = placement;
     _expanded = expanded;
@@ -224,22 +227,19 @@ class NativeDesktopShell implements DesktopShell {
     if (win == null) return;
     final area = _workArea();
     if (area != null) {
-      final bounds = computeWindowRect(
+      // AppKit can cancel an animated resize when reopening a non-active
+      // window. Commit the full frame before asking it to take focus.
+      win.bounds = computeWindowRect(
         placement: placement.resolvedForHost(),
         expanded: expanded,
         workArea: area,
       ).toNative();
-      if (animate &&
-          Platform.isMacOS &&
-          na.Window.isBoundsAnimationSupported()) {
-        win.animateBounds(bounds);
-      } else {
-        win.bounds = bounds;
-      }
     }
-    if (expanded && focusOnExpand) {
+    if (expanded && updateFocus) {
       win.show();
       win.focus();
+    } else if (!expanded && updateFocus && win.isFocused) {
+      win.blur();
     }
   }
 

@@ -7,6 +7,22 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum SidebarInstallError {
+    #[error("invalid sidebar release URL or unexpected download host")]
+    InvalidUrl,
+    #[error("invalid sidebar release metadata: {0}")]
+    Metadata(serde_json::Error),
+    #[error("release server returned the same page twice")]
+    RepeatedPage,
+    #[error("timed out looking up sidebar releases")]
+    Timeout,
+    #[error("quit the sidebar or wait for another installation to finish, then try again")]
+    InUse,
+    #[error("the installed sidebar changed during the download. Check its status and try again")]
+    Changed,
+    #[error("unexpected files in the sidebar install directory at {0}")]
+    Unmanaged(PathBuf),
+    #[error(transparent)]
+    State(#[from] liftgate_state_file::StateFileError),
     #[error("invalid GitHub repository slug `{raw}` (expected `owner/repo`)")]
     InvalidRepo { raw: String },
     #[error("invalid release target triple `{raw}`")]
@@ -17,7 +33,7 @@ pub enum SidebarInstallError {
         "no GitHub release in `{repo}` publishes a Liftgate Sidebar bundle for target `{target}`"
     )]
     NoMatchingRelease { repo: String, target: String },
-    #[error("release `{tag}` has no checksums file (`SHA256SUMS` or `SHA256SUMS-sidebar`)")]
+    #[error("release `{tag}` has no checksums file (`SHA256SUMS`)")]
     MissingChecksumsAsset { tag: String },
     #[error("checksums file for `{tag}` does not contain a SHA-256 entry for `{asset}`")]
     MissingChecksum { tag: String, asset: String },
@@ -27,13 +43,13 @@ pub enum SidebarInstallError {
         expected: String,
         actual: String,
     },
-    #[error("unsafe path `{entry}` in archive `{asset}`")]
-    UnsafeArchivePath { asset: String, entry: String },
-    #[error("archive `{asset}` is missing expected sidebar executable for `{target}`")]
+    #[error("archive `{asset}` is missing required application files for `{target}`")]
     MissingExecutable { asset: String, target: String },
-    #[error("failed to extract archive `{asset}`: {message}")]
-    ExtractFailed { asset: String, message: String },
-    #[error("Liftgate Sidebar is not installed yet (run `lg sidebar install`)")]
+    #[error("failed to extract archive `{asset}`: {source}")]
+    ExtractFailed { asset: String, source: io::Error },
+    #[error("sidebar installer stopped unexpectedly: {0}")]
+    Worker(#[from] tokio::task::JoinError),
+    #[error("Liftgate Sidebar is not installed yet (run `lg install sidebar`)")]
     NotInstalled,
     #[error("failed to launch Liftgate Sidebar at `{path}`: {source}")]
     LaunchFailed { path: PathBuf, source: io::Error },

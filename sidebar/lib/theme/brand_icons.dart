@@ -7,23 +7,21 @@ class BrandIcon extends StatelessWidget {
     super.key,
     required this.brandKey,
     this.size = 16,
-    this.monochromeColor,
     this.withBadge = false,
   });
 
   final String brandKey;
   final double size;
-  final Color? monochromeColor;
   final bool withBadge;
 
   @override
   Widget build(BuildContext context) {
     final svg = _svgFor(brandKey);
-    final effectiveColor =
-        monochromeColor ??
-        (withBadge && _isSingleColor(brandKey)
-            ? iconTintOnBadge(brandKey)
-            : null);
+    final effectiveColor = !_isSingleColor(brandKey)
+        ? null
+        : !withBadge && (brandKey == 'codex' || brandKey == 'openai')
+        ? Colors.white
+        : _iconTint(brandKey);
     final iconWidget = svg != null
         ? SvgPicture.string(
             svg,
@@ -71,7 +69,7 @@ class BrandIcon extends StatelessWidget {
     };
   }
 
-  static Color iconTintOnBadge(String key) {
+  static Color _iconTint(String key) {
     return switch (key) {
       'codex' || 'openai' => const Color(0xFF121318),
       'antigravity' => const Color(0xFF2563EB),

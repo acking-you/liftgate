@@ -162,7 +162,6 @@ async fn run_sidebar_snapshot(
     };
     let options = SnapshotOptions {
         refresh_quota: args.refresh,
-        cache_only_quota: !args.refresh,
         ..SnapshotOptions::default()
     };
     let snap = fetch_snapshot(&config, &options).await.map_err(failure)?;

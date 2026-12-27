@@ -17,7 +17,6 @@ typedef SidebarTarget = ({String? selected, String origin});
 abstract interface class SidebarBackend {
   Future<SidebarSnapshot> fetchSnapshot({
     required bool refreshQuota,
-    required bool cacheOnlyQuota,
     String? targetOverride,
   });
 
@@ -39,14 +38,12 @@ class RustSidebarClient implements SidebarBackend {
   @override
   Future<SidebarSnapshot> fetchSnapshot({
     required bool refreshQuota,
-    required bool cacheOnlyQuota,
     String? targetOverride,
   }) {
     final bridge = _bridge;
     final input = _input({
       'snapshot': {
         'refresh_quota': refreshQuota,
-        'cache_only_quota': cacheOnlyQuota,
         'tz_offset_mins': DateTime.now().timeZoneOffset.inMinutes,
         'target_override': ?targetOverride,
       },

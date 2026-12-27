@@ -23,8 +23,6 @@ pub struct SidebarConfig {
 pub struct SnapshotOptions {
     /// Force a live quota probe instead of using the gateway's cached quota snapshot.
     pub refresh_quota: bool,
-    /// Read only cached quota values for ultra-fast initial render.
-    pub cache_only_quota: bool,
     /// Caller's local UTC offset in minutes (for example `+480` for UTC+8).
     pub tz_offset_mins: Option<i32>,
     /// Optional target override (`"local"` or a saved remote name/URL).
@@ -124,8 +122,6 @@ pub struct SidebarInstance {
     pub credits_milli: u64,
     pub reset_credits: Option<u32>,
     pub quota_blocked: bool,
-    pub quota_note: Option<String>,
-    pub quota_error: Option<String>,
     pub quota_error_kind: Option<QuotaFailureKind>,
     pub quota_fetched_at_unix_ms: Option<u64>,
     pub quota_cached: bool,
@@ -159,7 +155,6 @@ pub struct SidebarQuotaMeter {
     pub used_pct: Option<f64>,
     pub resets_at_unix_ms: Option<u64>,
     pub status: MeterStatus,
-    pub note: Option<String>,
     pub window_usd: Option<f64>,
     pub remaining_usd: Option<f64>,
     pub used_usd: Option<f64>,

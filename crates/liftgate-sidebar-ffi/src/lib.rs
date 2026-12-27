@@ -40,7 +40,11 @@ enum Command {
 }
 
 async fn dispatch(request: Request) -> Result<String, SidebarError> {
+    static LEASE: OnceLock<std::fs::File> = OnceLock::new();
     let config = &request.config;
+    if LEASE.get().is_none() {
+        let _ = LEASE.set(liftgate_sidebar_core::hold_bundle(config)?);
+    }
     match request.action {
         Action::Snapshot(options) => {
             let snapshot = fetch_snapshot(config, &options).await?;
