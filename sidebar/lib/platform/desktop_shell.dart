@@ -61,6 +61,9 @@ class NativeDesktopShell implements DesktopShell {
   na.DisplayId? _displayId;
   Timer? _layoutTimer;
   Timer? _blurTimer;
+  bool _settingBounds = false;
+  bool _layoutPending = false;
+  bool _focusPending = false;
   bool _expanded = false;
   double _height = 400;
   DockPlacement _placement = DockPlacement.auto;
@@ -210,9 +213,9 @@ class NativeDesktopShell implements DesktopShell {
     tray.setVisible(true);
   }
 
-  void _scheduleLayout() {
+  void _scheduleLayout([Duration delay = const Duration(milliseconds: 100)]) {
     _layoutTimer?.cancel();
-    _layoutTimer = Timer(const Duration(milliseconds: 100), () {
+    _layoutTimer = Timer(delay, () {
       unawaited(
         applyLayout(
           placement: _placement,
@@ -228,9 +231,8 @@ class NativeDesktopShell implements DesktopShell {
     final next = height.ceilToDouble().clamp(248.0, 520.0);
     if (!_expanded || _height == next) return;
     _height = next;
-    unawaited(
-      applyLayout(placement: _placement, expanded: true, updateFocus: false),
-    );
+    // Leave Flutter's post-frame callback before asking AppKit to redraw.
+    _scheduleLayout(Duration.zero);
   }
 
   @override
@@ -244,21 +246,33 @@ class NativeDesktopShell implements DesktopShell {
     _expanded = expanded;
     final win = _window;
     if (win == null) return;
-    final area = _workArea();
-    if (area != null) {
-      // AppKit can cancel an animated resize when reopening a non-active
-      // window. Commit the full frame before asking it to take focus.
-      win.bounds = computeWindowRect(
-        placement: placement.resolvedForHost(),
-        expanded: expanded,
-        workArea: area,
-        expandedHeight: _height,
-      ).toNative();
+    // AppKit pumps Flutter messages while waiting for a matching frame.
+    // A nested resize would replace that frame and stall the outer resize.
+    _layoutPending = true;
+    _focusPending |= updateFocus;
+    if (_settingBounds) return;
+    _settingBounds = true;
+    try {
+      while (_layoutPending) {
+        _layoutPending = false;
+        final area = _workArea();
+        if (area == null) break;
+        win.bounds = computeWindowRect(
+          placement: _placement.resolvedForHost(),
+          expanded: _expanded,
+          workArea: area,
+          expandedHeight: _height,
+        ).toNative();
+      }
+    } finally {
+      _settingBounds = false;
     }
-    if (expanded && updateFocus) {
+    if (!_focusPending) return;
+    _focusPending = false;
+    if (_expanded) {
       win.show();
       win.focus();
-    } else if (!expanded && updateFocus && win.isFocused) {
+    } else if (win.isFocused) {
       win.blur();
     }
   }

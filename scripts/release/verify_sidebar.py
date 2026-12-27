@@ -172,7 +172,9 @@ def verify(archive, cli, tag=None):
             prefs.parent.mkdir(parents=True, exist_ok=True)
             prefs.write_text(json.dumps({"auto_collapse_on_blur": False}))
             args = ["--listen", address, "--lang", "en"]
-            with subprocess.Popen([exe, "--state-dir", state, *args], env=env) as child:
+            with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                [exe, "--state-dir", state, *args], env=env, stderr=errors
+            ) as child:
                 try:
                     if not read.wait(25):
                         raise RuntimeError(f"No authenticated gateway check, exit={child.poll()}")
@@ -200,6 +202,12 @@ def verify(archive, cli, tag=None):
                 finally:
                     child.terminate()
                     child.wait(timeout=10)
+                    errors.seek(0)
+                    diagnostics = errors.read()
+                    sys.stderr.buffer.write(diagnostics)
+                # A failed Flutter frame can leave a correctly sized but frozen window.
+                if b"Unhandled Exception" in diagnostics or b"Resize timed out" in diagnostics:
+                    raise RuntimeError("Sidebar failed while drawing or resizing its window")
             lg("uninstall", "sidebar")
             if exe.exists() or lg("sidebar", "status")["installed"]:
                 raise RuntimeError("Uninstall left a launchable bundle")
