@@ -138,6 +138,7 @@ pub(super) struct TurnStreamState {
     pub(super) parsed_buf: Vec<ParsedStreamItem>,
     pub(super) assistant_parts: Vec<CanonicalPart>,
     pub(super) text_accumulator: String,
+    pending_marker: String,
     pub(super) post_tool_spill_buf: String,
     pub(super) active_searches: HashMap<String, Option<String>>,
     pub(super) seen_search_ids: HashSet<String>,
@@ -210,12 +211,44 @@ impl TurnStreamState {
         state
     }
 
-    pub(super) async fn finish_grounding_tail(&mut self, cancel: &CancellationToken) -> String {
-        if let Some(ref mut rw) = self.grounding_rewriter {
+    // agy can send this placeholder as ordinary assistant text. Decide only at a
+    // text boundary: even the complete marker may start a literal explanation.
+    fn filter_marker(&mut self, delta: String, boundary: bool) -> String {
+        const MARKER: &str = "([{thought continues silently}])";
+        // Fail open on excessive padding rather than buffering unbounded whitespace.
+        const MAX_PENDING: usize = 256;
+        if !self.text_accumulator.is_empty() {
+            return delta;
+        }
+        let text = if self.pending_marker.is_empty() {
+            delta
+        } else {
+            self.pending_marker.push_str(&delta);
+            std::mem::take(&mut self.pending_marker)
+        };
+        if text.len() > MAX_PENDING {
+            return text;
+        }
+        let start = text.trim_start();
+        if boundary {
+            if start.trim_end() == MARKER {
+                tracing::debug!("filtered standalone agy silent thought marker");
+                return String::new();
+            }
+        } else if MARKER.starts_with(start) || start.trim_end() == MARKER {
+            self.pending_marker = text;
+            return String::new();
+        }
+        text
+    }
+
+    async fn finish_text_tail(&mut self, cancel: &CancellationToken) -> String {
+        let tail = if let Some(ref mut rw) = self.grounding_rewriter {
             rw.finish(cancel).await
         } else {
             String::new()
-        }
+        };
+        self.filter_marker(tail, true)
     }
 
     pub(super) fn has_open_streamed_tool(&self) -> bool {
@@ -339,7 +372,7 @@ pub(super) async fn emit_commentary_boundary_if_needed(
     events_tx: &mpsc::Sender<TurnEvent>,
     cancel: &CancellationToken,
 ) -> bool {
-    let tail = state.finish_grounding_tail(cancel).await;
+    let tail = state.finish_text_tail(cancel).await;
     if !send_recorded_text(task_guard, state, events_tx, tail, false, cancel).await {
         return false;
     }
@@ -368,6 +401,7 @@ pub(super) async fn emit_visible_text_delta(
             allow_idle_flush = false;
         }
     }
+    let delta = state.filter_marker(delta, false);
     send_recorded_text(
         task_guard,
         state,
@@ -386,7 +420,7 @@ pub(super) async fn flush_pending_grounding_text(
     events_tx: &mpsc::Sender<TurnEvent>,
     cancel: &CancellationToken,
 ) -> bool {
-    let tail = state.finish_grounding_tail(cancel).await;
+    let tail = state.finish_text_tail(cancel).await;
     send_recorded_text(
         task_guard,
         state,

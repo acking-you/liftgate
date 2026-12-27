@@ -1039,7 +1039,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 McpMockStep::CallTool {
                     usage_used: 9_800,
                     thoughts: vec!["Inspecting Cargo.toml and src/lib.rs in parallel.".to_owned()],
-                    pre_text_templates: vec![],
+                    pre_text_templates: vec![
+                        "  ([{thought continues".to_owned(),
+                        " silently}])\n".to_owned(),
+                    ],
                     mcp_name: "Read".to_owned(),
                     arguments: json!({
                         "file_path": "Cargo.toml",
@@ -1077,7 +1080,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                 McpMockStep::FinalReply {
                     usage_used: 11_800,
                     thoughts: vec!["All checks green.".to_owned()],
-                    chunks_template: vec!["Workspace verified cleanly.".to_owned()],
+                    chunks_template: vec![
+                        "([{thought continues silently}])".to_owned(),
+                        " is a literal. Workspace verified cleanly.".to_owned(),
+                    ],
                     final_usage: auth_sum_1,
                 },
             ],
@@ -1228,6 +1234,11 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         .unwrap();
     assert_eq!(r1.status(), StatusCode::OK);
     let r1_events = parse_sse_events(&r1.into_body().collect().await.unwrap().to_bytes());
+    assert!(
+        !r1_events
+            .iter()
+            .any(|(event, _)| event == "response.output_text.delta")
+    );
     let r1_done = &r1_events
         .iter()
         .find(|(ev, _)| ev == "response.completed")
@@ -1387,7 +1398,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         .unwrap()["content"][0]["text"]
         .as_str()
         .unwrap();
-    assert_eq!(msg_text, "Workspace verified cleanly.");
+    assert_eq!(
+        msg_text,
+        "([{thought continues silently}]) is a literal. Workspace verified cleanly."
+    );
 
     // ALL 4 HTTP requests ran inside ONE `start_prompt` RPC with ZERO token drift!
     assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 1);
