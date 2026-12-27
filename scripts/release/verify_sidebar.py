@@ -167,6 +167,10 @@ def verify(archive, cli, tag=None):
             if sys.platform == "darwin":
                 subprocess.run(["codesign", "--verify", "--deep", "--strict", exe.parents[2]], check=True)
 
+            # Other desktop apps can take focus while we measure the window.
+            prefs = state / "sidebar" / "prefs.json"
+            prefs.parent.mkdir(parents=True, exist_ok=True)
+            prefs.write_text(json.dumps({"auto_collapse_on_blur": False}))
             args = ["--listen", address, "--lang", "en"]
             with subprocess.Popen([exe, "--state-dir", state, *args], env=env) as child:
                 try:

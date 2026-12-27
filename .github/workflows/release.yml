@@ -14,8 +14,14 @@ on:
       - "scripts/release/verify_archive.py"
       - "deps/better_mimalloc_rs"
       - ".gitmodules"
+      - ".github/workflows/sign-macos.yml"
+      - "scripts/release/macos_sign.py"
   workflow_dispatch:
     inputs:
+      sign_macos:
+        description: "Sign and notarize macOS on a trusted branch (always required for tags)"
+        type: boolean
+        default: false
       publish_draft:
         description: "Create or update a draft GitHub Release on a version tag; branches are always dry runs"
         required: false
@@ -36,6 +42,8 @@ jobs:
   prepare:
     name: Prepare Web UI & Release Notes
     runs-on: ubuntu-24.04
+    outputs:
+      sign_macos: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -369,13 +377,23 @@ jobs:
       - name: Upload packaged archive
         uses: actions/upload-artifact@v7
         with:
-          name: pkg-${{ matrix.platform.target }}
+          name: ${{ runner.os == 'macOS' && needs.prepare.outputs.sign_macos == 'true' && 'mac-input' || 'pkg' }}-${{ matrix.platform.target }}
           path: dist/*
           if-no-files-found: error
 
+  sign-macos:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.sign_macos == 'true'
+    uses: ./.github/workflows/sign-macos.yml
+    with:
+      product: cli
+
   verify:
     name: Verify both archives per platform & checksums
-    needs: [prepare, build]
+    needs: [prepare, build, sign-macos]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      (needs.prepare.outputs.sign_macos == 'false' || needs.sign-macos.result == 'success') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -413,9 +431,9 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: verify
+    needs: [verify, sign-macos]
     # Only version tags may publish. PRs and branch dispatches are read-only dry runs.
-    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft))
+    if: needs.sign-macos.result == 'success' && startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -432,6 +450,10 @@ jobs:
         with:
           name: release-checksums
           path: release-assets
+
+      - name: Check downloaded packages
+        working-directory: release-assets
+        run: sha256sum --check --strict SHA256SUMS
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3

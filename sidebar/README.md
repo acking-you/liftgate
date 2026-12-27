@@ -17,7 +17,7 @@ for your platform.
 
 | Desktop | Default position | Toggle shortcut | Bundle |
 | --- | --- | --- | --- |
-| macOS | Top center, below the menu bar | `⌘ Shift L` | Apple Silicon or Intel |
+| macOS 13+ | Top center, below the menu bar | `⌘ Shift L` | Apple Silicon or Intel |
 | Windows | Bottom right, above the taskbar | `Ctrl Shift L` | x64 with the Visual C++ runtime |
 | Linux | Bottom right | `Ctrl Shift L` | x64 or ARM64, glibc and GTK 3 |
 
@@ -90,8 +90,9 @@ remove panel preferences. Gateway and provider settings stay in place.
 
 If the bar does not appear, check `lg sidebar status` and run
 `lg sidebar --foreground` for diagnostics. On Linux, use a graphical session
-with GTK 3 and Ayatana AppIndicator support. The macOS package uses an ad hoc
-signature. The workflow does not notarize the app or sign Windows binaries.
+with GTK 3 and Ayatana AppIndicator support. Tagged macOS releases use Developer
+ID signing and include a stapled Apple notarization ticket. PR builds use ad hoc
+signatures for testing. Windows binaries are unsigned.
 
 ## Release process
 
@@ -106,9 +107,13 @@ package. Release assets keep stable target-specific names.
    a loopback release server and a simulated gateway. It starts the packaged
    executable, invokes `lg sidebar` again and uninstalls it. On macOS and
    Windows it also measures the original window against the display work area.
-2. The checksum job collects five archives and generates `SHA256SUMS`. A
+2. On tags, a separate [macOS signing job](../.github/workflows/sign-macos.yml)
+   signs both Mac bundles, notarizes them, staples the tickets and verifies
+   Gatekeeper against the extracted results. Select `sign_macos` for the same
+   checks on an authorized branch. See the [signing guide](../docs/macos-signing.zh-CN.md).
+3. The checksum job collects five final archives and generates `SHA256SUMS`. A
    branch run ends with downloadable workflow artifacts.
-3. Pushing a sidebar tag publishes the verified archives and checksum file.
+4. Pushing a sidebar tag publishes the verified archives and checksum file.
    Suffixes are marked as prereleases. Manual publishing is draft-only on a
    sidebar tag. The CLI keeps the repository's Latest release designation.
 

@@ -15,8 +15,14 @@ on:
       - "crates/liftgate-cli-args/src/sidebar.rs"
       - "crates/liftgate-tui/src/render/sidebar.rs"
       - ".github/workflows/sidebar-release.yml"
+      - ".github/workflows/sign-macos.yml"
+      - "scripts/release/macos_sign.py"
   workflow_dispatch:
     inputs:
+      sign_macos:
+        description: "Sign and notarize macOS on a trusted branch (always required for tags)"
+        type: boolean
+        default: false
       publish_draft:
         description: "Create or update a draft GitHub Release on a sidebar tag; branches are dry runs"
         required: false
@@ -39,6 +45,7 @@ jobs:
     name: Flutter Analyze & Test
     runs-on: ubuntu-24.04
     outputs:
+      sign_macos: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos) }}
       tag: ${{ steps.version.outputs.tag }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
@@ -173,13 +180,23 @@ jobs:
       - name: Upload sidebar bundle artifact
         uses: actions/upload-artifact@v7
         with:
-          name: pkg-sidebar-${{ matrix.platform.target }}
+          name: ${{ runner.os == 'macOS' && needs.check.outputs.sign_macos == 'true' && 'mac-input' || 'pkg-sidebar' }}-${{ matrix.platform.target }}
           path: dist/liftgate-sidebar-${{ matrix.platform.target }}.${{ matrix.platform.ext }}
           if-no-files-found: error
 
+  sign-macos:
+    needs: [check, build]
+    if: needs.check.outputs.sign_macos == 'true'
+    uses: ./.github/workflows/sign-macos.yml
+    with:
+      product: sidebar
+
   checksums:
     name: Generate Sidebar SHA256SUMS
-    needs: build
+    needs: [check, build, sign-macos]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      (needs.check.outputs.sign_macos == 'false' || needs.sign-macos.result == 'success') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
@@ -205,8 +222,8 @@ jobs:
 
   publish:
     name: Publish Sidebar GitHub Release
-    needs: [check, checksums]
-    if: needs.check.outputs.tag != '' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft))
+    needs: [check, checksums, sign-macos]
+    if: needs.sign-macos.result == 'success' && needs.check.outputs.tag != '' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
