@@ -95,6 +95,7 @@ pub struct SidebarPillQuota {
     pub display_name: String,
     pub brand_key: String,
     pub meter_label: String,
+    pub blocked: bool,
     pub window_mins: Option<u32>,
     pub remaining_pct: f64,
     pub used_pct: f64,

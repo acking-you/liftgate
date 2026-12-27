@@ -30,13 +30,13 @@ class ProviderDetailView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           _buildInstanceHeader(zh),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           if (allMeters.length > 1) ...<Widget>[
             _buildMeterSwitcher(allMeters, meter, zh),
             const SizedBox(height: 10),
           ],
           _buildQuotaAndAccountSplit(zh, meter),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
           UsageSection(usage: instance, controller: controller),
         ],
       ),
@@ -118,16 +118,14 @@ class ProviderDetailView extends StatelessWidget {
       );
 
   Widget _statusDotPill(bool zh) {
-    final color = instance.active
-        ? ObsidianColors.quotaHealthyStart
-        : instance.loggedIn
-        ? ObsidianColors.accentCyan
-        : ObsidianColors.textMuted;
-    final text = instance.active
-        ? (zh ? '默认' : 'Active')
-        : instance.loggedIn
-        ? (zh ? '已登录' : 'Ready')
-        : localizedReadiness(instance.readiness, zh: zh);
+    final (color, text) = switch ((instance.loggedIn, instance.active)) {
+      (false, _) => (
+        ObsidianColors.textMuted,
+        localizedReadiness(instance.readiness, zh: zh),
+      ),
+      (true, true) => (ObsidianColors.quotaHealthyStart, zh ? '默认' : 'Active'),
+      (true, false) => (ObsidianColors.accentCyan, zh ? '已就绪' : 'Ready'),
+    };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(
@@ -163,41 +161,35 @@ class ProviderDetailView extends StatelessWidget {
     bool zh,
   ) {
     final multipleGroups = meters.any((m) => m.groupId != meters.first.groupId);
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        spacing: 6,
-        children: [
-          for (final m in meters)
-            Builder(
-              builder: (context) {
-                final label = localizedMeterLabel(m, zh: zh);
-                final group =
-                    multipleGroups &&
-                        m.groupLabel.isNotEmpty &&
-                        m.groupLabel.toLowerCase() != label.toLowerCase()
-                    ? '${m.groupLabel} · '
-                    : '';
-                final pct = m.remainingPct;
-                final title =
-                    '$group$label${pct == null ? '' : ' ${pct.round()}%'}';
-                return PanelButton(
-                  onTap: () => controller.selectMeter(instance.id, m.uniqueKey),
-                  selected: active?.uniqueKey == m.uniqueKey,
-                  tooltip: title,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 230),
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                );
-              },
+    String title(SidebarQuotaMeter m) {
+      final label = localizedMeterLabel(m, zh: zh);
+      final prefix =
+          multipleGroups &&
+              m.groupLabel.isNotEmpty &&
+              m.groupLabel.toLowerCase() != label.toLowerCase()
+          ? '${m.groupLabel} · '
+          : '';
+      final pct = m.remainingPct;
+      return '$prefix$label${pct == null ? '' : ' ${pct.round()}%'}';
+    }
+
+    return PanelStrip(
+      children: [
+        for (final m in meters)
+          PanelButton(
+            onTap: () => controller.selectMeter(instance.id, m.uniqueKey),
+            selected: active?.uniqueKey == m.uniqueKey,
+            tooltip: title(m),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 230),
+              child: Text(
+                title(m),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 

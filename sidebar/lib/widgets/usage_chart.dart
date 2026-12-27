@@ -118,7 +118,7 @@ class _UsagePlotState extends State<UsagePlot> {
       builder: (context, box) {
         // Keep the hit area, painted cells and month labels on the same grid.
         final width = daily
-            ? math.min(box.maxWidth, cols * 15.0)
+            ? math.min(box.maxWidth, cols * 13.0)
             : box.maxWidth;
         final height = daily
             ? width / cols * rows
@@ -215,6 +215,7 @@ class _UsagePlotState extends State<UsagePlot> {
     for (var col = 0; col < cols; col++) {
       final month = widget.points[col * 7].month;
       if (col > 0 && widget.points[(col - 1) * 7].month == month) continue;
+      if (col == 0 && cols > 1 && widget.points[7].month != month) continue;
       final x = math.min(width - labelWidth, col * width / cols);
       if (x < lastEnd) continue;
       lastEnd = x + labelWidth + 3;

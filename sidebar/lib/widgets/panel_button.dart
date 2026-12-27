@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/obsidian_theme.dart';
@@ -118,6 +119,41 @@ class PanelPopover extends StatelessWidget {
         const SizedBox(height: 12),
         ...children,
       ],
+    ),
+  );
+}
+
+/// Let a conventional mouse wheel move a horizontal strip. At either end
+/// the outer view can still scroll vertically. Trackpad deltas stay native.
+class PanelStrip extends StatelessWidget {
+  const PanelStrip({super.key, required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Builder(
+      builder: (context) {
+        final position = Scrollable.of(context, axis: Axis.horizontal).position;
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerSignal: (event) {
+            if (event is! PointerScrollEvent || event.scrollDelta.dx != 0) {
+              return;
+            }
+            final delta = event.scrollDelta.dy;
+            if (delta < 0 && position.extentBefore == 0 ||
+                delta > 0 && position.extentAfter == 0) {
+              return;
+            }
+            GestureBinding.instance.pointerSignalResolver.register(
+              event,
+              (_) => position.pointerScroll(delta),
+            );
+          },
+          child: Row(spacing: 6, children: children),
+        );
+      },
     ),
   );
 }

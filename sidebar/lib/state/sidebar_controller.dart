@@ -147,9 +147,16 @@ class SidebarController extends ChangeNotifier {
             targetOverride: selected,
           );
           if (!_current(rev)) continue;
+          final originChanged =
+              _snapshot?.gateway.baseUrl != next.gateway.baseUrl;
           _snapshot = next;
           _ffiError = null;
-          if (selectedInstance == null) _selectedInstanceId = null;
+          if (originChanged || !next.gateway.connected) {
+            _selectedMeterByInstance.clear();
+            _selectedInstanceId = null;
+          } else if (selectedInstance == null) {
+            _selectedInstanceId = null;
+          }
         } catch (_) {
           if (!_current(rev)) continue;
           _snapshot = null;

@@ -11,11 +11,6 @@ import 'provider_detail_view.dart';
 import 'settings_sheet.dart';
 import 'web_links_popover.dart';
 
-/// Main obsidian translucent glass floating HUD panel.
-/// - On macOS (`DockPlacement.top`): anchors from top-center and includes the sleek floating
-///   indicator pill right underneath (matching the reference screenshot).
-/// - On Windows & Linux (`DockPlacement.bottomRight`): anchors to the bottom-right corner and
-///   collapses downward cleanly back into the corner bar.
 class ExpandedHudPanel extends StatelessWidget {
   const ExpandedHudPanel({super.key, required this.controller});
 
@@ -62,7 +57,8 @@ class ExpandedHudPanel extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       _buildTopBar(zh, isTopBar),
-                      _buildProviderStrip(zh),
+                      if (controller.snapshot?.gateway.connected == true)
+                        _buildProviderStrip(zh),
                       Expanded(child: _buildBody(zh)),
                       _buildFooter(zh),
                     ],
@@ -136,7 +132,6 @@ class ExpandedHudPanel extends StatelessWidget {
   }
 
   Widget _buildTopBar(bool zh, bool isTopBar) {
-    final inDetail = controller.selectedInstance != null;
     final pinned = controller.prefs.pinned;
     final collapseIcon = isTopBar
         ? Icons.keyboard_arrow_up_rounded
@@ -146,52 +141,33 @@ class ExpandedHudPanel extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 13, 16, 8),
       child: Row(
         children: <Widget>[
-          if (inDetail) ...[
-            PanelButton(
-              onTap: controller.selectOverview,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.arrow_back_rounded, size: 13),
-                  const SizedBox(width: 4),
-                  Text(zh ? '返回总览' : 'Overview'),
-                ],
+          const BrandIcon(brandKey: 'liftgate', size: 20),
+          const SizedBox(width: 8),
+          const Text(
+            'Liftgate',
+            style: TextStyle(
+              color: ObsidianColors.textPrimary,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              zh ? '用量统计' : 'Usage & Quota',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: ObsidianColors.textSecondary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
               ),
             ),
-            const Spacer(),
-          ] else ...[
-            const BrandIcon(brandKey: 'liftgate', size: 20),
-            const SizedBox(width: 8),
-            const Text(
-              'Liftgate',
-              style: TextStyle(
-                color: ObsidianColors.textPrimary,
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                zh ? '用量统计' : 'Usage & Quota',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: ObsidianColors.textSecondary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ],
+          ),
           _CircleIconButton(
             icon: Icons.open_in_new_rounded,
-            tooltip: zh ? '打开 Web 控制台' : 'Open Web Dashboard',
-            onTap: () => controller.openWebRoute(
-              inDetail
-                  ? '/providers/${controller.selectedInstance!.id}'
-                  : '/usage',
-            ),
+            tooltip: zh ? '在 Web 查看用量' : 'Open usage in Web',
+            onTap: () => controller.openWebRoute('/usage'),
           ),
           const SizedBox(width: 7),
           _CircleIconButton(
@@ -234,43 +210,39 @@ class ExpandedHudPanel extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                spacing: 6,
-                children: [
-                  for (final inst in instances)
-                    PanelButton(
-                      selected: selectedId == inst.id,
-                      onTap: () => controller.selectInstance(inst.id),
-                      tooltip: inst.displayName,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 5,
-                        children: [
-                          BrandIcon(brandKey: inst.brandKey, size: 13),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: Text(
-                              inst.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+            child: PanelStrip(
+              children: [
+                for (final inst in instances)
+                  PanelButton(
+                    selected: selectedId == inst.id,
+                    onTap: () => controller.selectInstance(inst.id),
+                    tooltip: inst.displayName,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 5,
+                      children: [
+                        BrandIcon(brandKey: inst.brandKey, size: 13),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 160),
+                          child: Text(
+                            inst.displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (inst.loggedIn)
+                          Icon(
+                            Icons.circle,
+                            size: 5,
+                            color: ObsidianColors.quotaColorForRemaining(
+                              inst.primaryMeter?.remainingPct,
+                              blocked: inst.quotaBlocked,
                             ),
                           ),
-                          if (inst.loggedIn)
-                            Icon(
-                              Icons.circle,
-                              size: 5,
-                              color: ObsidianColors.quotaColorForRemaining(
-                                inst.primaryMeter?.remainingPct,
-                                blocked: inst.quotaBlocked,
-                              ),
-                            ),
-                        ],
-                      ),
+                      ],
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
         ],
@@ -281,8 +253,8 @@ class ExpandedHudPanel extends StatelessWidget {
   Widget _buildBody(bool zh) {
     if (controller.ffiError != null && controller.snapshot == null) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[

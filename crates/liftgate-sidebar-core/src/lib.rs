@@ -254,6 +254,7 @@ fn account(
         .max_by_key(|m| {
             (
                 m.remaining_pct.is_some(),
+                m.status == MeterStatus::Exhausted,
                 m.status != MeterStatus::Paused,
                 m.window_mins,
             )
@@ -298,6 +299,7 @@ fn pill(p: &SidebarInstance) -> Option<SidebarPillQuota> {
         display_name: p.display_name.clone(),
         brand_key: p.brand_key.clone(),
         meter_label: m.label.clone(),
+        blocked: p.quota_blocked || m.status == MeterStatus::Exhausted,
         window_mins: m.window_mins,
         remaining_pct: m.remaining_pct?,
         used_pct: m.used_pct?,

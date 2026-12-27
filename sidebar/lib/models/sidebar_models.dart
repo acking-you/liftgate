@@ -321,6 +321,7 @@ class SidebarPillQuota {
     : displayName = json['display_name'] as String,
       brandKey = json['brand_key'] as String,
       meterLabel = json['meter_label'] as String,
+      blocked = json['blocked'] == true,
       windowMins = json['window_mins'] as int?,
       remainingPct = (json['remaining_pct'] as num).toDouble(),
       resetsAtUnixMs = json['resets_at_unix_ms'] as int?;
@@ -328,6 +329,7 @@ class SidebarPillQuota {
   final String displayName;
   final String brandKey;
   final String meterLabel;
+  final bool blocked;
   final int? windowMins;
   final double remainingPct;
   final int? resetsAtUnixMs;
@@ -456,9 +458,7 @@ class SidebarUsage {
     return List.generate(_count, (i) {
       final day = _days['$i'] as JsonMap?;
       final value = day?['tokens'] as int? ?? 0;
-      final level = value == 0
-          ? 0
-          : (math.log(value + 1) / math.log(max + 1) * 4).ceil();
+      final level = value == 0 ? 0 : (math.sqrt(value / max) * 4).ceil();
       return SidebarDayPoint(
         start.add(Duration(days: i)),
         value,

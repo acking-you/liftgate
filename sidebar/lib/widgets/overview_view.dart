@@ -142,32 +142,14 @@ class OverviewView extends StatelessWidget {
             ),
           ),
           if (gateway.canStart)
-            GestureDetector(
+            PanelButton(
               onTap: controller.startingGateway
                   ? null
-                  : () => controller.startLocalGateway(),
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: ObsidianColors.quotaHealthyStart,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    controller.startingGateway
-                        ? (zh ? '启动中…' : 'Starting…')
-                        : (zh ? '启动网关' : 'Start'),
-                    style: const TextStyle(
-                      color: Color(0xFF0A0D0B),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
+                  : controller.startLocalGateway,
+              child: Text(
+                controller.startingGateway
+                    ? (zh ? '启动中…' : 'Starting…')
+                    : (zh ? '启动网关' : 'Start gateway'),
               ),
             ),
         ],
@@ -206,7 +188,7 @@ class OverviewView extends StatelessWidget {
   }
 }
 
-class _InstanceRowCard extends StatefulWidget {
+class _InstanceRowCard extends StatelessWidget {
   const _InstanceRowCard({
     required this.instance,
     required this.zh,
@@ -220,16 +202,8 @@ class _InstanceRowCard extends StatefulWidget {
   final VoidCallback onOpenWeb;
 
   @override
-  State<_InstanceRowCard> createState() => _InstanceRowCardState();
-}
-
-class _InstanceRowCardState extends State<_InstanceRowCard> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final inst = widget.instance;
-    final zh = widget.zh;
+    final inst = instance;
     final meter = inst.primaryMeter;
     final remaining = meter?.remainingPct;
     final barColor = ObsidianColors.quotaColorForRemaining(
@@ -242,29 +216,23 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
       compact: true,
     );
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onOpenDetail,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 130),
+    return Material(
+      color: ObsidianColors.cardSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(13),
+        side: BorderSide(
+          color: inst.active && inst.loggedIn
+              ? ObsidianColors.quotaHealthyStart.withValues(alpha: 0.35)
+              : ObsidianColors.borderSubtle,
+          width: 0.9,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onOpenDetail,
+        hoverColor: ObsidianColors.cardElevated,
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9.5),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? ObsidianColors.cardElevated
-                : ObsidianColors.cardSurface,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(
-              color: inst.active
-                  ? ObsidianColors.quotaHealthyStart.withValues(alpha: 0.35)
-                  : (_hovered
-                        ? ObsidianColors.borderMedium
-                        : ObsidianColors.borderSubtle),
-              width: 0.9,
-            ),
-          ),
           child: Row(
             children: <Widget>[
               BrandIcon(brandKey: inst.brandKey, size: 14, withBadge: true),
@@ -288,7 +256,7 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
                             ),
                           ),
                         ),
-                        if (inst.active) ...<Widget>[
+                        if (inst.active && inst.loggedIn) ...<Widget>[
                           const SizedBox(width: 5),
                           Container(
                             width: 5.5,
@@ -303,10 +271,9 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      inst.plan ??
-                          (inst.loggedIn
-                              ? inst.defaultModel
-                              : localizedReadiness(inst.readiness, zh: zh)),
+                      inst.loggedIn
+                          ? inst.plan ?? inst.defaultModel
+                          : localizedReadiness(inst.readiness, zh: zh),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -360,9 +327,7 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
                         alignment: Alignment.centerLeft,
                         child: Text(
                           inst.quotaMessage(zh) ??
-                              (inst.loggedIn
-                                  ? (zh ? '暂无配额' : 'No quota data')
-                                  : localizedReadiness(inst.readiness, zh: zh)),
+                              (zh ? '暂无配额' : 'No quota data'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -402,7 +367,7 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
               Tooltip(
                 message: zh ? '在 Web 打开此实例' : 'Open instance in Web',
                 child: InkWell(
-                  onTap: widget.onOpenWeb,
+                  onTap: onOpenWeb,
                   borderRadius: BorderRadius.circular(8),
                   child: const Padding(
                     padding: EdgeInsets.all(5),

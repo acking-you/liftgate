@@ -40,10 +40,12 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    FocusManager.instance.addEarlyKeyEventHandler(_shortcut);
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_shortcut);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -52,7 +54,25 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
   void didChangeLocales(List<Locale>? locales) =>
       controller.handleSystemLocalesChanged();
 
-  void _escape() {
+  final _refresh = SingleActivator(
+    LogicalKeyboardKey.keyR,
+    meta: Platform.isMacOS,
+    control: !Platform.isMacOS,
+  );
+
+  // Hover tooltips otherwise consume Escape before the panel sees it.
+  KeyEventResult _shortcut(KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (_refresh.accepts(event, keyboard)) {
+      unawaited(controller.refresh(forceQuota: true));
+      return KeyEventResult.handled;
+    }
+    const escape = SingleActivator(LogicalKeyboardKey.escape);
+    if (!controller.expanded || !escape.accepts(event, keyboard)) {
+      return KeyEventResult.ignored;
+    }
+    Tooltip.dismissAllToolTips();
     if (controller.showSettings || controller.showWebLinks) {
       controller.closeOverlays();
     } else if (controller.selectedInstance != null) {
@@ -60,6 +80,7 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
     } else {
       controller.setExpanded(false);
     }
+    return KeyEventResult.handled;
   }
 
   @override
@@ -70,44 +91,29 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
         title: controller.zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar',
         debugShowCheckedModeBanner: false,
         theme: _theme,
-        home: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.escape): _escape,
-            SingleActivator(
-              LogicalKeyboardKey.keyR,
-              meta: Platform.isMacOS,
-              control: !Platform.isMacOS,
-            ): () =>
-                controller.refresh(forceQuota: true),
-          },
-          child: Focus(
-            autofocus: true,
-            child: Material(
-              type: MaterialType.transparency,
-              child: Padding(
-                padding: controller.expanded
-                    ? const EdgeInsets.all(4)
-                    : const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-                child: LayoutBuilder(
-                  builder: (context, size) {
-                    // Native resizing can straddle a Flutter frame. Never lay
-                    // out the expanded panel in a pill-sized window.
-                    if (controller.expanded && size.maxHeight >= 240) {
-                      return ExpandedHudPanel(controller: controller);
-                    }
-                    return Align(
-                      alignment:
-                          controller.resolvedPlacement == DockPlacement.top
-                          ? Alignment.topCenter
-                          : Alignment.bottomRight,
-                      child: CollapsedBarPill(
-                        controller: controller,
-                        onTap: () => controller.setExpanded(true),
-                      ),
-                    );
-                  },
-                ),
-              ),
+        home: Material(
+          type: MaterialType.transparency,
+          child: Padding(
+            padding: controller.expanded
+                ? const EdgeInsets.all(4)
+                : const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+            child: LayoutBuilder(
+              builder: (context, size) {
+                // Native resizing can straddle a Flutter frame. Never lay
+                // out the expanded panel in a pill-sized window.
+                if (controller.expanded && size.maxHeight >= 240) {
+                  return ExpandedHudPanel(controller: controller);
+                }
+                return Align(
+                  alignment: controller.resolvedPlacement == DockPlacement.top
+                      ? Alignment.topCenter
+                      : Alignment.bottomRight,
+                  child: CollapsedBarPill(
+                    controller: controller,
+                    onTap: () => controller.setExpanded(true),
+                  ),
+                );
+              },
             ),
           ),
         ),
