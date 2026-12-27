@@ -4,6 +4,7 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 #include <windows.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -36,8 +37,8 @@ class SidebarWindow {
     screen.cbSize = sizeof(screen);
     if (!GetMonitorInfoW(monitor, &screen)) return EXIT_FAILURE;
     const int dpi = static_cast<int>(FlutterDesktopGetDpiForMonitor(monitor));
-    const int width = MulDiv(298, dpi, 96);
-    const int height = MulDiv(48, dpi, 96);
+    const int width = MulDiv(222, dpi, 96);
+    const int height = MulDiv(38, dpi, 96);
     const auto& work = screen.rcWork;
     HWND window = CreateWindowExW(
         WS_EX_TOPMOST, wc.lpszClassName, L"Liftgate Sidebar",
@@ -45,6 +46,11 @@ class SidebarWindow {
         work.bottom - height - MulDiv(14, dpi, 96), width, height, nullptr,
         nullptr, instance, this);
     if (!window) return EXIT_FAILURE;
+
+    // Ask Windows 11 to clip the borderless flyout. Older systems ignore it.
+    const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+    DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners,
+                          sizeof(corners));
 
     auto args = GetCommandLineArguments();
     const bool expand = std::find(args.begin(), args.end(), "--expanded") != args.end();

@@ -2,383 +2,174 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/sidebar_models.dart';
 import '../state/sidebar_controller.dart';
-import '../theme/brand_icons.dart';
-import '../theme/obsidian_theme.dart';
+import '../theme/desktop_theme.dart';
 import 'panel_button.dart';
 import 'usage_section.dart';
 
-/// Pixel-faithful obsidian HUD detail view for one Liftgate provider / account instance.
 class ProviderDetailView extends StatelessWidget {
   const ProviderDetailView({
     super.key,
     required this.controller,
     required this.instance,
   });
-
   final SidebarController controller;
   final SidebarInstance instance;
-
   @override
   Widget build(BuildContext context) {
+    final a = instance;
     final zh = controller.zh;
-    final meter = controller.activeMeterFor(instance);
-    final allMeters = instance.allMeters;
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _buildInstanceHeader(zh),
-          const SizedBox(height: 10),
-          if (allMeters.length > 1) ...<Widget>[
-            _buildMeterSwitcher(allMeters, meter, zh),
-            const SizedBox(height: 10),
-          ],
-          _buildQuotaAndAccountSplit(zh, meter),
-          const SizedBox(height: 14),
-          UsageSection(usage: instance, controller: controller),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildInstanceHeader(bool zh) {
-    final name = Row(
-      children: [
-        BrandIcon(brandKey: instance.brandKey, size: 16, withBadge: true),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Tooltip(
-            message: instance.displayName,
-            child: Text(
-              instance.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: ObsidianColors.textPrimary,
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        _statusDotPill(zh),
-      ],
-    );
-    final actions = Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: [
-        if (!instance.active &&
-            instance.loggedIn &&
-            controller.snapshot?.gateway.connected == true)
-          PanelButton(
-            onTap: () => controller.setActiveProvider(instance),
-            child: Text(zh ? '设为默认' : 'Set Default'),
-          ),
-        PanelButton(
-          onTap: () => controller.openWebRoute('/providers/${instance.id}'),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Web'),
-              SizedBox(width: 4),
-              Icon(Icons.open_in_new_rounded, size: 13),
-            ],
-          ),
-        ),
-      ],
-    );
-    return _split(name, actions, compactRight: true);
-  }
-
-  Widget _split(Widget left, Widget right, {bool compactRight = false}) =>
-      LayoutBuilder(
-        builder: (context, box) {
-          if (box.maxWidth < 420 ||
-              MediaQuery.textScalerOf(context).scale(12) > 16) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [left, const SizedBox(height: 10), right],
-            );
-          }
-          return Row(
-            crossAxisAlignment: compactRight
-                ? CrossAxisAlignment.center
-                : CrossAxisAlignment.start,
-            children: [
-              Expanded(flex: 3, child: left),
-              const SizedBox(width: 16),
-              compactRight ? right : Expanded(flex: 2, child: right),
-            ],
-          );
-        },
-      );
-
-  Widget _statusDotPill(bool zh) {
-    final (color, text) = switch ((instance.loggedIn, instance.active)) {
-      (false, _) => (
-        ObsidianColors.textMuted,
-        localizedReadiness(instance.readiness, zh: zh),
-      ),
-      (true, true) => (ObsidianColors.quotaHealthyStart, zh ? '默认' : 'Active'),
-      (true, false) => (ObsidianColors.accentCyan, zh ? '已就绪' : 'Ready'),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.35), width: 0.7),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Container(
-            width: 5.5,
-            height: 5.5,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 4.5),
-          Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMeterSwitcher(
-    List<SidebarQuotaMeter> meters,
-    SidebarQuotaMeter? active,
-    bool zh,
-  ) {
-    final multipleGroups = meters.any((m) => m.groupId != meters.first.groupId);
-    String title(SidebarQuotaMeter m) {
-      final label = localizedMeterLabel(m, zh: zh);
-      final prefix =
-          multipleGroups &&
-              m.groupLabel.isNotEmpty &&
-              m.groupLabel.toLowerCase() != label.toLowerCase()
-          ? '${m.groupLabel} · '
-          : '';
-      final pct = m.remainingPct;
-      return '$prefix$label${pct == null ? '' : ' ${pct.round()}%'}';
-    }
-
-    return PanelStrip(
-      children: [
-        for (final m in meters)
-          PanelButton(
-            onTap: () => controller.selectMeter(instance.id, m.uniqueKey),
-            selected: active?.uniqueKey == m.uniqueKey,
-            tooltip: title(m),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 230),
-              child: Text(
-                title(m),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildQuotaAndAccountSplit(bool zh, SidebarQuotaMeter? meter) {
-    final remaining = meter?.remainingPct;
-    final color = ObsidianColors.quotaColorForRemaining(
-      remaining,
-      blocked: instance.quotaBlocked,
-    );
-    final reset = formatResetCountdown(meter?.resetsAtUnixMs, zh: zh);
-    final window = meter?.windowUsd;
-    final message = instance.quotaMessage(zh);
-    const secondary = TextStyle(
-      color: ObsidianColors.textSecondary,
-      fontSize: 11.5,
-      fontFeatures: tabularDigits,
-    );
-    final quota = Column(
+    final meters = a.allMeters.isNotEmpty ? a.allMeters : [?a.primaryMeter];
+    final plan = a.plan?.trim() ?? '';
+    final balance = a.creditsBalance?.trim() ?? '';
+    final message = !a.loggedIn
+        ? localizedReadiness(a.readiness, zh: zh)
+        : a.quotaBlocked
+        ? (zh ? '额度已用尽' : 'Quota exhausted')
+        : a.quotaMessage(zh);
+    final grouped = meters.map((m) => m.groupId).toSet().length > 1;
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          spacing: 6,
-          children: [
-            Text(localizedMeterLabel(meter, zh: zh), style: secondary),
-            if (reset.isNotEmpty) Text(reset, style: secondary),
-          ],
-        ),
-        const SizedBox(height: 6),
-        if (remaining != null) ...[
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+        Padding(
+          padding: const EdgeInsets.only(left: 10, right: 2, bottom: 6),
+          child: Row(
             spacing: 6,
-            children: [
-              Text.rich(
-                TextSpan(
-                  style: secondary,
-                  children: [
-                    TextSpan(
-                      text: '${remaining.round()}%',
-                      style: TextStyle(
-                        color: color,
-                        fontSize: 28,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    TextSpan(text: zh ? ' 剩余' : ' left'),
-                  ],
-                ),
-              ),
-              Text(
-                zh
-                    ? '已用 ${100 - remaining.round()}%'
-                    : '${100 - remaining.round()}% used',
-                style: secondary,
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          QuotaBar(remaining: remaining, color: color, height: 8),
-          if (window != null && window > 0) ...[
-            const SizedBox(height: 6),
-            Text(
-              zh
-                  ? '窗口估值 ${formatUsd(window)} · 剩余约 ${formatUsd(meter?.remainingUsd)}'
-                  : 'Window ~${formatUsd(window)} · ${formatUsd(meter?.remainingUsd)} left',
-              style: secondary,
-            ),
-          ],
-        ] else if (message == null)
-          Text(zh ? '暂无可用配额数据' : 'No quota data available', style: secondary),
-        if (message != null)
-          Text(
-            message,
-            style: secondary.copyWith(color: ObsidianColors.quotaWarn),
-          ),
-        const SizedBox(height: 16),
-        UsageCounters(usage: instance, zh: zh),
-      ],
-    );
-    return _split(quota, _AccountInfoCard(instance: instance, zh: zh));
-  }
-}
-
-class _AccountInfoCard extends StatelessWidget {
-  const _AccountInfoCard({required this.instance, required this.zh});
-  final SidebarInstance instance;
-  final bool zh;
-
-  @override
-  Widget build(BuildContext context) {
-    final plan = instance.plan?.trim() ?? '';
-    final title = plan.isEmpty ? instance.defaultModel : plan;
-    final balance = instance.creditsBalance?.trim() ?? '';
-    final spent =
-        instance.creditsMilli > 0 &&
-        balance.isEmpty &&
-        !instance.creditsUnlimited;
-    final credits = instance.creditsUnlimited
-        ? '∞'
-        : spent
-        ? (instance.creditsMilli / 1000).toStringAsFixed(1)
-        : balance.isEmpty
-        ? '—'
-        : balance;
-    final resets = instance.resetCredits;
-    const label = TextStyle(
-      color: ObsidianColors.textSecondary,
-      fontSize: 11.5,
-    );
-    return Container(
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: ObsidianColors.cardSurface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: ObsidianColors.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
             children: [
               Expanded(
                 child: Text(
-                  plan.isEmpty
-                      ? (zh ? '默认模型' : 'Model')
-                      : (zh ? '订阅方案' : 'Plan'),
-                  style: label,
+                  [
+                    if (plan.isNotEmpty) plan,
+                    if (a.active) zh ? '默认账号' : 'Default',
+                    ?message,
+                  ].join(' · '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.caption.copyWith(
+                    color: message != null ? context.warning : null,
+                  ),
                 ),
               ),
-              BrandIcon(brandKey: instance.brandKey, size: 16),
+              if (!a.active && a.loggedIn)
+                PanelButton(
+                  onTap: () => controller.setActiveProvider(a),
+                  child: Text(
+                    zh ? '设为默认' : 'Set default',
+                    style: context.caption.copyWith(
+                      color: context.colors.primary,
+                    ),
+                  ),
+                ),
+              Command(
+                SymbolIcon.web,
+                zh ? '在控制台打开' : 'Open in dashboard',
+                () => controller.openWebRoute('/providers/${a.id}'),
+              ),
             ],
           ),
-          const SizedBox(height: 4),
-          Tooltip(
-            message: title,
+        ),
+        UsageSummary(usage: a, controller: controller),
+        if (meters.isNotEmpty)
+          SectionLabel(
+            zh ? '配额窗口' : 'Quota windows',
+            trailing: zh ? '剩余' : 'Remaining',
+          ),
+        for (final meter in meters)
+          _QuotaWindow(
+            meter: meter,
+            zh: zh,
+            blocked: a.quotaBlocked,
+            grouped: grouped,
+          ),
+        if (meters.isEmpty && message == null)
+          Padding(
+            padding: const EdgeInsets.all(10),
             child: Text(
-              title.isEmpty ? '—' : title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: ObsidianColors.textPrimary,
-                fontSize: 16.5,
-                fontWeight: FontWeight.w700,
-              ),
+              zh ? '此账号暂无配额数据' : 'No quota data for this account',
+              style: context.caption,
             ),
           ),
-          const Divider(color: ObsidianColors.borderSubtle, height: 20),
-          _row(
-            spent
-                ? (zh ? '累计使用积分' : 'Credits used')
-                : (zh ? '积分余额' : 'Credits'),
-            credits,
+        const SizedBox(height: 10),
+        const Divider(),
+        const SizedBox(height: 6),
+        if (a.defaultModel.isNotEmpty)
+          ValueRow(zh ? '默认模型' : 'Default model', a.defaultModel),
+        if (a.creditsUnlimited || balance.isNotEmpty)
+          ValueRow(
+            zh ? '剩余点数' : 'Credits left',
+            a.creditsUnlimited ? '∞' : balance,
+          )
+        else if (a.creditsMilli > 0)
+          ValueRow(
+            zh ? '已用点数' : 'Credits used',
+            (a.creditsMilli / 1000).toStringAsFixed(1),
           ),
-          const SizedBox(height: 9),
-          if (resets != null)
-            _row(zh ? '额度重置' : 'Resets', zh ? '$resets次' : '${resets}x')
-          else
-            _row(
-              zh ? '近 30 天调用' : '30d Calls',
-              formatCompactTokens(instance.calls30d),
+        if (a.resetCredits case final count?)
+          ValueRow(zh ? '重置次数' : 'Reset credits', count.toString()),
+      ],
+    );
+  }
+}
+
+class _QuotaWindow extends StatelessWidget {
+  const _QuotaWindow({
+    required this.meter,
+    required this.zh,
+    required this.blocked,
+    required this.grouped,
+  });
+  final SidebarQuotaMeter meter;
+  final bool zh, blocked, grouped;
+  @override
+  Widget build(BuildContext context) {
+    final label = localizedMeterLabel(meter, zh: zh);
+    final group = meter.groupLabel;
+    final reset = formatResetCountdown(meter.resetsAtUnixMs, zh: zh);
+    final pct = meter.remainingPct;
+    final color = context.meterColor(pct, blocked: blocked);
+    final price = meter.windowUsd;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 6,
+        children: [
+          Row(
+            spacing: 6,
+            children: [
+              Expanded(
+                child: Text(
+                  grouped && group.isNotEmpty && group != label
+                      ? '$group · $label'
+                      : label,
+                  style: context.body.copyWith(fontWeight: FontWeight.w500),
+                ),
+              ),
+              if (reset.isNotEmpty)
+                Expanded(
+                  child: Text(
+                    reset,
+                    style: context.caption,
+                    textAlign: TextAlign.right,
+                  ),
+                ),
+              Text(
+                pct == null ? '—' : '${pct.round()}%',
+                style: context.body.copyWith(
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: tabularDigits,
+                  color: blocked || (pct != null && pct <= 40) ? color : null,
+                ),
+              ),
+            ],
+          ),
+          if (pct != null) QuotaBar(remaining: pct, color: color),
+          if (price != null && meter.remainingUsd != null)
+            Text(
+              '${formatUsd(meter.remainingUsd)} / ${formatUsd(price)}',
+              style: context.caption,
             ),
         ],
       ),
     );
   }
-
-  Widget _row(String title, String value) => Wrap(
-    alignment: WrapAlignment.spaceBetween,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 6,
-    children: [
-      Text(
-        title,
-        style: const TextStyle(
-          color: ObsidianColors.textSecondary,
-          fontSize: 11.5,
-        ),
-      ),
-      Text(
-        value,
-        style: const TextStyle(
-          color: ObsidianColors.textPrimary,
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          fontFeatures: tabularDigits,
-        ),
-      ),
-    ],
-  );
 }

@@ -23,14 +23,18 @@ for your platform.
 
 ## Use the panel
 
-<img src="../docs/assets/sidebar/compact.png" width="292" alt="The compact quota bar">
+<img src="../docs/assets/sidebar/compact.png" width="208" alt="The compact quota bar">
 
-Click the compact bar or tray icon to toggle. Right-click the icon for dashboard
+The panel follows the system light or dark appearance. Click the bar to open it,
+then click the same spot to collapse it. The tray icon also toggles the panel.
+Right-click the icon for dashboard
 links, live refresh and quit. Global shortcuts depend on the desktop and may
 already be assigned. The tray menu lists the shortcut when available.
 
-- Click an account to see its quota windows and usage. Scroll the account strip
-  with a mouse wheel or trackpad. Hover over the chart for daily details.
+- Click an account to see its quota windows together. The checkmark marks the
+  default account. Scroll long lists with a mouse wheel or trackpad.
+- Click today's totals to see token and estimated cost history for the gateway
+  or selected account. Hover over a chart to inspect a date.
 - Pin the panel to keep it expanded when switching apps. `Esc` dismisses a menu,
   goes back to the overview or collapses the panel.
 - Scheduled reads use cached quota. Click refresh, press `⌘ R` on macOS or
@@ -41,9 +45,13 @@ already be assigned. The tray menu lists the shortcut when available.
   browser's own sign-in. Linux may also require browser sign-in for local
   dashboards protected by a key.
 
-| Top bar and account detail | Bottom-right panel |
+| macOS · Accounts | Windows · Accounts |
 | --- | --- |
-| ![Account quota and usage](../docs/assets/sidebar/macos-detail.png) | ![Account overview](../docs/assets/sidebar/win-linux-bottom-right.png) |
+| ![Light appearance](../docs/assets/sidebar/macos-overview.png) | ![Dark appearance](../docs/assets/sidebar/win-linux-bottom-right.png) |
+
+| Account detail | Usage history |
+| --- | --- |
+| ![Account quota and usage](../docs/assets/sidebar/macos-detail.png) | ![Token activity](../docs/assets/sidebar/usage.png) |
 
 | Dashboard links | Preferences |
 | --- | --- |

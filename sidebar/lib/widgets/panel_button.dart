@@ -1,159 +1,134 @@
-import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../theme/obsidian_theme.dart';
+import '../theme/desktop_theme.dart';
 
-/// A compact desktop button with built-in keyboard, focus and hover behavior.
+/// One focusable hit target per row. The icon and label never compete for taps.
 class PanelButton extends StatelessWidget {
   const PanelButton({
     super.key,
     required this.child,
     required this.onTap,
-    this.selected = false,
-    this.circle = false,
     this.tooltip,
+    this.padding = const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    this.selected = false,
+    this.radius,
   });
-
   final Widget child;
   final VoidCallback? onTap;
-  final bool selected, circle;
   final String? tooltip;
+  final EdgeInsets padding;
+  final bool selected;
+  final double? radius;
 
   @override
   Widget build(BuildContext context) {
-    final button = TextButton(
-      onPressed: onTap,
-      style: TextButton.styleFrom(
-        shape: circle ? const CircleBorder() : const StadiumBorder(),
-        side: BorderSide(
-          color: selected
-              ? ObsidianColors.borderActive
-              : ObsidianColors.borderSubtle,
-          width: 0.9,
+    final shape = BorderRadius.circular(radius ?? (context.mac ? 7 : 4));
+    final button = Semantics(
+      button: true,
+      enabled: onTap != null,
+      child: Material(
+        color: selected ? context.colors.primaryContainer : Colors.transparent,
+        borderRadius: shape,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: shape,
+          mouseCursor: onTap == null
+              ? SystemMouseCursors.basic
+              : SystemMouseCursors.click,
+          highlightColor: context.colors.primary.withValues(alpha: .13),
+          child: Padding(padding: padding, child: child),
         ),
-        foregroundColor: selected
-            ? (circle
-                  ? ObsidianColors.quotaHealthyStart
-                  : ObsidianColors.textPrimary)
-            : ObsidianColors.textSecondary,
-        backgroundColor: selected
-            ? ObsidianColors.chipActive
-            : ObsidianColors.chipIdle,
-        overlayColor: ObsidianColors.textPrimary,
-        textStyle: Theme.of(context).textTheme.labelMedium
-            ?.copyWith(fontSize: 11.5, fontWeight: FontWeight.w600),
-        padding: circle
-            ? EdgeInsets.zero
-            : const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        minimumSize: circle ? const Size.square(28) : const Size(0, 25),
-        fixedSize: circle ? const Size.square(28) : null,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        visualDensity: VisualDensity.standard,
       ),
-      child: child,
     );
     return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
   }
 }
 
-class PanelPopover extends StatelessWidget {
-  const PanelPopover({
+class Command extends StatelessWidget {
+  const Command(
+    this.icon,
+    this.label,
+    this.action, {
     super.key,
-    required this.title,
-    required this.icon,
-    required this.close,
-    required this.children,
-    this.hint,
+    this.active = false,
+    this.busy = false,
   });
-  final String title;
-  final IconData icon;
-  final String? hint;
-  final VoidCallback close;
-  final List<Widget> children;
-
+  final SymbolIcon icon;
+  final String label;
+  final VoidCallback action;
+  final bool active, busy;
   @override
-  Widget build(BuildContext context) => Container(
-    width: 350,
-    padding: const EdgeInsets.all(15),
-    decoration: BoxDecoration(
-      color: const Color(0xFA14161D),
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: ObsidianColors.borderMedium),
-      boxShadow: const [
-        BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 10)),
-      ],
-    ),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          spacing: 7,
-          children: [
-            Icon(icon, size: 15, color: ObsidianColors.quotaHealthyStart),
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+  Widget build(BuildContext context) {
+    final side = context.mac ? 30.0 : 34.0;
+    return SizedBox.square(
+      dimension: side,
+      child: PanelButton(
+        tooltip: label,
+        onTap: busy ? null : action,
+        padding: EdgeInsets.zero,
+        child: Center(
+          child: busy
+              ? const SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(strokeWidth: 1.6),
+                )
+              : icon.icon(
+                  context,
+                  color: active
+                      ? context.colors.primary
+                      : context.colors.onSurface,
                 ),
-              ),
-            ),
-            if (hint != null)
-              Text(
-                hint!,
-                style: const TextStyle(
-                  color: ObsidianColors.textMuted,
-                  fontSize: 10.5,
-                ),
-              ),
-            PanelButton(
-              circle: true,
-              onTap: close,
-              tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-              child: const Icon(Icons.close_rounded, size: 15),
-            ),
-          ],
         ),
-        const SizedBox(height: 12),
-        ...children,
+      ),
+    );
+  }
+}
+
+class SectionLabel extends StatelessWidget {
+  const SectionLabel(this.label, {super.key, this.trailing});
+  final String label;
+  final String? trailing;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(10, 14, 10, 6),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: context.caption.copyWith(fontWeight: FontWeight.w600),
+          ),
+        ),
+        if (trailing != null) Text(trailing!, style: context.caption),
       ],
     ),
   );
 }
 
-/// Let a conventional mouse wheel move a horizontal strip. At either end
-/// the outer view can still scroll vertically. Trackpad deltas stay native.
-class PanelStrip extends StatelessWidget {
-  const PanelStrip({super.key, required this.children});
-  final List<Widget> children;
-
+class ValueRow extends StatelessWidget {
+  const ValueRow(this.label, this.value, {super.key});
+  final String label, value;
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    child: Builder(
-      builder: (context) {
-        final position = Scrollable.of(context, axis: Axis.horizontal).position;
-        return Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerSignal: (event) {
-            if (event is! PointerScrollEvent || event.scrollDelta.dx != 0) {
-              return;
-            }
-            final delta = event.scrollDelta.dy;
-            if (delta < 0 && position.extentBefore == 0 ||
-                delta > 0 && position.extentAfter == 0) {
-              return;
-            }
-            GestureBinding.instance.pointerSignalResolver.register(
-              event,
-              (_) => position.pointerScroll(delta),
-            );
-          },
-          child: Row(spacing: 6, children: children),
-        );
-      },
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: context.body.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+          ),
+        ),
+        Expanded(
+          child: SelectableText(
+            value,
+            style: context.body.copyWith(fontFeatures: tabularDigits),
+            textAlign: TextAlign.end,
+          ),
+        ),
+      ],
     ),
   );
 }

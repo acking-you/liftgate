@@ -1,85 +1,49 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-/// Clean crisp vector brand icons for Liftgate's provider drivers & popular endpoints.
-class BrandIcon extends StatelessWidget {
-  const BrandIcon({
-    super.key,
-    required this.brandKey,
-    this.size = 16,
-    this.withBadge = false,
-  });
+import 'desktop_theme.dart';
 
+class BrandIcon extends StatelessWidget {
+  const BrandIcon({super.key, required this.brandKey, this.size = 18});
   final String brandKey;
   final double size;
-  final bool withBadge;
 
   @override
   Widget build(BuildContext context) {
+    if (brandKey == 'liftgate') {
+      return CustomPaint(
+        size: Size.square(size),
+        painter: _LiftgateMark(context.colors),
+      );
+    }
     final svg = _svgFor(brandKey);
-    final effectiveColor = !_isSingleColor(brandKey)
-        ? null
-        : !withBadge && (brandKey == 'codex' || brandKey == 'openai')
-        ? Colors.white
-        : _iconTint(brandKey);
-    final iconWidget = svg != null
-        ? SvgPicture.string(
-            svg,
-            width: size,
-            height: size,
-            colorFilter: effectiveColor != null
-                ? ColorFilter.mode(effectiveColor, BlendMode.srcIn)
-                : null,
-          )
-        : Icon(
-            Icons.hub_rounded,
-            size: size,
-            color: effectiveColor ?? Colors.white,
-          );
-
-    if (!withBadge) return iconWidget;
-
-    return Container(
-      width: size + 8,
-      height: size + 8,
-      decoration: BoxDecoration(
-        color: _badgeBg(brandKey),
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: const Color(0x22FFFFFF), width: 0.8),
-      ),
-      alignment: Alignment.center,
-      child: iconWidget,
+    if (svg == null) {
+      return SizedBox.square(
+        dimension: size,
+        child: FittedBox(
+          child: Text(
+            brandKey.isEmpty ? '?' : brandKey[0].toUpperCase(),
+            style: context.title.copyWith(color: context.colors.primary),
+          ),
+        ),
+      );
+    }
+    final color = switch (brandKey) {
+      'antigravity' || 'gemini' => null,
+      'deepseek' => context.colors.primary,
+      'claude' =>
+        context.dark ? const Color(0xffed9975) : const Color(0xffc55c36),
+      'codebuddy' => context.online,
+      _ => context.colors.onSurface,
+    };
+    return SvgPicture.string(
+      svg,
+      width: size,
+      height: size,
+      colorFilter: color == null
+          ? null
+          : ColorFilter.mode(color, BlendMode.srcIn),
     );
-  }
-
-  static bool _isSingleColor(String key) {
-    return key != 'antigravity' && key != 'gemini' && key != 'liftgate';
-  }
-
-  static Color _badgeBg(String key) {
-    return switch (key) {
-      'codex' || 'openai' => const Color(0xFFFAFAFC),
-      'antigravity' => const Color(0xFFEFF5FF),
-      'deepseek' => const Color(0xFFEAF2FF),
-      'claude' => const Color(0xFF2B1F19),
-      'gemini' => const Color(0xFF182238),
-      'grok' => const Color(0xFF181920),
-      'codebuddy' => const Color(0xFF102823),
-      _ => const Color(0xFF1F222D),
-    };
-  }
-
-  static Color _iconTint(String key) {
-    return switch (key) {
-      'codex' || 'openai' => const Color(0xFF121318),
-      'antigravity' => const Color(0xFF2563EB),
-      'deepseek' => const Color(0xFF2B6EF2),
-      'claude' => const Color(0xFFE68A5C),
-      'gemini' => const Color(0xFF7CA7FF),
-      'grok' => const Color(0xFFF5F7FC),
-      'codebuddy' => const Color(0xFF1CD99C),
-      _ => const Color(0xFFE9ECF5),
-    };
   }
 
   static String? _svgFor(String key) {
@@ -103,10 +67,8 @@ class BrandIcon extends StatelessWidget {
         return _piSvg;
       case 'omp':
         return _ompSvg;
-      case 'liftgate':
-        return _liftgateSvg;
       default:
-        return _liftgateSvg;
+        return null;
     }
   }
 }
@@ -184,11 +146,48 @@ const String _ompSvg = '''
 </svg>
 ''';
 
-const String _liftgateSvg = '''
-<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="#181B24" stroke="#363B4C" stroke-width="2"/>
-  <rect x="15" y="28" width="9" height="23" rx="2.5" fill="#E6E9F4"/>
-  <rect x="40" y="28" width="9" height="23" rx="2.5" fill="#E6E9F4"/>
-  <rect x="10" y="14" width="44" height="8" rx="2.5" fill="#27E54C"/>
-</svg>
-''';
+/// The same 64-unit mark as BRAND_SVG.liftgate in web/src/lib/brands.ts.
+/// Flutter SVG does not resolve the console's CSS variables or color-mix().
+class _LiftgateMark extends CustomPainter {
+  const _LiftgateMark(this.scheme);
+  final ColorScheme scheme;
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 64);
+    final tile = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(.5, .5, 63, 63),
+      const Radius.circular(14),
+    );
+    canvas.drawRRect(tile, Paint()..color = scheme.primaryContainer);
+    canvas.drawRRect(
+      tile,
+      Paint()
+        ..color = scheme.outline
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
+    final pillars = Paint()
+      ..color = Color.lerp(scheme.primary, scheme.onSurface, .82)!;
+    for (final x in [15.0, 40.0]) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, 28, 9, 23),
+          const Radius.circular(2.5),
+        ),
+        pillars,
+      );
+    }
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(10, 14, 44, 8),
+        const Radius.circular(2.5),
+      ),
+      Paint()..color = scheme.primary,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_LiftgateMark old) => scheme != old.scheme;
+}

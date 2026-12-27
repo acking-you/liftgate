@@ -1062,7 +1062,9 @@ lg sidebar --edge top --lang en --expanded
 lg sidebar snapshot --json       # works without the desktop package
 ```
 
-Click the bar or tray icon to toggle the panel. Right-click the tray icon to quit
+The sidebar follows your system appearance. Click the bar to expand and click
+the same spot again to collapse. Select an account to inspect quota windows
+or today's totals to see usage history. Right-click the tray icon to quit
 before updating with `lg sidebar update`. Check the installed version and paths
 with `lg sidebar status`. Remove the app with `lg uninstall sidebar`, adding
 `--purge` to delete the panel's preferences.

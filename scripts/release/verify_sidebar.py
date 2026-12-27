@@ -92,7 +92,7 @@ def check_window(child, expanded, edge):
             inside = min(left, top, right, bottom) >= -1
             docked = (abs(left-right) <= 3 and abs(top-6) <= 2 if edge == "top"
                       else abs(right-16) <= 2 and abs(bottom-14) <= 2)
-            sized = (width >= 320 and height >= 240) if expanded else (280 <= width <= 305 and 35 <= height <= 52)
+            sized = (width >= 320 and height >= 240) if expanded else (205 <= width <= 225 and 32 <= height <= 40)
             if inside and docked and sized:
                 print(f"Sidebar pid={child.pid}, expanded={expanded}, edge={edge}, frame={bounds}", flush=True)
                 return

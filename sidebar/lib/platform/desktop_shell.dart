@@ -60,7 +60,9 @@ class NativeDesktopShell implements DesktopShell {
   String? _summary;
   na.DisplayId? _displayId;
   Timer? _layoutTimer;
+  Timer? _blurTimer;
   bool _expanded = false;
+  double _height = 400;
   DockPlacement _placement = DockPlacement.auto;
 
   /// A later launch may reveal the same window. Never forward credentials,
@@ -109,14 +111,19 @@ class NativeDesktopShell implements DesktopShell {
         win.isResizable = false;
         win.isMovable = false;
       }
-      win.hasShadow = false;
+      win.hasShadow = Platform.isMacOS;
       win.isVisibleInTaskbar = false;
       win.isAlwaysOnTop = true;
       win.isVisibleOnAllWorkspaces = true;
       win.backgroundColor = Colors.transparent.toNative();
       _windowListener = win.addListener((event) {
         if (event is na.WindowBlurredEvent && _expanded && !win.isFocused) {
-          onBlur();
+          // Clicking the tray can blur the window before its click is
+          // delivered. Let the explicit toggle consume the same gesture.
+          _blurTimer?.cancel();
+          _blurTimer = Timer(const Duration(milliseconds: 180), () {
+            if (_expanded && !win.isFocused) onBlur();
+          });
         } else if (event is na.WindowScaleFactorChangedEvent) {
           _scheduleLayout();
         }
@@ -144,6 +151,7 @@ class NativeDesktopShell implements DesktopShell {
     }
 
     void toggle() {
+      _blurTimer?.cancel();
       if (!_expanded) _displayId = null;
       onToggle();
     }
@@ -215,12 +223,23 @@ class NativeDesktopShell implements DesktopShell {
     });
   }
 
+  // Keep the docked edge fixed. Long lists scroll instead of growing off-screen.
+  void fitHeight(double height) {
+    final next = height.ceilToDouble().clamp(248.0, 520.0);
+    if (!_expanded || _height == next) return;
+    _height = next;
+    unawaited(
+      applyLayout(placement: _placement, expanded: true, updateFocus: false),
+    );
+  }
+
   @override
   Future<void> applyLayout({
     required DockPlacement placement,
     required bool expanded,
     bool updateFocus = true,
   }) async {
+    if (updateFocus || !expanded) _blurTimer?.cancel();
     _placement = placement;
     _expanded = expanded;
     final win = _window;
@@ -233,6 +252,7 @@ class NativeDesktopShell implements DesktopShell {
         placement: placement.resolvedForHost(),
         expanded: expanded,
         workArea: area,
+        expandedHeight: _height,
       ).toNative();
     }
     if (expanded && updateFocus) {
@@ -278,11 +298,12 @@ class NativeDesktopShell implements DesktopShell {
     required DockPlacement placement,
     required bool expanded,
     required Rect workArea,
+    double expandedHeight = 400,
   }) {
     final top = placement == DockPlacement.top;
     final size = expanded
-        ? Size(534, top ? 658 : 616)
-        : Size(top ? 292 : 298, top ? 46 : 48);
+        ? Size(412, expandedHeight)
+        : Size(top ? 208 : 222, top ? 34 : 38);
     final width = math.min(size.width, math.max(1.0, workArea.width - 24));
     final height = math.min(size.height, math.max(1.0, workArea.height - 24));
     final x = top
@@ -316,7 +337,6 @@ class NativeDesktopShell implements DesktopShell {
           ? (zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar')
           : 'Liftgate · $summaryText',
     );
-    if (Platform.isMacOS) tray.setTitle(summaryText ?? '');
   }
 
   @override
@@ -328,6 +348,7 @@ class NativeDesktopShell implements DesktopShell {
   @override
   void dispose() {
     _layoutTimer?.cancel();
+    _blurTimer?.cancel();
     if (Platform.isWindows) _display.setMethodCallHandler(null);
     if (_windowListener case final id?) _window?.removeListener(id);
     if (_displayListener case final id?) _screens.removeListener(id);

@@ -3,385 +3,175 @@ import 'package:material_ui/material_ui.dart';
 import '../models/sidebar_models.dart';
 import '../state/sidebar_controller.dart';
 import '../theme/brand_icons.dart';
-import '../theme/obsidian_theme.dart';
+import '../theme/desktop_theme.dart';
 import 'panel_button.dart';
 import 'usage_section.dart';
 
-/// Overview mode (`总览`) listing every logged-in account instance with live quota bars,
-/// quick Web jump links, and aggregate 30-day spend & token heatmap.
 class OverviewView extends StatelessWidget {
   const OverviewView({
     super.key,
     required this.controller,
     required this.snapshot,
   });
-
   final SidebarController controller;
   final SidebarSnapshot snapshot;
 
   @override
   Widget build(BuildContext context) {
     final zh = controller.zh;
-    final overview = snapshot.overview;
-    final instances = controller.visibleInstances;
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (!snapshot.gateway.connected)
-            _buildOfflineBanner(zh)
-          else ...[
-            UsageCounters(usage: overview, zh: zh),
-            const SizedBox(height: 12),
-            Row(
+    final accounts = controller.visibleInstances;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        UsageSummary(usage: snapshot.overview, controller: controller),
+        SectionLabel(
+          zh ? '账号' : 'Accounts',
+          trailing: accounts.isEmpty
+              ? null
+              : zh
+              ? '剩余额度'
+              : 'Quota left',
+        ),
+        if (accounts.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 36),
+            child: Column(
+              spacing: 10,
               children: [
-                Expanded(
-                  child: Wrap(
-                    spacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        zh ? '账号实例' : 'Account Instances',
-                        style: const TextStyle(
-                          color: ObsidianColors.textPrimary,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        zh
-                            ? '${overview.loggedInCount} 已登录 / ${overview.totalCount} 总计'
-                            : '${overview.loggedInCount} ready / ${overview.totalCount} total',
-                        style: const TextStyle(
-                          color: ObsidianColors.textMuted,
-                          fontSize: 11,
-                          fontFeatures: tabularDigits,
-                        ),
-                      ),
-                    ],
-                  ),
+                Text(
+                  zh ? '暂无可用账号' : 'No accounts to show',
+                  style: context.caption,
                 ),
                 PanelButton(
+                  selected: true,
                   onTap: () => controller.openWebRoute('/providers'),
-                  child: Text(zh ? '在 Web 管理' : 'Manage in Web'),
+                  child: Text(zh ? '管理账号' : 'Manage accounts'),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            if (instances.isEmpty) _buildEmptyInstances(zh),
-            for (final inst in instances) ...[
-              _InstanceRowCard(
-                instance: inst,
-                zh: zh,
-                onOpenDetail: () => controller.selectInstance(inst.id),
-                onOpenWeb: () =>
-                    controller.openWebRoute('/providers/${inst.id}'),
-              ),
-              const SizedBox(height: 7),
-            ],
-            const SizedBox(height: 10),
-            UsageSection(usage: overview, controller: controller),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOfflineBanner(bool zh) {
-    final gateway = snapshot.gateway;
-    final status = gateway.starting
-        ? (zh ? '网关启动中' : 'Gateway starting')
-        : gateway.error == 'access_denied'
-        ? (zh ? '需要授权' : 'Access denied')
-        : (zh ? '网关离线' : 'Gateway offline');
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: ObsidianColors.quotaWarn.withValues(alpha: 0.11),
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(
-          color: ObsidianColors.quotaWarn.withValues(alpha: 0.35),
-          width: 0.9,
-        ),
-      ),
-      child: Row(
-        children: <Widget>[
-          const Icon(
-            Icons.cloud_off_rounded,
-            size: 16,
-            color: ObsidianColors.quotaWarn,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '$status (${gateway.targetName})',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: ObsidianColors.textPrimary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (gateway.error == 'access_denied')
-                  Text(
-                    zh ? '请检查配对或登录状态' : 'Check pairing or sign-in',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: ObsidianColors.textSecondary,
-                      fontSize: 10.5,
-                    ),
-                  ),
-              ],
+          )
+        else
+          for (final account in accounts)
+            _AccountRow(
+              account: account,
+              zh: zh,
+              onTap: () => controller.selectInstance(account.id),
             ),
-          ),
-          if (gateway.canStart)
-            PanelButton(
-              onTap: controller.startingGateway
-                  ? null
-                  : controller.startLocalGateway,
-              child: Text(
-                controller.startingGateway
-                    ? (zh ? '启动中…' : 'Starting…')
-                    : (zh ? '启动网关' : 'Start gateway'),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildEmptyInstances(bool zh) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
-      decoration: BoxDecoration(
-        color: ObsidianColors.cardSurface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: ObsidianColors.borderSubtle),
-      ),
-      child: Row(
-        children: <Widget>[
-          const Icon(
-            Icons.person_add_alt_1_rounded,
-            size: 18,
-            color: ObsidianColors.textMuted,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              zh ? '暂无已登录的账号实例。可前往 Web 控制台添加或登录。' : 'No signed-in instances yet. Open the Web Dashboard to add or log in.',
-              style: const TextStyle(
-                color: ObsidianColors.textSecondary,
-                fontSize: 12,
-              ),
-            ),
-          ),
-        ],
-      ),
+      ],
     );
   }
 }
 
-class _InstanceRowCard extends StatelessWidget {
-  const _InstanceRowCard({
-    required this.instance,
+class _AccountRow extends StatelessWidget {
+  const _AccountRow({
+    required this.account,
     required this.zh,
-    required this.onOpenDetail,
-    required this.onOpenWeb,
+    required this.onTap,
   });
-
-  final SidebarInstance instance;
+  final SidebarInstance account;
   final bool zh;
-  final VoidCallback onOpenDetail;
-  final VoidCallback onOpenWeb;
-
+  final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
-    final inst = instance;
-    final meter = inst.primaryMeter;
-    final remaining = meter?.remainingPct;
-    final barColor = ObsidianColors.quotaColorForRemaining(
-      remaining,
-      blocked: inst.quotaBlocked,
-    );
-    final resetStr = formatResetCountdown(
+    final a = account;
+    final meter = a.primaryMeter ?? a.allMeters.firstOrNull;
+    final value = meter?.remainingPct;
+    final reset = formatResetCountdown(
       meter?.resetsAtUnixMs,
       zh: zh,
       compact: true,
     );
-
-    return Material(
-      color: ObsidianColors.cardSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(13),
-        side: BorderSide(
-          color: inst.active && inst.loggedIn
-              ? ObsidianColors.quotaHealthyStart.withValues(alpha: 0.35)
-              : ObsidianColors.borderSubtle,
-          width: 0.9,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onOpenDetail,
-        hoverColor: ObsidianColors.cardElevated,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9.5),
-          child: Row(
-            children: <Widget>[
-              BrandIcon(brandKey: inst.brandKey, size: 14, withBadge: true),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 42,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            inst.displayName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: ObsidianColors.textPrimary,
-                              fontSize: 12.8,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+    final plan = a.plan?.trim() ?? '';
+    final status = !a.loggedIn
+        ? localizedReadiness(a.readiness, zh: zh)
+        : a.quotaBlocked
+        ? (zh ? '额度已用尽' : 'Quota exhausted')
+        : a.quotaMessage(zh);
+    final caption =
+        status ??
+        [
+          if (plan.isNotEmpty && meter == null) plan,
+          if (meter != null) localizedMeterLabel(meter, zh: zh),
+          if (reset.isNotEmpty) reset,
+          if (plan.isEmpty && meter == null) a.defaultModel,
+        ].where((v) => v.isNotEmpty).join(' · ');
+    final color = context.meterColor(value, blocked: a.quotaBlocked);
+    return PanelButton(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      onTap: onTap,
+      tooltip: [
+        a.displayName,
+        if (plan.isNotEmpty && meter != null) plan,
+        if (a.active) zh ? '默认账号' : 'Default',
+        if (caption.isNotEmpty) caption,
+      ].join(' · '),
+      child: Row(
+        spacing: 11,
+        children: [
+          BrandIcon(brandKey: a.brandKey, size: 22),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 2,
+              children: [
+                Row(
+                  spacing: 5,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        a.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.body.copyWith(
+                          fontWeight: FontWeight.w600,
                         ),
-                        if (inst.active && inst.loggedIn) ...<Widget>[
-                          const SizedBox(width: 5),
-                          Container(
-                            width: 5.5,
-                            height: 5.5,
-                            decoration: const BoxDecoration(
-                              color: ObsidianColors.quotaHealthyStart,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      inst.loggedIn
-                          ? inst.plan ?? inst.defaultModel
-                          : localizedReadiness(inst.readiness, zh: zh),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: ObsidianColors.textMuted,
-                        fontSize: 10.5,
                       ),
                     ),
+                    if (a.active)
+                      Semantics(
+                        label: zh ? '默认账号' : 'Default account',
+                        child: SymbolIcon.check.icon(
+                          context,
+                          size: 13,
+                          color: context.colors.primary,
+                        ),
+                      ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 8),
-              // Quota bar or status
-              Expanded(
-                flex: 34,
-                child: remaining != null
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: <Widget>[
-                              Text(
-                                '${remaining.round()}%',
-                                style: TextStyle(
-                                  color: barColor,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  fontFeatures: tabularDigits,
-                                ),
-                              ),
-                              if (resetStr.isNotEmpty)
-                                Flexible(
-                                  child: Text(
-                                    resetStr,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: ObsidianColors.textMuted,
-                                      fontSize: 10,
-                                      fontFeatures: tabularDigits,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          QuotaBar(remaining: remaining, color: barColor),
-                        ],
-                      )
-                    : Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          inst.quotaMessage(zh) ??
-                              (zh ? '暂无配额' : 'No quota data'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: inst.loggedIn
-                                ? ObsidianColors.textSecondary
-                                : ObsidianColors.textMuted,
-                            fontSize: 11,
-                            fontFeatures: tabularDigits,
-                          ),
+                if (caption.isNotEmpty)
+                  Text(
+                    caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: status == null
+                        ? context.caption
+                        : context.caption.copyWith(color: context.warning),
+                  ),
+              ],
+            ),
+          ),
+          SizedBox(
+            width: 76,
+            child: value == null
+                ? Text('—', textAlign: TextAlign.end, style: context.caption)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    spacing: 5,
+                    children: [
+                      Text(
+                        '${value.round()}%',
+                        style: context.body.copyWith(
+                          fontFeatures: tabularDigits,
+                          fontWeight: FontWeight.w500,
+                          color: a.quotaBlocked || value <= 40 ? color : null,
                         ),
                       ),
-              ),
-              const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: <Widget>[
-                  Text(
-                    formatUsd(inst.cost30dUsd, compactLarge: true),
-                    style: const TextStyle(
-                      color: ObsidianColors.textPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: tabularDigits,
-                    ),
+                      QuotaBar(remaining: value, color: color),
+                    ],
                   ),
-                  Text(
-                    formatCompactTokens(inst.tokens30d),
-                    style: const TextStyle(
-                      color: ObsidianColors.textMuted,
-                      fontSize: 10,
-                      fontFeatures: tabularDigits,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(width: 6),
-              Tooltip(
-                message: zh ? '在 Web 打开此实例' : 'Open instance in Web',
-                child: InkWell(
-                  onTap: onOpenWeb,
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Padding(
-                    padding: EdgeInsets.all(5),
-                    child: Icon(
-                      Icons.open_in_new_rounded,
-                      size: 13.5,
-                      color: ObsidianColors.textSecondary,
-                    ),
-                  ),
-                ),
-              ),
-            ],
           ),
-        ),
+          SymbolIcon.next.icon(context, size: 12),
+        ],
       ),
     );
   }

@@ -3,142 +3,74 @@ import 'package:material_ui/material_ui.dart';
 import '../models/sidebar_models.dart';
 import '../state/sidebar_controller.dart';
 import '../theme/brand_icons.dart';
-import '../theme/obsidian_theme.dart';
+import '../theme/desktop_theme.dart';
+import 'panel_button.dart';
 
-class CollapsedBarPill extends StatelessWidget {
-  const CollapsedBarPill({
-    super.key,
-    required this.controller,
-    required this.onTap,
-    this.isAttachedFooter = false,
-  });
-
+class CollapsedBar extends StatelessWidget {
+  const CollapsedBar({super.key, required this.controller});
   final SidebarController controller;
-  final VoidCallback onTap;
-  final bool isAttachedFooter;
-
   @override
   Widget build(BuildContext context) {
     final zh = controller.zh;
     final snap = controller.snapshot;
-    final quota = snap?.overview.primaryQuota;
+    final gateway = snap?.gateway;
+    final quota = gateway?.connected == true
+        ? snap?.overview.primaryQuota
+        : null;
     final top = controller.resolvedPlacement == DockPlacement.top;
-    final expand = zh ? '展开侧边栏' : 'Expand sidebar';
-    final collapse = zh ? '收起侧边栏' : 'Collapse sidebar';
-    String title = 'Liftgate';
-    String subtitle;
-    Widget leading = const BrandIcon(brandKey: 'liftgate', size: 16);
-
-    if (controller.ffiError != null) {
-      leading = const Icon(
-        Icons.error_outline_rounded,
-        color: ObsidianColors.quotaCritical,
-        size: 16,
-      );
-      subtitle = zh ? '加载失败' : 'Load failed';
-    } else if (snap == null) {
-      subtitle = zh ? '连接中…' : 'Loading…';
-    } else if (!snap.gateway.connected) {
-      final denied = snap.gateway.error == 'access_denied';
-      leading = Icon(
-        denied ? Icons.lock_outline_rounded : Icons.cloud_off_rounded,
-        size: 16,
-        color: ObsidianColors.quotaWarn,
-      );
-      subtitle = snap.gateway.starting
-          ? (zh ? '启动中' : 'Starting')
-          : denied
-          ? (zh ? '需授权' : 'Sign in')
-          : (zh ? '离线' : 'Offline');
-    } else if (quota != null) {
-      title =
-          '${shortMeterTitle(quota, zh: zh)} ${quota.remainingPct.round()}%';
-      final reset = formatResetCountdown(
-        quota.resetsAtUnixMs,
-        zh: zh,
-        compact: true,
-      );
-      subtitle = reset.isEmpty ? quota.displayName : reset;
-      leading = Row(
-        mainAxisSize: MainAxisSize.min,
+    final status = switch (gateway?.connected) {
+      null => controller.ffiError ?? (zh ? '连接中…' : 'Connecting…'),
+      false when gateway!.starting => zh ? '启动中…' : 'Starting…',
+      false when gateway!.error == 'access_denied' => zh ? '需授权' : 'Sign in',
+      false => zh ? '离线' : 'Offline',
+      true when quota != null => '${quota.remainingPct.round()}%',
+      _ => '${snap!.overview.loggedInCount}/${snap.overview.totalCount}',
+    };
+    final reset = formatResetCountdown(quota?.resetsAtUnixMs, zh: zh);
+    final label = quota?.displayName ?? 'Liftgate';
+    final tip = [
+      label,
+      if (quota != null) shortMeterTitle(quota, zh: zh),
+      status,
+      if (reset.isNotEmpty) reset,
+      zh ? '展开侧边栏' : 'Expand sidebar',
+    ].join(' · ');
+    return PanelButton(
+      tooltip: tip,
+      onTap: controller.toggleExpanded,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
         spacing: 7,
         children: [
-          BrandIcon(brandKey: quota.brandKey, size: 14),
-          SizedBox.square(
-            dimension: 12,
-            child: CircularProgressIndicator(
-              value: (quota.remainingPct / 100).clamp(0, 1),
-              strokeWidth: 2.2,
-              color: ObsidianColors.quotaColorForRemaining(
-                quota.remainingPct,
-                blocked: quota.blocked,
-              ),
-              backgroundColor: ObsidianColors.quotaTrack,
+          BrandIcon(brandKey: quota?.brandKey ?? 'liftgate', size: 16),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.body.copyWith(fontWeight: FontWeight.w500),
             ),
           ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 80),
+            child: Text(
+              status,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.caption.copyWith(
+                fontFeatures: tabularDigits,
+                fontWeight: FontWeight.w600,
+                color: gateway?.connected == false
+                    ? context.warning
+                    : context.meterColor(
+                        quota?.remainingPct,
+                        blocked: quota?.blocked ?? false,
+                      ),
+              ),
+            ),
+          ),
+          (top ? SymbolIcon.down : SymbolIcon.up).icon(context, size: 13),
         ],
-      );
-    } else {
-      final count = snap.overview.loggedInCount;
-      title = zh ? '$count 个实例就绪' : '$count ready';
-      subtitle = formatUsd(snap.overview.cost30dUsd, compactLarge: true);
-    }
-
-    return Tooltip(
-      message: [
-        if (quota != null) quota.displayName,
-        if (snap != null) snap.gateway.targetName,
-        isAttachedFooter ? collapse : expand,
-      ].join(' · '),
-      child: TextButton(
-        onPressed: onTap,
-        style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          minimumSize: const Size(0, 36),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          foregroundColor: ObsidianColors.textPrimary,
-          backgroundColor: ObsidianColors.pillBackground,
-          side: const BorderSide(color: ObsidianColors.borderMedium),
-          shape: const StadiumBorder(),
-          textStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            fontFeatures: tabularDigits,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 7,
-          children: [
-            leading,
-            Flexible(
-              flex: 3,
-              child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            ),
-            if (subtitle.isNotEmpty)
-              Flexible(
-                flex: 2,
-                child: Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: ObsidianColors.textSecondary,
-                    fontSize: 11.8,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-            if (!isAttachedFooter)
-              Icon(
-                top
-                    ? Icons.keyboard_arrow_down_rounded
-                    : Icons.keyboard_arrow_up_rounded,
-                size: 16,
-                color: ObsidianColors.textSecondary,
-              ),
-          ],
-        ),
       ),
     );
   }

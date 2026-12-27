@@ -3,437 +3,282 @@ import 'package:material_ui/material_ui.dart';
 import '../models/sidebar_models.dart';
 import '../state/sidebar_controller.dart';
 import '../theme/brand_icons.dart';
-import '../theme/obsidian_theme.dart';
-import 'collapsed_pill.dart';
+import '../theme/desktop_theme.dart';
 import 'overview_view.dart';
 import 'panel_button.dart';
 import 'provider_detail_view.dart';
 import 'settings_sheet.dart';
+import 'usage_section.dart';
 import 'web_links_popover.dart';
 
-class ExpandedHudPanel extends StatelessWidget {
-  const ExpandedHudPanel({super.key, required this.controller});
-
+class ExpandedPanel extends StatefulWidget {
+  const ExpandedPanel({super.key, required this.controller, this.onHeight});
   final SidebarController controller;
+  final ValueChanged<double>? onHeight;
+  @override
+  State<ExpandedPanel> createState() => _ExpandedPanelState();
+}
+
+class _ExpandedPanelState extends State<ExpandedPanel> {
+  final _viewport = GlobalKey();
+  final _body = GlobalKey();
+
+  void _measure(Duration _) {
+    if (!mounted) return;
+    final body = _body.currentContext?.size;
+    final viewport = _viewport.currentContext?.size;
+    if (body == null || viewport == null) return;
+    widget.onHeight?.call(context.size!.height - viewport.height + body.height);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final isTopBar = controller.resolvedPlacement == DockPlacement.top;
-    final zh = controller.zh;
-
-    return Column(
-      mainAxisSize: MainAxisSize.max,
-      children: <Widget>[
-        Expanded(
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(24),
-                  gradient: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: <Color>[
-                      ObsidianColors.panelTop,
-                      ObsidianColors.panelBottom,
-                    ],
-                  ),
-                  border: Border.all(
-                    color: ObsidianColors.borderMedium,
-                    width: 0.95,
-                  ),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.62),
-                      blurRadius: 34,
-                      offset: const Offset(0, 14),
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(23.5),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      _buildTopBar(zh, isTopBar),
-                      if (controller.snapshot?.gateway.connected == true)
-                        _buildProviderStrip(zh),
-                      Expanded(child: _buildBody(zh)),
-                      _buildFooter(zh),
-                    ],
-                  ),
-                ),
-              ),
-              if (controller.showWebLinks || controller.showSettings)
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: controller.closeOverlays,
-                    child: const SizedBox.expand(),
-                  ),
-                ),
-              if (controller.showWebLinks || controller.showSettings)
-                Positioned.fill(
-                  left: 12,
-                  top: 8,
-                  right: 12,
-                  bottom: 52,
-                  child: Align(
-                    alignment: Alignment.bottomRight,
-                    child: SingleChildScrollView(
-                      child: controller.showSettings
-                          ? SettingsSheet(controller: controller)
-                          : WebLinksPopover(controller: controller),
-                    ),
-                  ),
-                ),
-              if (controller.toastMessage != null)
-                Positioned(
-                  left: 20,
-                  right: 20,
-                  bottom: 52,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xF51D212B),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: ObsidianColors.borderMedium),
-                      ),
-                      child: Text(
-                        controller.toastMessage!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: ObsidianColors.textPrimary,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        if (isTopBar) ...<Widget>[
-          const SizedBox(height: 8),
-          CollapsedBarPill(
-            controller: controller,
-            isAttachedFooter: true,
-            onTap: () => controller.setExpanded(false),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildTopBar(bool zh, bool isTopBar) {
-    final pinned = controller.prefs.pinned;
-    final collapseIcon = isTopBar
-        ? Icons.keyboard_arrow_up_rounded
-        : Icons.keyboard_arrow_down_rounded;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 13, 16, 8),
+    if (widget.onHeight != null) {
+      WidgetsBinding.instance.addPostFrameCallback(_measure);
+    }
+    final c = widget.controller;
+    final zh = c.zh;
+    final snap = c.snapshot;
+    final selected = c.selectedInstance;
+    final page = c.page;
+    final top = c.resolvedPlacement == DockPlacement.top;
+    final home = page == PanelPage.accounts;
+    final name = switch (page) {
+      PanelPage.settings => zh ? '设置' : 'Settings',
+      PanelPage.gateway => zh ? '网关与控制台' : 'Gateway & dashboard',
+      PanelPage.usage => selected?.displayName ?? (zh ? '用量' : 'Usage'),
+      PanelPage.accounts => selected?.displayName ?? 'Liftgate',
+    };
+    final collapse = zh ? '收起侧边栏' : 'Collapse sidebar';
+    final subpage = !home || selected != null;
+    final toolbar = Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
       child: Row(
-        children: <Widget>[
-          const BrandIcon(brandKey: 'liftgate', size: 20),
-          const SizedBox(width: 8),
-          const Text(
-            'Liftgate',
-            style: TextStyle(
-              color: ObsidianColors.textPrimary,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(width: 10),
+        children: [
+          if (subpage) Command(SymbolIcon.back, zh ? '返回' : 'Back', c.back),
           Expanded(
-            child: Text(
-              zh ? '用量统计' : 'Usage & Quota',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: ObsidianColors.textSecondary,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
+            child: PanelButton(
+              onTap: c.toggleExpanded,
+              tooltip: collapse,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                spacing: 7,
+                children: [
+                  if (home || (page == PanelPage.usage && selected != null))
+                    BrandIcon(
+                      brandKey: selected?.brandKey ?? 'liftgate',
+                      size: selected == null ? 26 : 20,
+                    ),
+                  Flexible(
+                    child: Text(
+                      name,
+                      style: context.title.copyWith(
+                        fontSize: selected == null && home ? 14 : null,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (top) SymbolIcon.up.icon(context, size: 12),
+                ],
               ),
             ),
           ),
-          _CircleIconButton(
-            icon: Icons.open_in_new_rounded,
-            tooltip: zh ? '在 Web 查看用量' : 'Open usage in Web',
-            onTap: () => controller.openWebRoute('/usage'),
-          ),
-          const SizedBox(width: 7),
-          _CircleIconButton(
-            icon: Icons.push_pin_rounded,
-            active: pinned,
-            tooltip: pinned
-                ? (zh ? '已固定（点击取消固定）' : 'Pinned (click to unpin)')
-                : (zh ? '固定在屏幕上' : 'Pin on screen'),
-            onTap: controller.togglePinned,
-          ),
-          const SizedBox(width: 7),
-          _CircleIconButton(
-            icon: collapseIcon,
-            tooltip: zh ? '收起到悬浮条' : 'Collapse to bar',
-            onTap: () => controller.setExpanded(false),
-          ),
+          if (home) ...[
+            Command(
+              SymbolIcon.refresh,
+              zh ? '刷新配额' : 'Refresh quota',
+              () => c.refresh(forceQuota: true),
+              busy: c.refreshingQuota,
+            ),
+            Command(
+              c.prefs.pinned ? SymbolIcon.pinned : SymbolIcon.pin,
+              c.prefs.pinned
+                  ? (zh ? '取消固定' : 'Unpin')
+                  : (zh ? '固定面板' : 'Pin panel'),
+              c.togglePinned,
+              active: c.prefs.pinned,
+            ),
+            Command(
+              SymbolIcon.settings,
+              zh ? '设置' : 'Settings',
+              () => c.showPage(PanelPage.settings),
+            ),
+          ],
         ],
       ),
     );
-  }
-
-  Widget _buildProviderStrip(bool zh) {
-    final instances = controller.visibleInstances;
-    final selectedId = controller.selectedInstanceId;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-      child: Row(
-        children: [
-          PanelButton(
-            selected: selectedId == null,
-            onTap: controller.selectOverview,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.segment_rounded, size: 13.5),
-                const SizedBox(width: 5),
-                Text(zh ? '总览' : 'Overview'),
-              ],
+    final content = switch (page) {
+      PanelPage.settings => SettingsSheet(controller: c),
+      PanelPage.gateway => GatewayView(controller: c),
+      PanelPage.usage when snap != null && snap.gateway.connected =>
+        UsageSection(usage: selected ?? snap.overview, controller: c),
+      _ when snap == null || !snap.gateway.connected => _Connection(
+        controller: c,
+      ),
+      _ when selected != null => ProviderDetailView(
+        controller: c,
+        instance: selected,
+      ),
+      _ => OverviewView(controller: c, snapshot: snap),
+    };
+    return Column(
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: c.toggleExpanded,
+          child: toolbar,
+        ),
+        Expanded(
+          child: SizedBox.expand(
+            key: _viewport,
+            child: SingleChildScrollView(
+              key: PageStorageKey((page, selected?.id, snap?.gateway.baseUrl)),
+              child: Padding(
+                key: _body,
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+                child: content,
+              ),
             ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: PanelStrip(
+        ),
+        const Divider(),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: c.toggleExpanded,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+            child: Row(
               children: [
-                for (final inst in instances)
-                  PanelButton(
-                    selected: selectedId == inst.id,
-                    onTap: () => controller.selectInstance(inst.id),
-                    tooltip: inst.displayName,
+                Expanded(
+                  child: PanelButton(
+                    onTap: () => c.showPage(
+                      page == PanelPage.gateway
+                          ? PanelPage.accounts
+                          : PanelPage.gateway,
+                    ),
+                    tooltip: zh
+                        ? '切换网关或打开控制台'
+                        : 'Switch gateway or open dashboard',
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
-                      spacing: 5,
+                      spacing: 6,
                       children: [
-                        BrandIcon(brandKey: inst.brandKey, size: 13),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 160),
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: snap == null
+                                ? context.colors.onSurfaceVariant
+                                : snap.gateway.connected
+                                ? context.online
+                                : context.warning,
+                          ),
+                          child: const SizedBox.square(dimension: 6),
+                        ),
+                        Flexible(
                           child: Text(
-                            inst.displayName,
+                            snap?.gateway.targetName ?? (zh ? '网关' : 'Gateway'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.caption.copyWith(
+                              color: context.colors.onSurface,
+                            ),
+                          ),
+                        ),
+                        SymbolIcon.down.icon(context, size: 11),
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: top ? 1 : 2,
+                  child: PanelButton(
+                    onTap: c.toggleExpanded,
+                    tooltip: c.toastMessage ?? collapse,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      spacing: 8,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            c.toastMessage ??
+                                (snap == null
+                                    ? ''
+                                    : (zh
+                                          ? '${formatClockHm(snap.generatedAtUnixMs)} 更新'
+                                          : 'Updated ${formatClockHm(snap.generatedAtUnixMs)}')),
+                            style: context.caption,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        if (inst.loggedIn)
-                          Icon(
-                            Icons.circle,
-                            size: 5,
-                            color: ObsidianColors.quotaColorForRemaining(
-                              inst.primaryMeter?.remainingPct,
-                              blocked: inst.quotaBlocked,
-                            ),
-                          ),
+                        if (!top) SymbolIcon.down.icon(context, size: 13),
                       ],
                     ),
                   ),
+                ),
               ],
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBody(bool zh) {
-    if (controller.ffiError != null && controller.snapshot == null) {
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const Icon(
-                Icons.error_outline_rounded,
-                size: 28,
-                color: ObsidianColors.quotaCritical,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                zh ? '无法加载侧边栏数据' : 'Cannot load sidebar data',
-                style: const TextStyle(
-                  color: ObsidianColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                controller.ffiError!,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: ObsidianColors.textSecondary,
-                  fontSize: 11.5,
-                ),
-              ),
-              if (controller.prefs.targetOverride != 'local')
-                TextButton(
-                  onPressed: () => controller.switchGatewayTarget('local'),
-                  child: Text(zh ? '切换至本地网关' : 'Switch to local gateway'),
-                ),
-            ],
-          ),
         ),
-      );
-    }
-
-    final snap = controller.snapshot;
-    if (snap == null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: ObsidianColors.quotaHealthyStart,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              zh ? '正在连接 Liftgate 网关…' : 'Connecting to Liftgate…',
-              style: const TextStyle(
-                color: ObsidianColors.textSecondary,
-                fontSize: 12,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final selected = controller.selectedInstance;
-    if (selected != null) {
-      return ProviderDetailView(controller: controller, instance: selected);
-    }
-    return OverviewView(controller: controller, snapshot: snap);
-  }
-
-  Widget _buildFooter(bool zh) {
-    final snap = controller.snapshot;
-    final updatedAt = snap != null
-        ? formatClockHm(snap.generatedAtUnixMs)
-        : '--:--';
-    final targetName = snap?.gateway.targetName ?? '…';
-    final connected = snap?.gateway.connected ?? false;
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-      decoration: const BoxDecoration(
-        border: Border(
-          top: BorderSide(color: ObsidianColors.borderSubtle, width: 0.7),
-        ),
-      ),
-      child: Row(
-        children: <Widget>[
-          Text(
-            zh ? '更新于 $updatedAt' : 'Updated $updatedAt',
-            style: const TextStyle(
-              color: ObsidianColors.textMuted,
-              fontSize: 11.5,
-              fontFeatures: tabularDigits,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: PanelButton(
-                tooltip: targetName,
-                selected: controller.showWebLinks,
-                onTap: controller.toggleWebLinks,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 4,
-                  children: [
-                    Icon(
-                      Icons.circle,
-                      size: 6,
-                      color: connected
-                          ? ObsidianColors.quotaHealthyStart
-                          : ObsidianColors.quotaWarn,
-                    ),
-                    Flexible(
-                      child: Text(
-                        targetName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const Icon(Icons.unfold_more_rounded, size: 12),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          _CircleIconButton(
-            icon: Icons.language_rounded,
-            active: controller.showWebLinks,
-            tooltip: zh ? '快捷跳转 Web 页面 / 切换网关' : 'Web Links & Targets',
-            onTap: controller.toggleWebLinks,
-          ),
-          const SizedBox(width: 7),
-          _CircleIconButton(
-            icon: Icons.refresh_rounded,
-            spinning: controller.refreshingQuota,
-            tooltip: zh ? '刷新用量与配额（点击实时探测）' : 'Refresh usage & probe quota',
-            onTap: () => controller.refresh(forceQuota: true),
-          ),
-          const SizedBox(width: 7),
-          _CircleIconButton(
-            icon: Icons.settings_rounded,
-            active: controller.showSettings,
-            tooltip: zh ? '侧边栏设置' : 'Settings',
-            onTap: controller.toggleSettings,
-          ),
-        ],
-      ),
+      ],
     );
   }
 }
 
-class _CircleIconButton extends StatelessWidget {
-  const _CircleIconButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    this.active = false,
-    this.spinning = false,
-  });
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-  final bool active, spinning;
-
+class _Connection extends StatelessWidget {
+  const _Connection({required this.controller});
+  final SidebarController controller;
   @override
-  Widget build(BuildContext context) => PanelButton(
-    circle: true,
-    tooltip: tooltip,
-    selected: active,
-    onTap: spinning ? null : onTap,
-    child: spinning
-        ? const SizedBox.square(
-            dimension: 14,
-            child: CircularProgressIndicator(strokeWidth: 1.8),
-          )
-        : Icon(icon, size: 15),
-  );
+  Widget build(BuildContext context) {
+    final c = controller;
+    final zh = c.zh;
+    final g = c.snapshot?.gateway;
+    final denied = g?.error == 'access_denied';
+    final busy =
+        (g == null && c.ffiError == null) ||
+        c.startingGateway ||
+        g?.starting == true;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 55),
+      child: Column(
+        spacing: 12,
+        children: [
+          if (busy)
+            const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          Text(
+            c.ffiError ??
+                (busy
+                    ? (zh ? '正在连接网关…' : 'Connecting…')
+                    : denied
+                    ? (zh ? '请检查配对或登录状态' : 'Check pairing or sign-in')
+                    : (zh ? '网关离线' : 'Gateway offline')),
+            style: context.title,
+          ),
+          if (!busy)
+            PanelButton(
+              selected: true,
+              onTap: g?.canStart == true
+                  ? c.startLocalGateway
+                  : () => c.refresh(),
+              child: Text(
+                g?.canStart == true
+                    ? (zh ? '启动本机网关' : 'Start local gateway')
+                    : (zh ? '重试' : 'Retry'),
+              ),
+            ),
+          if (c.ffiError != null && c.prefs.targetOverride != null)
+            PanelButton(
+              onTap: () => c.switchGatewayTarget('local'),
+              child: Text(zh ? '切换到本机' : 'Use local gateway'),
+            ),
+        ],
+      ),
+    );
+  }
 }

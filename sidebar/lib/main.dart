@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'models/sidebar_models.dart';
 import 'platform/desktop_shell.dart';
 import 'state/sidebar_controller.dart';
-import 'theme/obsidian_theme.dart';
+import 'theme/desktop_theme.dart';
 import 'widgets/collapsed_pill.dart';
 import 'widgets/expanded_panel.dart';
 
@@ -19,11 +19,16 @@ void main(List<String> args) {
   if (!shell.claim(config, controller.reopen)) exit(0);
   // Size the native window immediately, without waiting for a network read.
   unawaited(controller.initialize());
-  runApp(LiftgateSidebarApp(controller: controller));
+  runApp(LiftgateSidebarApp(controller: controller, onHeight: shell.fitHeight));
 }
 
 class LiftgateSidebarApp extends StatefulWidget {
-  const LiftgateSidebarApp({super.key, required this.controller});
+  const LiftgateSidebarApp({
+    super.key,
+    required this.controller,
+    this.onHeight,
+  });
+  final ValueChanged<double>? onHeight;
 
   final SidebarController controller;
 
@@ -33,7 +38,9 @@ class LiftgateSidebarApp extends StatefulWidget {
 
 class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
     with WidgetsBindingObserver {
-  final _theme = buildObsidianTheme();
+  final _navigator = GlobalKey<NavigatorState>();
+  final _light = desktopTheme(Brightness.light);
+  final _dark = desktopTheme(Brightness.dark);
   SidebarController get controller => widget.controller;
 
   @override
@@ -73,12 +80,10 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
       return KeyEventResult.ignored;
     }
     Tooltip.dismissAllToolTips();
-    if (controller.showSettings || controller.showWebLinks) {
-      controller.closeOverlays();
-    } else if (controller.selectedInstance != null) {
-      controller.selectOverview();
+    if (_navigator.currentState?.canPop() == true) {
+      _navigator.currentState!.pop();
     } else {
-      controller.setExpanded(false);
+      controller.back();
     }
     return KeyEventResult.handled;
   }
@@ -88,33 +93,41 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) => MaterialApp(
+        navigatorKey: _navigator,
         title: controller.zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar',
         debugShowCheckedModeBanner: false,
-        theme: _theme,
+        theme: _light,
+        darkTheme: _dark,
+        themeMode: ThemeMode.system,
         home: Material(
           type: MaterialType.transparency,
-          child: Padding(
-            padding: controller.expanded
-                ? const EdgeInsets.all(4)
-                : const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-            child: LayoutBuilder(
-              builder: (context, size) {
-                // Native resizing can straddle a Flutter frame. Never lay
-                // out the expanded panel in a pill-sized window.
-                if (controller.expanded && size.maxHeight >= 240) {
-                  return ExpandedHudPanel(controller: controller);
-                }
-                return Align(
-                  alignment: controller.resolvedPlacement == DockPlacement.top
-                      ? Alignment.topCenter
-                      : Alignment.bottomRight,
-                  child: CollapsedBarPill(
-                    controller: controller,
-                    onTap: () => controller.setExpanded(true),
+          child: LayoutBuilder(
+            builder: (context, size) {
+              // A native resize can straddle a Flutter frame.
+              final expanded = controller.expanded && size.maxHeight >= 220;
+              final mac = context.mac;
+              final scheme = context.colors;
+              final radius = BorderRadius.circular(mac ? 16 : 8);
+              return Material(
+                color: mac && !MediaQuery.highContrastOf(context)
+                    ? scheme.surface.withValues(alpha: .78)
+                    : scheme.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: radius,
+                  side: BorderSide(
+                    color: scheme.outlineVariant,
+                    width: mac ? .5 : 1,
                   ),
-                );
-              },
-            ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: expanded
+                    ? ExpandedPanel(
+                        controller: controller,
+                        onHeight: widget.onHeight,
+                      )
+                    : CollapsedBar(controller: controller),
+              );
+            },
           ),
         ),
       ),

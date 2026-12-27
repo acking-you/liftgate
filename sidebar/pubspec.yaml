@@ -14,6 +14,9 @@ dependencies:
   flutter_svg: ^2.6.0
   nativeapi: ^0.6.4
   nativeapi_flutter: ^0.6.4
+  cupertino_ui: ^1.1.8
+  cupertino_icons: ^2.0.0
+  fluentui_system_icons: ^1.1.273
 
 dev_dependencies:
   flutter_test:

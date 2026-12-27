@@ -8,6 +8,8 @@ import '../ffi/sidebar_ffi.dart';
 import '../models/sidebar_models.dart';
 import '../platform/desktop_shell.dart';
 
+enum PanelPage { accounts, usage, settings, gateway }
+
 class SidebarController extends ChangeNotifier {
   SidebarController({
     required this.launchConfig,
@@ -32,11 +34,9 @@ class SidebarController extends ChangeNotifier {
   bool _expanded;
   bool _refreshingQuota = false;
   bool _startingGateway = false;
-  bool _showWebLinks = false;
-  bool _showSettings = false;
+  PanelPage _page = PanelPage.accounts;
   String? _selectedInstanceId;
   ActivityMode _activityMode = ActivityMode.daily;
-  final Map<String, String> _selectedMeterByInstance = {};
   String? _ffiError;
   String? _toastMessage;
   Timer? _pollTimer;
@@ -49,8 +49,7 @@ class SidebarController extends ChangeNotifier {
   String? get shortcutHint => _shell.shortcutHint;
   bool get refreshingQuota => _refreshingQuota;
   bool get startingGateway => _startingGateway;
-  bool get showWebLinks => _showWebLinks;
-  bool get showSettings => _showSettings;
+  PanelPage get page => _page;
   String? get selectedInstanceId => _selectedInstanceId;
   ActivityMode get activityMode => _activityMode;
   String? get ffiError => _ffiError;
@@ -68,13 +67,6 @@ class SidebarController extends ChangeNotifier {
     final items = _snapshot?.instances ?? const [];
     if (_prefs.showOfflineInstances) return items;
     return items.where((i) => i.loggedIn || i.active).toList(growable: false);
-  }
-
-  SidebarQuotaMeter? activeMeterFor(SidebarInstance inst) {
-    final key = _selectedMeterByInstance[inst.id];
-    return inst.allMeters.where((m) => m.uniqueKey == key).firstOrNull ??
-        inst.primaryMeter ??
-        inst.allMeters.firstOrNull;
   }
 
   Future<void> initialize() async {
@@ -152,9 +144,10 @@ class SidebarController extends ChangeNotifier {
           _snapshot = next;
           _ffiError = null;
           if (originChanged || !next.gateway.connected) {
-            _selectedMeterByInstance.clear();
+            if (_page == PanelPage.usage) _page = PanelPage.accounts;
             _selectedInstanceId = null;
-          } else if (selectedInstance == null) {
+          } else if (_selectedInstanceId != null && selectedInstance == null) {
+            _page = PanelPage.accounts;
             _selectedInstanceId = null;
           }
         } catch (_) {
@@ -212,8 +205,7 @@ class SidebarController extends ChangeNotifier {
     if (_disposed || _expanded == next) return;
     _expanded = next;
     if (!next) {
-      _showWebLinks = false;
-      _showSettings = false;
+      _page = PanelPage.accounts;
     }
     notifyListeners();
     unawaited(
@@ -230,21 +222,25 @@ class SidebarController extends ChangeNotifier {
     }
   }
 
-  void selectOverview() {
-    if (_selectedInstanceId == null) return;
-    _selectedInstanceId = null;
-    _showWebLinks = false;
+  void showPage(PanelPage page) {
+    if (_page == page) return;
+    _page = page;
     notifyListeners();
   }
 
-  void selectInstance(String instanceId) {
+  void back() {
+    if (_page != PanelPage.accounts) {
+      showPage(PanelPage.accounts);
+    } else if (selectedInstance != null) {
+      selectInstance(null);
+    } else {
+      setExpanded(false);
+    }
+  }
+
+  void selectInstance(String? instanceId) {
     _selectedInstanceId = instanceId;
-    _showWebLinks = false;
-    notifyListeners();
-  }
-
-  void selectMeter(String instanceId, String meterUniqueKey) {
-    _selectedMeterByInstance[instanceId] = meterUniqueKey;
+    _page = PanelPage.accounts;
     notifyListeners();
   }
 
@@ -256,25 +252,6 @@ class SidebarController extends ChangeNotifier {
 
   void togglePinned() {
     _updatePrefs(_prefs.copyWith(pinned: !_prefs.pinned));
-  }
-
-  void toggleWebLinks() {
-    _showWebLinks = !_showWebLinks;
-    if (_showWebLinks) _showSettings = false;
-    notifyListeners();
-  }
-
-  void toggleSettings() {
-    _showSettings = !_showSettings;
-    if (_showSettings) _showWebLinks = false;
-    notifyListeners();
-  }
-
-  void closeOverlays() {
-    if (!_showWebLinks && !_showSettings) return;
-    _showWebLinks = false;
-    _showSettings = false;
-    notifyListeners();
   }
 
   void setDockPlacement(DockPlacement placement) {
@@ -313,8 +290,7 @@ class SidebarController extends ChangeNotifier {
     _ffiError = null;
     _refreshingQuota = _settingProvider = _startingGateway = false;
     _selectedInstanceId = null;
-    _selectedMeterByInstance.clear();
-    _showWebLinks = false;
+    _page = PanelPage.accounts;
     _toastTimer?.cancel();
     _toastMessage = null;
     _updatePrefs(
@@ -367,7 +343,7 @@ class SidebarController extends ChangeNotifier {
   }
 
   Future<void> openWebRoute(String? route) {
-    closeOverlays();
+    showPage(PanelPage.accounts);
     return _act(
       (backend, target) => backend.openWebRoute(target, route),
       zh ? '已在浏览器打开 Web 控制台' : 'Opened Web Dashboard',

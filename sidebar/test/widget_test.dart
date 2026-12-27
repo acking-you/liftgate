@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:liftgate_sidebar/main.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:liftgate_sidebar/ffi/sidebar_ffi.dart';
 import 'package:liftgate_sidebar/models/sidebar_models.dart';
 import 'package:liftgate_sidebar/platform/desktop_shell.dart';
@@ -95,6 +97,72 @@ class _RecordingDesktopShell implements DesktopShell {
 }
 
 void main() {
+  for (final edge in [DockPlacement.top, DockPlacement.bottomRight]) {
+    testWidgets(
+      'system theme and repeated dock clicks preserve the session at $edge',
+      (tester) async {
+        final backend = _FakeBackend();
+        final c = SidebarController(
+          launchConfig: SidebarLaunchConfig(initialEdge: edge),
+          shell: _RecordingDesktopShell(),
+          backend: backend,
+          persistPrefs: false,
+          systemIsZhResolver: () => false,
+        );
+        await c.initialize();
+        addTearDown(c.dispose);
+        addTearDown(tester.view.reset);
+        final display = tester.platformDispatcher;
+        addTearDown(display.clearPlatformBrightnessTestValue);
+        display.platformBrightnessTestValue = Brightness.light;
+        tester.view.devicePixelRatio = 1;
+        Rect frame() => NativeDesktopShell.computeWindowRect(
+          placement: edge,
+          expanded: c.expanded,
+          workArea: const Rect.fromLTWH(0, 0, 1440, 900),
+        );
+        final pointer = frame().center;
+        tester.view.physicalSize = frame().size;
+        await tester.pumpWidget(LiftgateSidebarApp(controller: c));
+        await tester.tapAt(pointer - frame().topLeft);
+        expect(c.expanded, isTrue);
+        tester.view.physicalSize = frame().size;
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Codex'));
+        await tester.pumpAndSettle();
+        final reads = backend.reads.length;
+        Color accent() =>
+            Theme.of(tester.element(find.text('Codex'))).colorScheme.primary;
+        expect(accent(), const Color(0xff256abf));
+        display.platformBrightnessTestValue = Brightness.dark;
+        await tester.pumpAndSettle();
+        expect(accent(), const Color(0xff6da7ec));
+        expect(c.selectedInstance?.id, 'codex');
+        expect(backend.reads.length, reads);
+        await tester.tap(find.text('Tokens today'));
+        await tester.pumpAndSettle();
+        expect(c.page, PanelPage.usage);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(c.page, PanelPage.accounts);
+        expect(c.selectedInstance?.id, 'codex');
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(c.selectedInstance, isNull);
+        await tester.tapAt(pointer - frame().topLeft);
+        expect(c.expanded, isFalse);
+        tester.view.physicalSize = frame().size;
+        await tester.pumpAndSettle();
+        expect(backend.writes, isEmpty);
+      },
+      variant: TargetPlatformVariant({
+        edge == DockPlacement.top
+            ? TargetPlatform.macOS
+            : TargetPlatform.windows,
+      }),
+    );
+  }
+
   test(
     'changing gateways discards old reads and commands for reused account IDs',
     () async {
