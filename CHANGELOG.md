@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.66] - 2026-12-28
+
 ### Added
 
 - Run `lg install sidebar --launch` to install the optional desktop panel for usage, estimated cost and quota. Open it again with `lg sidebar`. The panel has its own checksummed releases for macOS, Windows and Linux.
