@@ -1,25 +1,28 @@
-import 'package:cupertino_ui/cupertino_ui.dart'
-    show CupertinoSlidingSegmentedControl;
 import 'package:material_ui/material_ui.dart';
 
-import '../models/sidebar_models.dart';
-import '../state/sidebar_controller.dart';
-import '../theme/desktop_theme.dart';
-import 'panel_button.dart';
+import '../../theme/desktop_theme.dart';
+import '../../ui/panel_button.dart';
+import '../../ui/panel_row.dart';
+import '../../ui/setting_rows.dart';
+import '../gateway/format.dart';
+import '../gateway/snapshot.dart';
+
+import 'activity_mode.dart';
 import 'usage_chart.dart';
 
 class UsageSummary extends StatelessWidget {
   const UsageSummary({
     super.key,
     required this.usage,
-    required this.controller,
+    required this.zh,
+    required this.onOpen,
   });
   final SidebarUsage usage;
-  final SidebarController controller;
+  final bool zh;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
-    final zh = controller.zh;
     Widget metric(String label, String value) => Expanded(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -49,7 +52,7 @@ class UsageSummary extends StatelessWidget {
       children: [
         PanelButton(
           tooltip: zh ? '查看用量与费用趋势' : 'View usage and cost history',
-          onTap: () => controller.showPage(PanelPage.usage),
+          onTap: onOpen,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
           child: Row(
             spacing: 10,
@@ -98,76 +101,24 @@ class UsageSection extends StatelessWidget {
   const UsageSection({
     super.key,
     required this.usage,
-    required this.controller,
+    required this.zh,
+    required this.mode,
+    required this.onChanged,
   });
   final SidebarUsage usage;
-  final SidebarController controller;
+  final bool zh;
+  final ActivityMode mode;
+  final ValueChanged<ActivityMode> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final zh = controller.zh;
-    final mode = controller.activityMode;
-    final values = switch (mode) {
-      ActivityMode.daily => usage.heatmap,
-      ActivityMode.weekly => usage.weeklySeries,
-      ActivityMode.cumulative => usage.cumulativeSeries,
-    };
+    final values = mode.series(usage);
     final labels = {
       ActivityMode.daily: zh ? '每日' : 'Daily',
       ActivityMode.weekly: zh ? '每周' : 'Weekly',
       ActivityMode.cumulative: zh ? '累计' : 'Total',
     };
-    final tabs = context.mac
-        ? CupertinoSlidingSegmentedControl<ActivityMode>(
-            groupValue: mode,
-            backgroundColor: context.colors.outlineVariant,
-            thumbColor: context.colors.surfaceContainer,
-            children: {
-              for (final entry in labels.entries)
-                entry.key: Text(
-                  entry.value,
-                  style: context.caption.copyWith(
-                    color: context.colors.onSurface,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-            },
-            onValueChanged: (next) {
-              if (next != null) controller.setActivityMode(next);
-            },
-          )
-        : Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final entry in labels.entries)
-                PanelButton(
-                  onTap: () => controller.setActivityMode(entry.key),
-                  child: Column(
-                    spacing: 4,
-                    children: [
-                      Text(
-                        entry.value,
-                        style: context.caption.copyWith(
-                          color: mode == entry.key
-                              ? context.colors.onSurface
-                              : null,
-                        ),
-                      ),
-                      Container(
-                        width: 17,
-                        height: 3,
-                        decoration: BoxDecoration(
-                          color: mode == entry.key
-                              ? context.colors.primary
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          );
+    final tabs = PanelSegments(mode, labels, onChanged);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -259,24 +210,4 @@ class UsageSection extends StatelessWidget {
       ],
     );
   }
-}
-
-class QuotaBar extends StatelessWidget {
-  const QuotaBar({super.key, required this.remaining, required this.color});
-  final double remaining;
-  final Color color;
-  @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(2),
-    child: ColoredBox(
-      color: context.colors.outlineVariant,
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: FractionallySizedBox(
-          widthFactor: (remaining / 100).clamp(0.0, 1.0),
-          child: Container(height: 4, color: color),
-        ),
-      ),
-    ),
-  );
 }

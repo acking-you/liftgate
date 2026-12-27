@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../models/sidebar_models.dart';
-import '../state/sidebar_controller.dart';
+import '../config/sidebar_config.dart';
+import '../features/gateway/format.dart';
 import '../theme/brand_icons.dart';
 import '../theme/desktop_theme.dart';
-import 'panel_button.dart';
+import '../ui/panel_button.dart';
+
+import 'sidebar_controller.dart';
 
 class CollapsedBar extends StatelessWidget {
   const CollapsedBar({super.key, required this.controller});
@@ -12,14 +14,14 @@ class CollapsedBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final zh = controller.zh;
-    final snap = controller.snapshot;
+    final snap = controller.gateway.snapshot;
     final gateway = snap?.gateway;
     final quota = gateway?.connected == true
         ? snap?.overview.primaryQuota
         : null;
     final top = controller.resolvedPlacement == DockPlacement.top;
     final status = switch (gateway?.connected) {
-      null => controller.ffiError ?? (zh ? '连接中…' : 'Connecting…'),
+      null => controller.gateway.error ?? (zh ? '连接中…' : 'Connecting…'),
       false when gateway!.starting => zh ? '启动中…' : 'Starting…',
       false when gateway!.error == 'access_denied' => zh ? '需授权' : 'Sign in',
       false => zh ? '离线' : 'Offline',

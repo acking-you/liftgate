@@ -6,24 +6,12 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
 
-import '../models/sidebar_models.dart';
+import '../config/sidebar_config.dart';
+import '../features/gateway/backend.dart';
+import '../features/gateway/snapshot.dart';
 
 typedef _Request = ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>);
 typedef _Free = ffi.Void Function(ffi.Pointer<Utf8>);
-
-/// Actions carry both the selected profile and the origin shown on screen.
-typedef SidebarTarget = ({String? selected, String origin});
-
-abstract interface class SidebarBackend {
-  Future<SidebarSnapshot> fetchSnapshot({
-    required bool refreshQuota,
-    String? targetOverride,
-  });
-
-  Future<void> setActiveProvider(SidebarTarget target, String providerId);
-  Future<void> openWebRoute(SidebarTarget target, String? route);
-  Future<void> startLocalGateway(SidebarTarget target);
-}
 
 /// Keep the bundled code mapped for the life of the app. Only immutable input
 /// and symbol addresses cross the isolate boundary. The Rust runtime is shared.

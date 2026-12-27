@@ -1,29 +1,39 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../models/sidebar_models.dart';
-import '../state/sidebar_controller.dart';
-import '../theme/brand_icons.dart';
-import '../theme/desktop_theme.dart';
-import 'panel_button.dart';
-import 'usage_section.dart';
+import '../../theme/brand_icons.dart';
+import '../../theme/desktop_theme.dart';
+import '../../ui/panel_button.dart';
+import '../../ui/panel_row.dart';
+import '../gateway/format.dart';
+import '../gateway/snapshot.dart';
+import '../usage/usage_view.dart';
+
+import 'quota_bar.dart';
 
 class OverviewView extends StatelessWidget {
   const OverviewView({
     super.key,
-    required this.controller,
+    required this.zh,
+    required this.showOffline,
+    required this.onUsage,
+    required this.onManage,
+    required this.onSelect,
     required this.snapshot,
   });
-  final SidebarController controller;
+  final bool zh, showOffline;
+  final VoidCallback onUsage, onManage;
+  final ValueChanged<String> onSelect;
   final SidebarSnapshot snapshot;
 
   @override
   Widget build(BuildContext context) {
-    final zh = controller.zh;
-    final accounts = controller.visibleInstances;
+    final accounts = snapshot.instances.where(
+      (a) => showOffline || a.loggedIn || a.active,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        UsageSummary(usage: snapshot.overview, controller: controller),
+        UsageSummary(usage: snapshot.overview, zh: zh, onOpen: onUsage),
         SectionLabel(
           zh ? '账号' : 'Accounts',
           trailing: accounts.isEmpty
@@ -43,8 +53,8 @@ class OverviewView extends StatelessWidget {
                   style: context.caption,
                 ),
                 PanelButton(
-                  selected: true,
-                  onTap: () => controller.openWebRoute('/providers'),
+                  emphasized: true,
+                  onTap: onManage,
                   child: Text(zh ? '管理账号' : 'Manage accounts'),
                 ),
               ],
@@ -55,7 +65,7 @@ class OverviewView extends StatelessWidget {
             _AccountRow(
               account: account,
               zh: zh,
-              onTap: () => controller.selectInstance(account.id),
+              onTap: () => onSelect(account.id),
             ),
       ],
     );
@@ -82,11 +92,7 @@ class _AccountRow extends StatelessWidget {
       compact: true,
     );
     final plan = a.plan?.trim() ?? '';
-    final status = !a.loggedIn
-        ? localizedReadiness(a.readiness, zh: zh)
-        : a.quotaBlocked
-        ? (zh ? '额度已用尽' : 'Quota exhausted')
-        : a.quotaMessage(zh);
+    final status = accountStatus(a, zh: zh);
     final caption =
         status ??
         [
@@ -96,8 +102,11 @@ class _AccountRow extends StatelessWidget {
           if (plan.isEmpty && meter == null) a.defaultModel,
         ].where((v) => v.isNotEmpty).join(' · ');
     final color = context.meterColor(value, blocked: a.quotaBlocked);
-    return PanelButton(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+    return PanelRow(
+      title: a.displayName,
+      subtitle: caption,
+      warning: status != null,
+      leading: BrandIcon(brandKey: a.brandKey, size: 22),
       onTap: onTap,
       tooltip: [
         a.displayName,
@@ -105,51 +114,20 @@ class _AccountRow extends StatelessWidget {
         if (a.active) zh ? '默认账号' : 'Default',
         if (caption.isNotEmpty) caption,
       ].join(' · '),
-      child: Row(
-        spacing: 11,
+      badge: a.active
+          ? Semantics(
+              label: zh ? '默认账号' : 'Default account',
+              child: SymbolIcon.check.icon(
+                context,
+                size: 13,
+                color: context.colors.primary,
+              ),
+            )
+          : null,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 10,
         children: [
-          BrandIcon(brandKey: a.brandKey, size: 22),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 2,
-              children: [
-                Row(
-                  spacing: 5,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        a.displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.body.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (a.active)
-                      Semantics(
-                        label: zh ? '默认账号' : 'Default account',
-                        child: SymbolIcon.check.icon(
-                          context,
-                          size: 13,
-                          color: context.colors.primary,
-                        ),
-                      ),
-                  ],
-                ),
-                if (caption.isNotEmpty)
-                  Text(
-                    caption,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: status == null
-                        ? context.caption
-                        : context.caption.copyWith(color: context.warning),
-                  ),
-              ],
-            ),
-          ),
           SizedBox(
             width: 76,
             child: value == null

@@ -6,16 +6,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liftgate_sidebar/main.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:liftgate_sidebar/ffi/sidebar_ffi.dart';
-import 'package:liftgate_sidebar/models/sidebar_models.dart';
+import 'package:liftgate_sidebar/features/gateway/backend.dart';
+import 'package:liftgate_sidebar/config/sidebar_config.dart';
+import 'package:liftgate_sidebar/features/gateway/snapshot.dart';
 import 'package:liftgate_sidebar/platform/desktop_shell.dart';
-import 'package:liftgate_sidebar/state/sidebar_controller.dart';
+import 'package:liftgate_sidebar/app/sidebar_controller.dart';
 
 class _FakeBackend implements SidebarBackend {
   final openedRoutes = <(SidebarTarget, String?)>[];
   final reads = <(String?, bool)>[];
   final writes = <(SidebarTarget, String)>[];
   Completer<void>? delay;
+  Completer<void>? commandDelay;
+  String? newOrigin;
   @override
   Future<SidebarSnapshot> fetchSnapshot({
     required bool refreshQuota,
@@ -30,9 +33,11 @@ class _FakeBackend implements SidebarBackend {
         'connected': true,
         'mode': remote ? 'remote' : 'local',
         'target_name': targetOverride ?? 'Local',
-        'base_url': remote
-            ? 'https://$targetOverride.example'
-            : 'http://127.0.0.1:61800',
+        'base_url':
+            newOrigin ??
+            (remote
+                ? 'https://$targetOverride.example'
+                : 'http://127.0.0.1:61800'),
       },
       'overview': {'logged_in_count': 1, 'total_count': 1},
       'instances': [
@@ -57,6 +62,7 @@ class _FakeBackend implements SidebarBackend {
   @override
   Future<void> setActiveProvider(SidebarTarget target, String id) async {
     writes.add((target, id));
+    await commandDelay?.future;
   }
 
   @override
@@ -88,8 +94,7 @@ class _RecordingDesktopShell implements DesktopShell {
     required bool zh,
     required VoidCallback onToggle,
     required VoidCallback onBlur,
-    required VoidCallback onRefreshQuota,
-    required void Function(String? route) onOpenWeb,
+    required List<TrayAction> actions,
     required VoidCallback onQuit,
   }) async {}
 
@@ -110,7 +115,7 @@ void main() {
         final c = SidebarController(
           launchConfig: SidebarLaunchConfig(initialEdge: edge),
           shell: shell,
-          backend: backend,
+          createBackend: () => backend,
           persistPrefs: false,
           systemIsZhResolver: () => false,
         );
@@ -142,7 +147,7 @@ void main() {
         display.platformBrightnessTestValue = Brightness.dark;
         await tester.pumpAndSettle();
         expect(accent(), const Color(0xff6da7ec));
-        expect(c.selectedInstance?.id, 'codex');
+        expect(c.gateway.selectedInstance?.id, 'codex');
         expect(backend.reads.length, reads);
         await tester.tap(find.text('Tokens today'));
         await tester.pumpAndSettle();
@@ -150,10 +155,22 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(c.page, PanelPage.accounts);
-        expect(c.selectedInstance?.id, 'codex');
+        expect(c.gateway.selectedInstance?.id, 'codex');
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(c.selectedInstance, isNull);
+        expect(c.gateway.selectedInstance, isNull);
+        // A utility screen can open a second screen without losing its place.
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Switch gateway or open dashboard'));
+        await tester.pumpAndSettle();
+        expect(c.page, PanelPage.gateway);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(c.page, PanelPage.settings);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(backend.reads.length, reads);
         await tester.tapAt(pointer - frame().topLeft);
         expect(c.expanded, isFalse);
         tester.view.physicalSize = frame().size;
@@ -184,34 +201,44 @@ void main() {
     'changing gateways discards old reads and commands for reused account IDs',
     () async {
       final backend = _FakeBackend();
+      var available = false;
       final c = SidebarController(
         launchConfig: const SidebarLaunchConfig(),
         shell: _RecordingDesktopShell(),
-        backend: backend,
+        createBackend: () => available ? backend : throw StateError('offline'),
         persistPrefs: false,
       );
       addTearDown(c.dispose);
       await c.initialize();
+      expect(c.gateway.error, isNotNull);
+      c.showPage(PanelPage.settings);
+      available = true;
+      await c.gateway.refresh();
+      expect(c.gateway.error, isNull);
+      expect(c.page, PanelPage.settings);
+      c.back();
       await c.switchGatewayTarget('first');
-      c.selectInstance('codex');
-      final old = c.selectedInstance!;
+      c.gateway.selectInstance('codex');
+      final old = c.gateway.selectedInstance!;
       backend.delay = Completer<void>();
-      final read = c.refresh();
+      final read = c.gateway.refresh();
       for (var i = 0; i < 20; i++) {
-        unawaited(c.refresh());
+        unawaited(c.gateway.refresh());
       }
       final switched = c.switchGatewayTarget('second');
-      expect(c.snapshot, isNull);
-      expect(c.selectedInstance, isNull);
-      await c.setActiveProvider(old);
-      await c.openWebRoute('/providers/codex');
+      expect(c.gateway.snapshot, isNull);
+      expect(c.gateway.selectedInstance, isNull);
+      await c.gateway.setActiveProvider(old);
+      await c.gateway.openWebRoute('/providers/codex');
       expect(backend.openedRoutes, isEmpty);
       expect(backend.reads.length, 3);
       for (var i = 0; i < 5; i++) {
-        unawaited(c.refresh(forceQuota: true));
+        unawaited(c.gateway.refresh(forceQuota: true));
       }
       final displayed = <String?>[];
-      c.addListener(() => displayed.add(c.snapshot?.gateway.targetName));
+      c.addListener(
+        () => displayed.add(c.gateway.snapshot?.gateway.targetName),
+      );
       backend.delay!.complete();
       await Future.wait([read, switched]);
       expect(backend.reads, [
@@ -221,19 +248,39 @@ void main() {
         ('second', true),
       ]);
       expect(displayed, isNot(contains('first')));
-      c.selectInstance('codex');
-      await c.setActiveProvider(old);
+      c.gateway.selectInstance('codex');
+      await c.gateway.setActiveProvider(old);
       expect(backend.writes, isEmpty);
-      await c.openWebRoute('/providers/codex');
+      await c.gateway.openWebRoute('/providers/codex');
       expect(backend.openedRoutes.single, (
         (selected: 'second', origin: 'https://second.example'),
         '/providers/codex',
       ));
-      await c.setActiveProvider(c.selectedInstance!);
+      await c.gateway.setActiveProvider(c.gateway.selectedInstance!);
       expect(backend.writes.single, (
         (selected: 'second', origin: 'https://second.example'),
         'codex',
       ));
+
+      // A saved target may be repointed outside this window while a command
+      // is pending. Its completion must not affect the replacement gateway.
+      await c.switchGatewayTarget('another');
+      c.gateway.selectInstance('codex');
+      backend.commandDelay = Completer<void>();
+      final pending = c.gateway.setActiveProvider(c.gateway.selectedInstance!);
+      await c.gateway.setActiveProvider(c.gateway.selectedInstance!);
+      expect(backend.writes.length, 2);
+      c.showPage(PanelPage.settings);
+      backend.newOrigin = 'https://replacement.example';
+      await c.gateway.refresh();
+      final count = backend.reads.length;
+      backend.commandDelay!.complete();
+      await pending;
+      expect(c.gateway.settingProvider, isFalse);
+      expect(c.gateway.selectedInstance, isNull);
+      expect(c.page, PanelPage.settings);
+      expect(c.toastMessage, isNull);
+      expect(backend.reads.length, count);
     },
   );
 
@@ -259,7 +306,7 @@ void main() {
             ...args,
           ]),
           shell: _RecordingDesktopShell(),
-          backend: _FakeBackend(),
+          createBackend: () => _FakeBackend(),
           systemIsZhResolver: () => false,
         );
         await c.initialize();

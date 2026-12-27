@@ -8,7 +8,9 @@ import 'package:nativeapi/nativeapi.dart' as na;
 import 'package:nativeapi_flutter/nativeapi_flutter.dart'
     show ColorToNative, ImageAsset, RectToNative;
 
-import '../models/sidebar_models.dart';
+import '../config/sidebar_config.dart';
+
+typedef TrayAction = ({String zh, String en, VoidCallback run});
 
 /// Abstracts native window geometry, tray icon, and global shortcut management so widget tests
 /// can run headlessly without touching platform handles.
@@ -21,8 +23,7 @@ abstract interface class DesktopShell {
     required bool zh,
     required VoidCallback onToggle,
     required VoidCallback onBlur,
-    required VoidCallback onRefreshQuota,
-    required void Function(String? route) onOpenWeb,
+    required List<TrayAction> actions,
     required VoidCallback onQuit,
   });
 
@@ -36,6 +37,7 @@ abstract interface class DesktopShell {
 
   void hide();
 
+  /// End the process after the app has disposed features and native handles.
   Future<void> quit();
 
   void dispose();
@@ -104,8 +106,7 @@ class NativeDesktopShell implements DesktopShell {
     required bool zh,
     required VoidCallback onToggle,
     required VoidCallback onBlur,
-    required VoidCallback onRefreshQuota,
-    required void Function(String? route) onOpenWeb,
+    required List<TrayAction> actions,
     required VoidCallback onQuit,
   }) async {
     final win = _window = na.WindowManager.instance.getCurrent();
@@ -204,10 +205,9 @@ class NativeDesktopShell implements DesktopShell {
       final keys = shortcutHint;
       final suffix = keys == null ? '' : ' ($keys)';
       action('显示 / 收起侧边栏$suffix', 'Toggle Sidebar$suffix', toggle);
-      action('打开 Web 控制台', 'Open Web Dashboard', () => onOpenWeb('/overview'));
-      action('用量与配额', 'Usage & Quota', () => onOpenWeb('/usage'));
-      action('账号与实例', 'Providers & Accounts', () => onOpenWeb('/providers'));
-      action('立即刷新配额', 'Refresh Quota', onRefreshQuota);
+      for (final item in actions) {
+        action(item.zh, item.en, item.run);
+      }
       action('退出 Liftgate 侧边栏', 'Quit Liftgate Sidebar', onQuit);
       tray.setContextMenu(menu);
       tray.setContextMenuTrigger(na.ContextMenuTrigger.rightClicked);
@@ -370,7 +370,6 @@ class NativeDesktopShell implements DesktopShell {
 
   @override
   Future<void> quit() async {
-    dispose();
     exit(0);
   }
 

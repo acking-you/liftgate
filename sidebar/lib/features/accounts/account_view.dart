@@ -1,31 +1,35 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../models/sidebar_models.dart';
-import '../state/sidebar_controller.dart';
-import '../theme/desktop_theme.dart';
-import 'panel_button.dart';
-import 'usage_section.dart';
+import '../../theme/desktop_theme.dart';
+import '../../ui/panel_button.dart';
+import '../../ui/panel_row.dart';
+import '../gateway/format.dart';
+import '../gateway/snapshot.dart';
+import '../usage/usage_view.dart';
+
+import 'quota_bar.dart';
 
 class ProviderDetailView extends StatelessWidget {
   const ProviderDetailView({
     super.key,
-    required this.controller,
+    required this.zh,
+    required this.onUsage,
+    required this.onOpen,
+    required this.onSetDefault,
     required this.instance,
   });
-  final SidebarController controller;
+  final bool zh;
+  final VoidCallback onUsage, onOpen;
+  final VoidCallback? onSetDefault;
   final SidebarInstance instance;
   @override
   Widget build(BuildContext context) {
     final a = instance;
-    final zh = controller.zh;
+
     final meters = a.allMeters.isNotEmpty ? a.allMeters : [?a.primaryMeter];
     final plan = a.plan?.trim() ?? '';
     final balance = a.creditsBalance?.trim() ?? '';
-    final message = !a.loggedIn
-        ? localizedReadiness(a.readiness, zh: zh)
-        : a.quotaBlocked
-        ? (zh ? '额度已用尽' : 'Quota exhausted')
-        : a.quotaMessage(zh);
+    final message = accountStatus(a, zh: zh);
     final grouped = meters.map((m) => m.groupId).toSet().length > 1;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -51,9 +55,11 @@ class ProviderDetailView extends StatelessWidget {
               ),
               if (!a.active && a.loggedIn)
                 PanelButton(
-                  onTap: () => controller.setActiveProvider(a),
+                  onTap: onSetDefault,
                   child: Text(
-                    zh ? '设为默认' : 'Set default',
+                    onSetDefault == null
+                        ? (zh ? '切换中…' : 'Switching…')
+                        : (zh ? '设为默认' : 'Set default'),
                     style: context.caption.copyWith(
                       color: context.colors.primary,
                     ),
@@ -62,12 +68,12 @@ class ProviderDetailView extends StatelessWidget {
               Command(
                 SymbolIcon.web,
                 zh ? '在控制台打开' : 'Open in dashboard',
-                () => controller.openWebRoute('/providers/${a.id}'),
+                onOpen,
               ),
             ],
           ),
         ),
-        UsageSummary(usage: a, controller: controller),
+        UsageSummary(usage: a, zh: zh, onOpen: onUsage),
         if (meters.isNotEmpty)
           SectionLabel(
             zh ? '配额窗口' : 'Quota windows',

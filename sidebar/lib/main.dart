@@ -4,18 +4,23 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'models/sidebar_models.dart';
+import 'app/compact_bar.dart';
+import 'app/sidebar_controller.dart';
+import 'app/sidebar_panel.dart';
+import 'config/sidebar_config.dart';
 import 'platform/desktop_shell.dart';
-import 'state/sidebar_controller.dart';
+import 'platform/gateway_ffi.dart';
 import 'theme/desktop_theme.dart';
-import 'widgets/collapsed_pill.dart';
-import 'widgets/expanded_panel.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   final shell = NativeDesktopShell();
   final config = SidebarLaunchConfig.fromArgs(args);
-  final controller = SidebarController(launchConfig: config, shell: shell);
+  final controller = SidebarController(
+    launchConfig: config,
+    shell: shell,
+    createBackend: () => RustSidebarClient(config),
+  );
   if (!shell.claim(config, controller.reopen)) exit(0);
   // Size the native window immediately, without waiting for a network read.
   unawaited(controller.initialize());
@@ -71,8 +76,11 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
   KeyEventResult _shortcut(KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final keyboard = HardwareKeyboard.instance;
-    if (_refresh.accepts(event, keyboard)) {
-      unawaited(controller.refresh(forceQuota: true));
+    if (controller.expanded &&
+        (controller.page == PanelPage.accounts ||
+            controller.page == PanelPage.usage) &&
+        _refresh.accepts(event, keyboard)) {
+      unawaited(controller.gateway.refresh(forceQuota: true));
       return KeyEventResult.handled;
     }
     const escape = SingleActivator(LogicalKeyboardKey.escape);
@@ -90,16 +98,16 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) => MaterialApp(
-        navigatorKey: _navigator,
-        title: controller.zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar',
-        debugShowCheckedModeBanner: false,
-        theme: _light,
-        darkTheme: _dark,
-        themeMode: ThemeMode.system,
-        home: Material(
+    return MaterialApp(
+      navigatorKey: _navigator,
+      title: 'Liftgate Sidebar',
+      debugShowCheckedModeBanner: false,
+      theme: _light,
+      darkTheme: _dark,
+      themeMode: ThemeMode.system,
+      home: ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) => Material(
           type: MaterialType.transparency,
           child: LayoutBuilder(
             builder: (context, size) {

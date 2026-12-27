@@ -2,8 +2,11 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../models/sidebar_models.dart';
-import '../theme/desktop_theme.dart';
+import '../../theme/desktop_theme.dart';
+import '../gateway/format.dart';
+import '../gateway/snapshot.dart';
+
+import 'activity_mode.dart';
 
 /// The overview draws only the sparkline. The analytics page uses the same
 /// scale with a full-size pointer target and a date/value readout.

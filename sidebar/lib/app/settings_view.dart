@@ -1,0 +1,74 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../config/sidebar_config.dart';
+import '../theme/desktop_theme.dart';
+import '../ui/panel_button.dart';
+import '../ui/panel_row.dart';
+import '../ui/setting_rows.dart';
+
+import 'sidebar_controller.dart';
+
+class SettingsSheet extends StatelessWidget {
+  const SettingsSheet({super.key, required this.controller});
+  final SidebarController controller;
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final p = c.prefs;
+    final zh = c.zh;
+    final auto = zh ? '跟随系统' : 'System';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingChoice(zh ? '悬浮条位置' : 'Dock position', p.dockPlacement, {
+          DockPlacement.auto: zh ? '自动' : 'Automatic',
+          DockPlacement.top: zh ? '顶部' : 'Top',
+          DockPlacement.bottomRight: zh ? '右下角' : 'Bottom right',
+        }, c.setDockPlacement),
+        SettingChoice(zh ? '语言' : 'Language', p.locale, {
+          SidebarLocale.auto: auto,
+          SidebarLocale.zh: '中文',
+          SidebarLocale.en: 'English',
+        }, c.setLocale),
+        SettingChoice(zh ? '读取缓存间隔' : 'Read cache every', p.refreshSeconds, {
+          for (final seconds in {15, 30, 60, 120, p.refreshSeconds})
+            seconds: zh ? '$seconds 秒' : '$seconds sec',
+        }, c.setRefreshSeconds),
+        const SizedBox(height: 8),
+        const Divider(),
+        const SizedBox(height: 8),
+        SettingToggle(
+          zh ? '收起后显示悬浮条' : 'Show compact bar when collapsed',
+          p.showCompactBar,
+          c.setShowCompactBar,
+        ),
+        SettingToggle(
+          zh ? '未固定时点外部收起' : 'Collapse on blur when unpinned',
+          p.autoCollapseOnBlur,
+          c.setAutoCollapseOnBlur,
+        ),
+        SettingToggle(
+          zh ? '显示未登录和已停用的账号' : 'Show signed-out and disabled accounts',
+          p.showOfflineInstances,
+          c.setShowOfflineInstances,
+        ),
+        if (c.shortcutHint case final hint?)
+          ValueRow(zh ? '展开或收起' : 'Toggle sidebar', hint),
+        const SizedBox(height: 10),
+        const Divider(),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: PanelButton(
+            onTap: c.quitApp,
+            child: Text(
+              zh ? '退出侧边栏' : 'Quit Sidebar',
+              style: context.body.copyWith(color: context.colors.error),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

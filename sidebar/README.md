@@ -104,6 +104,22 @@ with GTK 3 and Ayatana AppIndicator support. Tagged macOS releases use Developer
 ID signing and include a stapled Apple notarization ticket. PR builds use ad hoc
 signatures for testing. Windows binaries are unsigned.
 
+## Adding a desktop feature
+
+| Location under `lib/` | Responsibility |
+| --- | --- |
+| `app/` | Compose destinations, the compact bar and tray commands. The page history handles Back and Escape. |
+| `features/` | Keep the feature's data, operations and views together. The gateway owns its polling and command lifetime. |
+| `ui/` and `theme/` | Reuse the measured panel, rows, buttons, settings controls, icons and system colors. These widgets take values and callbacks. |
+| `platform/` | Adapt the native desktop and the Rust gateway client. Construct platform implementations in `main.dart`. |
+| `config/` | Read launch options and merge preference edits without overwriting other windows' keys. |
+
+Add a destination to `PanelPage` and compose its title and content in
+[`sidebar_panel.dart`](lib/app/sidebar_panel.dart). Keep a local feature
+reachable when the gateway is offline. Its background work belongs to the
+feature controller and survives collapsing the window. Dispose it when the
+application exits. Use an injected fake for tests that would touch the OS.
+
 ## Release process
 
 [Sidebar Release](../.github/workflows/sidebar-release.yml) is independent of the
