@@ -110,13 +110,29 @@ class DevicesView extends StatelessWidget {
           const Divider(),
         ],
         if (sharing.isNotEmpty) ...[
-          if (d.link?['access'] == 'ask')
+          if (d.link?['access'] == 'ask') ...[
+            Note(
+              zh ? '发送已暂停。请在系统设置中允许 Sidebar 始终从其他 App 粘贴，之后新复制的文字才会同步。' : 'Sending paused. In System Settings, allow Sidebar to always paste from other apps. Only new copies will sync.',
+            ),
             DeskButton(
               zh ? '允许读取剪贴板' : 'Request clipboard access',
               () => d.run('clipboard_access'),
             ),
-          if (d.link?['access'] == 'denied' || d.link?['writeError'] == true)
-            Note(explain('clipboard', zh), warning: true),
+          ],
+          if (d.link?['access'] == 'denied')
+            Note(
+              zh
+                  ? '发送已暂停，请检查系统的粘贴权限。'
+                  : 'Sending paused. Check system paste permissions.',
+              warning: true,
+            ),
+          if (d.link?['writeError'] == true)
+            Note(
+              zh
+                  ? '无法写入剪贴板，请重试。'
+                  : 'Could not write to the clipboard. Try again.',
+              warning: true,
+            ),
           DeskButton(
             zh ? '暂停全部同步' : 'Pause all clipboard sharing',
             () => d.run('pause_sharing'),
@@ -169,8 +185,8 @@ class DevicesView extends StatelessWidget {
               zh,
               zh ? '授权剪贴板' : 'Allow clipboard',
               zh
-                  ? '仅对 ${p["name"]} 生效。发送会读取新复制的文字，接收会替换本机剪贴板，可能包含敏感内容。'
-                  : 'For ${p["name"]} only. Sending reads new copies. Receiving overwrites this clipboard. May include sensitive text.',
+                  ? '仅授权 ${p["name"]}。发送会读取新复制的文字，接收会替换本机剪贴板。请先暂停其他同步工具，避免重复覆盖或转发敏感内容。'
+                  : 'Only for ${p["name"]}. Sending reads new copies. Receiving replaces your clipboard. Pause other sync tools to avoid overwrites or forwarding sensitive text.',
             )) {
           return;
         }

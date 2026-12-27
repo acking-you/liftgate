@@ -205,7 +205,7 @@ class _ItemState extends State<_Item> {
     );
     final remove = Command(
       SymbolIcon.close,
-      zh ? '移除' : 'Remove',
+      zh ? '移除 ${item["name"]}' : 'Remove ${item["name"]}',
       () => c.desktop.run({'remove': item['id']}),
     );
     final open = item['folder'] == true
@@ -230,13 +230,26 @@ class _ItemState extends State<_Item> {
               await _read();
             }
           };
+    Widget content(Widget child) {
+      if (open != null) return PanelButton(onTap: open, child: child);
+      // A folder has no preview action. A disabled button hides its name
+      // from the macOS accessibility tree in both list and grid views.
+      return Semantics(
+        container: true,
+        label: zh ? '文件夹' : 'Folder',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: child,
+        ),
+      );
+    }
+
     if (!widget.grid) {
       return Row(
         children: [
           Expanded(
-            child: PanelButton(
-              onTap: open,
-              child: Row(
+            child: content(
+              Row(
                 spacing: 8,
                 children: [
                   icon.icon(context, size: 16),
@@ -258,9 +271,8 @@ class _ItemState extends State<_Item> {
     return Stack(
       children: [
         Positioned.fill(
-          child: PanelButton(
-            onTap: open,
-            child: Column(
+          child: content(
+            Column(
               children: [
                 Expanded(
                   child: item['image'] == true
@@ -286,6 +298,25 @@ class _ItemState extends State<_Item> {
   }
 }
 
+String? _transferIssue(String? reason, bool zh) => switch (reason) {
+  'unreachable' => zh ? '文件连接失败。请在接收端的「设备 → 地址与连接」核对 TCP 端口，检查网络和防火墙。' : 'File connection failed. Check the network and firewall for the TCP port under Devices → Addresses on the receiver.',
+  'refused' =>
+    zh
+        ? '请确认对方已允许这台设备发送文件。'
+        : 'Check that the receiver allows files from this device.',
+  'notPaired' => zh ? '请重新配对。' : 'Pair the devices again.',
+  'lost' => zh ? '连接已断开' : 'Connection lost',
+  'stalled' => zh ? '连接超时' : 'Connection timed out',
+  'busy' => zh ? '对方正忙' : 'Receiver busy',
+  'disk' =>
+    zh
+        ? '请检查接收端的可用空间和文件夹权限。'
+        : 'Check free space and folder access on the receiver.',
+  'source' => zh ? '源文件已更改或无法读取。' : 'Source file changed or unreadable.',
+  'canceledByPeer' => zh ? '对方已取消' : 'Canceled by peer',
+  _ => null,
+};
+
 class _Task extends StatelessWidget {
   const _Task(this.d, this.t);
   final DesktopController d;
@@ -310,8 +341,12 @@ class _Task extends StatelessWidget {
       '${bytes(done)} / ${bytes(total)}',
       if (t['bytesPerSecond'] > 0 && !finished(t))
         '${bytes(t["bytesPerSecond"])}/s',
-      ?t['retry']?['reason'],
-      ?t['failure'],
+      if (t['state'] == 'retrying')
+        (zh
+            ? '第 ${t['retry']?['attempt'] ?? 1} 次'
+            : 'Attempt ${t['retry']?['attempt'] ?? 1}'),
+      if (t['state'] == 'retrying' || t['state'] == 'failed')
+        ?_transferIssue(t['failure'] ?? t['retry']?['reason'], zh),
     ].join(' · ');
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
