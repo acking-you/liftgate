@@ -11,7 +11,9 @@ on:
       - "crates/liftgate-sidebar-core/**"
       - "crates/liftgate-sidebar-ffi/**"
       - "crates/liftgate-sidebar-install/**"
-      - "scripts/release/build-sidebar.*"
+      - "scripts/release/*_sidebar.py"
+      - "crates/liftgate-cli-args/src/sidebar.rs"
+      - "crates/liftgate-tui/src/render/sidebar.rs"
       - ".github/workflows/sidebar-release.yml"
   workflow_dispatch:
     inputs:
@@ -36,7 +38,25 @@ jobs:
   check:
     name: Flutter Analyze & Test
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
+      - name: Validate sidebar tag
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^sidebar-v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]; then
+              echo "::error::Expected a sidebar-vX.Y.Z tag with an optional prerelease suffix"
+              exit 1
+            fi
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            if [[ -n "${BASH_REMATCH[1]}" ]]; then
+              echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
@@ -58,13 +78,18 @@ jobs:
       - name: Analyze & Test Flutter Sidebar
         working-directory: sidebar
         run: |
-          flutter pub get
-          flutter analyze
-          flutter test
+          flutter pub get --enforce-lockfile
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze --no-pub
+          flutter test --no-pub
 
   build:
     name: Build Sidebar (${{ matrix.platform.target }})
     needs: check
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      # The CLI is only used to verify installation. It isn't shipped in the archive.
+      LIFTGATE_SKIP_WEB_BUILD: "1"
     runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
@@ -97,7 +122,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config \
-            libgtk-3-dev liblzma-dev libx11-dev libxi-dev libayatana-appindicator3-dev
+            libgtk-3-dev liblzma-dev libx11-dev libxi-dev libayatana-appindicator3-dev \
+            xvfb xauth dbus-x11 libgl1-mesa-dri
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -127,15 +157,18 @@ jobs:
           "$RUNNER_TEMP/flutter/bin/flutter" --version
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Build & Package (macOS / Linux)
-        if: runner.os != 'Windows'
+      - name: Build, install and launch the sidebar
         shell: bash
-        run: bash scripts/release/build-sidebar.sh "${{ matrix.platform.target }}" dist
-
-      - name: Build & Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: pwsh -File scripts/release/build-sidebar.ps1 -Target "${{ matrix.platform.target }}" -OutDir dist
+        env:
+          SIDEBAR_TAG: ${{ needs.check.outputs.tag }}
+          TARGET: ${{ matrix.platform.target }}
+        run: |
+          run=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            run=(dbus-run-session -- xvfb-run -a)
+            export LIBGL_ALWAYS_SOFTWARE=1
+          fi
+          "${run[@]}" python scripts/release/build_sidebar.py "$TARGET" --verify --tag "$SIDEBAR_TAG"
 
       - name: Upload sidebar bundle artifact
         uses: actions/upload-artifact@v7
@@ -159,8 +192,10 @@ jobs:
         working-directory: release-assets
         run: |
           set -euo pipefail
-          LC_ALL=C sha256sum liftgate-sidebar-* | sort -k2 > SHA256SUMS
-          cat SHA256SUMS
+          files=(liftgate-sidebar-*.tar.gz liftgate-sidebar-*.zip)
+          [[ "${#files[@]}" == 5 ]]
+          sha256sum "${files[@]}" | LC_ALL=C sort -k2 > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
 
       - uses: actions/upload-artifact@v7
         with:
@@ -170,8 +205,8 @@ jobs:
 
   publish:
     name: Publish Sidebar GitHub Release
-    needs: checksums
-    if: startsWith(github.ref, 'refs/tags/') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft))
+    needs: [check, checksums]
+    if: needs.check.outputs.tag != '' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -186,34 +221,27 @@ jobs:
           name: sidebar-checksums
           path: release-assets
 
-      - name: Write sidebar release notes
-        shell: bash
-        run: |
-          cat <<EOF > release_notes.md
-          ## Liftgate Sidebar ${{ github.ref_name }}
-
-          Cross-platform Flutter + Rust floating HUD for Liftgate account instances, plan quotas, cost analytics, and authenticated Web Dashboard quick links.
-
-          - **macOS**: Top-center collapsible floating bar + menu bar tray (`aarch64-apple-darwin`, `x86_64-apple-darwin`)
-          - **Windows**: Bottom-right collapsible floating bar + system tray (`x86_64-pc-windows-msvc`)
-          - **Linux**: Bottom-right collapsible floating bar + system tray (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`)
-
-          ### Install via Liftgate CLI
-
-          \`\`\`bash
-          lg sidebar install
-          lg sidebar
-          \`\`\`
-          EOF
+      - name: Check downloaded packages
+        working-directory: release-assets
+        run: sha256sum --check --strict SHA256SUMS
 
       - name: Create or update Sidebar GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_name }}
-          name: Liftgate Sidebar ${{ github.ref_name }}
-          body_path: release_notes.md
+          tag_name: ${{ needs.check.outputs.tag }}
+          name: Liftgate Sidebar ${{ needs.check.outputs.tag }}
+          body: |
+            Floating usage and quota panel for macOS (Apple Silicon and Intel), Windows (x64) and Linux (x64 and ARM64).
+
+            Install with a Liftgate CLI that supports the sidebar command.
+
+            ```sh
+            lg install sidebar --version ${{ needs.check.outputs.tag }} --launch
+            ```
+
+            To open it again, run `lg sidebar`. Right-click the tray icon for refresh and quit.
           draft: ${{ github.event_name == 'workflow_dispatch' }}
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') }}
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
           make_latest: false
           fail_on_unmatched_files: true
           files: release-assets/*
