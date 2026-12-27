@@ -19,7 +19,8 @@ the agent keeps its familiar workflow, tools and workspace.
 
 ## Provider access and privacy
 
-Use official CLI integrations or public APIs with user-supplied keys.
+For model providers, use official CLI integrations or public APIs with
+user-supplied keys.
 For Claude Code, the unmodified CLI may reuse a sign-in the user selected
 and the same user-approved working directory across sessions of one instance.
 Liftgate may use the CLI's auth status, hooks, status line and read-only
@@ -39,9 +40,12 @@ them to other providers or expand their scope:
   check that a person should. All messages share one modest pace. Report sign-in and
   usage refusals instead of working around them or switching to the Gemini API.
 
-Never bypass authentication, inspect private credential stores or reverse-engineer
-closed binaries outside those exceptions. Never expose secrets in arguments, logs,
-responses or commits.
+Provider integrations must respect authentication and consent. Do not
+reverse-engineer closed provider binaries outside the exceptions above.
+
+## Secrets
+
+Keep secrets out of command arguments, logs, responses and commits.
 
 ## References
 
