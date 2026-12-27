@@ -72,10 +72,15 @@ def credentials(work, identity, team):
         security("import", p12, "-k", keychain, "-P", password, "-T", "/usr/bin/codesign")
         p12.unlink()
         security("set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", unlock, keychain)
+        # codesign also uses the user search list for the certificate chain.
+        # Only replace it on the disposable GitHub-hosted signing runner.
+        hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        if hosted:
+            run("security", "list-keychains", "-d", "user", "-s", keychain)
         identities = run("security", "find-identity", "-v", "-p", "codesigning", keychain)
         if not re.search(rf'{identity} "Developer ID Application: .+ \({team}\)"', identities):
             raise RuntimeError("Missing expected Developer ID Application identity")
-        yield ["--keychain", keychain], auth
+        yield ([] if hosted else ["--keychain", keychain]), auth
     finally:
         if keychain.exists():
             security("delete-keychain", keychain)
@@ -161,8 +166,9 @@ def process(product, target, source, output, work, identity, team, signing, auth
     roots = {name: unpack(path, work / name, sidebar) for name, path in archives.items()}
 
     def sign(path, *options):
-        run("codesign", "--force", "--sign", identity, "--timestamp", "--options", "runtime",
-            *signing, *options, path)
+        # This command has no credentials. Surface its diagnostics on failure.
+        subprocess.run(["codesign", "--force", "--sign", identity, "--timestamp", "--options", "runtime",
+                        *signing, *options, path], check=True)
         check_signature(path, identity, team)
 
     upload = work / "upload.zip"
