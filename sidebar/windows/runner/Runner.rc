@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "dev.liftgate" "\0"
-            VALUE "FileDescription", "liftgate_sidebar" "\0"
+            VALUE "FileDescription", "Liftgate Sidebar" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "liftgate_sidebar" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 dev.liftgate. All rights reserved." "\0"
             VALUE "OriginalFilename", "liftgate_sidebar.exe" "\0"
-            VALUE "ProductName", "liftgate_sidebar" "\0"
+            VALUE "ProductName", "Liftgate Sidebar" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

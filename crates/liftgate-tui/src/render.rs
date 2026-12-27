@@ -558,7 +558,7 @@ mod accounts;
 pub use accounts::run_account;
 
 mod sidebar;
-pub use sidebar::run_sidebar;
+pub use sidebar::{run_sidebar, run_sidebar_install, run_sidebar_uninstall};
 
 pub use liftgate_routing_cli::render::{
     run_cooldown, run_guide, run_mcp, run_route, run_session, run_trace,

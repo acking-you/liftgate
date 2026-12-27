@@ -87,14 +87,12 @@ class OverviewView extends StatelessWidget {
               ],
             ),
           const SizedBox(height: 10),
-          _buildAggregateCostRow(zh, overview),
+          if (overview.hasSeries) _buildAggregateCostRow(zh, overview),
           const SizedBox(height: 16),
           ActivityHeatmapSection(
             mode: controller.activityMode,
             onModeChanged: controller.setActivityMode,
-            heatmap: overview.heatmap,
-            weeklySeries: overview.weeklySeries,
-            cumulativeSeries: overview.cumulativeSeries,
+            usage: overview,
             zh: zh,
           ),
         ],
@@ -103,7 +101,12 @@ class OverviewView extends StatelessWidget {
   }
 
   Widget _buildOfflineBanner(bool zh) {
-    final isLocal = snapshot.gateway.mode == 'local';
+    final gateway = snapshot.gateway;
+    final status = gateway.starting
+        ? (zh ? '网关启动中' : 'Gateway starting')
+        : gateway.error == 'access_denied'
+        ? (zh ? '需要授权' : 'Access denied')
+        : (zh ? '网关离线' : 'Gateway offline');
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
@@ -127,18 +130,18 @@ class OverviewView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  zh
-                      ? 'Liftgate 网关当前离线 (${snapshot.gateway.targetName})'
-                      : 'Gateway offline (${snapshot.gateway.targetName})',
+                  '$status (${gateway.targetName})',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: ObsidianColors.textPrimary,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                if (snapshot.gateway.error != null)
+                if (gateway.error == 'access_denied')
                   Text(
-                    snapshot.gateway.error!,
+                    zh ? '请检查配对或登录状态' : 'Check pairing or sign-in',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -149,7 +152,7 @@ class OverviewView extends StatelessWidget {
               ],
             ),
           ),
-          if (isLocal)
+          if (gateway.canStart)
             GestureDetector(
               onTap: controller.startingGateway
                   ? null
@@ -157,8 +160,10 @@ class OverviewView extends StatelessWidget {
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
                   decoration: BoxDecoration(
                     color: ObsidianColors.quotaHealthyStart,
                     borderRadius: BorderRadius.circular(10),
@@ -251,9 +256,7 @@ class OverviewView extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              zh
-                  ? '暂无已登录的账号实例，点击右侧前往 Web 控制台添加或登录。'
-                  : 'No signed-in instances yet. Open the Web Dashboard to add or log in.',
+              zh ? '暂无已登录的账号实例，点击右侧前往 Web 控制台添加或登录。' : 'No signed-in instances yet. Open the Web Dashboard to add or log in.',
               style: const TextStyle(
                 color: ObsidianColors.textSecondary,
                 fontSize: 12,
@@ -401,18 +404,14 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
               color: inst.active
                   ? ObsidianColors.quotaHealthyStart.withValues(alpha: 0.35)
                   : (_hovered
-                      ? ObsidianColors.borderMedium
-                      : ObsidianColors.borderSubtle),
+                        ? ObsidianColors.borderMedium
+                        : ObsidianColors.borderSubtle),
               width: 0.9,
             ),
           ),
           child: Row(
             children: <Widget>[
-              BrandIcon(
-                brandKey: inst.brandKey,
-                size: 14,
-                withBadge: true,
-              ),
+              BrandIcon(brandKey: inst.brandKey, size: 14, withBadge: true),
               const SizedBox(width: 10),
               Expanded(
                 flex: 42,
@@ -500,7 +499,9 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
                               value: (remaining / 100.0).clamp(0.0, 1.0),
                               minHeight: 4.5,
                               backgroundColor: ObsidianColors.quotaTrack,
-                              valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                barColor,
+                              ),
                             ),
                           ),
                         ],
@@ -615,10 +616,7 @@ class _KpiColumn extends StatelessWidget {
 }
 
 class _InlineLinkButton extends StatelessWidget {
-  const _InlineLinkButton({
-    required this.label,
-    required this.onTap,
-  });
+  const _InlineLinkButton({required this.label, required this.onTap});
 
   final String label;
   final VoidCallback onTap;

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 import 'dart:ui' show Locale, PlatformDispatcher;
 
@@ -48,9 +49,7 @@ enum SidebarLocale {
 
   static SidebarLocale fromWire(String? raw) {
     final normalized = raw?.trim().toLowerCase() ?? '';
-    if (normalized.isEmpty ||
-        normalized == 'auto' ||
-        normalized == 'system') {
+    if (normalized.isEmpty || normalized == 'auto' || normalized == 'system') {
       return SidebarLocale.auto;
     }
     if (isChineseTag(normalized) || normalized == 'chinese') {
@@ -91,13 +90,6 @@ enum SidebarLocale {
     Map<String, String>? environment,
   }) {
     final env = environment ?? Platform.environment;
-    final explicitEnv = env['LIFTGATE_LANG']?.trim();
-    if (explicitEnv != null && explicitEnv.isNotEmpty) {
-      final parsed = SidebarLocale.fromWire(explicitEnv);
-      if (parsed == SidebarLocale.zh) return true;
-      if (parsed == SidebarLocale.en) return false;
-    }
-
     final locales = platformLocales ?? PlatformDispatcher.instance.locales;
     for (final loc in locales) {
       final code = loc.languageCode.trim();
@@ -153,70 +145,57 @@ class SidebarLaunchConfig {
     this.stateDir,
     this.listen,
     this.remote,
-    this.initialEdge = DockPlacement.auto,
-    this.initialLocale = SidebarLocale.auto,
+    this.initialEdge,
+    this.initialLocale,
     this.startExpanded = false,
   });
 
   final String? stateDir;
   final String? listen;
   final String? remote;
-  final DockPlacement initialEdge;
-  final SidebarLocale initialLocale;
+  final DockPlacement? initialEdge;
+  final SidebarLocale? initialLocale;
   final bool startExpanded;
 
   factory SidebarLaunchConfig.fromArgs(List<String> args) {
-    String? stateDir = Platform.environment['LIFTGATE_HOME'];
-    String? listen;
-    String? remote;
-    var edge = DockPlacement.auto;
-    var locale = SidebarLocale.fromWire(Platform.environment['LIFTGATE_LANG']);
-    var expanded = false;
-
+    final values = <String, String>{};
     for (var i = 0; i < args.length; i++) {
-      final arg = args[i];
-      if (arg == '--state-dir' && i + 1 < args.length) {
-        stateDir = args[++i];
-      } else if (arg.startsWith('--state-dir=')) {
-        stateDir = arg.substring('--state-dir='.length);
-      } else if ((arg == '--listen' || arg == '--port') && i + 1 < args.length) {
-        listen = args[++i];
-      } else if (arg.startsWith('--listen=')) {
-        listen = arg.substring('--listen='.length);
-      } else if (arg == '--remote' && i + 1 < args.length) {
-        remote = args[++i];
-      } else if (arg.startsWith('--remote=')) {
-        remote = arg.substring('--remote='.length);
-      } else if (arg == '--edge' && i + 1 < args.length) {
-        edge = DockPlacement.fromWire(args[++i]);
-      } else if (arg.startsWith('--edge=')) {
-        edge = DockPlacement.fromWire(arg.substring('--edge='.length));
-      } else if ((arg == '--lang' || arg == '--locale') && i + 1 < args.length) {
-        locale = SidebarLocale.fromWire(args[++i]);
-      } else if (arg.startsWith('--lang=')) {
-        locale = SidebarLocale.fromWire(arg.substring('--lang='.length));
-      } else if (arg.startsWith('--locale=')) {
-        locale = SidebarLocale.fromWire(arg.substring('--locale='.length));
-      } else if (arg == '--expanded') {
-        expanded = true;
+      final option = args[i];
+      if (!option.startsWith('--')) continue;
+      final eq = option.indexOf('=');
+      if (eq >= 0) {
+        values[option.substring(2, eq)] = option.substring(eq + 1);
+      } else if (i + 1 < args.length && !args[i + 1].startsWith('--')) {
+        values[option.substring(2)] = args[++i];
       }
     }
-
+    final lang =
+        values['lang'] ??
+        values['locale'] ??
+        Platform.environment['LIFTGATE_LANG'];
+    final edge = values['edge'];
     return SidebarLaunchConfig(
-      stateDir: stateDir?.trim().isEmpty == true ? null : stateDir?.trim(),
-      listen: listen?.trim().isEmpty == true ? null : listen?.trim(),
-      remote: remote?.trim().isEmpty == true ? null : remote?.trim(),
-      initialEdge: edge,
-      initialLocale: locale,
-      startExpanded: expanded,
+      stateDir: values['state-dir'] ?? Platform.environment['LIFTGATE_HOME'],
+      listen: values['listen'] ?? values['port'],
+      remote: values['remote'],
+      initialEdge: edge == null ? null : DockPlacement.fromWire(edge),
+      initialLocale: lang == null ? null : SidebarLocale.fromWire(lang),
+      startExpanded: args.contains('--expanded'),
     );
   }
 
+  Directory get sidebarDirectory {
+    final home =
+        Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+    if (stateDir == null && home == null) throw StateError('Missing user home');
+    return Directory('${stateDir ?? '$home/.liftgate'}/sidebar');
+  }
+
   Map<String, dynamic> toRustConfigJson() => <String, dynamic>{
-        if (stateDir != null) 'state_dir': stateDir,
-        if (listen != null) 'listen': listen,
-        if (remote != null) 'remote': remote,
-      };
+    if (stateDir != null) 'state_dir': stateDir,
+    if (listen != null) 'listen': listen,
+    if (remote != null) 'remote': remote,
+  };
 }
 
 class SidebarPrefs {
@@ -226,7 +205,7 @@ class SidebarPrefs {
     this.autoCollapseOnBlur = true,
     this.refreshSeconds = 30,
     this.locale = SidebarLocale.auto,
-    this.showOfflineInstances = true,
+    this.showOfflineInstances = false,
     this.targetOverride,
   });
 
@@ -255,8 +234,9 @@ class SidebarPrefs {
       refreshSeconds: refreshSeconds ?? this.refreshSeconds,
       locale: locale ?? this.locale,
       showOfflineInstances: showOfflineInstances ?? this.showOfflineInstances,
-      targetOverride:
-          clearTargetOverride ? null : (targetOverride ?? this.targetOverride),
+      targetOverride: clearTargetOverride
+          ? null
+          : (targetOverride ?? this.targetOverride),
     );
   }
 
@@ -267,464 +247,200 @@ class SidebarPrefs {
     final locale = rawLocale != null
         ? SidebarLocale.fromWire(rawLocale)
         : (legacyZh != null
-            ? (legacyZh ? SidebarLocale.zh : SidebarLocale.en)
-            : SidebarLocale.auto);
+              ? (legacyZh ? SidebarLocale.zh : SidebarLocale.en)
+              : SidebarLocale.auto);
     return SidebarPrefs(
       dockPlacement: DockPlacement.fromWire(json['dock_placement'] as String?),
       pinned: (json['pinned'] as bool?) ?? false,
       autoCollapseOnBlur: (json['auto_collapse_on_blur'] as bool?) ?? true,
       refreshSeconds: refreshRaw.clamp(10, 300),
       locale: locale,
-      showOfflineInstances: (json['show_offline_instances'] as bool?) ?? true,
+      showOfflineInstances: (json['show_offline_instances'] as bool?) ?? false,
       targetOverride: json['target_override'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'dock_placement': dockPlacement.toWire(),
-        'pinned': pinned,
-        'auto_collapse_on_blur': autoCollapseOnBlur,
-        'refresh_seconds': refreshSeconds,
-        'locale': locale.toWire(),
-        'show_offline_instances': showOfflineInstances,
-        if (targetOverride != null) 'target_override': targetOverride,
-      };
+    'dock_placement': dockPlacement.toWire(),
+    'pinned': pinned,
+    'auto_collapse_on_blur': autoCollapseOnBlur,
+    'refresh_seconds': refreshSeconds,
+    'locale': locale.toWire(),
+    'show_offline_instances': showOfflineInstances,
+    if (targetOverride != null) 'target_override': targetOverride,
+  };
 }
 
+typedef JsonMap = Map<String, dynamic>;
+
+List<T> _items<T>(dynamic value, T Function(JsonMap) decode) =>
+    (value as List? ?? const [])
+        .cast<JsonMap>()
+        .map(decode)
+        .toList(growable: false);
+
 class SidebarSnapshot {
-  const SidebarSnapshot({
-    required this.generatedAtUnixMs,
-    required this.gateway,
-    required this.webLinks,
-    required this.overview,
-    required this.instances,
-  });
+  SidebarSnapshot.fromJson(JsonMap json)
+    : generatedAtUnixMs = json['generated_at_unix_ms'] as int,
+      gateway = SidebarGatewayInfo.fromJson(json['gateway'] as JsonMap),
+      overview = SidebarOverview.fromJson(json['overview'] as JsonMap),
+      webLinks = _items(json['web_links'], SidebarWebLink.fromJson),
+      instances = _items(json['instances'], SidebarInstance.fromJson);
 
   final int generatedAtUnixMs;
   final SidebarGatewayInfo gateway;
-  final List<SidebarWebLink> webLinks;
   final SidebarOverview overview;
+  final List<SidebarWebLink> webLinks;
   final List<SidebarInstance> instances;
-
-  factory SidebarSnapshot.fromJson(Map<String, dynamic> json) {
-    return SidebarSnapshot(
-      generatedAtUnixMs: (json['generated_at_unix_ms'] as num?)?.toInt() ?? 0,
-      gateway: SidebarGatewayInfo.fromJson(
-        (json['gateway'] as Map<String, dynamic>?) ?? const {},
-      ),
-      webLinks: ((json['web_links'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarWebLink.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      overview: SidebarOverview.fromJson(
-        (json['overview'] as Map<String, dynamic>?) ?? const {},
-      ),
-      instances: ((json['instances'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarInstance.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-    );
-  }
 }
 
 class SidebarGatewayInfo {
-  const SidebarGatewayInfo({
-    required this.connected,
-    required this.starting,
-    required this.mode,
-    required this.targetName,
-    required this.baseUrl,
-    required this.dashboardUrl,
-    this.gatewayVersion,
-    this.activeProviderId,
-    this.error,
-    required this.availableTargets,
-  });
+  SidebarGatewayInfo.fromJson(JsonMap json)
+    : connected = json['connected'] == true,
+      starting = json['starting'] == true,
+      mode = json['mode'] as String,
+      targetName = json['target_name'] as String,
+      baseUrl = json['base_url'] as String,
+      error = json['error'] as String?,
+      availableTargets = _items(
+        json['available_targets'],
+        SidebarTargetOption.fromJson,
+      );
 
   final bool connected;
   final bool starting;
   final String mode;
   final String targetName;
   final String baseUrl;
-  final String dashboardUrl;
-  final String? gatewayVersion;
-  final String? activeProviderId;
   final String? error;
   final List<SidebarTargetOption> availableTargets;
-
-  factory SidebarGatewayInfo.fromJson(Map<String, dynamic> json) {
-    return SidebarGatewayInfo(
-      connected: (json['connected'] as bool?) ?? false,
-      starting: (json['starting'] as bool?) ?? false,
-      mode: (json['mode'] as String?) ?? 'local',
-      targetName: (json['target_name'] as String?) ?? 'Local',
-      baseUrl: (json['base_url'] as String?) ?? 'http://127.0.0.1:61800',
-      dashboardUrl: (json['dashboard_url'] as String?) ?? 'http://127.0.0.1:61800/',
-      gatewayVersion: json['gateway_version'] as String?,
-      activeProviderId: json['active_provider_id'] as String?,
-      error: json['error'] as String?,
-      availableTargets: ((json['available_targets'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarTargetOption.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-    );
-  }
+  bool get canStart =>
+      mode == 'local' && !connected && !starting && error != 'access_denied';
 }
 
 class SidebarTargetOption {
-  const SidebarTargetOption({
-    required this.id,
-    required this.label,
-    required this.address,
-    required this.isRemote,
-    required this.selected,
-  });
+  SidebarTargetOption.fromJson(JsonMap json)
+    : id = json['id'] as String,
+      label = json['label'] as String,
+      address = json['address'] as String,
+      isRemote = json['is_remote'] == true,
+      selected = json['selected'] == true;
 
   final String id;
   final String label;
   final String address;
   final bool isRemote;
   final bool selected;
-
-  factory SidebarTargetOption.fromJson(Map<String, dynamic> json) {
-    return SidebarTargetOption(
-      id: (json['id'] as String?) ?? 'local',
-      label: (json['label'] as String?) ?? 'Local',
-      address: (json['address'] as String?) ?? '',
-      isRemote: (json['is_remote'] as bool?) ?? false,
-      selected: (json['selected'] as bool?) ?? false,
-    );
-  }
 }
 
 class SidebarWebLink {
-  const SidebarWebLink({
-    required this.id,
-    required this.labelZh,
-    required this.labelEn,
-    required this.route,
-    required this.url,
-  });
+  SidebarWebLink.fromJson(JsonMap json)
+    : id = json['id'] as String,
+      labelZh = json['label_zh'] as String,
+      labelEn = json['label_en'] as String,
+      route = json['route'] as String;
 
   final String id;
   final String labelZh;
   final String labelEn;
   final String route;
-  final String url;
 
   String label({required bool zh}) => zh ? labelZh : labelEn;
-
-  factory SidebarWebLink.fromJson(Map<String, dynamic> json) {
-    return SidebarWebLink(
-      id: (json['id'] as String?) ?? '',
-      labelZh: (json['label_zh'] as String?) ?? '',
-      labelEn: (json['label_en'] as String?) ?? '',
-      route: (json['route'] as String?) ?? '/',
-      url: (json['url'] as String?) ?? '',
-    );
-  }
 }
 
-class SidebarOverview {
-  const SidebarOverview({
-    required this.loggedInCount,
-    required this.enabledCount,
-    required this.totalCount,
-    this.activeProviderId,
-    this.primaryQuota,
-    required this.tokens1d,
-    required this.tokens30d,
-    required this.tokensAll,
-    required this.cost1dUsd,
-    required this.cost30dUsd,
-    required this.costAllUsd,
-    required this.cacheSavings30dUsd,
-    required this.calls1d,
-    required this.calls30d,
-    required this.dailyCostBars,
-    required this.heatmap,
-    required this.weeklySeries,
-    required this.cumulativeSeries,
-  });
+class SidebarOverview extends SidebarUsage {
+  SidebarOverview.fromJson(super.json)
+    : loggedInCount = json['logged_in_count'] as int,
+      totalCount = json['total_count'] as int,
+      primaryQuota = json['primary_quota'] == null
+          ? null
+          : SidebarPillQuota.fromJson(json['primary_quota'] as JsonMap),
+      super.fromJson();
 
   final int loggedInCount;
-  final int enabledCount;
   final int totalCount;
-  final String? activeProviderId;
   final SidebarPillQuota? primaryQuota;
-  final int tokens1d;
-  final int tokens30d;
-  final int tokensAll;
-  final double cost1dUsd;
-  final double cost30dUsd;
-  final double costAllUsd;
-  final double cacheSavings30dUsd;
-  final int calls1d;
-  final int calls30d;
-  final List<SidebarDayPoint> dailyCostBars;
-  final List<SidebarHeatmapCell> heatmap;
-  final List<SidebarWeekPoint> weeklySeries;
-  final List<SidebarCumulativePoint> cumulativeSeries;
-
-  factory SidebarOverview.fromJson(Map<String, dynamic> json) {
-    return SidebarOverview(
-      loggedInCount: (json['logged_in_count'] as num?)?.toInt() ?? 0,
-      enabledCount: (json['enabled_count'] as num?)?.toInt() ?? 0,
-      totalCount: (json['total_count'] as num?)?.toInt() ?? 0,
-      activeProviderId: json['active_provider_id'] as String?,
-      primaryQuota: json['primary_quota'] == null
-          ? null
-          : SidebarPillQuota.fromJson(json['primary_quota'] as Map<String, dynamic>),
-      tokens1d: (json['tokens_1d'] as num?)?.toInt() ?? 0,
-      tokens30d: (json['tokens_30d'] as num?)?.toInt() ?? 0,
-      tokensAll: (json['tokens_all'] as num?)?.toInt() ?? 0,
-      cost1dUsd: (json['cost_1d_usd'] as num?)?.toDouble() ?? 0,
-      cost30dUsd: (json['cost_30d_usd'] as num?)?.toDouble() ?? 0,
-      costAllUsd: (json['cost_all_usd'] as num?)?.toDouble() ?? 0,
-      cacheSavings30dUsd: (json['cache_savings_30d_usd'] as num?)?.toDouble() ?? 0,
-      calls1d: (json['calls_1d'] as num?)?.toInt() ?? 0,
-      calls30d: (json['calls_30d'] as num?)?.toInt() ?? 0,
-      dailyCostBars: ((json['daily_cost_bars'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarDayPoint.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      heatmap: ((json['heatmap'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarHeatmapCell.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      weeklySeries: ((json['weekly_series'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarWeekPoint.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      cumulativeSeries: ((json['cumulative_series'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarCumulativePoint.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-    );
-  }
 }
 
 class SidebarPillQuota {
-  const SidebarPillQuota({
-    required this.providerId,
-    required this.displayName,
-    required this.brandKey,
-    required this.meterLabel,
-    this.windowMins,
-    required this.remainingPct,
-    required this.usedPct,
-    this.resetsAtUnixMs,
-    required this.status,
-  });
+  SidebarPillQuota.fromJson(JsonMap json)
+    : displayName = json['display_name'] as String,
+      brandKey = json['brand_key'] as String,
+      meterLabel = json['meter_label'] as String,
+      windowMins = json['window_mins'] as int?,
+      remainingPct = (json['remaining_pct'] as num).toDouble(),
+      resetsAtUnixMs = json['resets_at_unix_ms'] as int?;
 
-  final String providerId;
   final String displayName;
   final String brandKey;
   final String meterLabel;
   final int? windowMins;
   final double remainingPct;
-  final double usedPct;
   final int? resetsAtUnixMs;
-  final String status;
-
-  factory SidebarPillQuota.fromJson(Map<String, dynamic> json) {
-    return SidebarPillQuota(
-      providerId: (json['provider_id'] as String?) ?? '',
-      displayName: (json['display_name'] as String?) ?? '',
-      brandKey: (json['brand_key'] as String?) ?? 'liftgate',
-      meterLabel: (json['meter_label'] as String?) ?? 'Quota',
-      windowMins: (json['window_mins'] as num?)?.toInt(),
-      remainingPct: (json['remaining_pct'] as num?)?.toDouble() ?? 0,
-      usedPct: (json['used_pct'] as num?)?.toDouble() ?? 0,
-      resetsAtUnixMs: (json['resets_at_unix_ms'] as num?)?.toInt(),
-      status: (json['status'] as String?) ?? 'active',
-    );
-  }
 }
 
-class SidebarInstance {
-  const SidebarInstance({
-    required this.id,
-    required this.displayName,
-    required this.driver,
-    required this.brandKey,
-    required this.family,
-    required this.enabled,
-    required this.active,
-    required this.loggedIn,
-    required this.readiness,
-    required this.authSource,
-    required this.defaultModel,
-    this.endpoint,
-    required this.webUrl,
-    this.plan,
-    this.creditsBalance,
-    required this.creditsUnlimited,
-    required this.creditsMilli,
-    this.resetCredits,
-    required this.quotaBlocked,
-    this.quotaNote,
-    this.quotaError,
-    this.quotaErrorKind,
-    this.quotaFetchedAtUnixMs,
-    required this.quotaCached,
-    required this.quotaGroups,
-    this.primaryMeter,
-    required this.tokens1d,
-    required this.tokens30d,
-    required this.tokensAll,
-    required this.cost1dUsd,
-    required this.cost30dUsd,
-    required this.costAllUsd,
-    required this.cacheSavings30dUsd,
-    required this.calls1d,
-    required this.calls30d,
-    required this.unpricedCalls30d,
-    required this.dailyCostBars,
-    required this.heatmap,
-    required this.weeklySeries,
-    required this.cumulativeSeries,
-  });
+class SidebarInstance extends SidebarUsage {
+  SidebarInstance.fromJson(super.json)
+    : id = json['id'] as String,
+      displayName = json['display_name'] as String,
+      driver = json['driver'] as String,
+      brandKey = json['brand_key'] as String,
+      enabled = json['enabled'] == true,
+      active = json['active'] == true,
+      loggedIn = json['logged_in'] == true,
+      readiness = json['readiness'] as String,
+      defaultModel = json['default_model'] as String,
+      plan = json['plan'] as String?,
+      creditsBalance = json['credits_balance'] as String?,
+      creditsUnlimited = json['credits_unlimited'] == true,
+      creditsMilli = json['credits_milli'] as int? ?? 0,
+      resetCredits = json['reset_credits'] as int?,
+      quotaBlocked = json['quota_blocked'] == true,
+      quotaError = json['quota_error'] as String?,
+      quotaErrorKind = json['quota_error_kind'] as String?,
+      allMeters = [
+        for (final group
+            in (json['quota_groups'] as List? ?? const []).cast<JsonMap>())
+          ..._items(group['meters'], SidebarQuotaMeter.fromJson),
+      ],
+      primaryMeter = json['primary_meter'] == null
+          ? null
+          : SidebarQuotaMeter.fromJson(json['primary_meter'] as JsonMap),
+      super.fromJson();
 
   final String id;
   final String displayName;
   final String driver;
   final String brandKey;
-  final String family;
   final bool enabled;
   final bool active;
   final bool loggedIn;
   final String readiness;
-  final String authSource;
   final String defaultModel;
-  final String? endpoint;
-  final String webUrl;
   final String? plan;
   final String? creditsBalance;
   final bool creditsUnlimited;
   final int creditsMilli;
   final int? resetCredits;
   final bool quotaBlocked;
-  final String? quotaNote;
   final String? quotaError;
   final String? quotaErrorKind;
-  final int? quotaFetchedAtUnixMs;
-  final bool quotaCached;
-  final List<SidebarQuotaGroup> quotaGroups;
+  final List<SidebarQuotaMeter> allMeters;
   final SidebarQuotaMeter? primaryMeter;
-  final int tokens1d;
-  final int tokens30d;
-  final int tokensAll;
-  final double cost1dUsd;
-  final double cost30dUsd;
-  final double costAllUsd;
-  final double cacheSavings30dUsd;
-  final int calls1d;
-  final int calls30d;
-  final int unpricedCalls30d;
-  final List<SidebarDayPoint> dailyCostBars;
-  final List<SidebarHeatmapCell> heatmap;
-  final List<SidebarWeekPoint> weeklySeries;
-  final List<SidebarCumulativePoint> cumulativeSeries;
-
-  List<SidebarQuotaMeter> get allMeters => [
-        for (final g in quotaGroups) ...g.meters,
-      ];
-
-  factory SidebarInstance.fromJson(Map<String, dynamic> json) {
-    return SidebarInstance(
-      id: (json['id'] as String?) ?? '',
-      displayName: (json['display_name'] as String?) ?? '',
-      driver: (json['driver'] as String?) ?? '',
-      brandKey: (json['brand_key'] as String?) ?? 'liftgate',
-      family: (json['family'] as String?) ?? '',
-      enabled: (json['enabled'] as bool?) ?? false,
-      active: (json['active'] as bool?) ?? false,
-      loggedIn: (json['logged_in'] as bool?) ?? false,
-      readiness: (json['readiness'] as String?) ?? 'unknown',
-      authSource: (json['auth_source'] as String?) ?? '',
-      defaultModel: (json['default_model'] as String?) ?? '',
-      endpoint: json['endpoint'] as String?,
-      webUrl: (json['web_url'] as String?) ?? '',
-      plan: json['plan'] as String?,
-      creditsBalance: json['credits_balance'] as String?,
-      creditsUnlimited: (json['credits_unlimited'] as bool?) ?? false,
-      creditsMilli: (json['credits_milli'] as num?)?.toInt() ?? 0,
-      resetCredits: (json['reset_credits'] as num?)?.toInt(),
-      quotaBlocked: (json['quota_blocked'] as bool?) ?? false,
-      quotaNote: json['quota_note'] as String?,
-      quotaError: json['quota_error'] as String?,
-      quotaErrorKind: json['quota_error_kind'] as String?,
-      quotaFetchedAtUnixMs: (json['quota_fetched_at_unix_ms'] as num?)?.toInt(),
-      quotaCached: (json['quota_cached'] as bool?) ?? false,
-      quotaGroups: ((json['quota_groups'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarQuotaGroup.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      primaryMeter: json['primary_meter'] == null
-          ? null
-          : SidebarQuotaMeter.fromJson(json['primary_meter'] as Map<String, dynamic>),
-      tokens1d: (json['tokens_1d'] as num?)?.toInt() ?? 0,
-      tokens30d: (json['tokens_30d'] as num?)?.toInt() ?? 0,
-      tokensAll: (json['tokens_all'] as num?)?.toInt() ?? 0,
-      cost1dUsd: (json['cost_1d_usd'] as num?)?.toDouble() ?? 0,
-      cost30dUsd: (json['cost_30d_usd'] as num?)?.toDouble() ?? 0,
-      costAllUsd: (json['cost_all_usd'] as num?)?.toDouble() ?? 0,
-      cacheSavings30dUsd: (json['cache_savings_30d_usd'] as num?)?.toDouble() ?? 0,
-      calls1d: (json['calls_1d'] as num?)?.toInt() ?? 0,
-      calls30d: (json['calls_30d'] as num?)?.toInt() ?? 0,
-      unpricedCalls30d: (json['unpriced_calls_30d'] as num?)?.toInt() ?? 0,
-      dailyCostBars: ((json['daily_cost_bars'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarDayPoint.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      heatmap: ((json['heatmap'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarHeatmapCell.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      weeklySeries: ((json['weekly_series'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarWeekPoint.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-      cumulativeSeries: ((json['cumulative_series'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarCumulativePoint.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-    );
-  }
-}
-
-class SidebarQuotaGroup {
-  const SidebarQuotaGroup({
-    required this.id,
-    required this.label,
-    this.models,
-    required this.meters,
-  });
-
-  final String id;
-  final String label;
-  final String? models;
-  final List<SidebarQuotaMeter> meters;
-
-  factory SidebarQuotaGroup.fromJson(Map<String, dynamic> json) {
-    return SidebarQuotaGroup(
-      id: (json['id'] as String?) ?? '',
-      label: (json['label'] as String?) ?? '',
-      models: json['models'] as String?,
-      meters: ((json['meters'] as List<dynamic>?) ?? const [])
-          .map((e) => SidebarQuotaMeter.fromJson(e as Map<String, dynamic>))
-          .toList(growable: false),
-    );
-  }
 }
 
 class SidebarQuotaMeter {
-  const SidebarQuotaMeter({
-    required this.groupId,
-    required this.groupLabel,
-    required this.id,
-    required this.label,
-    this.windowMins,
-    this.remainingPct,
-    this.usedPct,
-    this.resetsAtUnixMs,
-    required this.status,
-    this.note,
-    this.windowUsd,
-    this.remainingUsd,
-    this.usedUsd,
-    this.lastHourUsd,
-    this.confidence,
-  });
+  SidebarQuotaMeter.fromJson(JsonMap json)
+    : groupId = json['group_id'] as String,
+      groupLabel = json['group_label'] as String,
+      id = json['id'] as String,
+      label = json['label'] as String,
+      windowMins = json['window_mins'] as int?,
+      remainingPct = (json['remaining_pct'] as num?)?.toDouble(),
+      usedPct = (json['used_pct'] as num?)?.toDouble(),
+      resetsAtUnixMs = json['resets_at_unix_ms'] as int?,
+      windowUsd = (json['window_usd'] as num?)?.toDouble(),
+      remainingUsd = (json['remaining_usd'] as num?)?.toDouble();
 
   final String groupId;
   final String groupLabel;
@@ -734,148 +450,104 @@ class SidebarQuotaMeter {
   final double? remainingPct;
   final double? usedPct;
   final int? resetsAtUnixMs;
-  final String status;
-  final String? note;
   final double? windowUsd;
   final double? remainingUsd;
-  final double? usedUsd;
-  final double? lastHourUsd;
-  final String? confidence;
 
   String get uniqueKey => '$groupId::$id';
+}
 
-  factory SidebarQuotaMeter.fromJson(Map<String, dynamic> json) {
-    return SidebarQuotaMeter(
-      groupId: (json['group_id'] as String?) ?? '',
-      groupLabel: (json['group_label'] as String?) ?? '',
-      id: (json['id'] as String?) ?? '',
-      label: (json['label'] as String?) ?? '',
-      windowMins: (json['window_mins'] as num?)?.toInt(),
-      remainingPct: (json['remaining_pct'] as num?)?.toDouble(),
-      usedPct: (json['used_pct'] as num?)?.toDouble(),
-      resetsAtUnixMs: (json['resets_at_unix_ms'] as num?)?.toInt(),
-      status: (json['status'] as String?) ?? 'active',
-      note: json['note'] as String?,
-      windowUsd: (json['window_usd'] as num?)?.toDouble(),
-      remainingUsd: (json['remaining_usd'] as num?)?.toDouble(),
-      usedUsd: (json['used_usd'] as num?)?.toDouble(),
-      lastHourUsd: (json['last_hour_usd'] as num?)?.toDouble(),
-      confidence: json['confidence'] as String?,
+/// A missing period is distinct from zero. Only expand the chart for the
+/// account on screen. UTC here represents a calendar date, not a local instant.
+class SidebarUsage {
+  SidebarUsage.fromJson(JsonMap json)
+    : tokens1d = json['tokens_1d'] as int?,
+      tokens30d = json['tokens_30d'] as int?,
+      tokensAll = json['tokens_all'] as int?,
+      cost1dUsd = (json['cost_1d_usd'] as num?)?.toDouble(),
+      cost30dUsd = (json['cost_30d_usd'] as num?)?.toDouble(),
+      cacheSavings30dUsd =
+          (json['cache_savings_30d_usd'] as num?)?.toDouble() ?? 0,
+      calls30d = json['calls_30d'] as int?,
+      _firstDay = json['first_day'] as String?,
+      _count = (json['day_count'] as int? ?? 0).clamp(0, 182),
+      _days = json['days'] as JsonMap? ?? const {};
+
+  final int? tokens1d;
+  final int? tokens30d;
+  final int? tokensAll;
+  final double? cost1dUsd;
+  final double? cost30dUsd;
+  final double cacheSavings30dUsd;
+  final int? calls30d;
+  final String? _firstDay;
+  final int _count;
+  final JsonMap _days;
+  bool get hasSeries => tokens30d != null;
+
+  late final List<SidebarDayPoint> heatmap = _buildDays();
+  late final List<SidebarDayPoint> dailyCostBars = heatmap.sublist(
+    math.max(0, heatmap.length - 21),
+  );
+  late final List<SidebarDayPoint> weeklySeries = _rollup(weekly: true);
+  late final List<SidebarDayPoint> cumulativeSeries = _rollup(weekly: false);
+
+  List<SidebarDayPoint> _buildDays() {
+    if (_firstDay == null) return const [];
+    final start = DateTime.parse('${_firstDay}T00:00:00Z');
+    final max = _days.values.fold<int>(
+      0,
+      (prev, d) => math.max(prev, d['tokens'] as int),
     );
+    return List.generate(_count, (i) {
+      final day = _days['$i'] as JsonMap?;
+      final value = day?['tokens'] as int? ?? 0;
+      final level = value == 0
+          ? 0
+          : (math.log(value + 1) / math.log(max + 1) * 4).ceil();
+      return SidebarDayPoint(
+        start.add(Duration(days: i)),
+        value,
+        (day?['cost_usd'] as num?)?.toDouble() ?? 0,
+        level,
+      );
+    }, growable: false);
+  }
+
+  List<SidebarDayPoint> _rollup({required bool weekly}) {
+    final result = <SidebarDayPoint>[];
+    var tokens = 0;
+    var cost = 0.0;
+    for (var i = 0; i < heatmap.length; i++) {
+      final day = heatmap[i];
+      tokens += day.tokens;
+      cost += day.costUsd;
+      if (!weekly || i % 7 == 6 || i == heatmap.length - 1) {
+        final date = weekly ? heatmap[i - i % 7].date : day.date;
+        result.add(SidebarDayPoint(date, tokens, cost, 0));
+        if (weekly) {
+          tokens = 0;
+          cost = 0;
+        }
+      }
+    }
+    return result;
   }
 }
 
 class SidebarDayPoint {
-  const SidebarDayPoint({
-    required this.dateIso,
-    required this.shortLabel,
-    required this.costUsd,
-    required this.tokens,
-    required this.calls,
-  });
-
-  final String dateIso;
-  final String shortLabel;
-  final double costUsd;
-  final int tokens;
-  final int calls;
-
-  factory SidebarDayPoint.fromJson(Map<String, dynamic> json) {
-    return SidebarDayPoint(
-      dateIso: (json['date_iso'] as String?) ?? '',
-      shortLabel: (json['short_label'] as String?) ?? '',
-      costUsd: (json['cost_usd'] as num?)?.toDouble() ?? 0,
-      tokens: (json['tokens'] as num?)?.toInt() ?? 0,
-      calls: (json['calls'] as num?)?.toInt() ?? 0,
-    );
-  }
-}
-
-class SidebarHeatmapCell {
-  const SidebarHeatmapCell({
-    required this.dateIso,
-    required this.month,
-    required this.day,
-    required this.weekday,
-    required this.tokens,
-    required this.costUsd,
-    required this.calls,
-    required this.level,
-  });
-
-  final String dateIso;
-  final int month;
-  final int day;
-  final int weekday;
+  const SidebarDayPoint(this.date, this.tokens, this.costUsd, this.level);
+  final DateTime date;
   final int tokens;
   final double costUsd;
-  final int calls;
   final int level;
 
-  factory SidebarHeatmapCell.fromJson(Map<String, dynamic> json) {
-    return SidebarHeatmapCell(
-      dateIso: (json['date_iso'] as String?) ?? '',
-      month: (json['month'] as num?)?.toInt() ?? 1,
-      day: (json['day'] as num?)?.toInt() ?? 1,
-      weekday: (json['weekday'] as num?)?.toInt() ?? 0,
-      tokens: (json['tokens'] as num?)?.toInt() ?? 0,
-      costUsd: (json['cost_usd'] as num?)?.toDouble() ?? 0,
-      calls: (json['calls'] as num?)?.toInt() ?? 0,
-      level: (json['level'] as num?)?.toInt() ?? 0,
-    );
-  }
+  int get month => date.month;
+  String get dateIso => date.toIso8601String().substring(0, 10);
+  String get shortLabel => '${date.month}/${date.day}';
 }
 
-class SidebarWeekPoint {
-  const SidebarWeekPoint({
-    required this.weekStartIso,
-    required this.label,
-    required this.tokens,
-    required this.costUsd,
-    required this.calls,
-  });
-
-  final String weekStartIso;
-  final String label;
-  final int tokens;
-  final double costUsd;
-  final int calls;
-
-  factory SidebarWeekPoint.fromJson(Map<String, dynamic> json) {
-    return SidebarWeekPoint(
-      weekStartIso: (json['week_start_iso'] as String?) ?? '',
-      label: (json['label'] as String?) ?? '',
-      tokens: (json['tokens'] as num?)?.toInt() ?? 0,
-      costUsd: (json['cost_usd'] as num?)?.toDouble() ?? 0,
-      calls: (json['calls'] as num?)?.toInt() ?? 0,
-    );
-  }
-}
-
-class SidebarCumulativePoint {
-  const SidebarCumulativePoint({
-    required this.dateIso,
-    required this.shortLabel,
-    required this.cumulativeTokens,
-    required this.cumulativeCostUsd,
-  });
-
-  final String dateIso;
-  final String shortLabel;
-  final int cumulativeTokens;
-  final double cumulativeCostUsd;
-
-  factory SidebarCumulativePoint.fromJson(Map<String, dynamic> json) {
-    return SidebarCumulativePoint(
-      dateIso: (json['date_iso'] as String?) ?? '',
-      shortLabel: (json['short_label'] as String?) ?? '',
-      cumulativeTokens: (json['cumulative_tokens'] as num?)?.toInt() ?? 0,
-      cumulativeCostUsd: (json['cumulative_cost_usd'] as num?)?.toDouble() ?? 0,
-    );
-  }
-}
-
-String formatCompactTokens(int tokens) {
+String formatCompactTokens(int? tokens) {
+  if (tokens == null) return "—";
   if (tokens >= 1000000000) {
     return '${(tokens / 1000000000).toStringAsFixed(1)}B';
   }
@@ -888,7 +560,8 @@ String formatCompactTokens(int tokens) {
   return '$tokens';
 }
 
-String formatUsd(double usd, {bool compactLarge = false}) {
+String formatUsd(double? usd, {bool compactLarge = false}) {
+  if (usd == null) return "—";
   if (!usd.isFinite || usd <= 0) return '\$0';
   if (compactLarge && usd >= 100) {
     final rounded = usd.round();
@@ -968,7 +641,8 @@ final RegExp _genericWindowLabelRe = RegExp(
   caseSensitive: false,
 );
 
-bool _isGenericQuotaLabel(String raw) => _genericWindowLabelRe.hasMatch(raw.trim());
+bool _isGenericQuotaLabel(String raw) =>
+    _genericWindowLabelRe.hasMatch(raw.trim());
 
 /// Formats a quota meter title in Chinese or English while preserving provider-specific
 /// model/pool names (such as `Claude Opus` or `Flash`).
@@ -1003,7 +677,7 @@ String localizedMeterLabel(SidebarQuotaMeter? meter, {required bool zh}) {
 String localizedReadiness(String readiness, {required bool zh}) {
   switch (readiness.trim().toLowerCase()) {
     case 'ready':
-      return zh ? '已登录' : 'Ready';
+      return zh ? '待验证' : 'Unverified';
     case 'missing_credentials':
       return zh ? '未登录' : 'Sign in needed';
     case 'disabled':

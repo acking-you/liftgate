@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'models/sidebar_models.dart';
@@ -7,53 +11,31 @@ import 'theme/obsidian_theme.dart';
 import 'widgets/collapsed_pill.dart';
 import 'widgets/expanded_panel.dart';
 
-Future<void> main(List<String> args) async {
+void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
-  final launchConfig = SidebarLaunchConfig.fromArgs(args);
-  final controller = SidebarController(
-    launchConfig: launchConfig,
-    shell: NativeDesktopShell(),
-  );
-  await controller.initialize();
+  final shell = NativeDesktopShell();
+  final config = SidebarLaunchConfig.fromArgs(args);
+  final controller = SidebarController(launchConfig: config, shell: shell);
+  if (!shell.claim(config, controller.reopen)) exit(0);
+  // Size the native window immediately, without waiting for a network read.
+  unawaited(controller.initialize());
   runApp(LiftgateSidebarApp(controller: controller));
 }
 
-class LiftgateSidebarApp extends StatelessWidget {
-  const LiftgateSidebarApp({
-    super.key,
-    required this.controller,
-  });
+class LiftgateSidebarApp extends StatefulWidget {
+  const LiftgateSidebarApp({super.key, required this.controller});
 
   final SidebarController controller;
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        return MaterialApp(
-          title: controller.zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar',
-          locale: controller.zh ? const Locale('zh') : const Locale('en'),
-          debugShowCheckedModeBanner: false,
-          theme: buildObsidianTheme(),
-          home: _SidebarRootScaffold(controller: controller),
-        );
-      },
-    );
-  }
+  State<LiftgateSidebarApp> createState() => _LiftgateSidebarAppState();
 }
 
-class _SidebarRootScaffold extends StatefulWidget {
-  const _SidebarRootScaffold({required this.controller});
-
-  final SidebarController controller;
-
-  @override
-  State<_SidebarRootScaffold> createState() => _SidebarRootScaffoldState();
-}
-
-class _SidebarRootScaffoldState extends State<_SidebarRootScaffold>
+class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
     with WidgetsBindingObserver {
+  final _theme = buildObsidianTheme();
+  SidebarController get controller => widget.controller;
+
   @override
   void initState() {
     super.initState();
@@ -67,48 +49,69 @@ class _SidebarRootScaffoldState extends State<_SidebarRootScaffold>
   }
 
   @override
-  void didChangeLocales(List<Locale>? locales) {
-    widget.controller.handleSystemLocalesChanged();
+  void didChangeLocales(List<Locale>? locales) =>
+      controller.handleSystemLocalesChanged();
+
+  void _escape() {
+    if (controller.showSettings || controller.showWebLinks) {
+      controller.closeOverlays();
+    } else if (controller.selectedInstance != null) {
+      controller.selectOverview();
+    } else {
+      controller.setExpanded(false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final controller = widget.controller;
     return ListenableBuilder(
       listenable: controller,
-      builder: (context, _) {
-        final expanded = controller.expanded;
-        final isTopBar = controller.resolvedPlacement == DockPlacement.top;
-
-        return Material(
-          type: MaterialType.transparency,
-          child: Padding(
-            padding: expanded
-                ? const EdgeInsets.all(4)
-                : const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              child: expanded
-                  ? KeyedSubtree(
-                      key: const ValueKey<String>('expanded'),
-                      child: ExpandedHudPanel(controller: controller),
-                    )
-                  : Align(
-                      key: const ValueKey<String>('collapsed'),
-                      alignment: isTopBar
+      builder: (context, _) => MaterialApp(
+        title: controller.zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar',
+        debugShowCheckedModeBanner: false,
+        theme: _theme,
+        home: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): _escape,
+            SingleActivator(
+              LogicalKeyboardKey.keyR,
+              meta: Platform.isMacOS,
+              control: !Platform.isMacOS,
+            ): () =>
+                controller.refresh(forceQuota: true),
+          },
+          child: Focus(
+            autofocus: true,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Padding(
+                padding: controller.expanded
+                    ? const EdgeInsets.all(4)
+                    : const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                child: LayoutBuilder(
+                  builder: (context, size) {
+                    // Native resizing can straddle a Flutter frame. Never lay
+                    // out the expanded panel in a pill-sized window.
+                    if (controller.expanded && size.maxHeight >= 240) {
+                      return ExpandedHudPanel(controller: controller);
+                    }
+                    return Align(
+                      alignment:
+                          controller.resolvedPlacement == DockPlacement.top
                           ? Alignment.topCenter
                           : Alignment.bottomRight,
                       child: CollapsedBarPill(
                         controller: controller,
                         onTap: () => controller.setExpanded(true),
                       ),
-                    ),
+                    );
+                  },
+                ),
+              ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

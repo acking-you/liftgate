@@ -7,10 +7,7 @@ import '../state/sidebar_controller.dart';
 import '../theme/obsidian_theme.dart';
 
 class SettingsSheet extends StatelessWidget {
-  const SettingsSheet({
-    super.key,
-    required this.controller,
-  });
+  const SettingsSheet({super.key, required this.controller});
 
   final SidebarController controller;
 
@@ -335,7 +332,9 @@ class SettingsSheet extends StatelessWidget {
     required VoidCallback onTap,
     bool danger = false,
   }) {
-    final fg = danger ? ObsidianColors.quotaCritical : ObsidianColors.textPrimary;
+    final fg = danger
+        ? ObsidianColors.quotaCritical
+        : ObsidianColors.textPrimary;
     return GestureDetector(
       onTap: onTap,
       child: MouseRegion(

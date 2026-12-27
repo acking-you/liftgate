@@ -10,17 +10,13 @@ class ActivityHeatmapSection extends StatefulWidget {
     super.key,
     required this.mode,
     required this.onModeChanged,
-    required this.heatmap,
-    required this.weeklySeries,
-    required this.cumulativeSeries,
+    required this.usage,
     required this.zh,
   });
 
   final ActivityMode mode;
   final ValueChanged<ActivityMode> onModeChanged;
-  final List<SidebarHeatmapCell> heatmap;
-  final List<SidebarWeekPoint> weeklySeries;
-  final List<SidebarCumulativePoint> cumulativeSeries;
+  final SidebarUsage usage;
   final bool zh;
 
   @override
@@ -35,7 +31,7 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
   @override
   void didUpdateWidget(covariant ActivityHeatmapSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.mode != widget.mode) {
+    if (oldWidget.mode != widget.mode || oldWidget.usage != widget.usage) {
       _hoverSummary = null;
       _hoveredCellIndex = null;
       _hoveredBarIndex = null;
@@ -45,6 +41,17 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
   @override
   Widget build(BuildContext context) {
     final zh = widget.zh;
+    if (!widget.usage.hasSeries) {
+      return Text(
+        zh
+            ? '用量历史暂不可用，请稍后刷新。'
+            : 'Usage history is unavailable. Try refreshing later.',
+        style: const TextStyle(
+          color: ObsidianColors.textSecondary,
+          fontSize: 12,
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -89,7 +96,7 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
   }
 
   Widget _buildDailyHeatmap() {
-    final cells = widget.heatmap;
+    final cells = widget.usage.heatmap;
     if (cells.isEmpty) {
       return const SizedBox(height: 104);
     }
@@ -128,7 +135,9 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
                     .floor()
                     .clamp(0, rows - 1);
                 final idx = col * rows + row;
-                if (idx >= 0 && idx < cells.length && idx != _hoveredCellIndex) {
+                if (idx >= 0 &&
+                    idx < cells.length &&
+                    idx != _hoveredCellIndex) {
                   final c = cells[idx];
                   setState(() {
                     _hoveredCellIndex = idx;
@@ -170,7 +179,10 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
                 children: <Widget>[
                   for (final entry in monthLabels.entries)
                     Positioned(
-                      left: (entry.key * colWidth).clamp(0.0, math.max(0.0, constraints.maxWidth - 28)),
+                      left: (entry.key * colWidth).clamp(
+                        0.0,
+                        math.max(0.0, constraints.maxWidth - 28),
+                      ),
                       child: Text(
                         entry.value,
                         style: const TextStyle(
@@ -190,7 +202,7 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
   }
 
   Widget _buildWeeklyChart() {
-    final series = widget.weeklySeries;
+    final series = widget.usage.weeklySeries;
     if (series.isEmpty) return const SizedBox(height: 106);
 
     return LayoutBuilder(
@@ -208,7 +220,7 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
               setState(() {
                 _hoveredBarIndex = idx;
                 _hoverSummary =
-                    '${p.weekStartIso} · ${formatCompactTokens(p.tokens)} · ${formatUsd(p.costUsd)}';
+                    '${p.dateIso} · ${formatCompactTokens(p.tokens)} · ${formatUsd(p.costUsd)}';
               });
             }
           },
@@ -236,7 +248,7 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
   }
 
   Widget _buildCumulativeChart() {
-    final series = widget.cumulativeSeries;
+    final series = widget.usage.cumulativeSeries;
     if (series.isEmpty) return const SizedBox(height: 106);
 
     return LayoutBuilder(
@@ -254,7 +266,7 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
               setState(() {
                 _hoveredBarIndex = idx;
                 _hoverSummary =
-                    '${p.dateIso} · ${formatCompactTokens(p.cumulativeTokens)} · ${formatUsd(p.cumulativeCostUsd)}';
+                    '${p.dateIso} · ${formatCompactTokens(p.tokens)} · ${formatUsd(p.costUsd)}';
               });
             }
           },
@@ -283,8 +295,18 @@ class _ActivityHeatmapSectionState extends State<ActivityHeatmapSection> {
 
   static String _enMonth(int m) {
     const names = <String>[
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     return names[(m - 1).clamp(0, 11)];
   }
@@ -357,7 +379,7 @@ class _HeatmapPainter extends CustomPainter {
     required this.hoveredIndex,
   });
 
-  final List<SidebarHeatmapCell> cells;
+  final List<SidebarDayPoint> cells;
   final int cols;
   final int? hoveredIndex;
 
@@ -383,8 +405,7 @@ class _HeatmapPainter extends CustomPainter {
 
       // Soft left-edge fade matching the sleek reference HUD aesthetic.
       final fade = col < 5 ? (0.18 + 0.164 * col) : 1.0;
-      final levelColor =
-          ObsidianColors.heatmapRamp[cell.level.clamp(0, 4)];
+      final levelColor = ObsidianColors.heatmapRamp[cell.level.clamp(0, 4)];
       final isHovered = hoveredIndex == idx;
 
       final rect = RRect.fromRectAndRadius(
@@ -419,12 +440,9 @@ class _HeatmapPainter extends CustomPainter {
 }
 
 class _WeeklyBarsPainter extends CustomPainter {
-  const _WeeklyBarsPainter({
-    required this.series,
-    required this.hoveredIndex,
-  });
+  const _WeeklyBarsPainter({required this.series, required this.hoveredIndex});
 
-  final List<SidebarWeekPoint> series;
+  final List<SidebarDayPoint> series;
   final int? hoveredIndex;
 
   @override
@@ -441,10 +459,15 @@ class _WeeklyBarsPainter extends CustomPainter {
 
     for (var i = 0; i < count; i++) {
       final w = series[i];
-      final ratio = maxTokens > 0 ? (w.tokens / maxTokens).clamp(0.0, 1.0) : 0.0;
+      final ratio = maxTokens > 0
+          ? (w.tokens / maxTokens).clamp(0.0, 1.0)
+          : 0.0;
       final h = ratio <= 0
           ? 3.0
-          : (6.0 + (size.height - 14.0) * math.pow(ratio, 0.75)).clamp(6.0, size.height - 8);
+          : (6.0 + (size.height - 14.0) * math.pow(ratio, 0.75)).clamp(
+              6.0,
+              size.height - 8,
+            );
       final x = startX + i * (barW + gap);
       final y = size.height - 4 - h;
       final isHovered = hoveredIndex == i;
@@ -470,7 +493,8 @@ class _WeeklyBarsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _WeeklyBarsPainter oldDelegate) {
-    return oldDelegate.series != series || oldDelegate.hoveredIndex != hoveredIndex;
+    return oldDelegate.series != series ||
+        oldDelegate.hoveredIndex != hoveredIndex;
   }
 }
 
@@ -480,13 +504,13 @@ class _CumulativeAreaPainter extends CustomPainter {
     required this.hoveredIndex,
   });
 
-  final List<SidebarCumulativePoint> series;
+  final List<SidebarDayPoint> series;
   final int? hoveredIndex;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (series.length < 2) return;
-    final maxTokens = series.last.cumulativeTokens;
+    final maxTokens = series.last.tokens;
     final linePath = Path();
     final fillPath = Path();
     const topPad = 10.0;
@@ -496,7 +520,7 @@ class _CumulativeAreaPainter extends CustomPainter {
     Offset pointAt(int i) {
       final x = (i / (series.length - 1)) * size.width;
       final ratio = maxTokens > 0
-          ? (series[i].cumulativeTokens / maxTokens).clamp(0.0, 1.0)
+          ? (series[i].tokens / maxTokens).clamp(0.0, 1.0)
           : 0.0;
       final y = topPad + plotH * (1.0 - ratio);
       return Offset(x, y);
@@ -553,16 +577,13 @@ class _CumulativeAreaPainter extends CustomPainter {
         4.2,
         Paint()..color = ObsidianColors.quotaHealthyStart,
       );
-      canvas.drawCircle(
-        pt,
-        2.0,
-        Paint()..color = Colors.white,
-      );
+      canvas.drawCircle(pt, 2.0, Paint()..color = Colors.white);
     }
   }
 
   @override
   bool shouldRepaint(covariant _CumulativeAreaPainter oldDelegate) {
-    return oldDelegate.series != series || oldDelegate.hoveredIndex != hoveredIndex;
+    return oldDelegate.series != series ||
+        oldDelegate.hoveredIndex != hoveredIndex;
   }
 }

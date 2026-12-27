@@ -44,7 +44,7 @@ class _CollapsedBarPillState extends State<CollapsedBarPill> {
     if (c.ffiError != null) {
       ringColor = ObsidianColors.quotaCritical;
       ringFraction = 1.0;
-      primaryText = zh ? 'FFI 异常' : 'FFI Error';
+      primaryText = zh ? '加载失败' : 'Load failed';
       secondaryText = zh ? '点击查看' : 'Inspect';
     } else if (snap == null) {
       ringColor = ObsidianColors.textMuted;
@@ -55,7 +55,11 @@ class _CollapsedBarPillState extends State<CollapsedBarPill> {
       ringColor = ObsidianColors.quotaWarn;
       ringFraction = 0.25;
       primaryText = 'Liftgate';
-      secondaryText = zh ? '离线 · 点击启动' : 'Offline';
+      secondaryText = snap.gateway.starting
+          ? (zh ? '启动中' : 'Starting')
+          : snap.gateway.error == 'access_denied'
+          ? (zh ? '需授权' : 'Sign in')
+          : (zh ? '离线' : 'Offline');
     } else if (pill != null) {
       ringColor = ObsidianColors.quotaColorForRemaining(pill.remainingPct);
       ringFraction = (pill.remainingPct / 100.0).clamp(0.05, 1.0);
@@ -81,8 +85,8 @@ class _CollapsedBarPillState extends State<CollapsedBarPill> {
     final chevronIcon = widget.isAttachedFooter
         ? Icons.keyboard_arrow_up_rounded
         : (isTopBar
-            ? Icons.keyboard_arrow_down_rounded
-            : Icons.keyboard_arrow_up_rounded);
+              ? Icons.keyboard_arrow_down_rounded
+              : Icons.keyboard_arrow_up_rounded);
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -127,24 +131,34 @@ class _CollapsedBarPillState extends State<CollapsedBarPill> {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                primaryText,
-                style: const TextStyle(
-                  color: ObsidianColors.textPrimary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: tabularDigits,
+              Flexible(
+                flex: 3,
+                child: Text(
+                  primaryText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: ObsidianColors.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: tabularDigits,
+                  ),
                 ),
               ),
               if (secondaryText.isNotEmpty) ...<Widget>[
                 const SizedBox(width: 8),
-                Text(
-                  secondaryText,
-                  style: const TextStyle(
-                    color: ObsidianColors.textSecondary,
-                    fontSize: 11.8,
-                    fontWeight: FontWeight.w500,
-                    fontFeatures: tabularDigits,
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    secondaryText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: ObsidianColors.textSecondary,
+                      fontSize: 11.8,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: tabularDigits,
+                    ),
                   ),
                 ),
               ],
@@ -167,10 +181,7 @@ class _CollapsedBarPillState extends State<CollapsedBarPill> {
 }
 
 class _QuotaRingPainter extends CustomPainter {
-  const _QuotaRingPainter({
-    required this.color,
-    required this.fraction,
-  });
+  const _QuotaRingPainter({required this.color, required this.fraction});
 
   final Color color;
   final double fraction;

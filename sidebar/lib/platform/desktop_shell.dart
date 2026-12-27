@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:nativeapi/nativeapi.dart' as na;
@@ -36,56 +39,49 @@ abstract interface class DesktopShell {
   void dispose();
 }
 
-class NoopDesktopShell implements DesktopShell {
-  @override
-  Future<void> initialize({
-    required DockPlacement placement,
-    required bool expanded,
-    required bool zh,
-    required VoidCallback onToggle,
-    required VoidCallback onBlur,
-    required VoidCallback onRefreshQuota,
-    required void Function(String? route) onOpenWeb,
-    required VoidCallback onQuit,
-  }) async {}
-
-  @override
-  Future<void> applyLayout({
-    required DockPlacement placement,
-    required bool expanded,
-    bool animate = true,
-    bool focusOnExpand = true,
-  }) async {}
-
-  @override
-  Future<void> updateTraySummary(String? summaryText, {required bool zh}) async {}
-
-  @override
-  Future<void> quit() async {}
-
-  @override
-  void dispose() {}
-}
-
 class NativeDesktopShell implements DesktopShell {
-  static const Size collapsedSizeMac = Size(292, 46);
-  static const Size collapsedSizeCorner = Size(298, 48);
-  static const Size expandedSizeMac = Size(534, 658);
-  static const Size expandedSizeCorner = Size(534, 616);
+  static const _display = MethodChannel('liftgate/sidebar/display');
+  static const _app = na.Application.instance;
+  static const _screens = na.DisplayManager.instance;
 
   na.Window? _window;
-  na.ListenerId? _windowListenerId;
-  na.TrayIcon? _trayIcon;
-  na.ListenerId? _trayListenerId;
-  final List<na.MenuItem> _menuItems = <na.MenuItem>[];
-  na.Shortcut? _globalShortcut;
-  bool _suppressBlurUntilSettled = false;
-  Timer? _blurGuardTimer;
-  VoidCallback? _onToggle;
-  VoidCallback? _onRefreshQuota;
-  void Function(String? route)? _onOpenWeb;
-  VoidCallback? _onQuit;
-  bool? _trayMenuZh;
+  na.TrayIcon? _tray;
+  na.Shortcut? _shortcut;
+  na.ListenerId? _appListener, _windowListener, _displayListener, _trayListener;
+  final _actions =
+      <({na.MenuItem item, na.ListenerId listener, String zh, String en})>[];
+  bool? _menuZh;
+  String? _summary;
+  na.DisplayId? _displayId;
+  Timer? _layoutTimer;
+  bool _expanded = false;
+  DockPlacement _placement = DockPlacement.auto;
+
+  /// A later launch may reveal the same window. Never forward credentials,
+  /// paths, gateway choices or actions to another process.
+  bool claim(
+    SidebarLaunchConfig config,
+    void Function(SidebarLaunchConfig) reopen,
+  ) {
+    final dir = config.sidebarDirectory.absolute;
+    final path = dir.existsSync() ? dir.resolveSymbolicLinksSync() : dir.path;
+    final key = Platform.isWindows ? path.toLowerCase() : path;
+    final id =
+        'dev.liftgate.sidebar|$key|${config.listen ?? ''}|${config.remote ?? ''}';
+    final options = [
+      if (config.initialEdge case final edge?) '--edge=${edge.toWire()}',
+      if (config.initialLocale case final lang?) '--lang=${lang.toWire()}',
+    ];
+    if (!_app.requestSingleInstanceLock(id, options)) return false;
+    _appListener = _app.addListener((event) {
+      if (event is na.ApplicationSecondInstanceEvent) {
+        reopen(SidebarLaunchConfig.fromArgs(event.arguments));
+      } else if (event is na.ApplicationReopenedEvent) {
+        reopen(const SidebarLaunchConfig());
+      }
+    });
+    return true;
+  }
 
   @override
   Future<void> initialize({
@@ -98,157 +94,121 @@ class NativeDesktopShell implements DesktopShell {
     required void Function(String? route) onOpenWeb,
     required VoidCallback onQuit,
   }) async {
-    try {
-      final win = na.WindowManager.instance.getCurrent();
-      _window = win;
-      if (win != null) {
-        win.title = 'Liftgate Sidebar';
+    final win = _window = na.WindowManager.instance.getCurrent();
+    if (win != null) {
+      win.title = 'Liftgate Sidebar';
+      // The Windows and macOS hosts start borderless, before Flutter paints.
+      if (Platform.isLinux) {
         win.titleBarStyle = na.TitleBarStyle.hidden;
-        win.isWindowControlButtonsVisible = false;
         win.isResizable = false;
         win.isMovable = false;
-        win.isMinimizable = false;
-        win.isMaximizable = false;
-        win.isFullScreenable = false;
-        win.hasShadow = false;
-        win.isAlwaysOnTop = true;
-        win.isVisibleOnAllWorkspaces = true;
-        win.isVisibleInTaskbar = false;
-        win.backgroundColor = Colors.transparent.toNative();
-
-        _windowListenerId = win.addListener((na.WindowEvent event) {
-          if (event is na.WindowBlurredEvent && !_suppressBlurUntilSettled) {
-            onBlur();
+      }
+      win.hasShadow = false;
+      win.isVisibleInTaskbar = false;
+      win.isAlwaysOnTop = true;
+      win.isVisibleOnAllWorkspaces = true;
+      win.backgroundColor = Colors.transparent.toNative();
+      _windowListener = win.addListener((event) {
+        if (event is na.WindowBlurredEvent && _expanded && !win.isFocused) {
+          onBlur();
+        } else if (event is na.WindowScaleFactorChangedEvent) {
+          _scheduleLayout();
+        }
+      });
+      _displayListener = _screens.addListener((_) => _scheduleLayout());
+      if (Platform.isWindows) {
+        _display.setMethodCallHandler((_) async => _scheduleLayout());
+      }
+      await applyLayout(
+        placement: placement,
+        expanded: expanded,
+        animate: false,
+        focusOnExpand: false,
+      );
+      // The Windows runner reveals the tool window after its first frame.
+      if (!Platform.isWindows) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_window == null) return;
+          if (_expanded) {
+            win.show();
+          } else {
+            win.showInactive();
           }
         });
       }
-    } catch (_) {
-      // Keep running even if a compositor restricts specific window hints.
     }
 
-    await applyLayout(
-      placement: placement,
-      expanded: expanded,
-      animate: false,
-      focusOnExpand: expanded,
-    );
+    void toggle() {
+      if (!_expanded) _displayId = null;
+      onToggle();
+    }
 
-    await _setupTray(
-      zh: zh,
-      onToggle: onToggle,
-      onRefreshQuota: onRefreshQuota,
-      onOpenWeb: onOpenWeb,
-      onQuit: onQuit,
-    );
-    _registerShortcut(onToggle);
-  }
-
-  Future<void> _setupTray({
-    required bool zh,
-    required VoidCallback onToggle,
-    required VoidCallback onRefreshQuota,
-    required void Function(String? route) onOpenWeb,
-    required VoidCallback onQuit,
-  }) async {
-    _onToggle = onToggle;
-    _onRefreshQuota = onRefreshQuota;
-    _onOpenWeb = onOpenWeb;
-    _onQuit = onQuit;
+    final accelerator = Platform.isMacOS ? 'Cmd+Shift+L' : 'Ctrl+Shift+L';
     try {
-      final tray = na.TrayIcon.create();
-      if (tray == null) return;
-      _trayIcon = tray;
-
-      final image = ImageAsset.fromAsset('assets/icons/liftgate.png');
-      tray.icon = image;
-      tray.iconSize = const na.Size(width: 18, height: 18);
-      tray.setTooltip(zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar');
-      _rebuildTrayMenu(zh: zh);
-
-      _trayListenerId = tray.addListener((na.TrayIconEvent event) {
-        if (event is na.TrayIconClickedEvent) {
-          onToggle();
-        }
-      });
-      tray.setVisible(true);
-    } catch (_) {
-      // Tray integration is optional (e.g., minimal Linux window managers).
-    }
-  }
-
-  void _rebuildTrayMenu({required bool zh}) {
-    final tray = _trayIcon;
-    final onToggle = _onToggle;
-    final onRefreshQuota = _onRefreshQuota;
-    final onOpenWeb = _onOpenWeb;
-    final onQuit = _onQuit;
-    if (tray == null ||
-        onToggle == null ||
-        onRefreshQuota == null ||
-        onOpenWeb == null ||
-        onQuit == null) {
-      return;
-    }
-    _trayMenuZh = zh;
-    _menuItems.clear();
-    final shortcut = Platform.isMacOS ? '⇧⌘L' : 'Ctrl+Shift+L';
-    final menu = na.Menu.create();
-    if (menu == null) return;
-
-    void addAction(String label, VoidCallback handler) {
-      final item = na.MenuItem.createWithLabelAndType(
-        label,
-        na.MenuItemType.normal,
-      );
-      if (item == null) return;
-      item.addListener((na.MenuEvent event) {
-        if (event is na.MenuItemClickedEvent) handler();
-      });
-      menu.addItem(item);
-      _menuItems.add(item);
-    }
-
-    void addSeparator() {
-      final sep = na.MenuItem.createWithLabelAndType(
-        '',
-        na.MenuItemType.separator,
-      );
-      if (sep != null) {
-        menu.addItem(sep);
-        _menuItems.add(sep);
+      final shortcuts = na.ShortcutManager.instance;
+      if (shortcuts.isSupported()) {
+        _shortcut = shortcuts.registerWithOptions(
+          na.ShortcutOptions(
+            accelerator: accelerator,
+            callback: toggle,
+            description: 'Toggle Liftgate Sidebar',
+            scope: na.ShortcutScope.global,
+            enabled: true,
+          ),
+        );
       }
+    } on Exception {
+      // Another application can own the accelerator.
     }
+    final tray = _tray = na.TrayIcon.create();
+    if (tray == null) return;
+    tray.icon = ImageAsset.fromAsset('assets/icons/liftgate.png');
+    tray.iconSize = const na.Size(width: 18, height: 18);
+    _trayListener = tray.addListener((event) {
+      if (event is na.TrayIconClickedEvent) toggle();
+    });
+    final menu = na.Menu.create();
+    if (menu != null) {
+      void action(String zh, String en, VoidCallback callback) {
+        final item = na.MenuItem.createWithLabelAndType(
+          en,
+          na.MenuItemType.normal,
+        );
+        if (item == null) return;
+        final listener = item.addListener((event) {
+          if (event is na.MenuItemClickedEvent) callback();
+        });
+        _actions.add((item: item, listener: listener, zh: zh, en: en));
+        menu.addItem(item);
+      }
 
-    addAction(
-      zh ? '显示 / 收起侧边栏 ($shortcut)' : 'Toggle Sidebar ($shortcut)',
-      onToggle,
-    );
-    addSeparator();
-    addAction(zh ? '打开 Web 控制台' : 'Open Web Dashboard', () => onOpenWeb('/overview'));
-    addAction(zh ? '用量与配额 (Web)' : 'Usage & Quota (Web)', () => onOpenWeb('/usage'));
-    addAction(zh ? '账号与实例 (Web)' : 'Providers & Accounts (Web)', () => onOpenWeb('/providers'));
-    addSeparator();
-    addAction(zh ? '立即刷新配额' : 'Refresh Plan Quota Now', onRefreshQuota);
-    addAction(zh ? '退出 Liftgate 侧边栏' : 'Quit Liftgate Sidebar', onQuit);
-    tray.setContextMenu(menu);
+      final keys = Platform.isMacOS ? '⇧⌘L' : accelerator;
+      final suffix = _shortcut == null ? '' : ' ($keys)';
+      action('显示 / 收起侧边栏$suffix', 'Toggle Sidebar$suffix', toggle);
+      action('打开 Web 控制台', 'Open Web Dashboard', () => onOpenWeb('/overview'));
+      action('用量与配额', 'Usage & Quota', () => onOpenWeb('/usage'));
+      action('账号与实例', 'Providers & Accounts', () => onOpenWeb('/providers'));
+      action('立即刷新配额', 'Refresh Quota', onRefreshQuota);
+      action('退出 Liftgate 侧边栏', 'Quit Liftgate Sidebar', onQuit);
+      tray.setContextMenu(menu);
+      tray.setContextMenuTrigger(na.ContextMenuTrigger.rightClicked);
+    }
+    await updateTraySummary(null, zh: zh);
+    tray.setVisible(true);
   }
 
-  void _registerShortcut(VoidCallback onToggle) {
-    try {
-      if (!na.ShortcutManager.instance.isSupported()) return;
-      final accelerator = Platform.isMacOS ? 'Cmd+Shift+L' : 'Ctrl+Shift+L';
-      _globalShortcut = na.ShortcutManager.instance.registerWithOptions(
-        na.ShortcutOptions(
-          accelerator: accelerator,
-          callback: onToggle,
-          description: 'Toggle Liftgate Sidebar HUD',
-          scope: na.ShortcutScope.global,
-          enabled: true,
+  void _scheduleLayout() {
+    _layoutTimer?.cancel();
+    _layoutTimer = Timer(const Duration(milliseconds: 100), () {
+      unawaited(
+        applyLayout(
+          placement: _placement,
+          expanded: _expanded,
+          animate: false,
+          focusOnExpand: false,
         ),
       );
-    } catch (_) {
-      // Ignore if shortcut is already taken or unavailable on Wayland without portal.
-    }
+    });
   }
 
   @override
@@ -258,112 +218,105 @@ class NativeDesktopShell implements DesktopShell {
     bool animate = true,
     bool focusOnExpand = true,
   }) async {
+    _placement = placement;
+    _expanded = expanded;
     final win = _window;
     if (win == null) return;
-    final resolved = placement.resolvedForHost();
-
-    _suppressBlurUntilSettled = true;
-    _blurGuardTimer?.cancel();
-    _blurGuardTimer = Timer(const Duration(milliseconds: 360), () {
-      _suppressBlurUntilSettled = false;
-    });
-
-    try {
-      final rect = computeWindowRect(
-        placement: resolved,
+    final area = _workArea();
+    if (area != null) {
+      final bounds = computeWindowRect(
+        placement: placement.resolvedForHost(),
         expanded: expanded,
-        workArea: _readPrimaryWorkArea(),
-      );
-      final nativeRect = rect.toNative();
-      if (animate && na.Window.isBoundsAnimationSupported()) {
-        win.animateBounds(nativeRect);
+        workArea: area,
+      ).toNative();
+      if (animate &&
+          Platform.isMacOS &&
+          na.Window.isBoundsAnimationSupported()) {
+        win.animateBounds(bounds);
       } else {
-        win.bounds = nativeRect;
+        win.bounds = bounds;
       }
-
-      if (expanded) {
-        if (focusOnExpand) {
-          win.show();
-          win.focus();
-        } else {
-          win.showInactive();
-        }
-      } else {
-        win.showInactive();
-      }
-    } catch (_) {
-      // Best-effort positioning on restrictive compositors.
+    }
+    if (expanded && focusOnExpand) {
+      win.show();
+      win.focus();
     }
   }
 
-  /// Pure geometry helper computing the target logical window bounds for either macOS Top-Center
-  /// Bar or Windows/Linux Bottom-Right Collapsible Bar.
+  Rect? _workArea() {
+    final displays = _screens.getAll();
+    if (displays.isEmpty) return null;
+    final cursor = _screens.getCursorPosition();
+    bool underCursor(na.Display display) {
+      final origin = display.position;
+      final size = display.size;
+      return Rect.fromLTWH(
+        origin.x,
+        origin.y,
+        size.width,
+        size.height,
+      ).contains(Offset(cursor.x, cursor.y));
+    }
+
+    final display =
+        displays.where((d) => d.id == _displayId).firstOrNull ??
+        displays.where(underCursor).firstOrNull ??
+        _screens.getPrimary() ??
+        displays.first;
+    _displayId = display.id;
+    final area = display.workArea;
+    if (area.width > 0 && area.height > 0) {
+      return Rect.fromLTWH(area.x, area.y, area.width, area.height);
+    }
+    final origin = display.position;
+    final size = display.size;
+    return Rect.fromLTWH(origin.x, origin.y, size.width, size.height);
+  }
+
+  // nativeapi uses logical pixels on every host, including mixed-DPI displays.
   static Rect computeWindowRect({
     required DockPlacement placement,
     required bool expanded,
     required Rect workArea,
   }) {
-    final isTop = placement == DockPlacement.top;
-    final baseSize = isTop
-        ? (expanded ? expandedSizeMac : collapsedSizeMac)
-        : (expanded ? expandedSizeCorner : collapsedSizeCorner);
-
-    final width = baseSize.width.clamp(220.0, (workArea.width - 24).clamp(220.0, 900.0));
-    final height = baseSize.height.clamp(40.0, (workArea.height - 24).clamp(40.0, 820.0));
-
-    if (isTop) {
-      final left = workArea.left + (workArea.width - width) / 2;
-      final top = workArea.top + (expanded ? 8.0 : 6.0);
-      return Rect.fromLTWH(left, top, width, height);
-    }
-
-    // Windows & Linux: bottom-right collapsible bar expanding upward from the exact same corner.
-    const marginRight = 16.0;
-    const marginBottom = 14.0;
-    final left = workArea.right - width - marginRight;
-    final top = workArea.bottom - height - marginBottom;
+    final top = placement == DockPlacement.top;
+    final size = expanded
+        ? Size(534, top ? 658 : 616)
+        : Size(top ? 292 : 298, top ? 46 : 48);
+    final width = math.min(size.width, math.max(1.0, workArea.width - 24));
+    final height = math.min(size.height, math.max(1.0, workArea.height - 24));
+    final x = top
+        ? workArea.center.dx - width / 2
+        : workArea.right - width - 16;
+    final y = top ? workArea.top + 6 : workArea.bottom - height - 14;
     return Rect.fromLTWH(
-      left.clamp(workArea.left + 8, workArea.right - width),
-      top.clamp(workArea.top + 8, workArea.bottom - height),
+      math.max(x, workArea.left),
+      math.max(y, workArea.top),
       width,
       height,
     );
   }
 
-  Rect _readPrimaryWorkArea() {
-    try {
-      final display = na.DisplayManager.instance.getPrimary();
-      if (display != null) {
-        final wa = display.workArea;
-        if (wa.width > 200 && wa.height > 200) {
-          return Rect.fromLTWH(wa.x, wa.y, wa.width, wa.height);
-        }
-        final sz = display.size;
-        if (sz.width > 200 && sz.height > 200) {
-          return Rect.fromLTWH(0, 0, sz.width, sz.height);
-        }
-      }
-    } catch (_) {}
-    return const Rect.fromLTWH(0, 28, 1440, 872);
-  }
-
   @override
-  Future<void> updateTraySummary(String? summaryText, {required bool zh}) async {
-    final tray = _trayIcon;
-    if (tray == null) return;
-    try {
-      if (_trayMenuZh != zh) {
-        _rebuildTrayMenu(zh: zh);
+  Future<void> updateTraySummary(
+    String? summaryText, {
+    required bool zh,
+  }) async {
+    final tray = _tray;
+    if (tray == null || (_menuZh == zh && _summary == summaryText)) return;
+    if (_menuZh != zh) {
+      for (final item in _actions) {
+        item.item.label = zh ? item.zh : item.en;
       }
-      tray.setTooltip(
-        summaryText == null || summaryText.isEmpty
-            ? (zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar')
-            : 'Liftgate · $summaryText',
-      );
-      if (Platform.isMacOS) {
-        tray.setTitle(summaryText ?? '');
-      }
-    } catch (_) {}
+      _menuZh = zh;
+    }
+    _summary = summaryText;
+    tray.setTooltip(
+      summaryText == null
+          ? (zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar')
+          : 'Liftgate · $summaryText',
+    );
+    if (Platform.isMacOS) tray.setTitle(summaryText ?? '');
   }
 
   @override
@@ -374,24 +327,24 @@ class NativeDesktopShell implements DesktopShell {
 
   @override
   void dispose() {
-    _blurGuardTimer?.cancel();
-    if (_window != null && _windowListenerId != null) {
-      try {
-        _window!.removeListener(_windowListenerId!);
-      } catch (_) {}
+    _layoutTimer?.cancel();
+    if (Platform.isWindows) _display.setMethodCallHandler(null);
+    if (_windowListener case final id?) _window?.removeListener(id);
+    if (_displayListener case final id?) _screens.removeListener(id);
+    if (_trayListener case final id?) _tray?.removeListener(id);
+    for (final action in _actions) {
+      action.item.removeListener(action.listener);
     }
-    if (_trayIcon != null && _trayListenerId != null) {
-      try {
-        _trayIcon!.removeListener(_trayListenerId!);
-      } catch (_) {}
+    _actions.clear();
+    if (_shortcut case final shortcut?) {
+      na.ShortcutManager.instance.unregisterWithId(shortcut.id);
     }
-    if (_globalShortcut != null) {
-      try {
-        na.ShortcutManager.instance.unregisterWithId(_globalShortcut!.id);
-      } catch (_) {}
-      _globalShortcut = null;
+    _tray?.setVisible(false);
+    if (_appListener case final id?) {
+      _app.removeListener(id);
+      _app.releaseSingleInstanceLock();
     }
-    _menuItems.clear();
-    _trayIcon = null;
+    _window = null;
+    _tray = null;
   }
 }

@@ -31,7 +31,8 @@ class _CostBarChartState extends State<CostBarChart> {
       return SizedBox(height: widget.height);
     }
 
-    final hovered = (_hoveredIndex != null &&
+    final hovered =
+        (_hoveredIndex != null &&
             _hoveredIndex! >= 0 &&
             _hoveredIndex! < points.length)
         ? points[_hoveredIndex!]
@@ -99,10 +100,7 @@ class _CostBarChartState extends State<CostBarChart> {
 }
 
 class _CostBarsPainter extends CustomPainter {
-  const _CostBarsPainter({
-    required this.points,
-    required this.hoveredIndex,
-  });
+  const _CostBarsPainter({required this.points, required this.hoveredIndex});
 
   final List<SidebarDayPoint> points;
   final int? hoveredIndex;
@@ -125,7 +123,10 @@ class _CostBarsPainter extends CustomPainter {
 
     final count = points.length;
     const gap = 3.5;
-    final barWidth = ((size.width - gap * (count - 1)) / count).clamp(3.0, 10.0);
+    final barWidth = ((size.width - gap * (count - 1)) / count).clamp(
+      3.0,
+      10.0,
+    );
     final totalUsedWidth = barWidth * count + gap * (count - 1);
     final startX = (size.width - totalUsedWidth) / 2;
 
@@ -135,7 +136,10 @@ class _CostBarsPainter extends CustomPainter {
       final ratio = maxMetric > 0 ? (raw / maxMetric).clamp(0.0, 1.0) : 0.0;
       final barHeight = ratio <= 0
           ? 2.5
-          : (4.0 + (size.height - 6.0) * math.pow(ratio, 0.78)).clamp(4.0, size.height);
+          : (4.0 + (size.height - 6.0) * math.pow(ratio, 0.78)).clamp(
+              4.0,
+              size.height,
+            );
 
       final x = startX + i * (barWidth + gap);
       final y = size.height - barHeight;
@@ -152,7 +156,9 @@ class _CostBarsPainter extends CustomPainter {
             )!;
       final color = isHovered
           ? ObsidianColors.quotaHealthyStart
-          : baseColor.withValues(alpha: (baseColor.a * leftFade).clamp(0.25, 1.0));
+          : baseColor.withValues(
+              alpha: (baseColor.a * leftFade).clamp(0.25, 1.0),
+            );
 
       final rrect = RRect.fromRectAndCorners(
         Rect.fromLTWH(x, y, barWidth, barHeight),
@@ -176,6 +182,7 @@ class _CostBarsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CostBarsPainter oldDelegate) {
-    return oldDelegate.points != points || oldDelegate.hoveredIndex != hoveredIndex;
+    return oldDelegate.points != points ||
+        oldDelegate.hoveredIndex != hoveredIndex;
   }
 }

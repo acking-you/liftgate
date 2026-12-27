@@ -19,8 +19,11 @@ class BrandIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final svg = _svgFor(brandKey);
-    final effectiveColor = monochromeColor ??
-        (withBadge && _isSingleColor(brandKey) ? iconTintOnBadge(brandKey) : null);
+    final effectiveColor =
+        monochromeColor ??
+        (withBadge && _isSingleColor(brandKey)
+            ? iconTintOnBadge(brandKey)
+            : null);
     final iconWidget = svg != null
         ? SvgPicture.string(
             svg,

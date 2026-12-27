@@ -14,8 +14,9 @@ use clap::{CommandFactory as _, FromArgMatches as _};
 use liftgate_cli_args::{
     AgyArgs, AgyCommand, AgyInstallArgs, AgyLoginArgs, AgyStatusArgs, AutoUpdateArgs, ClaudeArgs,
     ClaudeDesktopArgs, Cli, CodexAppArgs, CodexArgs, Commands, ConfigArgs, DoctorArgs, DshArgs,
-    ModelsArgs, OmpArgs, OpencodeArgs, PiArgs, RestartArgs, ServeArgs, StartArgs, TopArgs, UiArgs,
-    UpgradeArgs, WorkBuddyBuild, invoked_bin_name, normalize_harness_args, write_completions,
+    InstallCommand, ModelsArgs, OmpArgs, OpencodeArgs, PiArgs, RestartArgs, ServeArgs, StartArgs,
+    TopArgs, UiArgs, UninstallCommand, UpgradeArgs, WorkBuddyBuild, invoked_bin_name,
+    normalize_harness_args, write_completions,
 };
 use liftgate_core::{
     agy_manager, auto_update, daemon, desktop,
@@ -307,6 +308,14 @@ async fn dispatch(
         }
         Some(Commands::Doctor(args)) => {
             render::run_doctor(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Install(InstallCommand::Sidebar(args))) => {
+            render::run_sidebar_install(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Uninstall(UninstallCommand::Sidebar(args))) => {
+            render::run_sidebar_uninstall(&state_paths, args)?;
             Ok(0)
         }
         Some(Commands::Sidebar(args)) => {

@@ -166,6 +166,9 @@ pub struct ProviderTelemetrySummary {
     #[serde(default)]
     pub status: ProviderReadiness,
     pub auth_configured: bool,
+    /// A successful sign-in or connection check has been recorded for this instance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verified: bool,
     pub auth_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,

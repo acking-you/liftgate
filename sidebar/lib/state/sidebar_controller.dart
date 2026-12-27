@@ -15,11 +15,7 @@ class SidebarController extends ChangeNotifier {
     this._backend,
     this._persistPrefs = true,
     this.systemIsZhResolver,
-  })  : _expanded = launchConfig.startExpanded,
-        _prefs = SidebarPrefs(
-          dockPlacement: launchConfig.initialEdge,
-          locale: launchConfig.initialLocale,
-        );
+  }) : _expanded = launchConfig.startExpanded;
 
   final SidebarLaunchConfig launchConfig;
   final DesktopShell _shell;
@@ -27,17 +23,21 @@ class SidebarController extends ChangeNotifier {
   final bool _persistPrefs;
   final bool Function()? systemIsZhResolver;
 
-  SidebarPrefs _prefs;
+  SidebarPrefs _prefs = const SidebarPrefs();
+  final _saved = <String, dynamic>{};
+  int _revision = 0;
+  bool? _pendingRefresh;
+  Completer<void>? _inFlight;
+  bool _settingProvider = false;
   SidebarSnapshot? _snapshot;
   bool _expanded;
-  bool _loading = true;
   bool _refreshingQuota = false;
   bool _startingGateway = false;
   bool _showWebLinks = false;
   bool _showSettings = false;
   String? _selectedInstanceId;
   ActivityMode _activityMode = ActivityMode.daily;
-  final Map<String, String> _selectedMeterByInstance = <String, String>{};
+  final Map<String, String> _selectedMeterByInstance = {};
   String? _ffiError;
   String? _toastMessage;
   Timer? _pollTimer;
@@ -47,7 +47,6 @@ class SidebarController extends ChangeNotifier {
   SidebarPrefs get prefs => _prefs;
   SidebarSnapshot? get snapshot => _snapshot;
   bool get expanded => _expanded;
-  bool get loading => _loading;
   bool get refreshingQuota => _refreshingQuota;
   bool get startingGateway => _startingGateway;
   bool get showWebLinks => _showWebLinks;
@@ -56,50 +55,36 @@ class SidebarController extends ChangeNotifier {
   ActivityMode get activityMode => _activityMode;
   String? get ffiError => _ffiError;
   String? get toastMessage => _toastMessage;
-  bool get zh => _prefs.locale.resolveIsZh(
-        systemIsZhOverride: systemIsZhResolver?.call(),
-      );
+  bool get zh =>
+      _prefs.locale.resolveIsZh(systemIsZhOverride: systemIsZhResolver?.call());
 
   DockPlacement get resolvedPlacement => _prefs.dockPlacement.resolvedForHost();
 
-  SidebarInstance? get selectedInstance {
-    final snap = _snapshot;
-    final id = _selectedInstanceId;
-    if (snap == null || id == null) return null;
-    for (final inst in snap.instances) {
-      if (inst.id == id) return inst;
-    }
-    return null;
-  }
+  SidebarInstance? get selectedInstance => _snapshot?.instances
+      .where((i) => i.id == _selectedInstanceId)
+      .firstOrNull;
 
   List<SidebarInstance> get visibleInstances {
-    final snap = _snapshot;
-    if (snap == null) return const [];
-    if (_prefs.showOfflineInstances) return snap.instances;
-    return snap.instances.where((i) => i.loggedIn || i.active).toList(growable: false);
+    final items = _snapshot?.instances ?? const [];
+    if (_prefs.showOfflineInstances) return items;
+    return items.where((i) => i.loggedIn || i.active).toList(growable: false);
   }
 
   SidebarQuotaMeter? activeMeterFor(SidebarInstance inst) {
-    final savedKey = _selectedMeterByInstance[inst.id];
-    if (savedKey != null) {
-      for (final m in inst.allMeters) {
-        if (m.uniqueKey == savedKey) return m;
-      }
-    }
-    return inst.primaryMeter ?? (inst.allMeters.isNotEmpty ? inst.allMeters.first : null);
+    final key = _selectedMeterByInstance[inst.id];
+    return inst.allMeters.where((m) => m.uniqueKey == key).firstOrNull ??
+        inst.primaryMeter ??
+        inst.allMeters.firstOrNull;
   }
 
   Future<void> initialize() async {
-    if (_persistPrefs) {
-      _loadPrefsFromDisk();
-    }
-    if (launchConfig.initialEdge != DockPlacement.auto) {
-      _prefs = _prefs.copyWith(dockPlacement: launchConfig.initialEdge);
-    }
-    if (launchConfig.initialLocale != SidebarLocale.auto) {
-      _prefs = _prefs.copyWith(locale: launchConfig.initialLocale);
-    }
-
+    if (_persistPrefs) _loadPrefs();
+    _prefs = _prefs.copyWith(
+      dockPlacement: launchConfig.initialEdge,
+      locale: launchConfig.initialLocale,
+      clearTargetOverride:
+          launchConfig.listen != null || launchConfig.remote != null,
+    );
     await _shell.initialize(
       placement: _prefs.dockPlacement,
       expanded: _expanded,
@@ -110,90 +95,107 @@ class SidebarController extends ChangeNotifier {
       onOpenWeb: openWebRoute,
       onQuit: quitApp,
     );
-
-    if (_backend == null) {
-      try {
-        _backend = await RustSidebarClient.open(launchConfig);
-      } catch (err) {
-        _ffiError = err.toString();
-        _loading = false;
-        notifyListeners();
-        return;
-      }
+    if (_disposed) return;
+    try {
+      _backend ??= RustSidebarClient(launchConfig);
+    } catch (_) {
+      _ffiError = zh ? '请重新安装侧边栏组件' : 'Reinstall the sidebar bundle';
+      notifyListeners();
+      return;
     }
-
-    await refresh(cacheOnlyQuota: true);
-    // Follow up with a non-cached quota check in the background so fresh numbers populate quickly.
-    unawaited(refresh(cacheOnlyQuota: false, silent: true));
     _restartPollTimer();
+    await refresh();
   }
 
   void _restartPollTimer() {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
-      Duration(seconds: _prefs.refreshSeconds.clamp(10, 300)),
-      (_) => unawaited(refresh(cacheOnlyQuota: true, silent: true)),
+      Duration(seconds: _prefs.refreshSeconds),
+      (_) => unawaited(refresh()),
     );
   }
 
-  Future<void> refresh({
-    bool forceQuota = false,
-    bool cacheOnlyQuota = false,
-    bool silent = false,
-  }) async {
-    final backend = _backend;
-    if (backend == null || _disposed) return;
-
-    if (!silent) {
-      _loading = _snapshot == null;
-      _refreshingQuota = forceQuota || !cacheOnlyQuota;
-      notifyListeners();
-    }
-
-    try {
-      final snap = await backend.fetchSnapshot(
-        refreshQuota: forceQuota,
-        cacheOnlyQuota: cacheOnlyQuota && !forceQuota,
-        targetOverride: _prefs.targetOverride,
-      );
-      if (_disposed) return;
-      _snapshot = snap;
-      _ffiError = null;
-
-      if (_selectedInstanceId != null &&
-          !snap.instances.any((i) => i.id == _selectedInstanceId)) {
-        _selectedInstanceId = null;
+  // Background reads only use the gateway cache. Coalesce repeated clicks
+  // and ticks, retaining at most one forced or post-action read.
+  Future<void> refresh({bool forceQuota = false, bool afterChange = false}) {
+    if (_disposed || _backend == null) return Future.value();
+    final current = _inFlight;
+    if (current != null) {
+      if (afterChange || forceQuota && !_refreshingQuota) {
+        _pendingRefresh = forceQuota || (_pendingRefresh ?? false);
       }
-      _syncTraySummary(snap);
-    } catch (err) {
-      if (_disposed) return;
-      _ffiError = err.toString();
-    } finally {
-      if (!_disposed) {
-        _loading = false;
+      return current.future;
+    }
+    _pendingRefresh = forceQuota;
+    final done = _inFlight = Completer<void>();
+    unawaited(_drain(done));
+    return done.future;
+  }
+
+  Future<void> _drain(Completer<void> done) async {
+    try {
+      while (!_disposed && _pendingRefresh != null) {
+        final rev = _revision;
+        final selected = _prefs.targetOverride;
+        final force = _pendingRefresh!;
+        _pendingRefresh = null;
+        _refreshingQuota = force;
+        if (force) notifyListeners();
+        try {
+          final next = await _backend!.fetchSnapshot(
+            refreshQuota: force,
+            cacheOnlyQuota: !force,
+            targetOverride: selected,
+          );
+          if (!_current(rev)) continue;
+          _snapshot = next;
+          _ffiError = null;
+          if (selectedInstance == null) _selectedInstanceId = null;
+        } catch (_) {
+          if (!_current(rev)) continue;
+          _snapshot = null;
+          _ffiError = zh ? '请检查网关配置' : 'Check your gateway settings';
+        }
         _refreshingQuota = false;
+        _syncTraySummary();
         notifyListeners();
       }
+    } finally {
+      _inFlight = null;
+      done.complete();
     }
   }
 
-  void _syncTraySummary(SidebarSnapshot snap) {
-    final pill = snap.overview.primaryQuota;
-    if (!snap.gateway.connected) {
-      unawaited(_shell.updateTraySummary(zh ? '离线' : 'Offline', zh: zh));
-      return;
-    }
-    if (pill != null) {
-      final pct = pill.remainingPct.round();
-      unawaited(_shell.updateTraySummary('$pct%', zh: zh));
-      return;
-    }
-    unawaited(
-      _shell.updateTraySummary(
-        '${snap.overview.loggedInCount}/${snap.overview.totalCount}',
-        zh: zh,
-      ),
+  bool _current(int rev) => !_disposed && rev == _revision;
+
+  void _syncTraySummary() {
+    final snap = _snapshot;
+    final overview = snap?.overview;
+    final quota = overview?.primaryQuota;
+    final summary = switch (snap?.gateway.connected) {
+      null => null,
+      false => zh ? '离线' : 'Offline',
+      true when quota != null => '${quota.remainingPct.round()}%',
+      true => '${overview!.loggedInCount}/${overview.totalCount}',
+    };
+    unawaited(_shell.updateTraySummary(summary, zh: zh));
+  }
+
+  void reopen(SidebarLaunchConfig config) {
+    if (_disposed) return;
+    _prefs = _prefs.copyWith(
+      dockPlacement: config.initialEdge,
+      locale: config.initialLocale,
     );
+    _syncTraySummary();
+    if (!_expanded) {
+      setExpanded(true);
+    } else {
+      notifyListeners();
+      unawaited(
+        _shell.applyLayout(placement: _prefs.dockPlacement, expanded: true),
+      );
+    }
   }
 
   void toggleExpanded() {
@@ -201,7 +203,7 @@ class SidebarController extends ChangeNotifier {
   }
 
   void setExpanded(bool next, {bool focusOnExpand = true}) {
-    if (_expanded == next) return;
+    if (_disposed || _expanded == next) return;
     _expanded = next;
     if (!next) {
       _showWebLinks = false;
@@ -217,7 +219,7 @@ class SidebarController extends ChangeNotifier {
       ),
     );
     if (_expanded) {
-      unawaited(refresh(cacheOnlyQuota: true, silent: true));
+      unawaited(refresh());
     }
   }
 
@@ -291,24 +293,13 @@ class SidebarController extends ChangeNotifier {
 
   void setLocale(SidebarLocale locale) {
     _updatePrefs(_prefs.copyWith(locale: locale));
-    final snap = _snapshot;
-    if (snap != null) {
-      _syncTraySummary(snap);
-    } else {
-      unawaited(_shell.updateTraySummary(null, zh: zh));
-    }
+    _syncTraySummary();
   }
 
-  /// Called when the host operating system's preferred language list changes at runtime.
   void handleSystemLocalesChanged() {
     if (_disposed || _prefs.locale != SidebarLocale.auto) return;
     notifyListeners();
-    final snap = _snapshot;
-    if (snap != null) {
-      _syncTraySummary(snap);
-    } else {
-      unawaited(_shell.updateTraySummary(null, zh: zh));
-    }
+    _syncTraySummary();
   }
 
   void setShowOfflineInstances(bool show) {
@@ -320,64 +311,82 @@ class SidebarController extends ChangeNotifier {
     _restartPollTimer();
   }
 
-  Future<void> switchGatewayTarget(String targetId) async {
-    _updatePrefs(
-      targetId == 'local'
-          ? _prefs.copyWith(targetOverride: 'local')
-          : _prefs.copyWith(targetOverride: targetId),
-    );
+  Future<void> switchGatewayTarget(String targetId) {
+    _revision++;
+    _pendingRefresh = null;
+    _snapshot = null;
+    _ffiError = null;
+    _refreshingQuota = _settingProvider = _startingGateway = false;
+    _selectedInstanceId = null;
+    _selectedMeterByInstance.clear();
     _showWebLinks = false;
-    notifyListeners();
-    await refresh(cacheOnlyQuota: true);
-    unawaited(refresh(cacheOnlyQuota: false, silent: true));
+    _toastTimer?.cancel();
+    _toastMessage = null;
+    _updatePrefs(_prefs.copyWith(targetOverride: targetId));
+    _syncTraySummary();
+    return refresh(afterChange: true);
   }
 
-  Future<void> setActiveProvider(String providerId) async {
+  // Pin each action to the origin the user was actually looking at.
+  Future<void> _act(
+    Future<void> Function(SidebarBackend, SidebarTarget) run,
+    String success, {
+    bool reload = true,
+  }) async {
+    final gateway = _snapshot?.gateway;
     final backend = _backend;
-    if (backend == null) return;
-    final err = await backend.setActiveProvider(
-      providerId,
-      targetOverride: _prefs.targetOverride,
-    );
-    if (err != null) {
-      showToast(err);
+    if (_disposed || gateway == null || backend == null) return;
+    final rev = _revision;
+    final target = (selected: _prefs.targetOverride, origin: gateway.baseUrl);
+    try {
+      await run(backend, target);
+      if (!_current(rev)) return;
+      showToast(success);
+      if (reload) await refresh(afterChange: true);
+    } catch (err) {
+      if (_current(rev)) showToast(err.toString());
+    }
+  }
+
+  Future<void> setActiveProvider(SidebarInstance instance) async {
+    if (_settingProvider ||
+        _snapshot?.gateway.connected != true ||
+        !instance.loggedIn ||
+        !identical(instance, selectedInstance)) {
       return;
     }
-    showToast(zh ? '已切换默认实例：$providerId' : 'Default provider: $providerId');
-    await refresh(cacheOnlyQuota: true, silent: true);
+    final rev = _revision;
+    _settingProvider = true;
+    await _act(
+      (backend, target) => backend.setActiveProvider(target, instance.id),
+      zh
+          ? '已切换默认实例为 ${instance.displayName}'
+          : 'Using ${instance.displayName} by default',
+    );
+    if (_current(rev)) _settingProvider = false;
   }
 
-  Future<void> openWebRoute(String? route) async {
-    final backend = _backend;
-    if (backend == null) return;
-    _showWebLinks = false;
-    notifyListeners();
-    final err = await backend.openWebRoute(
-      route,
-      targetOverride: _prefs.targetOverride,
+  Future<void> openWebRoute(String? route) {
+    closeOverlays();
+    return _act(
+      (backend, target) => backend.openWebRoute(target, route),
+      zh ? '已在浏览器打开 Web 控制台' : 'Opened Web Dashboard',
+      reload: false,
     );
-    if (err != null) {
-      showToast(err);
-    } else {
-      showToast(zh ? '已在浏览器打开 Web 控制台' : 'Opened Web Dashboard');
-    }
   }
 
   Future<void> startLocalGateway() async {
-    final backend = _backend;
-    if (backend == null || _startingGateway) return;
+    if (_startingGateway || _snapshot?.gateway.canStart != true) return;
+    final rev = _revision;
     _startingGateway = true;
     notifyListeners();
-    final err = await backend.startLocalGateway();
+    await _act(
+      (backend, target) => backend.startLocalGateway(target),
+      zh ? 'Liftgate 网关已启动' : 'Liftgate gateway started',
+    );
+    if (!_current(rev)) return;
     _startingGateway = false;
-    if (err != null) {
-      showToast(err);
-      notifyListeners();
-      return;
-    }
-    showToast(zh ? 'Liftgate 网关已启动' : 'Liftgate gateway started');
-    await refresh(cacheOnlyQuota: true);
-    unawaited(refresh(cacheOnlyQuota: false, silent: true));
+    notifyListeners();
   }
 
   void showToast(String message) {
@@ -392,50 +401,51 @@ class SidebarController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> quitApp() async {
-    await _backend?.dispose();
-    await _shell.quit();
-  }
+  Future<void> quitApp() => _shell.quit();
 
-  void _updatePrefs(SidebarPrefs next) {
-    _prefs = next;
-    notifyListeners();
-    if (_persistPrefs) {
-      _savePrefsToDisk();
+  File get _prefsFile =>
+      File('${launchConfig.sidebarDirectory.path}/prefs.json');
+
+  bool _prefsReadable = true;
+  void _loadPrefs() {
+    try {
+      final file = _prefsFile;
+      if (!file.existsSync()) return;
+      final data = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+      _prefs = SidebarPrefs.fromJson(data);
+      _saved.addAll(data);
+    } catch (_) {
+      // Preserve incompatible files until the user has repaired them.
+      _prefsReadable = false;
     }
   }
 
-  File _prefsFile() {
-    final home = launchConfig.stateDir ??
-        Platform.environment['LIFTGATE_HOME'] ??
-        _defaultLiftgateHome();
-    return File('$home${Platform.pathSeparator}sidebar${Platform.pathSeparator}prefs.json');
-  }
-
-  static String _defaultLiftgateHome() {
-    final home = Platform.environment['HOME'] ??
-        Platform.environment['USERPROFILE'] ??
-        '.';
-    return '$home${Platform.pathSeparator}.liftgate';
-  }
-
-  void _loadPrefsFromDisk() {
+  void _updatePrefs(SidebarPrefs next) {
+    final previous = _prefs.toJson();
+    _prefs = next;
+    notifyListeners();
+    if (!_persistPrefs) return;
+    // Save only explicit UI edits. Keep unknown keys and one-time launch
+    // overrides such as --lang or --listen out of unrelated changes.
+    for (final entry in next.toJson().entries) {
+      if (entry.value != previous[entry.key]) _saved[entry.key] = entry.value;
+    }
+    if (_saved.containsKey('locale')) _saved.remove('locale_zh');
     try {
-      final file = _prefsFile();
-      if (!file.existsSync()) return;
-      final decoded = jsonDecode(file.readAsStringSync());
-      if (decoded is Map<String, dynamic>) {
-        _prefs = SidebarPrefs.fromJson(decoded);
-      }
-    } catch (_) {}
-  }
-
-  void _savePrefsToDisk() {
-    try {
-      final file = _prefsFile();
+      if (!_prefsReadable) throw const FormatException();
+      final file = _prefsFile;
       file.parent.createSync(recursive: true);
-      file.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(_prefs.toJson()));
-    } catch (_) {}
+      final tmp = File('${file.path}.$pid.tmp');
+      tmp.createSync(exclusive: true);
+      try {
+        tmp.writeAsStringSync(jsonEncode(_saved), flush: true);
+        tmp.renameSync(file.path);
+      } finally {
+        if (tmp.existsSync()) tmp.deleteSync();
+      }
+    } catch (_) {
+      showToast(zh ? '无法保存设置' : 'Could not save preferences');
+    }
   }
 
   @override
@@ -444,7 +454,6 @@ class SidebarController extends ChangeNotifier {
     _pollTimer?.cancel();
     _toastTimer?.cancel();
     _shell.dispose();
-    unawaited(_backend?.dispose());
     super.dispose();
   }
 }

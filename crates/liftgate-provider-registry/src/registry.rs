@@ -1973,6 +1973,7 @@ impl ProviderRegistry {
                     active: &p.id == guard.config.effective_active(),
                     status: guard.readiness(p),
                     auth_configured,
+                    verified: p.verified_ms.is_some(),
                     auth_source: p.auth.summary_label(),
                     endpoint: p.effective_endpoint().map(str::to_owned),
                     code_mode: (p.driver == ProviderDriverKind::ClaudeCode)

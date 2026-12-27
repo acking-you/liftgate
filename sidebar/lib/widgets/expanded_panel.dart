@@ -16,10 +16,7 @@ import 'web_links_popover.dart';
 /// - On Windows & Linux (`DockPlacement.bottomRight`): anchors to the bottom-right corner and
 ///   collapses downward cleanly back into the corner bar.
 class ExpandedHudPanel extends StatelessWidget {
-  const ExpandedHudPanel({
-    super.key,
-    required this.controller,
-  });
+  const ExpandedHudPanel({super.key, required this.controller});
 
   final SidebarController controller;
 
@@ -79,17 +76,20 @@ class ExpandedHudPanel extends StatelessWidget {
                     child: const SizedBox.expand(),
                   ),
                 ),
-              if (controller.showWebLinks)
-                Positioned(
-                  right: 16,
+              if (controller.showWebLinks || controller.showSettings)
+                Positioned.fill(
+                  left: 12,
+                  top: 8,
+                  right: 12,
                   bottom: 52,
-                  child: WebLinksPopover(controller: controller),
-                ),
-              if (controller.showSettings)
-                Positioned(
-                  right: 16,
-                  bottom: 52,
-                  child: SettingsSheet(controller: controller),
+                  child: Align(
+                    alignment: Alignment.bottomRight,
+                    child: SingleChildScrollView(
+                      child: controller.showSettings
+                          ? SettingsSheet(controller: controller)
+                          : WebLinksPopover(controller: controller),
+                    ),
+                  ),
                 ),
               if (controller.toastMessage != null)
                 Positioned(
@@ -237,8 +237,9 @@ class ExpandedHudPanel extends StatelessWidget {
                           ? ObsidianColors.textPrimary
                           : ObsidianColors.textSecondary,
                       fontSize: 12,
-                      fontWeight:
-                          selectedId == null ? FontWeight.w600 : FontWeight.w500,
+                      fontWeight: selectedId == null
+                          ? FontWeight.w600
+                          : FontWeight.w500,
                     ),
                   ),
                 ],
@@ -262,12 +263,13 @@ class ExpandedHudPanel extends StatelessWidget {
                         BrandIcon(
                           brandKey: inst.brandKey,
                           size: 13,
-                          monochromeColor: inst.brandKey == 'antigravity' ||
+                          monochromeColor:
+                              inst.brandKey == 'antigravity' ||
                                   inst.brandKey == 'gemini'
                               ? null
                               : (selected
-                                  ? ObsidianColors.textPrimary
-                                  : ObsidianColors.textSecondary),
+                                    ? ObsidianColors.textPrimary
+                                    : ObsidianColors.textSecondary),
                         ),
                         const SizedBox(width: 6),
                         Text(
@@ -277,8 +279,9 @@ class ExpandedHudPanel extends StatelessWidget {
                                 ? ObsidianColors.textPrimary
                                 : ObsidianColors.textSecondary,
                             fontSize: 12,
-                            fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.w500,
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
                           ),
                         ),
                         if (inst.loggedIn) ...<Widget>[
@@ -322,7 +325,7 @@ class ExpandedHudPanel extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                zh ? '无法加载 Rust 核心模块' : 'Unable to load Rust FFI library',
+                zh ? '无法加载侧边栏数据' : 'Cannot load sidebar data',
                 style: const TextStyle(
                   color: ObsidianColors.textPrimary,
                   fontSize: 14,
@@ -338,6 +341,11 @@ class ExpandedHudPanel extends StatelessWidget {
                   fontSize: 11.5,
                 ),
               ),
+              if (controller.prefs.targetOverride != 'local')
+                TextButton(
+                  onPressed: () => controller.switchGatewayTarget('local'),
+                  child: Text(zh ? '切换至本地网关' : 'Switch to local gateway'),
+                ),
             ],
           ),
         ),
@@ -373,20 +381,16 @@ class ExpandedHudPanel extends StatelessWidget {
 
     final selected = controller.selectedInstance;
     if (selected != null) {
-      return ProviderDetailView(
-        controller: controller,
-        instance: selected,
-      );
+      return ProviderDetailView(controller: controller, instance: selected);
     }
-    return OverviewView(
-      controller: controller,
-      snapshot: snap,
-    );
+    return OverviewView(controller: controller, snapshot: snap);
   }
 
   Widget _buildFooter(bool zh) {
     final snap = controller.snapshot;
-    final updatedAt = snap != null ? formatClockHm(snap.generatedAtUnixMs) : '--:--';
+    final updatedAt = snap != null
+        ? formatClockHm(snap.generatedAtUnixMs)
+        : '--:--';
     final targetName = snap?.gateway.targetName ?? (zh ? '本地' : 'Local');
     final connected = snap?.gateway.connected ?? false;
 
@@ -466,9 +470,7 @@ class ExpandedHudPanel extends StatelessWidget {
           _CircleIconButton(
             icon: Icons.refresh_rounded,
             spinning: controller.refreshingQuota,
-            tooltip: zh
-                ? '刷新用量与配额（点击实时探测）'
-                : 'Refresh usage & probe quota',
+            tooltip: zh ? '刷新用量与配额（点击实时探测）' : 'Refresh usage & probe quota',
             onTap: () => controller.refresh(forceQuota: true),
           ),
           const SizedBox(width: 7),
@@ -485,10 +487,7 @@ class ExpandedHudPanel extends StatelessWidget {
 }
 
 class _BackPillButton extends StatefulWidget {
-  const _BackPillButton({
-    required this.label,
-    required this.onTap,
-  });
+  const _BackPillButton({required this.label, required this.onTap});
 
   final String label;
   final VoidCallback onTap;
@@ -581,8 +580,8 @@ class _SelectorPillState extends State<_SelectorPill> {
             color: widget.selected
                 ? ObsidianColors.chipActive
                 : (_hovered
-                    ? ObsidianColors.cardElevated
-                    : ObsidianColors.chipIdle),
+                      ? ObsidianColors.cardElevated
+                      : ObsidianColors.chipIdle),
             borderRadius: BorderRadius.circular(15),
             border: Border.all(
               color: widget.selected
@@ -656,8 +655,8 @@ class _CircleIconButtonState extends State<_CircleIconButton>
       color: widget.active
           ? ObsidianColors.quotaHealthyStart
           : (_hovered
-              ? ObsidianColors.textPrimary
-              : ObsidianColors.textSecondary),
+                ? ObsidianColors.textPrimary
+                : ObsidianColors.textSecondary),
     );
 
     return Tooltip(
@@ -676,8 +675,8 @@ class _CircleIconButtonState extends State<_CircleIconButton>
               color: widget.active
                   ? ObsidianColors.quotaHealthyStart.withValues(alpha: 0.16)
                   : (_hovered
-                      ? ObsidianColors.chipActive
-                      : ObsidianColors.chipIdle),
+                        ? ObsidianColors.chipActive
+                        : ObsidianColors.chipIdle),
               shape: BoxShape.circle,
               border: Border.all(
                 color: widget.active

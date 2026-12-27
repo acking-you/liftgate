@@ -62,10 +62,7 @@ ThemeData buildObsidianTheme() {
         fontSize: 13,
         letterSpacing: -0.1,
       ),
-      bodySmall: TextStyle(
-        color: ObsidianColors.textSecondary,
-        fontSize: 11.5,
-      ),
+      bodySmall: TextStyle(color: ObsidianColors.textSecondary, fontSize: 11.5),
     ),
     tooltipTheme: TooltipThemeData(
       decoration: BoxDecoration(

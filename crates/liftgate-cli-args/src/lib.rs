@@ -243,7 +243,15 @@ pub enum Commands {
     /// Show plan allowances from the selected gateway. Use --refresh for a new reading.
     Quota(QuotaArgs),
 
-    /// Install, inspect, or launch the cross-platform Flutter+Rust Liftgate floating sidebar HUD.
+    /// Install an optional desktop component from a verified release.
+    #[command(subcommand)]
+    Install(InstallCommand),
+
+    /// Remove an optional desktop component, keeping preferences by default.
+    #[command(subcommand)]
+    Uninstall(UninstallCommand),
+
+    /// Open the desktop sidebar or manage it with install, status, snapshot and uninstall.
     #[command(visible_aliases = ["hud", "bar", "panel"])]
     Sidebar(SidebarArgs),
 
@@ -1016,7 +1024,7 @@ pub struct RemoteArgs {
     pub json: bool,
 }
 
-fn parse_listen(value: &str) -> Result<SocketAddr, String> {
+pub fn parse_listen(value: &str) -> Result<SocketAddr, String> {
     if let Ok(port) = value.parse::<std::num::NonZeroU16>() {
         return Ok(SocketAddr::from(([127, 0, 0, 1], port.get())));
     }
@@ -1027,6 +1035,8 @@ fn parse_listen(value: &str) -> Result<SocketAddr, String> {
 
 mod management;
 pub use management::*;
+mod sidebar;
+pub use sidebar::*;
 
 mod routing_args;
 pub use routing_args::*;

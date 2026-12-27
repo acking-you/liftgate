@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 
 use liftgate_cli_args::SidebarLaunchArgs;
 use liftgate_core::state::StatePaths;
+use liftgate_executable_path::{canonicalize_clean, own_program};
 
 use crate::error::SidebarInstallError;
 use crate::read_installed_manifest;
@@ -17,7 +18,13 @@ pub fn launch_sidebar(
 ) -> Result<PathBuf, SidebarInstallError> {
     let executable = resolve_launch_executable(state_paths)?;
     let mut cmd = Command::new(&executable);
-    cmd.arg("--state-dir").arg(state_paths.root());
+    let cli = own_program().map_err(|source| SidebarInstallError::LaunchFailed {
+        path: executable.clone(),
+        source,
+    })?;
+    cmd.env("LIFTGATE_SIDEBAR_CLI", canonicalize_clean(&cli));
+    cmd.arg("--state-dir")
+        .arg(canonicalize_clean(state_paths.root()));
     if let Some(listen) = args.listen {
         cmd.arg("--listen").arg(listen.to_string());
     }
@@ -29,8 +36,12 @@ pub fn launch_sidebar(
     {
         cmd.arg("--remote").arg(remote);
     }
-    cmd.arg("--edge").arg(args.edge.as_str());
-    cmd.arg("--lang").arg(args.lang.as_str());
+    if let Some(edge) = args.edge {
+        cmd.arg("--edge").arg(edge.as_str());
+    }
+    if let Some(lang) = args.lang {
+        cmd.arg("--lang").arg(lang.as_str());
+    }
     if args.expanded {
         cmd.arg("--expanded");
     }
@@ -51,6 +62,17 @@ pub fn launch_sidebar(
         return Ok(executable);
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

@@ -11,6 +11,7 @@ repository.workspace = true
 flate2.workspace = true
 liftgate-cli-args.workspace = true
 liftgate-core.workspace = true
+liftgate-executable-path.workspace = true
 liftgate-state-file.workspace = true
 liftgate-transfer-progress.workspace = true
 liftgate-upgrade.workspace = true
@@ -19,10 +20,13 @@ serde_json.workspace = true
 tar.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tempfile.workspace = true
 uuid.workspace = true
 zip.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
+
 [dev-dependencies]
 sha2.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }

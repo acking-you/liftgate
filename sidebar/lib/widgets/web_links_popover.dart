@@ -7,10 +7,7 @@ import '../theme/obsidian_theme.dart';
 /// Quick popover giving 1-click access to authenticated Liftgate Web Dashboard views
 /// and switching between Local and saved Remote gateways.
 class WebLinksPopover extends StatelessWidget {
-  const WebLinksPopover({
-    super.key,
-    required this.controller,
-  });
+  const WebLinksPopover({super.key, required this.controller});
 
   final SidebarController controller;
 
@@ -19,7 +16,8 @@ class WebLinksPopover extends StatelessWidget {
     final zh = controller.zh;
     final snap = controller.snapshot;
     final links = snap?.webLinks ?? const <SidebarWebLink>[];
-    final targets = snap?.gateway.availableTargets ?? const <SidebarTargetOption>[];
+    final targets =
+        snap?.gateway.availableTargets ?? const <SidebarTargetOption>[];
 
     return Container(
       width: 312,
@@ -200,10 +198,7 @@ class _WebLinkTileState extends State<_WebLinkTile> {
 }
 
 class _TargetTile extends StatelessWidget {
-  const _TargetTile({
-    required this.target,
-    required this.onTap,
-  });
+  const _TargetTile({required this.target, required this.onTap});
 
   final SidebarTargetOption target;
   final VoidCallback onTap;

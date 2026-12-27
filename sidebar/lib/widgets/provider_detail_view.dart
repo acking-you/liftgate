@@ -37,14 +37,12 @@ class ProviderDetailView extends StatelessWidget {
           ],
           _buildQuotaAndAccountSplit(zh, meter),
           const SizedBox(height: 18),
-          _buildCostSection(zh),
+          if (instance.hasSeries) _buildCostSection(zh),
           const SizedBox(height: 18),
           ActivityHeatmapSection(
             mode: controller.activityMode,
             onModeChanged: controller.setActivityMode,
-            heatmap: instance.heatmap,
-            weeklySeries: instance.weeklySeries,
-            cumulativeSeries: instance.cumulativeSeries,
+            usage: instance,
             zh: zh,
           ),
         ],
@@ -55,11 +53,7 @@ class ProviderDetailView extends StatelessWidget {
   Widget _buildInstanceHeader(bool zh) {
     return Row(
       children: <Widget>[
-        BrandIcon(
-          brandKey: instance.brandKey,
-          size: 16,
-          withBadge: true,
-        ),
+        BrandIcon(brandKey: instance.brandKey, size: 16, withBadge: true),
         const SizedBox(width: 9),
         Expanded(
           child: Row(
@@ -82,10 +76,12 @@ class ProviderDetailView extends StatelessWidget {
             ],
           ),
         ),
-        if (!instance.active && instance.loggedIn) ...<Widget>[
+        if (!instance.active &&
+            instance.loggedIn &&
+            controller.snapshot?.gateway.connected == true) ...<Widget>[
           _ActionMiniPill(
             label: zh ? '设为默认' : 'Set Default',
-            onTap: () => controller.setActiveProvider(instance.id),
+            onTap: () => controller.setActiveProvider(instance),
           ),
           const SizedBox(width: 6),
         ],
@@ -102,13 +98,13 @@ class ProviderDetailView extends StatelessWidget {
     final color = instance.active
         ? ObsidianColors.quotaHealthyStart
         : instance.loggedIn
-            ? ObsidianColors.accentCyan
-            : ObsidianColors.textMuted;
+        ? ObsidianColors.accentCyan
+        : ObsidianColors.textMuted;
     final text = instance.active
         ? (zh ? '默认' : 'Active')
         : instance.loggedIn
-            ? (zh ? '已登录' : 'Ready')
-            : localizedReadiness(instance.readiness, zh: zh);
+        ? (zh ? '已登录' : 'Ready')
+        : localizedReadiness(instance.readiness, zh: zh);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(
@@ -152,10 +148,12 @@ class ProviderDetailView extends StatelessWidget {
         itemBuilder: (context, index) {
           final m = meters[index];
           final selected = active?.uniqueKey == m.uniqueKey;
-          final pctText =
-              m.remainingPct != null ? ' ${m.remainingPct!.round()}%' : '';
+          final pctText = m.remainingPct != null
+              ? ' ${m.remainingPct!.round()}%'
+              : '';
           final meterTitle = localizedMeterLabel(m, zh: zh);
-          final title = m.groupLabel.isNotEmpty &&
+          final title =
+              m.groupLabel.isNotEmpty &&
                   m.groupLabel.toLowerCase() != meterTitle.toLowerCase() &&
                   meters.any((other) => other.groupId != m.groupId)
               ? '${m.groupLabel} · $meterTitle'
@@ -200,7 +198,8 @@ class ProviderDetailView extends StatelessWidget {
 
   Widget _buildQuotaAndAccountSplit(bool zh, SidebarQuotaMeter? meter) {
     final remaining = meter?.remainingPct;
-    final used = meter?.usedPct ??
+    final used =
+        meter?.usedPct ??
         (remaining != null ? (100.0 - remaining).clamp(0.0, 100.0) : null);
     final barColor = ObsidianColors.quotaColorForRemaining(
       remaining,
@@ -266,8 +265,8 @@ class ProviderDetailView extends StatelessWidget {
                     remaining != null
                         ? (zh ? '剩余' : 'left')
                         : (instance.quotaErrorKind == 'unsupported'
-                            ? (zh ? '按量计费' : 'Pay-as-you-go')
-                            : (zh ? '无配额窗口' : 'No quota meter')),
+                              ? (zh ? '按量计费' : 'Pay-as-you-go')
+                              : (zh ? '无配额窗口' : 'No quota meter')),
                     style: const TextStyle(
                       color: ObsidianColors.textSecondary,
                       fontSize: 12,
@@ -287,11 +286,14 @@ class ProviderDetailView extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               _QuotaProgressBar(
-                fraction: remaining != null ? (remaining / 100.0).clamp(0.0, 1.0) : (instance.loggedIn ? 1.0 : 0.0),
+                fraction: remaining != null
+                    ? (remaining / 100.0).clamp(0.0, 1.0)
+                    : (instance.loggedIn ? 1.0 : 0.0),
                 color: barColor,
                 dimmed: remaining == null,
               ),
-              if (meter?.windowUsd != null && meter!.windowUsd! > 0) ...<Widget>[
+              if (meter?.windowUsd != null &&
+                  meter!.windowUsd! > 0) ...<Widget>[
                 const SizedBox(height: 6),
                 Text(
                   zh
@@ -429,8 +431,8 @@ class ProviderDetailView extends StatelessWidget {
                   Text(
                     instance.cacheSavings30dUsd > 0.1
                         ? (zh
-                            ? '省 ${formatUsd(instance.cacheSavings30dUsd, compactLarge: true)}'
-                            : 'Saved ${formatUsd(instance.cacheSavings30dUsd, compactLarge: true)}')
+                              ? '省 ${formatUsd(instance.cacheSavings30dUsd, compactLarge: true)}'
+                              : 'Saved ${formatUsd(instance.cacheSavings30dUsd, compactLarge: true)}')
                         : (zh ? '估算值' : 'Estimated'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -506,10 +508,7 @@ class _QuotaProgressBar extends StatelessWidget {
 }
 
 class _TokenMetricTile extends StatelessWidget {
-  const _TokenMetricTile({
-    required this.label,
-    required this.value,
-  });
+  const _TokenMetricTile({required this.label, required this.value});
 
   final String label;
   final String value;
@@ -545,27 +544,25 @@ class _TokenMetricTile extends StatelessWidget {
 }
 
 class _AccountInfoCard extends StatelessWidget {
-  const _AccountInfoCard({
-    required this.instance,
-    required this.zh,
-  });
+  const _AccountInfoCard({required this.instance, required this.zh});
 
   final SidebarInstance instance;
   final bool zh;
 
   @override
   Widget build(BuildContext context) {
-    final planTitle = (instance.plan != null && instance.plan!.trim().isNotEmpty)
+    final planTitle =
+        (instance.plan != null && instance.plan!.trim().isNotEmpty)
         ? instance.plan!.trim()
         : _prettyDriver(instance.driver);
     final creditsText = instance.creditsUnlimited
         ? (zh ? '无限' : '∞')
         : (instance.creditsBalance != null &&
-                instance.creditsBalance!.trim().isNotEmpty)
-            ? instance.creditsBalance!.trim()
-            : instance.creditsMilli > 0
-                ? (instance.creditsMilli / 1000.0).toStringAsFixed(1)
-                : '0';
+              instance.creditsBalance!.trim().isNotEmpty)
+        ? instance.creditsBalance!.trim()
+        : instance.creditsMilli > 0
+        ? (instance.creditsMilli / 1000.0).toStringAsFixed(1)
+        : '0';
     final bottomLabel = instance.resetCredits != null
         ? (zh ? '额度重置' : 'Resets')
         : (zh ? '实例调用' : '30d Calls');
@@ -710,11 +707,7 @@ class _AccountInfoCard extends StatelessWidget {
 }
 
 class _ActionMiniPill extends StatefulWidget {
-  const _ActionMiniPill({
-    required this.label,
-    required this.onTap,
-    this.icon,
-  });
+  const _ActionMiniPill({required this.label, required this.onTap, this.icon});
 
   final String label;
   final VoidCallback onTap;
