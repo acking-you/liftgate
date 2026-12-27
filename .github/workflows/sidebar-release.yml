@@ -256,9 +256,11 @@ jobs:
           tag_name: ${{ needs.check.outputs.tag }}
           name: Liftgate Sidebar ${{ needs.check.outputs.tag }}
           body: |
-            Floating usage and quota panel for macOS (Apple Silicon and Intel), Windows (x64) and Linux (x64 and ARM64).
+            Movable usage, quota and translation panel for macOS (Apple Silicon and Intel), Windows (x64) and Linux (x64 and ARM64). Streaming translation requires Liftgate v0.3.67 or newer.
 
-            Install with a Liftgate CLI that supports the sidebar command.
+            On macOS and Windows, drop files and folders onto the panel to prepare a transfer. Pair devices first, then enable file reception or plain-text clipboard sharing per device. Quit standalone Isthmus before enabling device connections and pause other clipboard sync tools to avoid duplicate writes.
+
+            Install or launch with the Liftgate CLI.
 
             ```sh
             lg install sidebar --version ${{ needs.check.outputs.tag }} --launch
