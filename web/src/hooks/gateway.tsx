@@ -1,4 +1,4 @@
-import { dashboardLaunch } from "@/lib/dashboardLaunch";
+import { dashboardLaunch, type ConnectionConfig } from "@/lib/dashboardLaunch";
 import { useWebAccess } from "./webAccess";
 import * as React from "react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -17,11 +17,6 @@ import type {
 
 const STORAGE_CONNECTION = "agy_gateway_connection";
 
-interface ConnectionConfig {
-  baseUrl: string;
-  apiKey: string;
-}
-
 let bootstrapped: ConnectionConfig | null = null;
 
 function remember(config: ConnectionConfig): ConnectionConfig {
@@ -38,26 +33,32 @@ function remember(config: ConnectionConfig): ConnectionConfig {
   return config;
 }
 
-function initialConnection(): ConnectionConfig {
-  if (bootstrapped) return bootstrapped;
-  const { pathname, search, hash } = window.location;
-  const launch = dashboardLaunch(hash);
-  if (launch) {
-    window.history.replaceState(null, "", pathname + search + launch.hash);
-    if (launch.connection) return remember(launch.connection);
-  }
+function savedConnection(): ConnectionConfig {
   try {
     const raw = localStorage.getItem(STORAGE_CONNECTION);
     const saved = raw === null
       ? { baseUrl: localStorage.getItem("agy_gateway_base_url") ?? "", apiKey: localStorage.getItem("agy_gateway_api_key") ?? "" }
       : JSON.parse(raw);
     if (typeof saved?.baseUrl === "string" && typeof saved?.apiKey === "string") {
-      bootstrapped = { baseUrl: saved.baseUrl.trim().replace(/\/+$/, ""), apiKey: saved.apiKey };
+      return { baseUrl: saved.baseUrl.trim().replace(/\/+$/, ""), apiKey: saved.apiKey };
     }
   } catch {
     // Ignore an inaccessible or malformed record as a whole.
   }
-  return bootstrapped ??= { baseUrl: "", apiKey: "" };
+  return { baseUrl: "", apiKey: "" };
+}
+
+function initialConnection(): ConnectionConfig {
+  if (bootstrapped) return bootstrapped;
+  const saved = savedConnection();
+  const { pathname, search, hash } = window.location;
+  const launch = dashboardLaunch(hash, saved);
+  if (launch) {
+    window.history.replaceState(null, "", pathname + search + launch.hash);
+    if (launch.connection) return remember(launch.connection);
+  }
+  bootstrapped = saved;
+  return saved;
 }
 
 /** The providers as the dashboard shows them: a heartbeat that changes any of it is never skipped. */

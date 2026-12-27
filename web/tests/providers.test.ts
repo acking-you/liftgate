@@ -73,12 +73,19 @@ test("deleting an instance takes its own sign-in and key, never a shared or chos
   expect(keyed).toEqual({ ownDir: null, customDir: null, storedKey: true, shared: [], cli: null });
 });
 
-test("dashboard launches scrub credentials and never inherit the previous gateway or key", () => {
+test("dashboard launches scrub credentials and only reuse sign-in for a matching gateway", () => {
   expect(dashboardLaunch("#api_key=demo&route=%2Fproviders%2Fteam")).toEqual({
     connection: { baseUrl: "", apiKey: "demo" }, hash: "#/providers/team",
   });
   expect(dashboardLaunch("#base_url=https%3A%2F%2Fexample.test%2F")).toEqual({
     connection: { baseUrl: "https://example.test", apiKey: "" }, hash: "",
+  });
+  const usage = "#base_url=&route=%2Fusage";
+  const local = { baseUrl: "", apiKey: "local-demo" };
+  expect(dashboardLaunch(usage, local)?.connection).toEqual(local);
+  expect(dashboardLaunch("#api_key=", local)?.connection?.apiKey).toBe("");
+  expect(dashboardLaunch(usage, { baseUrl: "https://other.test", apiKey: "unrelated" })).toEqual({
+    connection: { baseUrl: "", apiKey: "" }, hash: "#/usage",
   });
   expect(dashboardLaunch("#/usage")).toBeNull();
 });

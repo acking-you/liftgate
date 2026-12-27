@@ -203,15 +203,7 @@ pub async fn start_local_gateway(
     Ok(())
 }
 
-/// Only the explicit open action builds an authenticated URL. Neither the
-/// snapshot, the FFI reply nor a browser error contains that URL.
-pub fn open_web_route(
-    config: &SidebarConfig,
-    selected: Option<&str>,
-    expected: &str,
-    route: Option<&str>,
-) -> Result<(), SidebarError> {
-    let (_, target) = displayed_target(config, selected, expected)?;
+fn dashboard_link(target: &Target, route: Option<&str>) -> String {
     let dash = &target.gateway.dashboard_url;
     // xdg-open uses the command line. Use the browser's existing sign-in there.
     let key = if cfg!(any(windows, target_os = "macos")) {
@@ -220,6 +212,11 @@ pub fn open_web_route(
         None
     };
     let mut url = build_authenticated_dashboard_url(dash, target.client.base_url(), key);
+    // A plain #/route would let the browser reuse a different saved gateway.
+    // An empty base explicitly selects this origin even without a key.
+    if dash.starts_with("http://") && !url.contains('#') {
+        url.push_str("#base_url=");
+    }
     if let Some(route) = route.filter(|s| s.starts_with('/') && !s.starts_with("//")) {
         if url.contains('#') {
             url.push_str("&route=");
@@ -229,6 +226,19 @@ pub fn open_web_route(
             url.push_str(route);
         }
     }
+    url
+}
+
+/// Only the explicit open action builds an authenticated URL. Neither the
+/// snapshot, the FFI reply nor a browser error contains that URL.
+pub fn open_web_route(
+    config: &SidebarConfig,
+    selected: Option<&str>,
+    expected: &str,
+    route: Option<&str>,
+) -> Result<(), SidebarError> {
+    let (_, target) = displayed_target(config, selected, expected)?;
+    let url = dashboard_link(&target, route);
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::NSWorkspace;
@@ -310,5 +320,9 @@ mod tests {
         ));
         let other = resolve(&paths, &config, Some("127.0.0.1:61729")).unwrap();
         assert!(other.key.is_none());
+        assert_eq!(
+            dashboard_link(&other, Some("/usage")),
+            "http://127.0.0.1:61729/#base_url=&route=%2Fusage"
+        );
     }
 }

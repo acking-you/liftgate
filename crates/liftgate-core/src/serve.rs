@@ -102,25 +102,25 @@ static FALLBACK_DASHBOARD_HTML: &[u8] = r#"<!doctype html>
     const hash = new URLSearchParams(location.hash.slice(1));
     let key = '', base = '';
     const storageKey = 'agy_gateway_connection';
+    try {
+      const raw = localStorage.getItem(storageKey);
+      const saved = raw === null
+        ? {apiKey: localStorage.getItem('agy_gateway_api_key') || '', baseUrl: localStorage.getItem('agy_gateway_base_url') || ''}
+        : JSON.parse(raw);
+      if (typeof saved?.apiKey === 'string' && typeof saved?.baseUrl === 'string') {
+        key = saved.apiKey;
+        base = saved.baseUrl.trim().replace(/\/+$/, '');
+      }
+    } catch {}
     if (hash.has('api_key') || hash.has('base_url')) {
-      key = hash.get('api_key') || '';
-      base = (hash.get('base_url') || '').replace(/\/+$/, '');
+      const selected = (hash.get('base_url') || '').trim().replace(/\/+$/, '');
+      if (hash.has('api_key') || selected !== base) key = (hash.get('api_key') || '').trim();
+      base = selected;
       history.replaceState(null, '', location.pathname + location.search);
       try {
         localStorage.setItem(storageKey, JSON.stringify({apiKey: key, baseUrl: base}));
         localStorage.removeItem('agy_gateway_api_key');
         localStorage.removeItem('agy_gateway_base_url');
-      } catch {}
-    } else {
-      try {
-        const raw = localStorage.getItem(storageKey);
-        const saved = raw === null
-          ? {apiKey: localStorage.getItem('agy_gateway_api_key') || '', baseUrl: localStorage.getItem('agy_gateway_base_url') || ''}
-          : JSON.parse(raw);
-        if (typeof saved?.apiKey === 'string' && typeof saved?.baseUrl === 'string') {
-          key = saved.apiKey;
-          base = saved.baseUrl;
-        }
       } catch {}
     }
     const sseUrl = base + '/api/telemetry/events' + (key ? '?api_key=' + encodeURIComponent(key) : '');
