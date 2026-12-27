@@ -1006,7 +1006,7 @@ fn offline_instances_from_disk(
     let empty_daily = vec![DailyBucket::default(); day_slots.len()];
     let (daily_cost_bars, heatmap, weekly_series, cumulative_series) =
         build_charts(day_slots, &empty_daily);
-    let default_id = registry.active_provider.as_str();
+    let default_id = registry.effective_active().as_str();
 
     registry
         .providers
@@ -1132,7 +1132,7 @@ fn infer_brand_key(
         ProviderDriverKind::PiRpc => "pi",
         ProviderDriverKind::OmpRpc => "omp",
         ProviderDriverKind::OpenAiResponses => "openai",
-        ProviderDriverKind::AnthropicMessages => "claude",
+        ProviderDriverKind::AnthropicMessages | ProviderDriverKind::ClaudeCode => "claude",
     }
 }
 

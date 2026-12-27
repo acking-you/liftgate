@@ -6,7 +6,6 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
       - "!*-ui"
-      - "!*-sidebar"
   pull_request:
     paths:
       - ".github/workflows/release.yml"

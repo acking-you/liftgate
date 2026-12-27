@@ -5,7 +5,6 @@ on:
     tags:
       - "sidebar-v[0-9]+.[0-9]+.[0-9]+"
       - "sidebar-v[0-9]+.[0-9]+.[0-9]+-*"
-      - "v[0-9]+.[0-9]+.[0-9]+-sidebar"
   pull_request:
     paths:
       - "sidebar/**"
@@ -113,11 +112,20 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Set up Flutter
+        if: runner.os != 'Linux' || runner.arch != 'ARM64'
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+
+      # The Linux SDK archive index used by flutter-action has no ARM64 entry.
+      - name: Bootstrap Flutter on native Linux ARM64
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
       - name: Build & Package (macOS / Linux)
         if: runner.os != 'Windows'
