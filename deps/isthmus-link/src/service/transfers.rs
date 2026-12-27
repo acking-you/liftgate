@@ -38,20 +38,82 @@ const _: () = assert!(
 /// the last run to be found.
 const FIND_STAGING: Duration = Duration::from_secs(2);
 
+/// Keep the local source identity beside the wire manifest. A resume must
+/// never append bytes from a different revision of a same-sized file.
+#[derive(Default)]
+pub struct Prepared {
+    pub(super) collected: files::Collected,
+    pub(super) stamps: Vec<Option<SourceStamp>>,
+}
+
+#[derive(PartialEq)]
+pub(super) struct SourceStamp {
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: u64,
+}
+
+impl SourceStamp {
+    pub(super) fn new(m: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            modified: m.modified().ok(),
+            #[cfg(unix)]
+            identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+            #[cfg(windows)]
+            created: m.creation_time(),
+        }
+    }
+}
+
+impl Prepared {
+    pub fn entries(&self) -> &[files::Entry] {
+        &self.collected.entries
+    }
+
+    pub fn push(&mut self, entry: files::Entry, path: &Path, metadata: &std::fs::Metadata) {
+        self.stamps
+            .push((!entry.dir).then(|| SourceStamp::new(metadata)));
+        self.collected
+            .sources
+            .push((!entry.dir).then(|| path.to_owned()));
+        self.collected.entries.push(entry);
+    }
+}
+
 impl LinkService {
     /// Sends `paths` (files and folders) to the paired `peer`; answers the
     /// transfer's id. The transfer runs on, and is retried over the next
     /// path when one drops.
     pub fn send(&self, peer: &DeviceId, paths: Vec<PathBuf>) -> Result<String, Error> {
-        self.send_prepared(peer, files::collect(&paths)?)
+        let collected = files::collect(&paths)?;
+        let stamps = collected
+            .sources
+            .iter()
+            .map(|source| {
+                let Some(path) = source else { return Ok(None) };
+                std::fs::metadata(path)
+                    .map(|m| Some(SourceStamp::new(&m)))
+                    .map_err(|source| Error::Source {
+                        path: path.clone(),
+                        source,
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        self.send_prepared(peer, Prepared { collected, stamps })
     }
 
     /// Schedule a validated manifest without rescanning it on the caller thread.
-    pub fn send_prepared(
-        &self,
-        peer: &DeviceId,
-        collected: files::Collected,
-    ) -> Result<String, Error> {
+    pub fn send_prepared(&self, peer: &DeviceId, prepared: Prepared) -> Result<String, Error> {
+        let collected = &prepared.collected;
+        if collected.entries.is_empty() {
+            return Err(Error::NothingToSend);
+        }
         let core = &self.core;
         let peer_name = core
             .state
@@ -102,7 +164,7 @@ impl LinkService {
             core.clone(),
             id.clone(),
             peer.clone(),
-            collected,
+            prepared,
             done,
             cancel_rx,
         ));

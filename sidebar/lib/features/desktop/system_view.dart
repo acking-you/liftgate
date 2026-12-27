@@ -129,7 +129,7 @@ class _SystemState extends State<SystemView> {
           ],
           const Divider(),
           DeskButton(
-            zh ? '暂停同步、键鼠与唤醒' : 'Pause sharing, input and wake',
+            zh ? '暂停剪贴板、键鼠与唤醒' : 'Pause clipboard, input and wake',
             () => d.run('pause'),
           ),
         ],

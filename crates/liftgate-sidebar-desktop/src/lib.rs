@@ -217,6 +217,23 @@ impl Desktop {
             Err(Failure::Offline)
         }
     }
+    // During a scan the batch still owns its places in the draft. Reserve
+    // them for cancellation, including when restoring a previous transfer.
+    fn add(&mut self, items: Vec<Item>) -> Result<()> {
+        if let Some(batch) = &self.preparing {
+            if batch.items.len() + self.draft.len() + items.len() > 256 {
+                return Err(Failure::Size);
+            }
+            if items
+                .iter()
+                .any(|item| batch.items.iter().any(|old| old.overlaps(item)))
+            {
+                return Err(Failure::Busy);
+            }
+        }
+        self.revision += 1;
+        draft::add(&mut self.draft, items)
+    }
     fn stop(&mut self) {
         if let Some(batch) = &self.preparing {
             batch.cancel.store(true, Ordering::Release)
@@ -370,8 +387,7 @@ impl Desktop {
                 for item in &mut items {
                     item.id = uuid::Uuid::new_v4().to_string()
                 }
-                self.revision += 1;
-                draft::add(&mut self.draft, items)?;
+                self.add(items)?;
             }
             ClearHistory => self.linked()?.service.clear_transfers(),
             Folder(folder) => self.linked()?.service.set_receive_dir(folder)?,
@@ -448,7 +464,7 @@ fn send(peer: DeviceId, revision: u64) -> Result<()> {
     })();
     if result.is_err() && !d.closed {
         d.revision += 1;
-        let _ = draft::add(&mut d.draft, items);
+        d.draft.splice(..0, items);
     }
     result
 }
@@ -512,14 +528,7 @@ fn dispatch(c: Command) -> Result<Value> {
             if d.closed {
                 return Err(Failure::Closed);
             }
-            if d.preparing
-                .as_ref()
-                .is_some_and(|b| b.items.len() + d.draft.len() + items.len() > 256)
-            {
-                return Err(Failure::Size);
-            }
-            d.revision += 1;
-            failure = draft::add(&mut d.draft, items).err();
+            failure = d.add(items).err();
             signal()
         }
         Command::Send { peer, revision } => {

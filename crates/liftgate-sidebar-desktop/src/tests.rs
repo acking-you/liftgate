@@ -1,6 +1,9 @@
 //! Pin the trust boundary and preservation of files already owned by the receiver.
 use super::*;
-use isthmus_link::status::{PairStage, TransferState};
+use isthmus_link::{
+    LinkOptions, LinkService,
+    status::{PairStage, TransferFailure, TransferState},
+};
 use std::{fs, time::Instant};
 
 fn until(ready: impl Fn() -> bool) {
@@ -23,9 +26,26 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
     let a = Link::start(first.path(), true).unwrap();
-    let b = Link::start(second.path(), true).unwrap();
-    let a = &a.service;
-    let b = &b.service;
+    let a = a.service.as_ref();
+    // Use a synthetic receiver so the test can never replace a user's copy.
+    let inbox = second.path().join("inbox");
+    fs::create_dir(&inbox).unwrap();
+    let mut options = LinkOptions::new(second.path().to_owned(), Some(Arc::new(signal)));
+    options.discovery = false;
+    options.loopback = true;
+    options.port = Some(0);
+    options.receive_dir = Some(inbox.clone());
+    let copies = Arc::new(Mutex::new(Vec::new()));
+    let received = copies.clone();
+    options.on_clipboard = Some(Arc::new(move |_, text, authorized| {
+        if !authorized() {
+            return false;
+        }
+        guard(&received).push(text);
+        true
+    }));
+    let receiver = LinkService::start(options).unwrap();
+    let b = &receiver;
     let target = b.status().me;
     let source = a.status().me;
     assert!(a.sharing().is_empty() && b.sharing().is_empty());
@@ -51,7 +71,6 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
     assert!(a.sharing().is_empty() && b.sharing().is_empty());
     let file = first.path().join("样例.txt");
     fs::write(&file, b"new").unwrap();
-    let inbox = second.path().join("inbox");
     fs::write(inbox.join("样例.txt"), b"original").unwrap();
     let dir = first.path().join("sub");
     fs::create_dir(&dir).unwrap();
@@ -70,9 +89,40 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
             .iter()
             .any(|t| t.id == refused && t.state.is_finished() && t.state != TransferState::Done)
     });
+    assert!(
+        a.status()
+            .transfers
+            .iter()
+            .any(|t| t.id == refused && t.failure == Some(TransferFailure::Refused))
+    );
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
     b.set_inbox(&source.id, true).unwrap();
     a.set_inbox(&target.id, true).unwrap();
+    // A same-sized replacement after scanning must never be spliced into a send.
+    let swap = first.path().join("swap.txt");
+    fs::write(&swap, b"one").unwrap();
+    let manifest = draft::scan(&[Item::new(&swap).unwrap()], &AtomicBool::new(false)).unwrap();
+    fs::write(&swap, b"two").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&swap)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
+    let changed = a.send_prepared(&target.id, manifest).unwrap();
+    until(|| {
+        a.status()
+            .transfers
+            .iter()
+            .any(|t| t.id == changed && t.state.is_finished())
+    });
+    assert!(
+        a.status()
+            .transfers
+            .iter()
+            .any(|t| t.id == changed && t.failure == Some(TransferFailure::Source))
+    );
+    assert!(!inbox.join("swap.txt").exists());
     let manifest = draft::scan(&items, &AtomicBool::new(false)).unwrap();
     let id = a.send_prepared(&target.id, manifest).unwrap();
     until(|| {
@@ -100,7 +150,21 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
         fs::read(first.path().join("inbox/样例.txt")).unwrap(),
         b"original"
     );
-    a.grant(&target.id, false, true).unwrap();
+    b.grant(&source.id, false, true).unwrap();
+    a.share_clipboard("before grant");
+    a.grant(&target.id, true, false).unwrap();
+    a.share_clipboard("first");
+    until(|| !guard(&copies).is_empty());
+    assert_eq!(guard(&copies).as_slice(), ["first"]);
+    a.pause_clipboard();
+    a.share_clipboard("paused");
+    a.grant(&target.id, true, false).unwrap();
+    for n in 0..64 {
+        a.share_clipboard(&format!("new {n}"));
+    }
+    until(|| guard(&copies).last().is_some_and(|last| last == "new 63"));
+    assert!(!guard(&copies).iter().any(|s| s == "paused"));
+    assert!(b.status().clipboard.last.unwrap().preview.is_empty());
     a.unpair(&target.id).unwrap();
     assert!(a.sharing().is_empty() && a.inbox_peers().is_empty());
     assert!(a.send(&target.id, vec![file]).is_err());

@@ -27,8 +27,8 @@ use tokio::sync::watch;
 use tracing::{debug, info};
 
 use super::connect::{self, OpenError, Paths};
+use super::transfers::{Prepared, SourceStamp};
 use super::{Core, Outcome};
-use crate::files::Collected;
 use crate::identity::DeviceId;
 use crate::path::PathKind;
 use crate::status::{RetryReason, RetryView, TransferFailure, TransferState};
@@ -118,7 +118,7 @@ pub(super) async fn run(
     core: Arc<Core>,
     id: String,
     peer: DeviceId,
-    collected: Collected,
+    prepared: Prepared,
     done: Arc<AtomicU64>,
     mut cancel: watch::Receiver<bool>,
 ) {
@@ -131,7 +131,7 @@ pub(super) async fn run(
         offered: AtomicBool::new(false),
     };
     let outcome = loop {
-        let attempt = attempt_once(&core, &id, &peer, &collected, &done, &signals, paths);
+        let attempt = attempt_once(&core, &id, &peer, &prepared, &done, &signals, paths);
         tokio::pin!(attempt);
         let result = tokio::select! {
             biased;
@@ -149,7 +149,7 @@ pub(super) async fn run(
                         let paths = paths_after(&problem);
                         tokio::time::sleep(retry_delay(u32::MAX)).await;
                         told = attempt_once(
-                            &core, &id, &peer, &collected, &done, &signals, paths,
+                            &core, &id, &peer, &prepared, &done, &signals, paths,
                         )
                         .await;
                     }
@@ -235,7 +235,7 @@ async fn attempt_once(
     core: &Arc<Core>,
     id: &str,
     peer: &DeviceId,
-    collected: &Collected,
+    prepared: &Prepared,
     done: &AtomicU64,
     signals: &Signals,
     paths: Paths,
@@ -300,6 +300,7 @@ async fn attempt_once(
         };
     }
 
+    let collected = &prepared.collected;
     within_stall!(writer.send(&Message::Offer {
         id: id.to_owned(),
         files: collected.files(),
@@ -317,7 +318,12 @@ async fn attempt_once(
     }
     let offsets = tokio::time::timeout(OFFER_WAIT, reader.blob::<Vec<u64>>(MAX_BLOB)).await;
     let offsets = offsets.map_err(|_| stalled(OFFER_WAIT))?.map_err(lost)?;
-    if offsets.len() != collected.entries.len() {
+    if offsets.len() != collected.entries.len()
+        || offsets
+            .iter()
+            .zip(&collected.entries)
+            .any(|(offset, entry)| *offset > entry.size)
+    {
         return Err(Stop::Fail(TransferFailure::Refused));
     }
     let already: u64 = collected
@@ -355,8 +361,13 @@ async fn attempt_once(
             }
             let source_failed = |_| Stop::Fail(TransferFailure::Source);
             let mut file = tokio::fs::File::open(source).await.map_err(source_failed)?;
-            let length = file.metadata().await.map_err(source_failed)?.len();
-            if length != entry.size {
+            let unchanged = |m: &std::fs::Metadata| {
+                m.is_file()
+                    && m.len() == entry.size
+                    && prepared.stamps.get(index).and_then(Option::as_ref)
+                        == Some(&SourceStamp::new(m))
+            };
+            if !unchanged(&file.metadata().await.map_err(source_failed)?) {
                 return Err(Stop::Fail(TransferFailure::Source));
             }
             file.seek(SeekFrom::Start(offset))
@@ -388,6 +399,9 @@ async fn attempt_once(
                 remaining -= read;
                 done.fetch_add(read, Ordering::Relaxed);
                 core.progressed();
+            }
+            if !unchanged(&file.metadata().await.map_err(source_failed)?) {
+                return Err(Stop::Fail(TransferFailure::Source));
             }
         }
         if canceled() {

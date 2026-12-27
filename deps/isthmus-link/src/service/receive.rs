@@ -108,7 +108,12 @@ pub(super) async fn run(
     let Ok(Ok(entries)) = entries else {
         return;
     };
-    let Some(grant) = grant.filter(|g| core.state.lock().inbox.get(&peer) == Some(g)) else {
+    let Some(grant) = grant else {
+        // Missing permission is a refusal, not a user cancel mid-transfer.
+        refuse(&mut writer, Refusal::Other).await;
+        return;
+    };
+    if core.state.lock().inbox.get(&peer) != Some(&grant) {
         refuse(&mut writer, Refusal::Canceled).await;
         return;
     };
@@ -391,21 +396,38 @@ pub(super) async fn run(
                     // One at a time per folder, or two transfers could find
                     // the same name free.
                     let placing = core.placing_in(&receive_dir);
+                    let core = core.clone();
+                    let peer = peer.clone();
+                    let id = id.clone();
                     tokio::task::spawn_blocking(move || {
                         let _turn = placing.lock();
-                        plan.place(&staging, &receive_dir)
+                        // Closing files and waiting for another receive may take
+                        // time. Honor revocation up to the start of placement.
+                        {
+                            let state = core.state.lock();
+                            if state.inbox.get(&peer) != Some(&grant)
+                                || state.canceled.contains_key(&id)
+                            {
+                                return None;
+                            }
+                        }
+                        Some(plan.place(&staging, &receive_dir))
                     })
                     .await
                 };
                 match placed {
-                    Ok(Ok(saved)) => {
+                    Ok(None) => {
+                        core.finish_transfer(&id, Outcome::Canceled, None);
+                        let _ = writer.send(&Message::Cancel).await;
+                    }
+                    Ok(Some(Ok(saved))) => {
                         core.finish_transfer(&id, Outcome::Done, Some(saved));
                         let _ = writer.send(&Message::Finished).await;
                     }
-                    Ok(Err(Placing::Incomplete)) => {
+                    Ok(Some(Err(Placing::Incomplete))) => {
                         core.finish_transfer(&id, Outcome::Failed(TransferFailure::Lost), None);
                     }
-                    Ok(Err(Placing::Disk { source })) => {
+                    Ok(Some(Err(Placing::Disk { source }))) => {
                         warn!(error = %source, "could not put the received files in place");
                         disk_full(&core, &id, &mut writer, None, staging).await;
                     }

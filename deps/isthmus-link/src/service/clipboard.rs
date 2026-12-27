@@ -13,7 +13,7 @@ pub(super) struct Grant {
     pub(super) generation: u64,
     send: bool,
     receive: bool,
-    pub(super) pending: bool,
+    pub(super) pending: Option<Arc<str>>,
 }
 
 impl LinkService {
@@ -30,7 +30,7 @@ impl LinkService {
                     generation: self.core.next_serial(),
                     send,
                     receive,
-                    pending: false,
+                    pending: None,
                 },
             );
         }
@@ -60,60 +60,75 @@ impl LinkService {
         }
         let mut lock = self.core.state.lock();
         let state = &mut *lock;
-        let shared: Arc<str> = text.into();
-        let mut sent = false;
+        let shared = std::sync::LazyLock::new(|| Arc::<str>::from(text));
         for (id, grant) in &mut state.grants {
             if grant.send
-                && !grant.pending
                 && let Some(session) = state.sessions.get(id)
                 && session.version >= CONFIRM_VERSION
-                && session
-                    .tx
-                    .send(SessionCommand::Clipboard(shared.clone(), grant.generation))
-                    .is_ok()
+                && (grant.pending.is_some()
+                    || session
+                        .tx
+                        .send(SessionCommand::Clipboard(grant.generation))
+                        .is_ok())
             {
-                grant.pending = true;
-                sent = true;
+                grant.pending = Some(Arc::clone(&shared));
             }
-        }
-        if sent {
-            state.clipboard = Some(notice(self.core.next_serial(), Direction::Send));
-            drop(lock);
-            self.core.changed();
         }
     }
 }
 
 impl Core {
-    pub(super) fn authorize_copy(&self, peer: &DeviceId, generation: u64) -> bool {
-        let mut state = self.state.lock();
-        if let Some(g) = state.grants.get_mut(peer)
-            && g.send
-            && g.generation == generation
-        {
-            g.pending = false;
-            return true;
-        }
-        false
-    }
-
-    pub(super) fn receive_grant(&self, peer: &DeviceId) -> Option<u64> {
+    pub(super) fn take_copy(&self, peer: &DeviceId, generation: u64) -> Option<Arc<str>> {
         self.state
             .lock()
+            .grants
+            .get_mut(peer)
+            .filter(|g| g.send && g.generation == generation)?
+            .pending
+            .take()
+    }
+
+    pub(super) fn copy_sent(&self, peer: &DeviceId, generation: u64) {
+        let mut state = self.state.lock();
+        if state
+            .grants
+            .get(peer)
+            .is_some_and(|g| g.generation == generation)
+        {
+            state.clipboard = Some(notice(self.next_serial(), Direction::Send));
+            drop(state);
+            self.changed();
+        }
+    }
+
+    pub(super) fn receive_grant(&self, peer: &DeviceId, conn: u64) -> Option<u64> {
+        let state = self.state.lock();
+        if state.sessions.get(peer)?.conn != conn {
+            return None;
+        }
+        state
             .grants
             .get(peer)
             .filter(|g| g.receive)
             .map(|g| g.generation)
     }
 
-    pub(super) fn clipboard_received(&self, peer: &DeviceId, text: String, generation: u64) {
-        if text.len() > 4 * 1024 * 1024 || self.receive_grant(peer) != Some(generation) {
+    pub(super) fn clipboard_received(
+        &self,
+        peer: &DeviceId,
+        conn: u64,
+        text: String,
+        generation: u64,
+    ) {
+        if text.len() > 4 * 1024 * 1024 || self.receive_grant(peer, conn) != Some(generation) {
             return;
         }
         // The consumer can be blocked behind a local clipboard write. Check the
         // original grant after acquiring its write lock, without holding State.
         if let Some(sink) = &self.on_clipboard
-            && sink(peer, text, &|| self.receive_grant(peer) == Some(generation))
+            && sink(peer, text, &|| {
+                self.receive_grant(peer, conn) == Some(generation)
+            })
         {
             self.state.lock().clipboard = Some(notice(self.next_serial(), Direction::Receive));
             self.changed();

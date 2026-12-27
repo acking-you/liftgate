@@ -39,6 +39,7 @@ mod receive;
 mod send;
 mod session;
 mod transfers;
+pub use transfers::Prepared;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -235,8 +236,8 @@ pub(crate) enum SessionCommand {
     Close,
     Unpair,
     Rename(String),
-    /// Text copied here, for a version 2 device.
-    Clipboard(Arc<str>, u64),
+    /// Wake the sender. The newest text is held by the grant, not this queue.
+    Clipboard(u64),
 }
 
 /// When to dial a paired device again.

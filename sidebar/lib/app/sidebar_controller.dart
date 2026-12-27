@@ -278,8 +278,8 @@ class SidebarController extends ChangeNotifier {
         (zh: '翻译', en: 'Translate', run: openTranslation),
         (zh: '文件与设备', en: 'Files and devices', run: openFiles),
         (
-          zh: '暂停共享与键鼠',
-          en: 'Pause sharing and input',
+          zh: '暂停剪贴板、键鼠与唤醒',
+          en: 'Pause clipboard, input and wake',
           run: () => desktop.run('pause'),
         ),
         (

@@ -2,7 +2,10 @@
 //! collected off the control lock and consumed exactly once by Link.
 use super::{Failure, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use isthmus_link::files::{Collected, Names, safe_relative};
+use isthmus_link::{
+    files::{Names, safe_relative},
+    service::Prepared,
+};
 use isthmus_link_protocol::{Entry, MAX_ENTRIES};
 use serde::Serialize;
 use std::{
@@ -160,15 +163,15 @@ pub fn add(draft: &mut Vec<Item>, items: Vec<Item>) -> Result<()> {
     Ok(())
 }
 
-pub fn scan(items: &[Item], stop: &AtomicBool) -> Result<Collected> {
-    let mut out = Collected::default();
+pub fn scan(items: &[Item], stop: &AtomicBool) -> Result<Prepared> {
+    let mut out = Prepared::default();
     let mut names = Names::default();
     for item in items {
         item.check()?;
         let relative = names.free("", &item.name, item.folder);
         walk(&mut out, &item.path, relative, stop, 0)?;
     }
-    out.entries
+    out.entries()
         .iter()
         .try_fold(0_u64, |sum, e| sum.checked_add(e.size))
         .ok_or(Failure::Size)?;
@@ -176,7 +179,7 @@ pub fn scan(items: &[Item], stop: &AtomicBool) -> Result<Collected> {
 }
 
 fn walk(
-    out: &mut Collected,
+    out: &mut Prepared,
     path: &Path,
     relative: String,
     stop: &AtomicBool,
@@ -185,17 +188,20 @@ fn walk(
     if stop.load(Ordering::Acquire) {
         return Err(Failure::Cancelled);
     }
-    if out.entries.len() >= MAX_ENTRIES || depth > 96 || safe_relative(&relative).is_none() {
+    if out.entries().len() >= MAX_ENTRIES || depth > 96 || safe_relative(&relative).is_none() {
         return Err(Failure::Size);
     }
     let m = local(path)?;
     let dir = m.is_dir();
-    out.entries.push(Entry {
-        path: relative.clone(),
-        size: if dir { 0 } else { m.len() },
-        dir,
-    });
-    out.sources.push((!dir).then(|| path.to_owned()));
+    out.push(
+        Entry {
+            path: relative.clone(),
+            size: if dir { 0 } else { m.len() },
+            dir,
+        },
+        path,
+        &m,
+    );
     if !dir {
         return Ok(());
     }
@@ -216,7 +222,7 @@ fn walk(
         if !kind.is_file() && !kind.is_dir() {
             continue;
         }
-        if children.len() >= MAX_ENTRIES - out.entries.len() {
+        if children.len() >= MAX_ENTRIES - out.entries().len() {
             return Err(Failure::Size);
         }
         children.push((name, child.path(), kind.is_dir()));

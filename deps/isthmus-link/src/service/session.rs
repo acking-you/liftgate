@@ -83,7 +83,7 @@ pub(crate) async fn run<R, W>(
                 Message::Clipboard => {
                     let grant = policy
                         .upgrade()
-                        .and_then(|core| core.receive_grant(&origin));
+                        .and_then(|core| core.receive_grant(&origin, conn));
                     match reader.blob::<ClipboardText>(MAX_CLIPBOARD_BLOB).await {
                         Ok(clipboard) => match grant {
                             Some(generation) => Incoming::Clipboard(clipboard.text, generation),
@@ -119,14 +119,17 @@ pub(crate) async fn run<R, W>(
                         break;
                     }
                 }
-                Some(SessionCommand::Clipboard(text, generation)) => {
-                    if !core.authorize_copy(&peer, generation) { continue; }
-                    let clipboard = ClipboardTextRef { text: &text };
-                    if writer.send(&Message::Clipboard).await.is_err()
-                        || writer.send_blob(&clipboard).await.is_err()
-                    {
+                Some(SessionCommand::Clipboard(generation)) => {
+                    let Some(text) = core.take_copy(&peer, generation) else { continue };
+                    let send = async {
+                        writer.send(&Message::Clipboard).await?;
+                        writer.send_blob(&ClipboardTextRef { text: &text }).await
+                    };
+                    // On timeout abandon the whole connection, never reuse a partial frame.
+                    if !matches!(tokio::time::timeout(SILENCE_LIMIT, send).await, Ok(Ok(()))) {
                         break;
                     }
+                    core.copy_sent(&peer, generation);
                 }
             },
             incoming = messages.recv() => {
@@ -134,7 +137,7 @@ pub(crate) async fn run<R, W>(
                 heard = Instant::now();
                 let message = match incoming {
                     Incoming::Clipboard(text, generation) => {
-                        core.clipboard_received(&peer, text, generation);
+                        core.clipboard_received(&peer, conn, text, generation);
                         continue;
                     }
                     Incoming::Message(message) => message,
@@ -227,7 +230,7 @@ impl Core {
             let _ = old.tx.send(SessionCommand::Close);
         }
         if let Some(grant) = state.grants.get_mut(peer) {
-            grant.pending = false;
+            grant.pending = None;
             grant.generation = self.next_serial();
         }
         state.sessions.insert(
@@ -262,6 +265,9 @@ impl Core {
             .is_some_and(|session| session.conn == conn)
         {
             state.sessions.remove(peer);
+            if let Some(grant) = state.grants.get_mut(peer) {
+                grant.pending = None;
+            }
             drop(state);
             info!(%peer, "session down");
             self.wake.notify_one();

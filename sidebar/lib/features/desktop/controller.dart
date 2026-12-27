@@ -175,6 +175,11 @@ class DesktopController extends ChangeNotifier {
           ? trusted.single['id']
           : null;
     }
+    final clip = status?['clipboard']?['last'];
+    final event = clip?['serial']?.toString();
+    final received = event != _lastEvent && clip?['direction'] == 'receive';
+    // Advance even when muted. Serials restart with each Link service.
+    _lastEvent = event;
     if (!muted) {
       for (final task in transfers.where(finished)) {
         if (!old.any((t) => t['id'] == task['id'] && finished(t))) {
@@ -186,10 +191,7 @@ class DesktopController extends ChangeNotifier {
           break;
         }
       }
-      final clip = status?['clipboard']?['last'];
-      if (clip?['direction'] == 'receive' &&
-          _lastEvent != clip['serial'].toString()) {
-        _lastEvent = clip['serial'].toString();
+      if (received) {
         notice(zh() ? '已收到一段文字' : 'Text received');
       }
     }
