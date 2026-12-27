@@ -453,7 +453,7 @@ async fn cross_protocol_codex_to_anthropic_aligns_cache_breakpoints_and_never_re
         let sse = concat!(
             "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":50}}}\n\n",
             "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Cross-protocol OK\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"([{thought continues silently}])\"}}\n\n",
             "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n",
             "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
         );
@@ -553,7 +553,11 @@ async fn cross_protocol_codex_to_anthropic_aligns_cache_breakpoints_and_never_re
     assert_eq!(ok_resp.status(), StatusCode::OK);
     let ok_bytes = to_bytes(ok_resp.into_body(), 64 * 1024).await.unwrap();
     let ok_json: Value = serde_json::from_slice(&ok_bytes).unwrap();
-    assert!(ok_json.to_string().contains("Cross-protocol OK"));
+    // Only the agy ACP driver treats this literal as a placeholder.
+    assert_eq!(
+        ok_json["output"][0]["content"][0]["text"],
+        "([{thought continues silently}])"
+    );
 
     let rl_resp = router
         .clone()

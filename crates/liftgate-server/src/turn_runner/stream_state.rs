@@ -128,7 +128,8 @@ pub(super) struct StreamingClientToolState {
     pub(super) emitted_start: bool,
 }
 
-/// Mutable per-turn stream accumulator shared across `forward_acp_update` and multi-step `web_fetch`.
+/// Only the `AgyAcp` dispatch arm enters this runner. Keep agy-specific filtering
+/// here, before text reaches the shared protocol encoders and history.
 #[derive(Default)]
 pub(super) struct TurnStreamState {
     split_commentary: bool,
