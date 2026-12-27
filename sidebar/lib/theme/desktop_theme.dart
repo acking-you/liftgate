@@ -92,6 +92,7 @@ extension DesktopStyle on BuildContext {
 
 // Keep each command's glyph consistent in the toolbar and in lists.
 enum SymbolIcon {
+  translate(FluentIcons.translate_20_regular, FluentIcons.translate_20_regular),
   back(CupertinoIcons.chevron_left, FluentIcons.arrow_left_20_regular),
   next(CupertinoIcons.chevron_right, FluentIcons.chevron_right_20_regular),
   up(CupertinoIcons.chevron_up, FluentIcons.chevron_up_20_regular),

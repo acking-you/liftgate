@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/desktop_theme.dart';
+import '../platform/window_move.dart';
 
 import 'panel_button.dart';
 
@@ -16,11 +17,13 @@ class PanelFrame extends StatefulWidget {
     required this.scrollKey,
     required this.child,
     required this.footer,
+    this.mover,
     this.leading,
     this.actions = const [],
     this.onBack,
     this.onHeight,
   });
+  final WindowMover? mover;
   final String title;
   final Object scrollKey;
   final Widget child, footer;
@@ -69,25 +72,28 @@ class _PanelFrameState extends State<PanelFrame> {
           if (widget.onBack case final back?)
             Command(SymbolIcon.back, zh ? '返回' : 'Back', back),
           Expanded(
-            child: PanelButton(
-              onTap: widget.onCollapse,
-              tooltip: collapse,
-              child: Row(
-                spacing: 7,
-                children: [
-                  ?widget.leading,
-                  Flexible(
-                    child: Text(
-                      widget.title,
-                      style: widget.onBack == null
-                          ? context.title.copyWith(fontSize: 14)
-                          : context.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+            child: MoveHandle(
+              mover: widget.mover,
+              child: PanelButton(
+                onTap: widget.onCollapse,
+                tooltip: collapse,
+                child: Row(
+                  spacing: 7,
+                  children: [
+                    ?widget.leading,
+                    Flexible(
+                      child: Text(
+                        widget.title,
+                        style: widget.onBack == null
+                            ? context.title.copyWith(fontSize: 14)
+                            : context.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                  if (top) SymbolIcon.up.icon(context, size: 12),
-                ],
+                    if (top) SymbolIcon.up.icon(context, size: 12),
+                  ],
+                ),
               ),
             ),
           ),

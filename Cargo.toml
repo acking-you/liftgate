@@ -44,6 +44,7 @@ members = [
     "crates/liftgate-tool-parser",
     "crates/liftgate-xml-tools",
     "crates/liftgate-request-context",
+    "crates/liftgate-translation",
     "crates/liftgate-types",
     "crates/liftgate-chat-completions",
     "crates/liftgate-desktop-catalog",
@@ -185,6 +186,7 @@ liftgate-codex-cell = { path = "crates/liftgate-codex-cell" }
 liftgate-prompt-compact = { path = "crates/liftgate-prompt-compact", default-features = false }
 liftgate-tool-parser = { path = "crates/liftgate-tool-parser", default-features = false }
 liftgate-xml-tools = { path = "crates/liftgate-xml-tools", default-features = false }
+liftgate-translation = { path = "crates/liftgate-translation" }
 liftgate-types = { path = "crates/liftgate-types", default-features = false }
 liftgate-chat-completions = { path = "crates/liftgate-chat-completions" }
 liftgate-tool-input = { path = "crates/liftgate-tool-input" }

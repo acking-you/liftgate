@@ -11,6 +11,7 @@ use liftgate_sidebar_core::{
     set_active_provider, start_local_gateway,
 };
 use serde::Deserialize;
+mod translation;
 use tokio::runtime::{Builder, Runtime};
 
 #[derive(Deserialize)]
@@ -24,6 +25,7 @@ struct Request {
 #[serde(rename_all = "snake_case")]
 enum Action {
     Snapshot(SnapshotOptions),
+    Translation(translation::Command),
     Gateway {
         target_override: Option<String>,
         expected_base_url: String,
@@ -46,6 +48,11 @@ async fn dispatch(request: Request) -> Result<String, SidebarError> {
         let _ = LEASE.set(liftgate_sidebar_core::hold_bundle(config)?);
     }
     match request.action {
+        Action::Translation(command) => {
+            return Ok(translation::dispatch(request.config, command)
+                .await
+                .to_string());
+        }
         Action::Snapshot(options) => {
             let snapshot = fetch_snapshot(config, &options).await?;
             return Ok(serde_json::to_string(&snapshot).unwrap_or_else(|_| {

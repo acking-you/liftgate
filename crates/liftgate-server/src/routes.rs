@@ -220,6 +220,16 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     let responses = post(handle_create_response::<B>).get(handle_responses_transport::<B>);
     let chat = post(chat_completions::handle_chat_completions::<B>);
     let mut turn_routes = Router::new()
+        .route(
+            "/api/translation",
+            get(translation::catalog::<B>).post(translation::catalog::<B>),
+        )
+        .route("/api/translation/reset", post(translation::reset::<B>))
+        .route(
+            "/p/{provider_spec}/v1/translate",
+            post(translation::translate::<B>),
+        )
+        .layer(axum::Extension(translation::sessions::<B>(&state)))
         .route("/v1/responses", responses.clone())
         .route(
             "/delegate/{owner}/v1/responses",
@@ -880,6 +890,7 @@ use models::*;
 
 mod images;
 mod responses;
+mod translation;
 use responses::*;
 
 mod chat_completions;

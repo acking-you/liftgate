@@ -12,6 +12,14 @@ final class MainFlutterWindow: NSWindow {
   override func sendEvent(_ event: NSEvent) {
     if let view = contentViewController as? FlutterViewController {
       switch event.type {
+      case .keyDown where event.keyCode == 36 || event.keyCode == 76:
+        // An injected or remapped keystroke can carry Shift without a
+        // separate flagsChanged event reaching Flutter's HardwareKeyboard.
+        if event.modifierFlags.contains(.shift),
+           let client = firstResponder as? NSTextInputClient, !client.hasMarkedText() {
+          client.insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+          return
+        }
       case .leftMouseDown:
         if !isKeyWindow { makeKeyAndOrderFront(nil) }
         view.mouseDown(with: event)

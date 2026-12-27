@@ -121,7 +121,7 @@ pub(crate) fn resolve(
     })
 }
 
-fn displayed_target(
+pub(crate) fn displayed_target(
     config: &SidebarConfig,
     selected: Option<&str>,
     expected: &str,

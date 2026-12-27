@@ -125,6 +125,9 @@ struct McpTarget {
 
 impl PromptTools {
     fn allows(&self, call: &PermissionCall<'_>) -> bool {
+        if self.deny_all {
+            return false;
+        }
         match call.name.as_ref() {
             "search_web" => self.web.enable_native_web_search || self.web.force_native_web_search,
             "read_url_content" => {

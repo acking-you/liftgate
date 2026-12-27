@@ -15,7 +15,7 @@ typedef _Free = ffi.Void Function(ffi.Pointer<Utf8>);
 
 /// Keep the bundled code mapped for the life of the app. Only immutable input
 /// and symbol addresses cross the isolate boundary. The Rust runtime is shared.
-class RustSidebarClient implements SidebarBackend {
+class RustSidebarClient implements SidebarBackend, TranslationBackend {
   RustSidebarClient(SidebarLaunchConfig config)
     : _config = config.toRustConfigJson(),
       _bridge = _Bridge.load();
@@ -41,6 +41,13 @@ class RustSidebarClient implements SidebarBackend {
 
   String _input(Object action) =>
       jsonEncode({'config': _config, 'action': action});
+
+  @override
+  Future<JsonMap> translation(JsonMap command) {
+    final bridge = _bridge;
+    final input = _input({'translation': command});
+    return Isolate.run(() => bridge.invoke(input));
+  }
 
   Future<void> _command(SidebarTarget target, Object command) {
     final bridge = _bridge;

@@ -33,6 +33,15 @@ to restore the bar. Right-click the tray icon for dashboard links, live
 refresh and quit. Global shortcuts depend on the desktop and may
 already be assigned. The tray menu lists the shortcut when available.
 
+- Drag the compact bar or the expanded title to move the window. Choose
+  **Restore dock position** in Settings to return to the configured edge.
+- Open **Translate** from the title bar or tray. Check the gateway and model,
+  then press Enter to send or Shift+Enter for a newline. You can edit the
+  draft while the translation streams. Confirm one more paragraph to queue
+  it. Editing again withdraws that confirmation. The session menu offers a
+  one-off turn and a reset. This first version requires the translation
+  endpoint and an Antigravity ACP model. An explicit catalog refresh can
+  wake the active Antigravity instance.
 - Click an account to see its quota windows together. The checkmark marks the
   default account. Scroll long lists with a mouse wheel or trackpad.
 - Click today's totals to see token and estimated cost history for the gateway

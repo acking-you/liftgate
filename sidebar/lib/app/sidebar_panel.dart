@@ -7,6 +7,7 @@ import '../features/gateway/connection_view.dart';
 import '../features/gateway/format.dart';
 import '../features/gateway/gateway_view.dart';
 import '../features/usage/usage_view.dart';
+import '../features/translation/translation_view.dart';
 import '../theme/brand_icons.dart';
 import '../theme/desktop_theme.dart';
 import '../ui/panel_button.dart';
@@ -34,6 +35,10 @@ class ExpandedPanel extends StatelessWidget {
     final top = c.resolvedPlacement == DockPlacement.top;
     void usage() => c.showPage(PanelPage.usage);
     final (title, content) = switch (page) {
+      PanelPage.translation => (
+        zh ? '翻译' : 'Translate',
+        TranslationView(controller: c.translation, zh: zh),
+      ),
       PanelPage.settings => (
         zh ? '设置' : 'Settings',
         SettingsSheet(controller: c),
@@ -97,6 +102,7 @@ class ExpandedPanel extends StatelessWidget {
     };
     final accountPage = home || page == PanelPage.usage;
     return PanelFrame(
+      mover: c.mover,
       title: title,
       zh: zh,
       top: top,
@@ -111,6 +117,11 @@ class ExpandedPanel extends StatelessWidget {
           : null,
       actions: [
         if (home) ...[
+          Command(
+            SymbolIcon.translate,
+            zh ? '翻译' : 'Translate',
+            c.openTranslation,
+          ),
           Command(
             SymbolIcon.refresh,
             zh ? '刷新配额' : 'Refresh quota',

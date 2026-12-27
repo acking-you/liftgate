@@ -26,6 +26,17 @@ class SettingsSheet extends StatelessWidget {
           DockPlacement.top: zh ? '顶部' : 'Top',
           DockPlacement.bottomRight: zh ? '右下角' : 'Bottom right',
         }, c.setDockPlacement),
+        if (c.mover case final mover?)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: PanelButton(
+              onTap: mover.resetPosition,
+              child: Text(
+                zh ? '恢复停靠位置' : 'Restore dock position',
+                style: context.caption.copyWith(color: context.colors.primary),
+              ),
+            ),
+          ),
         SettingChoice(zh ? '语言' : 'Language', p.locale, {
           SidebarLocale.auto: auto,
           SidebarLocale.zh: '中文',

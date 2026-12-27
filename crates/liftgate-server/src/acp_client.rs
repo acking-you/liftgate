@@ -498,6 +498,7 @@ type PendingResponseMap =
     Mutex<HashMap<u64, oneshot::Sender<Result<Box<RawValue>, JsonRpcErrorPayload>>>>;
 #[derive(Default)]
 pub struct PromptTools {
+    pub(crate) deny_all: bool,
     pub(crate) mcp: Option<Arc<crate::mcp_bridge::McpSessionHandle>>,
     pub(crate) web: liftgate_types::session_key::WebToolBridgeConfig,
 }

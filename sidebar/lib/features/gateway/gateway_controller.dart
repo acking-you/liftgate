@@ -35,6 +35,16 @@ class GatewayController extends ChangeNotifier {
   bool get refreshingQuota => _refreshingQuota;
   bool get startingGateway => _startingGateway;
   SidebarSnapshot? get snapshot => _snapshot;
+  TranslationBackend? get translations => switch (_backend) {
+    final TranslationBackend client => client,
+    _ => null,
+  };
+  SidebarTarget? get target {
+    final info = snapshot?.gateway;
+    if (info == null || !info.connected) return null;
+    return (selected: _target, origin: info.baseUrl);
+  }
+
   String? get error {
     if (!_failed) return null;
     if (_backend == null) {

@@ -131,6 +131,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
         let prompt_sid = session_id.clone();
         let rpc_blocks = Arc::clone(&step.outbound_blocks);
         let tools = crate::acp_client::PromptTools {
+            deny_all: false,
             mcp: Some(Arc::clone(&mcp_handle)),
             web: step.web_cfg,
         };
@@ -545,6 +546,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                 let sid = session_id.clone();
                                 let blocks = Arc::clone(&step.outbound_blocks);
                                 let tools = crate::acp_client::PromptTools {
+                                    deny_all: false,
                                     mcp: Some(Arc::clone(&mcp_handle)),
                                     web: step.web_cfg,
                                 };

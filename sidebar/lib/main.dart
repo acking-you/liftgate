@@ -87,6 +87,14 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
     if (!controller.expanded || !escape.accepts(event, keyboard)) {
       return KeyEventResult.ignored;
     }
+    if (controller.mover?.moving == true) {
+      controller.mover?.finishMove(cancel: true);
+      return KeyEventResult.handled;
+    }
+    if (controller.page == PanelPage.translation &&
+        controller.translation.composing) {
+      return KeyEventResult.ignored;
+    }
     Tooltip.dismissAllToolTips();
     if (_navigator.currentState?.canPop() == true) {
       _navigator.currentState!.pop();
@@ -128,12 +136,18 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
                   ),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: expanded
-                    ? ExpandedPanel(
-                        controller: controller,
-                        onHeight: widget.onHeight,
-                      )
-                    : CollapsedBar(controller: controller),
+                // Keep a stable accessibility parent while replacing the body
+                // and shrinking the native window in the same frame.
+                child: Semantics(
+                  container: true,
+                  explicitChildNodes: true,
+                  child: expanded
+                      ? ExpandedPanel(
+                          controller: controller,
+                          onHeight: widget.onHeight,
+                        )
+                      : CollapsedBar(controller: controller),
+                ),
               );
             },
           ),

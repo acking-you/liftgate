@@ -146,6 +146,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     &step_blocks,
                     acp_tx,
                     crate::acp_client::PromptTools {
+                        deny_all: false,
                         mcp: None,
                         web: web_cfg,
                     },

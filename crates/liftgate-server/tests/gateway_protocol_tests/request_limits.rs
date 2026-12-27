@@ -69,6 +69,7 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
 
     // 1. Unauthenticated requests must be rejected BEFORE polling a single body frame.
     for uri in [
+        "/p/agy/v1/translate",
         "/v1/responses",
         "/v1/chat/completions",
         "/v1/messages",

@@ -28,12 +28,7 @@ class PreferencesStore {
   void save(SidebarPrefs before, SidebarPrefs after) {
     final previous = before.toJson();
     final updated = after.toJson();
-    file.parent.createSync(recursive: true);
-    final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
-    try {
-      lock.lockSync(FileLock.exclusive);
-      final saved = _read();
-      SidebarPrefs.fromJson(saved);
+    update((saved) {
       for (final key in {...previous.keys, ...updated.keys}) {
         if (previous[key] == updated[key]) continue;
         if (key == 'locale') saved.remove('locale_zh');
@@ -43,6 +38,25 @@ class PreferencesStore {
           saved.remove(key);
         }
       }
+    });
+  }
+
+  Object? read(String key) {
+    try {
+      return _read()[key];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void update(void Function(Map<String, dynamic>) apply) {
+    file.parent.createSync(recursive: true);
+    final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
+    try {
+      lock.lockSync(FileLock.exclusive);
+      final saved = _read();
+      SidebarPrefs.fromJson(saved);
+      apply(saved);
       final tmp = File('${file.path}.$pid.tmp')..createSync(exclusive: true);
       try {
         tmp.writeAsStringSync(jsonEncode(saved), flush: true);

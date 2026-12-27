@@ -6,10 +6,12 @@ import '../config/preferences_store.dart';
 import '../config/sidebar_config.dart';
 import '../features/gateway/backend.dart';
 import '../features/gateway/gateway_controller.dart';
+import '../features/translation/translation_controller.dart';
 import '../features/usage/activity_mode.dart';
 import '../platform/desktop_shell.dart';
+import '../platform/window_move.dart';
 
-enum PanelPage { accounts, usage, settings, gateway }
+enum PanelPage { accounts, usage, settings, gateway, translation }
 
 /// Coordinates desktop presentation, navigation and preferences. Features
 /// own their own clients, pending operations and timers.
@@ -33,9 +35,12 @@ class SidebarController extends ChangeNotifier {
 
   final SidebarLaunchConfig launchConfig;
   final DesktopShell _shell;
+  WindowMover? get mover =>
+      _shell is WindowMover ? _shell as WindowMover : null;
   final PreferencesStore? _store;
   final bool Function()? systemIsZhResolver;
   late final GatewayController gateway;
+  late final translation = TranslationController(_store);
   final _pages = [PanelPage.accounts];
   SidebarPrefs _prefs = const SidebarPrefs();
   bool _expanded;
@@ -74,6 +79,7 @@ class SidebarController extends ChangeNotifier {
       onToggle: toggleExpanded,
       onBlur: _handleWindowBlur,
       actions: [
+        (zh: '翻译', en: 'Translate', run: openTranslation),
         (
           zh: '打开 Web 控制台',
           en: 'Open Web Dashboard',
@@ -106,6 +112,12 @@ class SidebarController extends ChangeNotifier {
   }
 
   void _gatewayChanged() {
+    translation.attach(gateway.translations, gateway.target);
+    if (page == PanelPage.translation &&
+        translation.model == null &&
+        translation.catalogError == null) {
+      unawaited(translation.refresh());
+    }
     if (_pages.contains(PanelPage.usage) &&
         (gateway.snapshot?.gateway.connected != true ||
             _currentSource != _usageSource)) {
@@ -153,7 +165,11 @@ class SidebarController extends ChangeNotifier {
     if (_disposed || _expanded == next) return;
     _expanded = next;
     if (!next) {
-      _pages.length = 1;
+      if (page == PanelPage.translation) {
+        translation.focus.unfocus();
+      } else {
+        _pages.length = 1;
+      }
     }
     notifyListeners();
     if (!next && !_prefs.showCompactBar) {
@@ -163,15 +179,22 @@ class SidebarController extends ChangeNotifier {
     unawaited(
       _shell.applyLayout(placement: _prefs.dockPlacement, expanded: _expanded),
     );
-    if (_expanded) {
+    if (_expanded && page != PanelPage.translation) {
       unawaited(gateway.refresh());
     }
   }
 
   void _handleWindowBlur() {
+    if (page == PanelPage.translation && translation.focus.hasFocus) return;
     if (_expanded && !_prefs.pinned && _prefs.autoCollapseOnBlur) {
       setExpanded(false);
     }
+  }
+
+  void openTranslation() {
+    showPage(PanelPage.translation);
+    setExpanded(true);
+    unawaited(translation.refresh());
   }
 
   void showPage(PanelPage next) {
@@ -208,6 +231,7 @@ class SidebarController extends ChangeNotifier {
   }
 
   void setDockPlacement(DockPlacement placement) {
+    mover?.resetPosition();
     _updatePrefs(_prefs.copyWith(dockPlacement: placement));
     unawaited(_shell.applyLayout(placement: placement, expanded: _expanded));
   }
@@ -288,6 +312,7 @@ class SidebarController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    translation.dispose();
     gateway.dispose();
     _toastTimer?.cancel();
     _shell.dispose();

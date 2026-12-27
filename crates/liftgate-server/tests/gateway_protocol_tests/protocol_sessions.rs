@@ -476,6 +476,81 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn translations_route_only_to_the_confirmed_model_and_lease() {
+    let backend = Arc::new(MockAcpBackend::new(
+        (0..3)
+            .map(|_| MockScript::Immediate {
+                thoughts: vec!["not a translation".into()],
+                chunks_template: vec!["translated".into()],
+            })
+            .collect(),
+    ));
+    let app = test_app(backend.clone(), 30);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/translation")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let catalog: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let choice = &catalog["translation_v1"][0];
+    let mut turn = json!({
+        "model":choice["preferred"],"revision":choice["revision"],
+        "session":uuid::Uuid::new_v4().to_string(),"target":"english","text":"first private draft"
+    });
+    let send = |body: &Value| {
+        app.clone().oneshot(
+            Request::post("/p/agy/v1/translate")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    for (i, isolated) in [false, true, false].into_iter().enumerate() {
+        turn["action"] = json!(uuid::Uuid::new_v4().to_string());
+        turn["independent"] = json!(isolated);
+        if i == 1 {
+            turn["text"] = json!("a different draft");
+            let mut stale = turn.clone();
+            stale["revision"] = json!("old-account");
+            assert_eq!(send(&stale).await.unwrap().status(), StatusCode::CONFLICT);
+        }
+        let response = send(&turn).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let events = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(events.contains("translated") && !events.contains("not a translation"));
+        assert_eq!(events.contains(r#""reused":true"#), i == 2);
+        assert_eq!(send(&turn).await.unwrap().status(), StatusCode::CONFLICT);
+    }
+    let prompts = backend.recorded_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 3);
+    assert_ne!(prompts[0].session_id, prompts[1].session_id);
+    assert_eq!(prompts[0].session_id, prompts[2].session_id);
+    assert!(!prompts[2].text_joined.contains("first private draft"));
+    assert!(
+        backend
+            .session_mcp_servers
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, servers)| servers.is_empty())
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn models_count_tokens_and_api_key_enforcement() {
     let backend = Arc::new(MockAcpBackend::new(
         (0..3)
@@ -488,7 +563,11 @@ async fn models_count_tokens_and_api_key_enforcement() {
     let app = test_app_with_key(Arc::clone(&backend), 30, Some("secret-key"));
 
     // A Codex discovery request is subject to the same API key check.
-    for uri in ["/v1/models", "/v1/models?client_version=0.179.0"] {
+    for uri in [
+        "/v1/models",
+        "/v1/models?client_version=0.179.0",
+        "/api/translation",
+    ] {
         let unauth = app
             .clone()
             .oneshot(Request::get(uri).body(Body::empty()).unwrap())

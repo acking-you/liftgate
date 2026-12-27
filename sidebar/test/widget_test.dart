@@ -69,6 +69,55 @@ class _FakeBackend implements SidebarBackend {
   Future<void> startLocalGateway(SidebarTarget target) async {}
 }
 
+class _TranslatingGateway extends _FakeBackend implements TranslationBackend {
+  final starts = <JsonMap>[];
+  final replies = <Completer<JsonMap>>[];
+  @override
+  Future<JsonMap> translation(JsonMap command) async {
+    if (command.containsKey('catalog')) {
+      return {
+        'translation_v1': [
+          {
+            'provider': 'agy',
+            'revision': 'a',
+            'models': ['test'],
+            'preferred': 'test',
+          },
+        ],
+      };
+    }
+    if (command['start'] case final JsonMap start) {
+      starts.add(start);
+      replies.add(Completer<JsonMap>());
+      return {'ok': true};
+    }
+    if (command.containsKey('next')) return replies.last.future;
+    throw StateError('Unexpected command');
+  }
+
+  void partial() {
+    replies.last.complete({
+      'events': [
+        {'type': 'delta', 'text': 'first fragment'},
+      ],
+    });
+    replies.add(Completer<JsonMap>());
+  }
+
+  void complete() {
+    replies.last.complete({
+      'events': [
+        {'type': 'delta', 'text': 'result'},
+        {
+          'type': 'completed',
+          'turn': starts.length,
+          'reused': starts.length > 1,
+        },
+      ],
+    });
+  }
+}
+
 class _RecordingDesktopShell implements DesktopShell {
   int hides = 0;
   @override
@@ -106,6 +155,102 @@ class _RecordingDesktopShell implements DesktopShell {
 }
 
 void main() {
+  testWidgets(
+    'an edited or retargeted translation never replays a queued submission',
+    (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final backend = _TranslatingGateway();
+      final c = SidebarController(
+        launchConfig: const SidebarLaunchConfig(
+          startExpanded: true,
+          initialLocale: SidebarLocale.en,
+        ),
+        shell: _RecordingDesktopShell(),
+        createBackend: () => backend,
+        persistPrefs: false,
+      );
+      await c.initialize();
+      addTearDown(c.dispose);
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 465);
+      await tester.pumpWidget(LiftgateSidebarApp(controller: c));
+      await tester.tap(find.byTooltip('Translate'));
+      await tester.pumpAndSettle();
+      final input = find.byType(TextField);
+      // A candidate-confirmation key or a line break must never reach the gateway.
+      await tester.enterText(input, 'a');
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'a',
+          selection: TextSelection.collapsed(offset: 1),
+          composing: TextRange(start: 0, end: 1),
+        ),
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.enterText(input, 'A');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(backend.starts, isEmpty);
+      await tester.enterText(input, 'A');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(backend.starts, hasLength(1));
+      backend.partial();
+      await tester.pumpAndSettle();
+      expect(find.text('first fragment'), findsOneWidget);
+      expect(c.translation.busy, isTrue);
+      expect(c.translation.focus.hasFocus, isTrue);
+      await tester.enterText(input, 'B');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Queue'));
+      await tester.pumpAndSettle();
+      expect(c.translation.queued, isTrue);
+      await tester.enterText(input, 'C');
+      backend.complete();
+      await tester.pumpAndSettle();
+      expect(c.translation.editor.text, 'C');
+      expect(backend.starts, hasLength(1));
+      c.toggleExpanded();
+      await tester.pump();
+      c.toggleExpanded();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Translate ↵'));
+      await tester.pumpAndSettle();
+      await tester.enterText(input, 'D');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      backend.complete();
+      await tester.pumpAndSettle();
+      expect(backend.starts.map((s) => s['turn']['text']), ['A', 'C', 'D']);
+      expect(
+        backend.starts.map((s) => s['turn']['session']).toSet(),
+        hasLength(1),
+      );
+      // The response and its completion arrived in one batch. Preserve
+      // it while the queued request starts, even before the next frame.
+      expect(find.text('result'), findsOneWidget);
+      backend.partial();
+      await tester.pumpAndSettle();
+      expect(find.text('first fragment'), findsOneWidget);
+      expect(find.text('result'), findsOneWidget);
+      await tester.enterText(input, 'E');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(c.translation.queued, isTrue);
+      await c.switchGatewayTarget('other');
+      backend.complete();
+      await tester.pumpAndSettle();
+      expect(backend.starts, hasLength(3));
+      expect(c.translation.editor.text, 'E');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   for (final edge in [DockPlacement.top, DockPlacement.bottomRight]) {
     testWidgets(
       'system theme and repeated dock clicks preserve the session at $edge',

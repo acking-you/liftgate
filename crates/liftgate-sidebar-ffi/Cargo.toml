@@ -12,7 +12,8 @@ name = "liftgate_sidebar_ffi"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+liftgate-translation.workspace = true
 liftgate-sidebar-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }

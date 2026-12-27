@@ -15,6 +15,7 @@ test-support = [
 ]
 
 [dependencies]
+liftgate-translation.workspace = true
 liftgate-claude-tui.workspace = true
 liftgate-acp-catalog.workspace = true
 liftgate-codex-cell.workspace = true

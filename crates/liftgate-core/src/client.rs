@@ -583,11 +583,26 @@ impl GatewayClient {
         path: &str,
         headers: &[(&str, &str)],
     ) -> Result<EventStream, CliError> {
+        self.events(path, headers, None).await
+    }
+
+    /// One streaming JSON POST, using the same endpoint and authentication as GET.
+    pub async fn post_events(&self, path: &str, json: &[u8]) -> Result<EventStream, CliError> {
+        self.events(path, &[], Some(json)).await
+    }
+
+    async fn events(
+        &self,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<EventStream, CliError> {
         let url = format!("{}{path}", self.base_url());
+        let method = if body.is_some() { "POST" } else { "GET" };
         let mut req_buf = String::with_capacity(256);
         let _ = write!(
             req_buf,
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n",
             self.endpoint.host_header()
         );
         for (name, value) in headers {
@@ -597,6 +612,13 @@ impl GatewayClient {
         if let Some(key) = &self.api_key {
             let clean_key: String = key.chars().filter(|&c| c != '\r' && c != '\n').collect();
             let _ = write!(req_buf, "Authorization: Bearer {clean_key}\r\n");
+        }
+        if let Some(json) = body {
+            let _ = write!(
+                req_buf,
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                json.len()
+            );
         }
         req_buf.push_str("\r\n");
         let connect_deadline = Instant::now() + EVENTS_CONNECT_TIMEOUT;
@@ -622,6 +644,15 @@ impl GatewayClient {
                 url: url.clone(),
                 source: GatewayTransportError::Io(source),
             })?;
+        if let Some(json) = body {
+            stream
+                .write_all(json)
+                .await
+                .map_err(|source| CliError::GatewayUnreachable {
+                    url: url.clone(),
+                    source: GatewayTransportError::Io(source),
+                })?;
+        }
         Ok(EventStream {
             url,
             stream,

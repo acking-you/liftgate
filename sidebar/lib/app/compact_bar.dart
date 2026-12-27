@@ -5,6 +5,7 @@ import '../features/gateway/format.dart';
 import '../theme/brand_icons.dart';
 import '../theme/desktop_theme.dart';
 import '../ui/panel_button.dart';
+import '../platform/window_move.dart';
 
 import 'sidebar_controller.dart';
 
@@ -44,49 +45,57 @@ class CollapsedBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: Semantics(
-            label: tip,
-            excludeSemantics: true,
-            button: true,
-            onTap: controller.toggleExpanded,
-            child: PanelButton(
+          child: MoveHandle(
+            mover: controller.mover,
+            child: Semantics(
+              label: tip,
+              excludeSemantics: true,
+              button: true,
               onTap: controller.toggleExpanded,
-              padding: const EdgeInsets.only(left: 10, right: 6),
-              child: Row(
-                spacing: 6,
-                children: [
-                  BrandIcon(brandKey: quota?.brandKey ?? 'liftgate', size: 16),
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.body.copyWith(fontWeight: FontWeight.w500),
+              child: PanelButton(
+                onTap: controller.toggleExpanded,
+                padding: const EdgeInsets.only(left: 10, right: 6),
+                child: Row(
+                  spacing: 6,
+                  children: [
+                    BrandIcon(
+                      brandKey: quota?.brandKey ?? 'liftgate',
+                      size: 16,
                     ),
-                  ),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 65),
-                    child: Text(
-                      status,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.caption.copyWith(
-                        fontFeatures: tabularDigits,
-                        fontWeight: FontWeight.w600,
-                        color: gateway?.connected == false
-                            ? context.warning
-                            : context.meterColor(
-                                quota?.remainingPct,
-                                blocked: quota?.blocked ?? false,
-                              ),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.body.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
-                  ),
-                  (top ? SymbolIcon.down : SymbolIcon.up).icon(
-                    context,
-                    size: 11,
-                  ),
-                ],
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 65),
+                      child: Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.caption.copyWith(
+                          fontFeatures: tabularDigits,
+                          fontWeight: FontWeight.w600,
+                          color: gateway?.connected == false
+                              ? context.warning
+                              : context.meterColor(
+                                  quota?.remainingPct,
+                                  blocked: quota?.blocked ?? false,
+                                ),
+                        ),
+                      ),
+                    ),
+                    (top ? SymbolIcon.down : SymbolIcon.up).icon(
+                      context,
+                      size: 11,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

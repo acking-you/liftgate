@@ -681,7 +681,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
     ) -> Result<PromptTurnResult, AcpError> {
         // The provider searches and reads the web, not this machine. Only the client agent waits
         // for a client that asks for it.
-        if !self.cfg.client_workspace {
+        if !self.cfg.client_workspace && !tools.deny_all {
             tools.web.enable_native_web_search = true;
             tools.web.enable_native_web_fetch = true;
         }
