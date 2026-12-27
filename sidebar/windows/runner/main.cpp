@@ -14,6 +14,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
 #include "utils.h"
+#include "selection.h"
 
 namespace {
 
@@ -62,6 +63,7 @@ class SidebarWindow {
       return EXIT_FAILURE;
     }
     RegisterPlugins(controller_->engine());
+    selection_ = std::make_unique<SelectionActions>(controller_->engine()->messenger());
     view_ = controller_->view()->GetNativeWindow();
     SetParent(view_, window);
     Resize(window);
@@ -134,6 +136,7 @@ class SidebarWindow {
   }
 
   std::unique_ptr<flutter::FlutterViewController> controller_;
+  std::unique_ptr<SelectionActions> selection_;
   HWND view_ = nullptr;
 };
 

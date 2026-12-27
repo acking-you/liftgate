@@ -1,0 +1,188 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../theme/desktop_theme.dart';
+import '../../ui/setting_rows.dart';
+import 'controller.dart';
+import 'files_view.dart';
+import 'widgets.dart';
+
+class DevicesView extends StatelessWidget {
+  const DevicesView(this.d, {super.key});
+  final DesktopController d;
+  @override
+  Widget build(BuildContext context) {
+    final zh = d.zh(), s = d.status;
+    if (s == null) return Note(zh ? '设备连接已关闭' : 'Connections disabled');
+    final me = s['me'];
+    final sharing = (d.link!['sharing'] as List).cast<List>();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (d.error case final e?) Note(explain(e, zh), warning: true),
+        if (d.pair case final p?)
+          if (p['stage'] != 'paired') PairingCard(d, p),
+        DeskField(
+          zh ? '本机名称' : 'Device name',
+          zh ? '改名' : 'Rename',
+          (s) => d.run({'rename': s}),
+          initial: me['name'],
+        ),
+        ExpansionTile(
+          title: Text(zh ? '地址与连接' : 'Addresses', style: context.body),
+          children: [
+            Note('ID · ${me["id"]}   TCP · ${me["port"]}'),
+            for (final path in rows(me['paths']))
+              SelectableText(
+                '${path["interface"]} · ${path["address"]}:${me["port"]}',
+              ),
+          ],
+        ),
+        Section(zh ? '配对设备' : 'Pair a device'),
+        DeskField(
+          '192.168.1.2:47821',
+          zh ? '按地址配对' : 'Pair by address',
+          (s) => d.run({'address': s}),
+        ),
+        Note(
+          zh ? '配对后按设备开启收件或剪贴板，仅本次服务有效。请勿复制敏感资料，无法识别所有密码。' : 'Allow files and text separately for this run. Some secrets cannot be detected.',
+        ),
+        for (final p in d.peers) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    p['name'],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.title,
+                  ),
+                ),
+              ),
+              if (p['paired'] == true)
+                DeskButton(zh ? '解除配对' : 'Unpair', () async {
+                  if (await confirm(
+                    context,
+                    zh,
+                    zh ? '解除配对' : 'Unpair',
+                    zh ? '会停止与这台设备的传输和剪贴板同步。' : 'Stop transfers and clipboard sharing with this peer?',
+                  )) {
+                    await d.run({'forget': p['id']});
+                  }
+                }, danger: true)
+              else
+                DeskButton(
+                  zh ? '配对' : 'Pair',
+                  () => d.run({'pair': p['id']}),
+                  primary: true,
+                ),
+            ],
+          ),
+          Note(peerLabel(p, zh)),
+          if (p['paired'] == true) ...[
+            SettingToggle(
+              zh ? '自动收取文件' : 'Receive files automatically',
+              d.link?['inbox']?.contains(p['id']) == true,
+              (on) async {
+                if (on &&
+                    !await confirm(
+                      context,
+                      zh,
+                      zh ? '允许自动收件' : 'Allow incoming files',
+                      zh
+                          ? '允许 ${p["name"]} 将文件保存到 ${s["receiveDir"]}。关闭时会停止正在接收的任务。'
+                          : 'Allow ${p["name"]} to save files to ${s["receiveDir"]}. Turning this off stops incoming transfers.',
+                    )) {
+                  return;
+                }
+                await d.run({
+                  'inbox': {'peer': p['id'], 'allow': on},
+                });
+              },
+            ),
+            _direction(
+              context,
+              p,
+              sharing.where((v) => v[0] == p['id']).firstOrNull,
+            ),
+          ],
+          const Divider(),
+        ],
+        if (sharing.isNotEmpty) ...[
+          if (d.link?['access'] == 'ask')
+            DeskButton(
+              zh ? '允许读取剪贴板' : 'Request clipboard access',
+              () => d.run('clipboard_access'),
+            ),
+          if (d.link?['access'] == 'denied' || d.link?['writeError'] == true)
+            Note(explain('clipboard', zh), warning: true),
+          DeskButton(
+            zh ? '暂停全部同步' : 'Pause all clipboard sharing',
+            () => d.run('pause_sharing'),
+          ),
+        ],
+        Section(zh ? '接收位置' : 'Receive into'),
+        Note(s['receiveDir']),
+        Wrap(
+          children: [
+            DeskButton(zh ? '选择文件夹' : 'Choose folder', d.receiveInto),
+            DeskButton(zh ? '定位' : 'Reveal', () => d.run({'reveal': null})),
+            if (s['receiveDirChosen'] == true)
+              DeskButton(
+                zh ? '恢复默认' : 'Use Downloads',
+                () => d.run({'folder': null}),
+              ),
+          ],
+        ),
+        DeskButton(zh ? '关闭设备连接' : 'Stop connections', () async {
+          if (await confirm(
+            context,
+            zh,
+            zh ? '关闭连接' : 'Stop connections',
+            zh ? '正在进行的传输将停止。配对关系和已收文件会保留。' : 'Active transfers will stop. Keep pairings and received files.',
+          )) {
+            await d.run('disable');
+          }
+        }, danger: true),
+      ],
+    );
+  }
+
+  Widget _direction(BuildContext context, MapView p, List? grant) {
+    final zh = d.zh();
+    final mode = grant == null ? 0 : (grant[1] ? 1 : 0) + (grant[2] ? 2 : 0);
+    return SettingChoice<int>(
+      zh ? '纯文本剪贴板' : 'Plain clipboard',
+      mode,
+      {
+        0: zh ? '关闭' : 'Off',
+        1: zh ? '只发' : 'Send',
+        2: zh ? '只收' : 'Receive',
+        3: zh ? '双向' : 'Both',
+      },
+      (next) async {
+        if (next == mode) return;
+        if (next != 0 &&
+            !await confirm(
+              context,
+              zh,
+              zh ? '授权剪贴板' : 'Allow clipboard',
+              zh
+                  ? '仅对 ${p["name"]} 生效。发送会读取新复制的文字，接收会替换本机剪贴板，可能包含敏感内容。'
+                  : 'For ${p["name"]} only. Sending reads new copies. Receiving overwrites this clipboard. May include sensitive text.',
+            )) {
+          return;
+        }
+        await d.run({
+          'sharing': {
+            'peer': p['id'],
+            'send': next.isOdd,
+            'receive': next >= 2,
+            'excluded': d.excluded,
+          },
+        });
+      },
+    );
+  }
+}

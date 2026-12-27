@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/widgets.dart';
 
 import '../../config/preferences_store.dart';
+import '../desktop/controller.dart';
 import '../gateway/backend.dart';
 import '../gateway/snapshot.dart';
 
@@ -14,6 +15,7 @@ typedef _Draft = ({
   Model model,
   String text,
   String language,
+  String purpose,
   bool independent,
   DateTime expires,
 });
@@ -30,7 +32,70 @@ String _id() {
 /// The editor lives across widget disposal. Only a successful terminal event
 /// can release a second, explicitly confirmed draft.
 class TranslationController extends ChangeNotifier {
-  TranslationController(this._prefs);
+  TranslationController(this._prefs, {this.desktop}) {
+    final saved = _prefs?.read('translation_language');
+    if (const [
+      'english',
+      'chinese',
+      'japanese',
+      'korean',
+      'french',
+      'german',
+      'spanish',
+    ].contains(saved)) {
+      _language = saved as String;
+    }
+  }
+  final DesktopController? desktop;
+  String? selectionToken;
+  String? source;
+  String? mode;
+  String purpose = 'translate';
+  void setPurpose(String value) {
+    if (purpose == value) return;
+    purpose = value;
+    changed();
+  }
+
+  void expireSelection() {
+    if (selectionToken == null) return;
+    selectionToken = null;
+    notifyListeners();
+  }
+
+  Timer? _detect;
+  void fill(String text, [String? token]) {
+    editor.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    changed(edit: true);
+    selectionToken = token;
+    focus.requestFocus();
+  }
+
+  void lock() {
+    selectionToken = null;
+    if (queued) withdraw();
+    stop();
+    clear();
+  }
+
+  Future<bool> replace() async {
+    final token = selectionToken;
+    if (token == null || busy || previous || turn == null) return false;
+    selectionToken = null;
+    notifyListeners();
+    try {
+      return await DesktopController.platform.invokeMethod<bool>('replace', {
+            'token': token,
+            'text': result,
+          }) ==
+          true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   final PreferencesStore? _prefs;
   final editor = TextEditingController();
@@ -165,6 +230,11 @@ class TranslationController extends ChangeNotifier {
   void setLanguage(String? target) {
     if (target == _language) return;
     _language = target;
+    try {
+      _prefs?.update((p) => p['translation_language'] = target);
+    } on Exception {
+      /* in memory */
+    }
     changed();
   }
 
@@ -173,7 +243,22 @@ class TranslationController extends ChangeNotifier {
     changed();
   }
 
-  void changed() {
+  void changed({bool edit = false}) {
+    if (edit) {
+      selectionToken = null;
+      source = null;
+      _detect?.cancel();
+      if (desktop != null && !tooLong && editor.text.isNotEmpty) {
+        final text = editor.text;
+        _detect = Timer(const Duration(milliseconds: 140), () async {
+          final data = await desktop!.call({'detect': text});
+          if (!_disposed && editor.text == text) {
+            source = data?['language'];
+            notifyListeners();
+          }
+        });
+      }
+    }
     _version++;
     if (!busy && editor.text.isEmpty) withdrawn = false;
     if (queued) withdrawn = true;
@@ -192,7 +277,7 @@ class TranslationController extends ChangeNotifier {
   void clear() {
     editor.clear();
     if (!busy) _clearResult();
-    changed();
+    changed(edit: true);
   }
 
   void _clearResult({bool keepCompleted = false}) {
@@ -202,6 +287,7 @@ class TranslationController extends ChangeNotifier {
     result = '';
     turn = cacheBps = null;
     reused = null;
+    mode = null;
     _outputVersion = null;
   }
 
@@ -261,6 +347,7 @@ class TranslationController extends ChangeNotifier {
       model: model!,
       text: editor.text,
       language: language,
+      purpose: purpose,
       independent: independent,
       expires: DateTime.now().add(const Duration(minutes: 2)),
     );
@@ -298,6 +385,7 @@ class TranslationController extends ChangeNotifier {
             'session': draft.session,
             'independent': draft.independent,
             'target': draft.language,
+            if (draft.purpose != 'translate') 'purpose': draft.purpose,
             'text': draft.text,
           },
         },
@@ -319,6 +407,7 @@ class TranslationController extends ChangeNotifier {
               case 'delta':
                 result += event['text'] as String;
               case 'completed':
+                mode = event['mode'] as String?;
                 reused = event['reused'] as bool;
                 turn = event['turn'] as int;
                 cacheBps = event['cache_hit_bps'] as int?;
@@ -382,6 +471,7 @@ class TranslationController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _detect?.cancel();
     _erase?.cancel();
     if (_action case final id?) {
       _action = null;

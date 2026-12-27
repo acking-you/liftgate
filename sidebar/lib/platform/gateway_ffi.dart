@@ -79,17 +79,33 @@ class RustSidebarClient implements SidebarBackend, TranslationBackend {
       _command(target, 'start_gateway');
 }
 
+/// A separate ABI deliberately omits gateway config and provider credentials.
+Future<JsonMap> maintenance(SidebarLaunchConfig config, Object op) {
+  final input = jsonEncode({
+    'config': config.toRustConfigJson(),
+    'action': {'maintenance': op},
+  });
+  final bridge = _Bridge.load();
+  return Isolate.run(() => bridge.invoke(input));
+}
+
+final _desktopBridge = _Bridge.load(symbol: 'liftgate_sidebar_desktop_v1');
+
+Future<JsonMap> desktopRequest(Object command) async {
+  final input = jsonEncode(command);
+  final bridge = _desktopBridge;
+  return Isolate.run(() => bridge.invoke(input));
+}
+
 class _Bridge {
   const _Bridge(this.requestAddress, this.freeAddress);
   final int requestAddress;
   final int freeAddress;
 
-  factory _Bridge.load() {
+  factory _Bridge.load({String symbol = "liftgate_sidebar_request_v1"}) {
     final lib = ffi.DynamicLibrary.open(_libraryPath());
     return _Bridge(
-      lib
-          .lookup<ffi.NativeFunction<_Request>>('liftgate_sidebar_request_v1')
-          .address,
+      lib.lookup<ffi.NativeFunction<_Request>>(symbol).address,
       lib
           .lookup<ffi.NativeFunction<_Free>>('liftgate_sidebar_free_string')
           .address,

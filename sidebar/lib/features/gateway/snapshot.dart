@@ -28,6 +28,7 @@ class SidebarGatewayInfo {
     : connected = json['connected'] == true,
       starting = json['starting'] == true,
       mode = json['mode'] as String,
+      version = json['gateway_version'] as String?,
       targetName = json['target_name'] as String,
       baseUrl = json['base_url'] as String,
       error = json['error'] as String?,
@@ -40,6 +41,7 @@ class SidebarGatewayInfo {
   final bool starting;
   final String mode;
   final String targetName;
+  final String? version;
   final String baseUrl;
   final String? error;
   final List<SidebarTargetOption> availableTargets;

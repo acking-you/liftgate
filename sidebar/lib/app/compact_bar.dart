@@ -21,16 +21,22 @@ class CollapsedBar extends StatelessWidget {
         ? snap?.overview.primaryQuota
         : null;
     final top = controller.resolvedPlacement == DockPlacement.top;
-    final status = switch (gateway?.connected) {
-      null => controller.gateway.error ?? (zh ? '连接中…' : 'Connecting…'),
-      false when gateway!.starting => zh ? '启动中…' : 'Starting…',
-      false when gateway!.error == 'access_denied' => zh ? '需授权' : 'Sign in',
-      false => zh ? '离线' : 'Offline',
-      true when quota != null => '${quota.remainingPct.round()}%',
-      _ => '${snap!.overview.loggedInCount}/${snap.overview.totalCount}',
-    };
+    final task = controller.desktop.summary;
+    final status = task.isNotEmpty
+        ? task
+        : switch (gateway?.connected) {
+            null => controller.gateway.error ?? (zh ? '连接中…' : 'Connecting…'),
+            false when gateway!.starting => zh ? '启动中…' : 'Starting…',
+            false when gateway!.error == 'access_denied' =>
+              zh ? '需授权' : 'Sign in',
+            false => zh ? '离线' : 'Offline',
+            true when quota != null => '${quota.remainingPct.round()}%',
+            _ => '${snap!.overview.loggedInCount}/${snap.overview.totalCount}',
+          };
     final reset = formatResetCountdown(quota?.resetsAtUnixMs, zh: zh);
-    final name = quota?.displayName ?? 'Liftgate';
+    final name = task.isNotEmpty
+        ? (zh ? '文件' : 'Files')
+        : quota?.displayName ?? 'Liftgate';
     final label = name.startsWith('Google Antigravity') ? 'Antigravity' : name;
     final tip = [
       name,
@@ -51,9 +57,13 @@ class CollapsedBar extends StatelessWidget {
               label: tip,
               excludeSemantics: true,
               button: true,
-              onTap: controller.toggleExpanded,
+              onTap: task.isEmpty
+                  ? controller.toggleExpanded
+                  : controller.openFiles,
               child: PanelButton(
-                onTap: controller.toggleExpanded,
+                onTap: task.isEmpty
+                    ? controller.toggleExpanded
+                    : controller.openFiles,
                 padding: const EdgeInsets.only(left: 10, right: 6),
                 child: Row(
                   spacing: 6,

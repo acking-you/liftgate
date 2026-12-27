@@ -134,7 +134,7 @@ def main():
         match = re.fullmatch(r"sidebar-v([0-9]+\.[0-9]+\.[0-9]+)(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", args.tag)
         if not match:
             parser.error("expected sidebar-vX.Y.Z with an optional prerelease suffix")
-        version = ["--build-name", match[1]]
+        version = ["--build-name", match[1], f"--dart-define=SIDEBAR_VERSION={args.tag.removeprefix('sidebar-v')}"]
     flutter = shutil.which("flutter")
     if not flutter:
         parser.error("Flutter SDK not on PATH")

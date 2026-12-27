@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'features/desktop/drop_surface.dart';
 import 'app/compact_bar.dart';
 import 'app/sidebar_controller.dart';
 import 'app/sidebar_panel.dart';
@@ -138,15 +139,18 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
                 clipBehavior: Clip.antiAlias,
                 // Keep a stable accessibility parent while replacing the body
                 // and shrinking the native window in the same frame.
-                child: Semantics(
-                  container: true,
-                  explicitChildNodes: true,
-                  child: expanded
-                      ? ExpandedPanel(
-                          controller: controller,
-                          onHeight: widget.onHeight,
-                        )
-                      : CollapsedBar(controller: controller),
+                child: DropSurface(
+                  c: controller,
+                  child: Semantics(
+                    container: true,
+                    explicitChildNodes: true,
+                    child: expanded
+                        ? ExpandedPanel(
+                            controller: controller,
+                            onHeight: widget.onHeight,
+                          )
+                        : CollapsedBar(controller: controller),
+                  ),
                 ),
               );
             },

@@ -36,6 +36,8 @@ final class MainFlutterWindow: NSWindow {
     super.sendEvent(event)
   }
 
+  private var actions: DesktopActions?
+
   override func awakeFromNib() {
     let controller = FlutterViewController()
     controller.backgroundColor = .clear
@@ -50,6 +52,7 @@ final class MainFlutterWindow: NSWindow {
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     contentViewController = controller
     RegisterGeneratedPlugins(registry: controller)
+    actions = DesktopActions(controller)
     super.awakeFromNib()
     // Keep the Flutter view in place for hit testing. AppKit composites the
     // popover behind it and handles changes to appearance and transparency.

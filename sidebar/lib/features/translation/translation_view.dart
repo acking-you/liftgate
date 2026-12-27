@@ -8,6 +8,15 @@ import '../../ui/panel_button.dart';
 import 'translation_controller.dart';
 import 'translation_output.dart';
 
+const _actions = {
+  'translate': ('翻译', 'Translate'),
+  'polish': ('润色', 'Polish'),
+  'rewrite': ('改写', 'Rewrite'),
+  'summarize': ('摘要', 'Summarize'),
+  'explain': ('解释', 'Explain'),
+  'ask': ('提问', 'Ask'),
+};
+
 const _languages = {
   'chinese': '简体中文',
   'english': 'English',
@@ -22,9 +31,12 @@ class TranslationView extends StatefulWidget {
   const TranslationView({
     super.key,
     required this.controller,
+    this.onChat,
+    this.onOcr,
     required this.zh,
   });
   final TranslationController controller;
+  final VoidCallback? onChat, onOcr;
   final bool zh;
 
   @override
@@ -34,6 +46,8 @@ class TranslationView extends StatefulWidget {
 class _TranslationViewState extends State<TranslationView> {
   TranslationController get c => widget.controller;
   bool get zh => widget.zh;
+  String label(String purpose) =>
+      zh ? _actions[purpose]!.$1 : _actions[purpose]!.$2;
   bool copied = false;
   Timer? _feedback;
 
@@ -64,7 +78,12 @@ class _TranslationViewState extends State<TranslationView> {
   }
 
   Future<void> copy() async {
-    await Clipboard.setData(ClipboardData(text: c.result));
+    if (c.desktop?.connectable == true) {
+      final data = await c.desktop!.call({'copy': c.result});
+      if (data?['ok'] != true) return;
+    } else {
+      await Clipboard.setData(ClipboardData(text: c.result));
+    }
     if (!mounted) return;
     setState(() => copied = true);
     _feedback?.cancel();
@@ -85,9 +104,14 @@ class _TranslationViewState extends State<TranslationView> {
               : 'Local reset only. Gateway cleanup unconfirmed.',
         'empty' =>
           zh
-              ? '点击刷新，加载当前 Antigravity 实例的模型'
-              : 'Click refresh to load active Antigravity models',
-        'unauthorized' => zh ? '请检查网关授权' : 'Check gateway access',
+              ? '请配置 Responses 实例或刷新当前 Antigravity 模型'
+              : 'Configure Responses or refresh active Antigravity models',
+        'unauthorized' =>
+          zh ? '请检查网关或模型授权' : 'Check gateway or provider access',
+        'quota' => zh ? '模型额度已用完' : 'Provider quota exhausted',
+        'rate_limit' => zh ? '已限流，请稍后再试' : 'Rate limited. Try later.',
+        'too_long' => zh ? '结果过长，请分段' : 'Result too long. Split the text.',
+        'tool' => zh ? '已阻止工具调用' : 'Tool call blocked',
         'busy' => zh ? '会话忙，请稍后重试' : 'Session busy. Try again later.',
         'stopped' => zh ? '已停止' : 'Stopped',
         'stale' || 'target' =>
@@ -104,7 +128,7 @@ class _TranslationViewState extends State<TranslationView> {
     if (c.withdrawn) return zh ? '已撤回待发段' : 'Queue cleared';
     if (c.busy) {
       return c.result.isEmpty
-          ? (zh ? '翻译中…' : 'Translating…')
+          ? (zh ? '正在处理…' : 'Working…')
           : (zh ? '正在输出…' : 'Streaming…');
     }
     if (c.turn case final turn?) {
@@ -112,9 +136,15 @@ class _TranslationViewState extends State<TranslationView> {
       final percent = cache == null
           ? '—'
           : '${(cache / 100).toStringAsFixed(1)}%';
-      final state = c.reused == true
-          ? (zh ? '复用 · 第 $turn 段' : 'Reused · $turn')
-          : (zh ? '新会话' : 'New session');
+      final state = switch (c.mode) {
+        'cache_key' when turn > 1 => zh ? '复用缓存键' : 'Reused cache key',
+        'cache_key' => zh ? '新缓存键' : 'New cache key',
+        'stateless' => zh ? '独立请求' : 'Stateless',
+        _ =>
+          c.reused == true
+              ? (zh ? '复用 · 第 $turn 段' : 'Reused · $turn')
+              : (zh ? '新会话' : 'New session'),
+      };
       return '$state  ·  ${zh ? "缓存" : "Cache"} $percent';
     }
     return null;
@@ -133,9 +163,54 @@ class _TranslationViewState extends State<TranslationView> {
           children: [
             Row(
               children: [
-                Text(zh ? '自动检测' : 'Detect', style: context.caption),
+                PopupMenuButton<String>(
+                  tooltip: zh ? '文本操作' : 'Text action',
+                  initialValue: c.purpose,
+                  onSelected: (v) {
+                    c.setPurpose(v);
+                    c.focus.requestFocus();
+                  },
+                  itemBuilder: (_) => [
+                    for (final key in _actions.keys)
+                      PopupMenuItem(value: key, child: Text(label(key))),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        Text(label(c.purpose), style: context.body),
+                        const SizedBox(width: 4),
+                        SymbolIcon.down.icon(context, size: 10),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 60),
+                  child: Text(
+                    c.source?.toUpperCase() ?? (zh ? '自动检测' : 'Detect'),
+                    style: context.caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
                 const SizedBox(width: 10),
-                Text('→', style: context.caption),
+                PanelButton(
+                  onTap: () {
+                    final target = c.language == 'english'
+                        ? 'chinese'
+                        : 'english';
+                    if (!c.busy && c.turn != null && !c.previous) {
+                      c.fill(c.result);
+                    }
+                    c.setLanguage(target);
+                  },
+                  child: Text(
+                    '⇄',
+                    style: context.body.copyWith(color: context.colors.primary),
+                  ),
+                ),
                 PopupMenuButton<String>(
                   tooltip: zh ? '目标语言' : 'Target language',
                   onSelected: (next) {
@@ -183,7 +258,7 @@ class _TranslationViewState extends State<TranslationView> {
                 minLines: 3,
                 maxLines: 5,
                 style: context.body.copyWith(fontSize: 15, height: 1.4),
-                onChanged: (_) => c.changed(),
+                onChanged: (_) => c.changed(edit: true),
                 decoration: InputDecoration(
                   isDense: true,
                   hintText: zh ? '输入或粘贴文字' : 'Type or paste text',
@@ -208,7 +283,7 @@ class _TranslationViewState extends State<TranslationView> {
                     c.tooLong
                         ? (zh ? '超过 8,000 字，请分段' : 'Limit 8,000 characters')
                         : (zh
-                              ? 'Enter 翻译   Shift+Enter 换行'
+                              ? 'Enter 提交   Shift+Enter 换行'
                               : 'Enter to send · Shift+Enter for new line'),
                     style: context.caption.copyWith(
                       color: c.tooLong ? context.colors.error : null,
@@ -236,8 +311,8 @@ class _TranslationViewState extends State<TranslationView> {
                     c.queued
                         ? (zh ? '撤回' : 'Withdraw')
                         : c.busy && c.previous
-                        ? (zh ? '排队翻译' : 'Queue')
-                        : (zh ? '翻译 ↵' : 'Translate ↵'),
+                        ? (zh ? '排队' : 'Queue')
+                        : '${label(c.purpose)} ↵',
                     style: context.body.copyWith(
                       color: c.canSubmit || c.queued
                           ? context.colors.primary
@@ -269,6 +344,26 @@ class _TranslationViewState extends State<TranslationView> {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  if (c.selectionToken != null &&
+                      !c.busy &&
+                      !c.previous &&
+                      c.turn != null)
+                    PanelButton(
+                      onTap: () async {
+                        final ok = await c.replace();
+                        if (!ok) {
+                          c.desktop?.notice(
+                            zh
+                                ? '选区变化，请复制'
+                                : 'Selection changed. Copy instead.',
+                          );
+                        }
+                      },
+                      child: Text(
+                        zh ? '替换' : 'Replace',
+                        style: context.caption,
+                      ),
+                    ),
                   if (c.result.isNotEmpty && !c.busy && c.turn != null)
                     PanelButton(
                       onTap: copy,
@@ -290,7 +385,9 @@ class _TranslationViewState extends State<TranslationView> {
                 previousText: c.queuedPredecessor,
                 previousLabel: zh ? '上一段' : 'Previous',
                 busy: c.busy,
-                hint: zh ? '译文' : 'Translation',
+                hint: c.purpose == 'translate'
+                    ? (zh ? '译文' : 'Translation')
+                    : (zh ? '结果' : 'Result'),
               ),
             ),
             const SizedBox(height: 6),
@@ -345,19 +442,61 @@ class _TranslationViewState extends State<TranslationView> {
                 PopupMenuButton<String>(
                   tooltip: zh ? '翻译会话' : 'Translation session',
                   onSelected: (value) {
-                    if (value == 'reset') {
+                    if (value == 'chat') {
+                      widget.onChat?.call();
+                      c.desktop?.notice(
+                        zh ? '请在新会话手动粘贴' : 'Paste manually into a new chat',
+                      );
+                    } else if (value == 'save') {
+                      c.desktop?.save(c.result).then((ok) {
+                        c.desktop?.notice(
+                          ok
+                              ? (zh ? '已保存' : 'Saved')
+                              : (zh ? '请选择新文件名' : 'Choose a new file name'),
+                        );
+                      });
+                    } else if (value == 'ocr') {
+                      widget.onOcr?.call();
+                    } else if (value == 'paste') {
+                      Clipboard.getData(Clipboard.kTextPlain).then((v) {
+                        if (mounted && v?.text != null) c.fill(v!.text!);
+                      });
+                    } else if (value == 'reset') {
                       c.reset();
                     } else {
                       c.setIndependent(!c.independent);
                     }
                   },
                   itemBuilder: (_) => [
+                    if (widget.onOcr != null)
+                      PopupMenuItem(
+                        value: 'ocr',
+                        child: Text(zh ? '截图识别文字' : 'Capture text locally'),
+                      ),
+                    PopupMenuItem(
+                      value: 'paste',
+                      child: Text(zh ? '粘贴为原文' : 'Paste as source'),
+                    ),
+                    if (!c.busy && c.turn != null) ...[
+                      PopupMenuItem(
+                        value: 'save',
+                        child: Text(zh ? '另存结果' : 'Save as new file'),
+                      ),
+                      PopupMenuItem(
+                        value: 'chat',
+                        child: Text(
+                          zh
+                              ? '在 Web 中继续 · 手动粘贴'
+                              : 'Open Web chat · paste manually',
+                        ),
+                      ),
+                    ],
                     CheckedPopupMenuItem(
                       value: 'once',
                       checked: c.independent,
                       child: Text(
                         zh
-                            ? '仅本次独立翻译'
+                            ? '仅本次独立处理'
                             : 'Separate session for next translation',
                       ),
                     ),

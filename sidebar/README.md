@@ -39,9 +39,23 @@ already be assigned. The tray menu lists the shortcut when available.
   then press Enter to send or Shift+Enter for a newline. You can edit the
   draft while the translation streams. Confirm one more paragraph to queue
   it. Editing again withdraws that confirmation. The session menu offers a
-  one-off turn and a reset. This first version requires the translation
-  endpoint and an Antigravity ACP model. An explicit catalog refresh can
-  wake the active Antigravity instance.
+  one-off turn and a reset. Antigravity ACP reuses a dedicated session.
+  Official OpenAI Responses requests can reuse a cache key. Compatible
+  endpoints receive a standalone document. Choose Polish, Rewrite,
+  Summarize, Explain or Ask for a separate context per action.
+- Drop files and folders on the bar to stage them. Dropping text fills the
+  editor. A local draft stays on this machine until you confirm a transfer
+  or submit the text. UTF-8 extraction and saving a new file work offline.
+- On macOS and Windows, enable connections on both computers, compare the
+  pairing digits, then enable automatic receipt on the receiving computer
+  for that peer. Each run starts with incoming files and clipboard sharing
+  off. Clipboard sharing is text only and can replace local clipboard data.
+  Pause it before copying secrets. Application filters cannot catch every
+  password.
+- **System and permissions** contains opt-in selection, wake and login
+  settings. The selection shortcut starts at Cmd Shift U or Ctrl Shift U.
+  Windows replacement requires a fully selected editable field. macOS
+  also offers local region OCR and keyboard and mouse settings.
 - Click an account to see its quota windows together. The checkmark marks the
   default account. Scroll long lists with a mouse wheel or trackpad.
 - Click today's totals to see token and estimated cost history for the gateway
@@ -128,6 +142,11 @@ Add a destination to `PanelPage` and compose its title and content in
 reachable when the gateway is offline. Its background work belongs to the
 feature controller and survives collapsing the window. Dispose it when the
 application exits. Use an injected fake for tests that would touch the OS.
+
+The Rust desktop host owns pairing, transfer jobs and per-user device
+locks. It runs only inside the Sidebar FFI library. A gateway can never
+start a desktop service. See the [validation notes](../docs/sidebar-translation-validation.zh-CN.md)
+and [Isthmus integration](../deps/isthmus-link/README.md).
 
 ## Release process
 

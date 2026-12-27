@@ -133,7 +133,50 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
 
   na.Window? _window;
   na.TrayIcon? _tray;
-  na.Shortcut? _shortcut;
+  na.Shortcut? _shortcut, _selection;
+  bool ownsDesktop = false, selectionEnabled = false;
+  VoidCallback? onSelection, onLock;
+  bool _wide = false, _drop = false;
+  void setWide(bool v) {
+    if (v != _wide) {
+      _wide = v;
+      _scheduleLayout(Duration.zero);
+    }
+  }
+
+  void setDrop(bool v) {
+    if (v != _drop) {
+      _drop = v;
+      _scheduleLayout(Duration.zero);
+    }
+  }
+
+  String selectionKey = 'U';
+  bool configureSelection(bool value) {
+    if (_selection case final previous?) {
+      na.ShortcutManager.instance.unregisterWithId(previous.id);
+    }
+    _selection = null;
+    if (value && ownsDesktop && onSelection != null) {
+      try {
+        _selection = na.ShortcutManager.instance.registerWithOptions(
+          na.ShortcutOptions(
+            accelerator: Platform.isMacOS
+                ? 'Cmd+Shift+$selectionKey'
+                : 'Ctrl+Shift+$selectionKey',
+            callback: onSelection!,
+            description: 'Translate selected text',
+            scope: na.ShortcutScope.global,
+            enabled: true,
+          ),
+        );
+      } on Exception {
+        _selection = null;
+      }
+    }
+    selectionEnabled = _selection?.isEnabled == true;
+    return selectionEnabled == value;
+  }
 
   @override
   String? get shortcutHint => _shortcut?.isEnabled == true
@@ -179,7 +222,14 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     ];
     if (!_app.requestSingleInstanceLock(id, options)) return false;
     _appListener = _app.addListener((event) {
-      if (event is na.ApplicationSecondInstanceEvent) {
+      if (event is na.ApplicationSystemSessionChangedEvent &&
+          [
+            na.SystemSessionChangeReason.consoleDisconnect,
+            na.SystemSessionChangeReason.sessionLock,
+            na.SystemSessionChangeReason.sessionLogoff,
+          ].contains(event.sessionChangeReason)) {
+        onLock?.call();
+      } else if (event is na.ApplicationSecondInstanceEvent) {
         reopen(SidebarLaunchConfig.fromArgs(event.arguments));
       } else if (event is na.ApplicationReopenedEvent) {
         reopen(const SidebarLaunchConfig());
@@ -255,7 +305,8 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     final accelerator = Platform.isMacOS ? 'Cmd+Shift+L' : 'Ctrl+Shift+L';
     try {
       final shortcuts = na.ShortcutManager.instance;
-      if (shortcuts.isSupported()) {
+      if (ownsDesktop && shortcuts.isSupported()) {
+        configureSelection(selectionEnabled);
         _shortcut = shortcuts.registerWithOptions(
           na.ShortcutOptions(
             accelerator: accelerator,
@@ -367,6 +418,8 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
           expanded: _expanded,
           workArea: area,
           expandedHeight: _height,
+          wide: _wide,
+          drop: _drop,
         );
         final handle = _placement.resolvedForHost() == DockPlacement.top
             ? 34.0
@@ -423,10 +476,14 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     required bool expanded,
     required Rect workArea,
     double expandedHeight = 400,
+    bool wide = false,
+    bool drop = false,
   }) {
     final top = placement == DockPlacement.top;
     final size = expanded
-        ? Size(412, expandedHeight)
+        ? Size(wide ? 608 : 412, expandedHeight)
+        : drop
+        ? const Size(290, 64)
         : Size(top ? 208 : 222, top ? 34 : 38);
     final width = math.min(size.width, math.max(1.0, workArea.width - 24));
     final height = math.min(size.height, math.max(1.0, workArea.height - 24));
@@ -480,6 +537,7 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
       action.item.removeListener(action.listener);
     }
     _actions.clear();
+    configureSelection(false);
     if (_shortcut case final shortcut?) {
       na.ShortcutManager.instance.unregisterWithId(shortcut.id);
     }

@@ -30,6 +30,10 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Discover paired computers and transfer files when you enable device connections.</string>
+	<key>NSBonjourServices</key>
+	<array><string>_isthmus._tcp</string></array>
 	<key>LSUIElement</key>
 	<true/>
 </dict>

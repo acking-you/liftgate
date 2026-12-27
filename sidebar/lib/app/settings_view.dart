@@ -64,6 +64,20 @@ class SettingsSheet extends StatelessWidget {
           p.showOfflineInstances,
           c.setShowOfflineInstances,
         ),
+        PanelButton(
+          onTap: c.openSystem,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  zh ? '系统与权限 · 关于' : 'System, permissions & about',
+                  style: context.body,
+                ),
+              ),
+              SymbolIcon.next.icon(context, size: 11),
+            ],
+          ),
+        ),
         if (c.shortcutHint case final hint?)
           ValueRow(zh ? '展开或收起' : 'Toggle sidebar', hint),
         const SizedBox(height: 10),
