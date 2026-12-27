@@ -26,9 +26,11 @@ for your platform.
 <img src="../docs/assets/sidebar/compact.png" width="208" alt="The compact quota bar">
 
 The panel follows the system light or dark appearance. Click the bar to open it,
-then click the same spot to collapse it. The tray icon also toggles the panel.
-Right-click the icon for dashboard
-links, live refresh and quit. Global shortcuts depend on the desktop and may
+then click the same spot to collapse it. Click **×** on the bar to hide it
+completely. Open the panel from the menu bar or tray, the shortcut, or
+`lg sidebar`. Turn **Show compact bar when collapsed** back on in Settings
+to restore the bar. Right-click the tray icon for dashboard links, live
+refresh and quit. Global shortcuts depend on the desktop and may
 already be assigned. The tray menu lists the shortcut when available.
 
 - Click an account to see its quota windows together. The checkmark marks the

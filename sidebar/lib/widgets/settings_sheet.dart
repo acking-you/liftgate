@@ -70,6 +70,11 @@ class SettingsSheet extends StatelessWidget {
         const Divider(),
         const SizedBox(height: 8),
         toggle(
+          zh ? '收起后显示悬浮条' : 'Show compact bar when collapsed',
+          p.showCompactBar,
+          c.setShowCompactBar,
+        ),
+        toggle(
           zh ? '未固定时点外部收起' : 'Collapse on blur when unpinned',
           p.autoCollapseOnBlur,
           c.setAutoCollapseOnBlur,

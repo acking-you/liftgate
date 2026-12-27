@@ -64,6 +64,10 @@ class _FakeBackend implements SidebarBackend {
 }
 
 class _RecordingDesktopShell implements DesktopShell {
+  int hides = 0;
+  @override
+  void hide() => hides++;
+
   @override
   String? get shortcutHint => "Ctrl+Shift+L";
   @override
@@ -102,9 +106,10 @@ void main() {
       'system theme and repeated dock clicks preserve the session at $edge',
       (tester) async {
         final backend = _FakeBackend();
+        final shell = _RecordingDesktopShell();
         final c = SidebarController(
           launchConfig: SidebarLaunchConfig(initialEdge: edge),
-          shell: _RecordingDesktopShell(),
+          shell: shell,
           backend: backend,
           persistPrefs: false,
           systemIsZhResolver: () => false,
@@ -153,6 +158,18 @@ void main() {
         expect(c.expanded, isFalse);
         tester.view.physicalSize = frame().size;
         await tester.pumpAndSettle();
+        expect(shell.hides, 0);
+        await tester.tap(find.bySemanticsLabel('Hide compact bar'));
+        await tester.pumpAndSettle();
+        expect(shell.hides, 1);
+        expect(c.prefs.showCompactBar, isFalse);
+        c.reopen(const SidebarLaunchConfig());
+        tester.view.physicalSize = frame().size;
+        await tester.pumpAndSettle();
+        expect(c.expanded, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(shell.hides, 2);
         expect(backend.writes, isEmpty);
       },
       variant: TargetPlatformVariant({

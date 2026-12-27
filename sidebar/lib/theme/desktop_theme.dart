@@ -96,6 +96,7 @@ enum SymbolIcon {
   next(CupertinoIcons.chevron_right, FluentIcons.chevron_right_20_regular),
   up(CupertinoIcons.chevron_up, FluentIcons.chevron_up_20_regular),
   down(CupertinoIcons.chevron_down, FluentIcons.chevron_down_20_regular),
+  close(CupertinoIcons.xmark, FluentIcons.dismiss_20_regular),
   refresh(CupertinoIcons.arrow_clockwise, FluentIcons.arrow_sync_20_regular),
   pin(CupertinoIcons.pin, FluentIcons.pin_20_regular),
   pinned(CupertinoIcons.pin_fill, FluentIcons.pin_20_filled),

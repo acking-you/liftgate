@@ -156,6 +156,7 @@ class SidebarPrefs {
   const SidebarPrefs({
     this.dockPlacement = DockPlacement.auto,
     this.pinned = false,
+    this.showCompactBar = true,
     this.autoCollapseOnBlur = true,
     this.refreshSeconds = 30,
     this.locale = SidebarLocale.auto,
@@ -165,6 +166,7 @@ class SidebarPrefs {
 
   final DockPlacement dockPlacement;
   final bool pinned;
+  final bool showCompactBar;
   final bool autoCollapseOnBlur;
   final int refreshSeconds;
   final SidebarLocale locale;
@@ -174,6 +176,7 @@ class SidebarPrefs {
   SidebarPrefs copyWith({
     DockPlacement? dockPlacement,
     bool? pinned,
+    bool? showCompactBar,
     bool? autoCollapseOnBlur,
     int? refreshSeconds,
     SidebarLocale? locale,
@@ -184,6 +187,7 @@ class SidebarPrefs {
     return SidebarPrefs(
       dockPlacement: dockPlacement ?? this.dockPlacement,
       pinned: pinned ?? this.pinned,
+      showCompactBar: showCompactBar ?? this.showCompactBar,
       autoCollapseOnBlur: autoCollapseOnBlur ?? this.autoCollapseOnBlur,
       refreshSeconds: refreshSeconds ?? this.refreshSeconds,
       locale: locale ?? this.locale,
@@ -206,6 +210,7 @@ class SidebarPrefs {
     return SidebarPrefs(
       dockPlacement: DockPlacement.fromWire(json['dock_placement'] as String?),
       pinned: (json['pinned'] as bool?) ?? false,
+      showCompactBar: (json['show_compact_bar'] as bool?) ?? true,
       autoCollapseOnBlur: (json['auto_collapse_on_blur'] as bool?) ?? true,
       refreshSeconds: refreshRaw.clamp(10, 300),
       locale: locale,
@@ -217,6 +222,7 @@ class SidebarPrefs {
   Map<String, dynamic> toJson() => <String, dynamic>{
     'dock_placement': dockPlacement.toWire(),
     'pinned': pinned,
+    'show_compact_bar': showCompactBar,
     'auto_collapse_on_blur': autoCollapseOnBlur,
     'refresh_seconds': refreshSeconds,
     'locale': locale.toWire(),

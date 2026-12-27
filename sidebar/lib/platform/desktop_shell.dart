@@ -34,6 +34,8 @@ abstract interface class DesktopShell {
 
   Future<void> updateTraySummary(String? summaryText, {required bool zh});
 
+  void hide();
+
   Future<void> quit();
 
   void dispose();
@@ -65,6 +67,7 @@ class NativeDesktopShell implements DesktopShell {
   bool _layoutPending = false;
   bool _focusPending = false;
   bool _expanded = false;
+  bool _hidden = false;
   double _height = 400;
   DockPlacement _placement = DockPlacement.auto;
 
@@ -214,6 +217,7 @@ class NativeDesktopShell implements DesktopShell {
   }
 
   void _scheduleLayout([Duration delay = const Duration(milliseconds: 100)]) {
+    if (_hidden) return;
     _layoutTimer?.cancel();
     _layoutTimer = Timer(delay, () {
       unawaited(
@@ -224,6 +228,15 @@ class NativeDesktopShell implements DesktopShell {
         ),
       );
     });
+  }
+
+  @override
+  void hide() {
+    _blurTimer?.cancel();
+    _layoutTimer?.cancel();
+    _expanded = false;
+    _hidden = true;
+    _window?.hide();
   }
 
   // Keep the docked edge fixed. Long lists scroll instead of growing off-screen.
@@ -242,6 +255,8 @@ class NativeDesktopShell implements DesktopShell {
     bool updateFocus = true,
   }) async {
     if (updateFocus || !expanded) _blurTimer?.cancel();
+    if (_hidden && !expanded) return;
+    _hidden = false;
     _placement = placement;
     _expanded = expanded;
     final win = _window;

@@ -1063,7 +1063,11 @@ lg sidebar snapshot --json       # works without the desktop package
 ```
 
 The sidebar follows your system appearance. Click the bar to expand and click
-the same spot again to collapse. Select an account to inspect quota windows
+the same spot again to collapse. Click **×** to hide the bar. Use the tray
+icon, the shortcut or `lg sidebar` to open the panel. Settings remembers
+whether to show the compact bar when collapsed.
+
+Select an account to inspect quota windows
 or today's totals to see usage history. Right-click the tray icon to quit
 before updating with `lg sidebar update`. Check the installed version and paths
 with `lg sidebar status`. Remove the app with `lg uninstall sidebar`, adding

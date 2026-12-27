@@ -6,9 +6,32 @@ final class MainFlutterWindow: NSWindow {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
+  // On macOS 27 this borderless host can hit FlutterView but skip its
+  // controller's mouseDown/mouseUp. This window contains only a Flutter
+  // canvas. Deliver each primary gesture once, including the activating tap.
+  override func sendEvent(_ event: NSEvent) {
+    if let view = contentViewController as? FlutterViewController {
+      switch event.type {
+      case .leftMouseDown:
+        if !isKeyWindow { makeKeyAndOrderFront(nil) }
+        view.mouseDown(with: event)
+        return
+      case .leftMouseDragged:
+        view.mouseDragged(with: event)
+        return
+      case .leftMouseUp:
+        view.mouseUp(with: event)
+        return
+      default: break
+      }
+    }
+    super.sendEvent(event)
+  }
+
   override func awakeFromNib() {
     let controller = FlutterViewController()
     controller.backgroundColor = .clear
+    controller.mouseTrackingMode = .always
     styleMask = .borderless
     isOpaque = false
     isRestorable = false

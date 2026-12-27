@@ -71,6 +71,8 @@ class SidebarController extends ChangeNotifier {
 
   Future<void> initialize() async {
     if (_persistPrefs) _loadPrefs();
+    // An explicit launch must always reveal something, even in tray mode.
+    if (!_prefs.showCompactBar) _expanded = true;
     _prefs = _prefs.copyWith(
       dockPlacement: launchConfig.initialEdge,
       locale: launchConfig.initialLocale,
@@ -208,6 +210,10 @@ class SidebarController extends ChangeNotifier {
       _page = PanelPage.accounts;
     }
     notifyListeners();
+    if (!next && !_prefs.showCompactBar) {
+      _shell.hide();
+      return;
+    }
     unawaited(
       _shell.applyLayout(placement: _prefs.dockPlacement, expanded: _expanded),
     );
@@ -261,6 +267,11 @@ class SidebarController extends ChangeNotifier {
 
   void setAutoCollapseOnBlur(bool enabled) {
     _updatePrefs(_prefs.copyWith(autoCollapseOnBlur: enabled));
+  }
+
+  void setShowCompactBar(bool show) {
+    _updatePrefs(_prefs.copyWith(showCompactBar: show));
+    if (!show && !_expanded) _shell.hide();
   }
 
   void setLocale(SidebarLocale locale) {
