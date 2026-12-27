@@ -24,6 +24,7 @@ members = [
     "crates/liftgate-resource-budget",
     "crates/liftgate-remotes",
     "crates/liftgate-headless-pty",
+    "crates/liftgate-claude-tui",
     "crates/liftgate-response-images",
     "crates/liftgate-image-files",
     "crates/liftgate-images",
@@ -159,6 +160,7 @@ webp-rust = { version = "0.5.0", default-features = false }
 indexmap = { version = "2.14.2", features = ["serde"] }
 liftgate-process-group = { path = "crates/liftgate-process-group" }
 liftgate-resource-budget = { path = "crates/liftgate-resource-budget" }
+liftgate-claude-tui = { path = "crates/liftgate-claude-tui" }
 liftgate-headless-pty = { path = "crates/liftgate-headless-pty" }
 liftgate-response-images = { path = "crates/liftgate-response-images" }
 liftgate-image-files = { path = "crates/liftgate-image-files" }
@@ -296,6 +298,8 @@ tower = { version = "0.5.3", default-features = false }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
 url = { version = "2.5.9", default-features = false }
+unicode-normalization = "0.1.26"
+vt100 = "0.18.1"
 uuid = { version = "1.29.2", default-features = false, features = ["v4", "fast-rng", "std"] }
 windows-sys = { version = "0.61.2", default-features = false }
 zip = { version = "9.6.0", default-features = false, features = ["deflate-flate2"] }

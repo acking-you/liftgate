@@ -256,8 +256,12 @@ async fn serve_inner(
             || agy_proxy.clone(),
             |p| provider_registry.effective_proxy_for(&p),
         );
-    let allow_missing_agy = provider_registry.config_snapshot().active_provider.as_str() != "agy"
+    let allow_missing_agy = provider_registry.active_provider().as_str() != "agy"
         || std::env::var(ENV_ALLOW_NO_AGY).as_deref() == Ok("1");
+    // A managed launch receives an already resolved path, even when the
+    // executable was merely found on PATH.
+    let configured_agy =
+        (managed.is_none() && args.agy_bin.is_some()) || settings.agy_bin.is_some();
     let maybe_binary_path = if managed.is_some() {
         args.agy_bin
     } else {
@@ -340,11 +344,17 @@ async fn serve_inner(
                 home: None,
                 folder: crate::agy_manager::builtin_session_folder(state_paths),
             };
-            // A built-in instance the person turned off starts no process of its own.
-            let enabled = provider_registry
+            // Keep an unused installation available for an explicit request
+            // without starting the CLI or reading its live catalog.
+            let warm = provider_registry
                 .profile(&liftgate_types::provider::ProviderId::agy())
-                .is_none_or(|profile| profile.enabled);
-            let mut client = if enabled {
+                .is_some_and(|profile| {
+                    provider_registry.may_probe_in_background(&profile)
+                        || (configured_agy
+                            && profile.enabled
+                            && provider_registry.active_provider() == profile.id)
+                });
+            let mut client = if warm {
                 LiveAcpClient::spawn_and_init(config).await?
             } else {
                 LiveAcpClient::standby(config)
@@ -389,8 +399,7 @@ async fn serve_inner(
     }));
     telemetry.set_provider_registry(Arc::clone(&provider_registry));
     {
-        // Pull live model catalogs of HTTP providers so harness pickers list what each endpoint
-        // really serves (best effort, in the background).
+        // Warm the catalogs of the API and CLI instances the user chose.
         let registry = Arc::clone(&provider_registry);
         tokio::spawn(async move { registry.refresh_http_catalogs(None).await });
     }

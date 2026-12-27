@@ -1,0 +1,493 @@
+//! Both interactive setup and the serving process use the same isolated home.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use liftgate_state_file::{StateFileError, read_json_bounded, update_json_private_bounded};
+use tokio_util::sync::CancellationToken;
+
+use liftgate_process_group::{ProcessGroupGuard, configure_command_group};
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+
+use crate::Error;
+
+const MAX_PROBE_BYTES: u64 = 16 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+pub(crate) struct Account {
+    pub signed_in: bool,
+    pub identity: Option<[u8; 32]>,
+}
+
+/// Shared by all PTYs for a particular observed login. Revocation also
+/// reaches processes checked out of the pool and those still starting.
+#[derive(Clone)]
+pub struct SignIn(Arc<Access>);
+
+struct Access {
+    owner: Option<[u8; 32]>,
+    stop: CancellationToken,
+    submission: Mutex<()>,
+}
+
+impl SignIn {
+    pub fn owner(&self) -> Option<[u8; 32]> {
+        self.0.owner
+    }
+
+    pub fn child(&self) -> CancellationToken {
+        self.0.stop.child_token()
+    }
+
+    pub fn revoked(&self) -> bool {
+        self.0.stop.is_cancelled()
+    }
+
+    /// A cold start can spend seconds queued or waiting for the CLI. Check
+    /// again before any input goes to that terminal, even if another program
+    /// changed the account without notifying the gateway.
+    pub async fn confirm(&self, installation: &Installation, id: &str) -> Result<(), Error> {
+        let current = tokio::select! {
+            biased;
+            () = self.0.stop.cancelled() => return Err(Error::SignInChanged),
+            identity = installation.owner(id) => identity,
+        };
+        if current.is_ok_and(|owner| owner == self.owner()) && !self.revoked() {
+            return Ok(());
+        }
+        self.revoke();
+        Err(Error::SignInChanged)
+    }
+
+    /// Never hold this across an await. Only the actual handoff belongs here.
+    pub fn deliver<T>(&self, send: impl FnOnce() -> T) -> Result<T, Error> {
+        let _guard = self
+            .0
+            .submission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.revoked() {
+            return Err(Error::SignInChanged);
+        }
+        Ok(send())
+    }
+
+    fn revoke(&self) {
+        let _guard = self
+            .0
+            .submission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.0.stop.cancel();
+    }
+}
+
+#[derive(Default)]
+struct LoginState {
+    last: Option<SignIn>,
+    checks: u64,
+    retired: bool,
+}
+
+/// One per live instance generation. Overlapping requests can share the
+/// same in-flight check. An idle PTY never serves as proof of a login.
+#[derive(Default)]
+pub struct Login {
+    state: Mutex<LoginState>,
+    checking: tokio::sync::Mutex<()>,
+}
+
+impl Login {
+    fn state(&self) -> std::sync::MutexGuard<'_, LoginState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn retire(&self) {
+        let mut state = self.state();
+        state.retired = true;
+        if let Some(old) = state.last.take() {
+            old.revoke();
+        }
+    }
+
+    /// Notify the caller once when an external change invalidates the
+    /// previous login, before another turn can observe the new one.
+    pub async fn verify(
+        &self,
+        installation: &Installation,
+        id: &str,
+        on_change: impl FnOnce(),
+    ) -> Result<SignIn, Error> {
+        let checks = self.state().checks;
+        let _checking = self.checking.lock().await;
+        {
+            let state = self.state();
+            if state.retired {
+                return Err(Error::SignInChanged);
+            }
+            if checks != state.checks
+                && let Some(last) = &state.last
+                && !last.revoked()
+            {
+                return Ok(last.clone());
+            }
+        }
+        let observed = installation.owner(id).await;
+        let mut state = self.state();
+        if state.retired {
+            return Err(Error::SignInChanged);
+        }
+        state.checks = state.checks.wrapping_add(1);
+        if let Some(last) = state.last.take() {
+            if !last.revoked()
+                && last.owner().is_some()
+                && observed.as_ref().is_ok_and(|owner| *owner == last.owner())
+            {
+                state.last = Some(last.clone());
+                return Ok(last);
+            }
+            last.revoke();
+            drop(state);
+            on_change();
+            state = self.state();
+            if state.retired {
+                return Err(Error::SignInChanged);
+            }
+        }
+        let sign_in = SignIn(Arc::new(Access {
+            owner: observed?,
+            stop: CancellationToken::new(),
+            submission: Mutex::new(()),
+        }));
+        state.last = Some(sign_in.clone());
+        Ok(sign_in)
+    }
+}
+
+#[derive(Clone)]
+pub struct Installation {
+    pub(crate) binary: PathBuf,
+    pub(crate) home: PathBuf,
+    work: PathBuf,
+    proxy: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Enabled,
+    Disabled,
+    UnsupportedModel,
+}
+
+impl Mode {
+    pub fn resolve(requested: bool, model: &str) -> Self {
+        if !requested {
+            return Self::Disabled;
+        }
+        let mut parts = model.trim_start_matches("claude-").split('-');
+        let minimum = match parts.next() {
+            Some("opus" | "sonnet" | "haiku") => (5, 5),
+            Some("fable") => (5, 2),
+            _ => return Self::UnsupportedModel,
+        };
+        let major = parts.next().and_then(|s| s.parse::<u32>().ok());
+        let minor = parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        if major.is_some_and(|major| (major, minor) >= minimum) {
+            Self::Enabled
+        } else {
+            Self::UnsupportedModel
+        }
+    }
+
+    pub const fn enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
+/// Run this interactively with the user's terminal attached and a *cleared* environment.
+/// Only the user may answer onboarding, trust or Code Mode consent prompts.
+pub struct Setup {
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub environment: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Version {
+    pub interrupt: bool,
+    pub patch: u32,
+}
+
+#[cfg(unix)]
+pub(crate) async fn require_private(dir: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: geteuid takes no arguments and always returns the effective UID.
+    let uid = unsafe { libc::geteuid() };
+    let meta = tokio::fs::symlink_metadata(dir).await?;
+    if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
+        return Err(Error::Isolation);
+    }
+    Ok(())
+}
+
+impl Installation {
+    pub fn new(binary: PathBuf, home: Option<&Path>, proxy: Option<&str>) -> Result<Self, Error> {
+        let home = home
+            .filter(|p| p.is_absolute() && p.to_str().is_some())
+            .ok_or(Error::Isolation)?;
+        if !cfg!(any(target_os = "macos", target_os = "linux"))
+            || home.parent().is_none()
+            || std::env::var_os("HOME").is_some_and(|user| {
+                home == Path::new(&user) || home == Path::new(&user).join(".claude")
+            })
+        {
+            return Err(Error::Isolation);
+        }
+        Ok(Self {
+            binary,
+            home: home.join("config"),
+            work: home.join("work"),
+            proxy: proxy.map(str::to_owned),
+        })
+    }
+
+    pub(crate) fn work_root(&self) -> &Path {
+        &self.work
+    }
+
+    async fn prepare(&self) -> Result<(), Error> {
+        #[cfg(unix)]
+        {
+            for dir in [
+                self.home.parent().ok_or(Error::Isolation)?,
+                &self.home,
+                &self.work,
+            ] {
+                tokio::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .recursive(true)
+                    .create(dir)
+                    .await?;
+                require_private(dir).await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn environment(&self) -> Vec<(String, String)> {
+        let mut env: Vec<_> = [
+            "HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_CTYPE", "LC_ALL",
+        ]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok().map(|v| (name.to_owned(), v)))
+        .collect();
+        env.push(("CLAUDE_CONFIG_DIR".into(), self.home.display().to_string()));
+        if let Some(proxy) = &self.proxy {
+            env.push(("HTTPS_PROXY".into(), proxy.clone()));
+            env.push(("HTTP_PROXY".into(), proxy.clone()));
+        }
+        env.extend(
+            [
+                ("TERM", "xterm-256color"),
+                ("NO_PROXY", "127.0.0.1,localhost,::1"),
+                ("DISABLE_AUTOUPDATER", "1"),
+                ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"),
+                ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+                ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+                ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
+                ("CLAUDE_CODE_DISABLE_ARTIFACT", "1"),
+                ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1"),
+                ("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN", "1"),
+                ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+                ("DISABLE_AUTO_COMPACT", "1"),
+                ("ENABLE_TOOL_SEARCH", "false"),
+                ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+                ("MCP_TOOL_TIMEOUT", "300000"),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        );
+        env
+    }
+
+    async fn probe(&self, args: &[&str]) -> Result<Option<Vec<u8>>, Error> {
+        // A status check does not need a long-lived PTY worker slot. Bound
+        // the number of short-lived CLI processes across instances as well.
+        static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let _permit = timeout(PROBE_TIMEOUT, PROBES.acquire())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?;
+        self.prepare().await?;
+        let mut command = Command::new(&self.binary);
+        command
+            .args(args)
+            .current_dir(self.work_root())
+            .env_clear()
+            .envs(self.environment())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        configure_command_group(&mut command);
+        let mut child = liftgate_process_group::spawn_group(command)?;
+        let _group = ProcessGroupGuard::attach(&child)?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or(Error::Closed)?
+            .take(MAX_PROBE_BYTES + 1);
+        timeout(PROBE_TIMEOUT, async {
+            let mut bytes = Vec::new();
+            if stdout.read_to_end(&mut bytes).await? > MAX_PROBE_BYTES as usize {
+                return Err(Error::Overflow);
+            }
+            Ok(child.wait().await?.success().then_some(bytes))
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+
+    pub(crate) async fn version(&self) -> Result<Version, Error> {
+        let output = self.probe(&["--version"]).await?.ok_or(Error::Version)?;
+        let version = std::str::from_utf8(&output)
+            .ok()
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| s.strip_prefix("2.1."))
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&patch| patch >= 332)
+            .ok_or(Error::Version)?;
+        Ok(Version {
+            interrupt: version >= 335,
+            patch: version,
+        })
+    }
+
+    pub async fn signed_in(&self) -> Result<bool, Error> {
+        self.account().await.map(|account| account.signed_in)
+    }
+
+    // Liftgate owns this non-secret marker next to config/, never in the
+    // CLI's credential store. A real sign-in rotates it even offline.
+    async fn epoch(&self, rotate: bool) -> Result<[u8; 16], Error> {
+        let path = self.home.with_file_name("liftgate-claude-login.json");
+        tokio::task::spawn_blocking(move || {
+            if !rotate && let Some(value) = read_json_bounded::<[u8; 16]>(&path, 512)? {
+                return Ok(value);
+            }
+            update_json_private_bounded::<[u8; 16], StateFileError>(&path, 512, |epoch| {
+                if rotate || *epoch == [0; 16] {
+                    *epoch = *uuid::Uuid::new_v4().as_bytes();
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|_| Error::Isolation)?
+        .map_err(|_| Error::Isolation)
+    }
+
+    pub async fn finish_login(&self) -> Result<bool, Error> {
+        if !self.signed_in().await? {
+            return Ok(false);
+        }
+        self.epoch(true).await?;
+        Ok(true)
+    }
+
+    async fn owner(&self, id: &str) -> Result<Option<[u8; 32]>, Error> {
+        let account = self.account().await?;
+        if !account.signed_in {
+            return Err(Error::Auth);
+        }
+        let Some(identity) = account.identity else {
+            return Ok(None);
+        };
+        Ok(Some(crate::resume::digest([
+            id.as_bytes(),
+            self.home.as_os_str().as_encoded_bytes(),
+            &self.epoch(false).await?,
+            &identity,
+        ])))
+    }
+
+    async fn account(&self) -> Result<Account, Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Status {
+            logged_in: bool,
+            auth_method: Option<String>,
+            config_directory: Option<PathBuf>,
+            email: Option<String>,
+            org_id: Option<String>,
+        }
+        let Some(bytes) = self.probe(&["auth", "status", "--json"]).await? else {
+            return Ok(Account::default());
+        };
+        let status: Status = serde_json::from_slice(&bytes).map_err(|_| Error::Auth)?;
+        // Some CLIs report a canonical path (e.g. /private/var on macOS).
+        // Only resolve our own directory, never a path returned by a probe.
+        if let Some(reported) = status.config_directory
+            && reported != self.home
+            && tokio::fs::canonicalize(&self.home).await? != reported
+        {
+            return Err(Error::Isolation);
+        }
+        let signed_in = status.logged_in && status.auth_method.as_deref() == Some("claude.ai");
+        // A login check works even when a managed CLI withholds identity.
+        // In that case never use an on-disk continuation.
+        let identity = status
+            .email
+            .zip(status.org_id)
+            .filter(|(email, org)| signed_in && !email.is_empty() && !org.is_empty())
+            .map(|pair| crate::resume::digest([pair.0.as_bytes(), pair.1.as_bytes()]));
+        Ok(Account {
+            signed_in,
+            identity,
+        })
+    }
+
+    pub async fn setup(&self, requested: bool, model: &str) -> Result<Setup, Error> {
+        self.version().await?;
+        let mode = Mode::resolve(requested, model);
+        Ok(self.configuration(mode, model))
+    }
+
+    pub(crate) fn configuration(&self, mode: Mode, model: &str) -> Setup {
+        let mut environment = self.environment();
+        environment.push((
+            "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE".into(),
+            if mode.enabled() { "1" } else { "0" }.into(),
+        ));
+        // Restricted mode disables Code Mode even when REPL is explicitly listed.
+        let mut args: Vec<String> = [
+            "--model",
+            model,
+            "--tools",
+            if mode.enabled() { "REPL" } else { "" },
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--permission-mode",
+            "dontAsk",
+            "--no-chrome",
+        ]
+        .map(str::to_owned)
+        .into();
+        if !mode.enabled() {
+            args.push("--restricted".into());
+        }
+        Setup {
+            args,
+            environment,
+            cwd: self.work.clone(),
+        }
+    }
+}

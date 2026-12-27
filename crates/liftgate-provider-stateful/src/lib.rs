@@ -1,6 +1,7 @@
 //! Shared stateful JSON-RPC 2.0 stdio process supervision and dialect adapters.
 
 pub mod adapters;
+pub mod claude;
 pub mod codebuddy;
 pub mod grok;
 pub mod omp;

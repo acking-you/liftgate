@@ -368,7 +368,7 @@ pub(crate) async fn start_locked(
 
     let active_non_agy = state_paths
         .read_provider_registry()
-        .active_provider
+        .effective_active()
         .as_str()
         != "agy";
     let can_skip_agy = allow_missing_agy || active_non_agy;

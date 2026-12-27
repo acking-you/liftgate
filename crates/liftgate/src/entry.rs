@@ -6,6 +6,13 @@
 static ALLOCATOR: better_mimalloc_rs::MiMalloc = better_mimalloc_rs::MiMalloc;
 
 pub(super) fn run() -> std::process::ExitCode {
+    #[cfg(target_os = "macos")]
+    if let Some(code) = liftgate_process_group::macos::entry() {
+        return code;
+    }
+    if let Some(code) = liftgate_claude_tui::run_hook_helper() {
+        return code;
+    }
     liftgate_tui::entry(|builder| {
         #[cfg(not(feature = "mimalloc"))]
         let _ = builder;

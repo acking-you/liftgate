@@ -20,6 +20,13 @@ the agent keeps its familiar workflow, tools and workspace.
 ## Provider access and privacy
 
 Use official CLI integrations or public APIs with user-supplied keys.
+For Claude Code, the unmodified CLI may reuse a sign-in the user selected
+and the same user-approved working directory across sessions of one instance.
+Liftgate may use the CLI's auth status, hooks, status line and read-only
+metadata from its own sessions for usage and resume. Keep temporary files and
+callbacks private to each session. Leave credentials, sign-in, folder trust
+and Code Mode consent to the user and the CLI.
+
 Antigravity is official-CLI-only. There are two narrow exceptions. Do not extend
 them to other providers or expand their scope:
 
@@ -39,4 +46,5 @@ responses or commits.
 ## References
 
 [Architecture](docs/architecture.md) · [Providers](docs/providers.md) ·
+[Claude Code provider plan](docs/claude-code-provider-plan.zh-CN.md) ·
 [API](docs/api.md) · [Usage](docs/usage.md) · [CI checks](.github/workflows/syntax-check.yml)

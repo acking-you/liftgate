@@ -240,6 +240,7 @@ where
         + 'static,
 {
     let registry = state.telemetry.provider_registry();
+    let before = registry.routing().config();
     let agy = Arc::clone(&state.agy_backends);
     let telemetry = Arc::clone(&state.telemetry);
     match tokio::task::spawn_blocking(move || {
@@ -250,7 +251,13 @@ where
     })
     .await
     {
-        Ok(Ok(value)) => Ok(value),
+        Ok(Ok(value)) => {
+            let registry = state.telemetry.provider_registry();
+            if !Arc::ptr_eq(&before, &registry.routing().config()) {
+                tokio::spawn(async move { registry.refresh_new_routes(&before).await });
+            }
+            Ok(value)
+        }
         Ok(Err(err)) => Err(manage_error_response(err)),
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }

@@ -672,6 +672,23 @@ impl ProviderRuntimeRegistry {
         &self.routing
     }
 
+    /// Automatic discovery and quota warming may start a CLI or contact a
+    /// provider. Built-in templates are enabled even on a fresh installation.
+    /// A graph can deliberately name an instance outside the automatic pool.
+    #[must_use]
+    pub fn may_probe_in_background(&self, profile: &ProviderProfileConfig) -> bool {
+        self.may_probe_with_routes(profile, &self.routing.config())
+    }
+
+    pub(super) fn may_probe_with_routes(
+        &self,
+        profile: &ProviderProfileConfig,
+        routes: &liftgate_route_graph::RoutingConfig,
+    ) -> bool {
+        profile.enabled
+            && (self.configured_for_discovery(profile) || routes.names_instance(&profile.id))
+    }
+
     /// Routes a turn: its graph, the instance of its first attempt and that instance's profile.
     #[expect(
         clippy::too_many_arguments,

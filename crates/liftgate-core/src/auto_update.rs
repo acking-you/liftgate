@@ -53,8 +53,9 @@ const DAEMON_RESPAWN_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct ServerProcessGroupSupervisor;
 
 impl ChildGroupSupervisor for ServerProcessGroupSupervisor {
-    fn configure_command(&self, cmd: &mut Command) {
-        configure_command_group(cmd);
+    fn spawn(&self, mut cmd: Command) -> std::io::Result<Child> {
+        configure_command_group(&mut cmd);
+        liftgate_server::job::spawn_group(cmd)
     }
 
     fn attach_guard(&self, child: &Child) -> Option<Box<dyn Send + Sync>> {
@@ -539,8 +540,16 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
         &self,
         _switches: FleetSwitchSnapshot,
     ) -> (ProbedTargetInfo, ProbedTargetInfo) {
-        let settings = self.state_paths.read_settings().unwrap_or_default();
-        probe_lg_and_agy_infos(&self.state_paths, &settings, self.live_client.as_deref()).await
+        // ACP already reports its version. The initial scheduler pass runs
+        // even for a standby client and when automatic updates are disabled.
+        let live = self.live_client.as_deref();
+        (
+            local_version(),
+            ProbedTargetInfo {
+                binary_path: live.map(|client| client.binary_path().display().to_string()),
+                installed_version: live.and_then(LiveAcpClient::current_agent_version),
+            },
+        )
     }
 
     async fn run_idle_lg_pass(
@@ -569,6 +578,20 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
                 note: "Gateway started without agy".to_owned(),
             };
         };
+        let registry = self.telemetry.provider_registry();
+        if !registry
+            .profile(&liftgate_types::provider::ProviderId::agy())
+            .is_some_and(|p| registry.may_probe_in_background(&p))
+        {
+            return SingleTargetRunResult {
+                target: AutoUpdateTarget::Agy,
+                status: AutoUpdateLastOutcome::Skipped,
+                previous_version: None,
+                current_version: None,
+                latest_version: None,
+                note: "Antigravity is not in use".to_owned(),
+            };
+        }
         execute_idle_agy_pass(&self.state_paths, client, &self.pool, &self.telemetry, opts).await
     }
 
@@ -588,55 +611,20 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
     }
 }
 
-async fn probe_lg_and_agy_infos(
-    state_paths: &StatePaths,
-    settings: &LiftgateSettings,
-    live: Option<&LiveAcpClient>,
-) -> (ProbedTargetInfo, ProbedTargetInfo) {
-    let lg_info = ProbedTargetInfo {
+fn local_version() -> ProbedTargetInfo {
+    ProbedTargetInfo {
         binary_path: std::env::current_exe()
             .ok()
             .map(|p| canonicalize_clean(&p).display().to_string()),
         installed_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-    };
-    let proxy = state_paths
-        .resolve_effective_default_proxy(None, settings)
-        .ok()
-        .flatten();
-    // The first scheduled sweep also runs when updates are disabled.
-    // On a small machine a version probe alone can exhaust the headroom.
-    if !liftgate_resource_budget::limits().version_probes {
-        return (
-            lg_info,
-            ProbedTargetInfo {
-                binary_path: live.map(|client| client.binary_path().display().to_string()),
-                installed_version: live.and_then(LiveAcpClient::current_agent_version),
-            },
-        );
     }
-    let agy_info = match resolve_effective_agy_bin(None, settings) {
-        Some(bin) => {
-            let ver = probe_agy_version(&bin, proxy.as_ref()).await;
-            ProbedTargetInfo {
-                binary_path: Some(bin.display().to_string()),
-                installed_version: ver,
-            }
-        }
-        None => ProbedTargetInfo::default(),
-    };
-    (lg_info, agy_info)
 }
 
 async fn probe_host_targets(
     state_paths: &StatePaths,
     settings: &LiftgateSettings,
 ) -> [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] {
-    let lg_info = ProbedTargetInfo {
-        binary_path: std::env::current_exe()
-            .ok()
-            .map(|p| canonicalize_clean(&p).display().to_string()),
-        installed_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-    };
+    let lg_info = local_version();
     let proxy = state_paths
         .resolve_effective_default_proxy(None, settings)
         .ok()

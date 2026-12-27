@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::io::AsyncReadExt;
 
 use crate::stdio_rpc::StdioSpawnConfig;
 
@@ -54,10 +55,27 @@ pub async fn own_servers(launch: &StdioSpawnConfig, folder: &Path) -> Option<Vec
     list.args(["inspect", "--json"])
         .current_dir(folder)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let listed = tokio::time::timeout(LISTS_WITHIN, list.output()).await;
-    let report: Value = serde_json::from_slice(&listed.ok()?.ok()?.stdout).ok()?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = crate::job::spawn_group(list).ok()?;
+    let _group = crate::job::ProcessGroupGuard::attach(&child).ok()?;
+    let mut stdout = child.stdout.take()?;
+    const MAX_REPORT: u64 = 4 * 1024 * 1024;
+    let mut report = Vec::new();
+    tokio::time::timeout(LISTS_WITHIN, async {
+        let count = (&mut stdout)
+            .take(MAX_REPORT + 1)
+            .read_to_end(&mut report)
+            .await
+            .ok()?;
+        if count as u64 > MAX_REPORT {
+            return None;
+        }
+        child.wait().await.ok()
+    })
+    .await
+    .ok()??;
+    let report: Value = serde_json::from_slice(&report).ok()?;
     let servers = report.get("mcpServers")?.as_array()?;
     let names = servers
         .iter()

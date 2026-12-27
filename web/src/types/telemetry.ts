@@ -68,6 +68,7 @@ export type ProviderDriverKind =
   | "google_gemini"
   | "codex_app_server"
   | "grok_acp"
+  | "claude_code"
   | "codebuddy_acp"
   | "grok_bot"
   | "gemini_app"
@@ -78,6 +79,7 @@ export type ProviderDriverKind =
 export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {});
 
 export type UpstreamWireProtocol =
+  | "claude_tui"
   | "acp_session"
   | "app_server_session"
   | "grok_bot_rpc"
@@ -107,6 +109,8 @@ export interface ProviderTelemetrySummary {
   status?: ProviderReadiness;
   auth_configured: boolean;
   auth_source: string;
+  code_mode?: boolean;
+  claude_session?: { version: string; model: string; code_mode: boolean };
   endpoint?: string | null;
   default_model: string;
   fast_model?: string | null;
@@ -180,6 +184,7 @@ export interface ProviderProfile {
   endpoint?: string | null;
   command?: string | null;
   command_args?: string[];
+  code_mode?: boolean;
   data_dir?: string | null;
   local_account?: string;
   /** Signs in with the CLI's default state, like the built-in instance (set on its forks). */

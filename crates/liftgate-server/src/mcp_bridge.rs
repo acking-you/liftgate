@@ -157,10 +157,12 @@ enum McpPeer {
     Standard,
     Grok,
     CodeBuddy(watch::Sender<bool>),
+    Claude(watch::Sender<bool>, liftgate_claude_tui::ToolObservations),
 }
 
 struct RegisteredMcpSession {
     secret_hex: String,
+    spill_reader: bool,
     wire_tools: Arc<[McpWireTool]>,
     call_tx: mpsc::Sender<IncomingMcpToolCall>,
     peer: McpPeer,
@@ -171,9 +173,10 @@ impl RegisteredMcpSession {
     async fn await_hang_up(&self, shutdown_rx: &mut watch::Receiver<bool>) {
         let grace = match self.peer {
             McpPeer::Grok => GROK_CANCEL_SOCKET_GRACE,
-            McpPeer::Agy { .. } | McpPeer::Standard | McpPeer::CodeBuddy(_) => {
-                MCP_CANCEL_SOCKET_GRACE
-            }
+            McpPeer::Agy { .. }
+            | McpPeer::Standard
+            | McpPeer::Claude(..)
+            | McpPeer::CodeBuddy(_) => MCP_CANCEL_SOCKET_GRACE,
         };
         let _ = tokio::time::timeout(grace, wait_mcp_shutdown(shutdown_rx)).await;
     }
@@ -186,6 +189,7 @@ type SessionRegistryMap = Mutex<HashMap<u64, Arc<RegisteredMcpSession>>>;
 /// Unregisters its endpoint from [`LoopbackMcpServer`] automatically on `Drop`.
 pub struct McpSessionHandle {
     slot_id: u64,
+    pub(crate) claude_observations: Option<liftgate_claude_tui::ToolObservations>,
     server_config: McpServerConfig,
     catalog: McpSessionCatalog,
     wire_aliases: HashMap<String, String>,
@@ -581,6 +585,11 @@ impl McpSessionHandle {
     /// Synchronizes the session's live in-memory routing and search index with `client_tools`
     /// when a warm or resumed turn updates the active tool catalog.
     pub fn sync_client_tools(&self, client_tools: &[CanonicalToolSpec]) {
+        // The active tool list still filters every call, including virtual
+        // dispatch. Keep the initial index while this CLI owns pending calls.
+        if self.claude_observations.is_some() {
+            return;
+        }
         let rebuilt_opt = {
             let guard = match self.routing.read() {
                 Ok(g) => g,
@@ -719,6 +728,7 @@ impl Drop for McpSessionHandle {
 
 #[derive(Clone)]
 struct McpHttpState {
+    hooks: liftgate_claude_tui::HookRegistry,
     registry: Arc<SessionRegistryMap>,
     max_body_bytes: NonZeroUsize,
     shutdown_rx: watch::Receiver<bool>,
@@ -726,6 +736,7 @@ struct McpHttpState {
 
 /// Ephemeral loopback-only (`127.0.0.1:0`) Streamable HTTP MCP server multiplexing active ACP sessions.
 pub struct LoopbackMcpServer {
+    pub(crate) hooks: liftgate_claude_tui::HookRegistry,
     port: u16,
     name_scope: u16,
     channel_capacity: NonZeroUsize,
@@ -754,13 +765,16 @@ impl LoopbackMcpServer {
         let registry: Arc<SessionRegistryMap> = Arc::new(Mutex::new(HashMap::new()));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+        let hooks = liftgate_claude_tui::HookRegistry::new(port);
         let http_state = McpHttpState {
+            hooks: hooks.clone(),
             registry: Arc::clone(&registry),
             max_body_bytes,
             shutdown_rx: shutdown_rx.clone(),
         };
         let router = Router::new()
             .route("/mcp/{token}", post(handle_mcp_post))
+            .route("/claude/{slot}", post(handle_claude_hook))
             .layer(DefaultBodyLimit::disable())
             .with_state(http_state);
 
@@ -773,6 +787,7 @@ impl LoopbackMcpServer {
         });
 
         Ok(Arc::new(Self {
+            hooks,
             port,
             channel_capacity,
             next_slot_id: AtomicU64::new(1),
@@ -801,6 +816,16 @@ impl LoopbackMcpServer {
         declare: bool,
     ) -> Arc<McpSessionHandle> {
         self.register_session_internal(catalog, McpPeer::Agy { declare })
+    }
+
+    pub(crate) fn register_claude_session(
+        &self,
+        catalog: McpSessionCatalog,
+        observations: liftgate_claude_tui::ToolObservations,
+    ) -> (Arc<McpSessionHandle>, watch::Receiver<bool>) {
+        let (listed, ready) = watch::channel(false);
+        let handle = self.register_session_internal(catalog, McpPeer::Claude(listed, observations));
+        (handle, ready)
     }
 
     /// CodeBuddy can answer session/new before fetching its first tool list.
@@ -839,7 +864,7 @@ impl LoopbackMcpServer {
         // The public scope and ordinal are independent of the endpoint secret.
         let name = match &peer {
             McpPeer::Agy { .. } => format!("lg{:04x}{slot_id:x}", self.name_scope),
-            McpPeer::Standard | McpPeer::Grok | McpPeer::CodeBuddy(_) => {
+            McpPeer::Standard | McpPeer::Grok | McpPeer::Claude(..) | McpPeer::CodeBuddy(_) => {
                 LOOPBACK_MCP_SERVER_NAME.to_owned()
             }
         };
@@ -851,8 +876,14 @@ impl LoopbackMcpServer {
         let url = format!("http://127.0.0.1:{}/mcp/{full_token}", self.port);
 
         let (call_tx, call_rx) = mpsc::channel(self.channel_capacity.get().clamp(8, 64));
+        let claude_observations = if let McpPeer::Claude(_, obs) = &peer {
+            Some(obs.clone())
+        } else {
+            None
+        };
         let registered = Arc::new(RegisteredMcpSession {
             secret_hex,
+            spill_reader: catalog.has_context_spill_reader,
             wire_tools,
             call_tx,
             peer,
@@ -879,6 +910,7 @@ impl LoopbackMcpServer {
 
         Arc::new(McpSessionHandle {
             slot_id,
+            claude_observations,
             server_config,
             catalog,
             wire_aliases,
@@ -984,20 +1016,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 fn lookup_authenticated_session(
     registry: &SessionRegistryMap,
     token: &str,
+    headers: &HeaderMap,
 ) -> Option<Arc<RegisteredMcpSession>> {
-    if token.len() < 32 || token.len() > 128 {
+    if !matches!(token.len(), 16 | 64) || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let (slot_hex, secret_part) = token.split_at_checked(16)?;
-    if secret_part.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
+    let (slot_hex, path_secret) = token.split_at_checked(16)?;
     let slot_id = u64::from_str_radix(slot_hex, 16).ok()?;
     let candidate = match registry.lock() {
         Ok(guard) => guard.get(&slot_id).cloned(),
         Err(poisoned) => poisoned.into_inner().get(&slot_id).cloned(),
     }?;
-    constant_time_eq(candidate.secret_hex.as_bytes(), secret_part.as_bytes()).then_some(candidate)
+    let secret = if let McpPeer::Claude(_, observations) = &candidate.peer {
+        if !path_secret.is_empty() || observations.closed() {
+            return None;
+        }
+        headers.get("x-lg-mcp")?.as_bytes()
+    } else {
+        path_secret.as_bytes()
+    };
+    constant_time_eq(candidate.secret_hex.as_bytes(), secret).then_some(candidate)
 }
 
 #[derive(Deserialize)]
@@ -1016,6 +1054,8 @@ fn empty_json_object() -> Value {
 
 #[derive(Deserialize)]
 struct McpToolsCallParams {
+    #[serde(rename = "_meta", default)]
+    meta: Option<Value>,
     name: String,
     #[serde(default = "empty_json_object")]
     arguments: Value,
@@ -1026,6 +1066,30 @@ struct McpToolsCallParams {
 struct McpCallToolWireResult {
     content: Vec<McpContentItem>,
     is_error: bool,
+}
+
+async fn handle_claude_hook(
+    State(state): State<McpHttpState>,
+    Path(slot): Path<String>,
+    req: Request,
+) -> Response {
+    let Some(ingress) = req
+        .headers()
+        .get("x-lg-hook")
+        .and_then(|header| state.hooks.authorize(&slot, header.as_bytes()))
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let status = req.headers().contains_key("x-lg-status");
+    let body = match read_bounded_mcp_body(req, liftgate_claude_tui::MAX_BODY).await {
+        Ok(bytes) => bytes,
+        Err(BoundedReadError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(BoundedReadError::BadRequest) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    if ingress.deliver(&body, status).await.is_err() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    axum::Json(serde_json::json!({})).into_response()
 }
 
 enum BoundedReadError {
@@ -1179,7 +1243,8 @@ async fn handle_mcp_post(
     Path(token): Path<String>,
     req: Request,
 ) -> Response {
-    let Some(session) = lookup_authenticated_session(&state.registry, token.trim()) else {
+    let Some(session) = lookup_authenticated_session(&state.registry, token.trim(), req.headers())
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
 
@@ -1221,7 +1286,7 @@ async fn handle_mcp_post(
                 },
                 "instructions": match &session.peer {
                     McpPeer::Agy { .. } => AGY_MCP_INSTRUCTIONS,
-                    McpPeer::CodeBuddy(_) => CODEBUDDY_MCP_INSTRUCTIONS,
+                    McpPeer::Claude(..) | McpPeer::CodeBuddy(_) => CODEBUDDY_MCP_INSTRUCTIONS,
                     McpPeer::Standard => LOOPBACK_MCP_INSTRUCTIONS,
                     McpPeer::Grok => GROK_MCP_INSTRUCTIONS,
                 }
@@ -1233,10 +1298,28 @@ async fn handle_mcp_post(
                 McpPeer::Agy { declare: true } => {
                     json!({"tools": declared_up_front(&session.wire_tools)})
                 }
+                McpPeer::Claude(..) => {
+                    let mut tools = json!(&*session.wire_tools);
+                    if let Some(list) = tools.as_array_mut() {
+                        for tool in list {
+                            tool["_meta"] = json!({"anthropic/maxResultSizeChars":500_000});
+                            // Client descriptors don't prove a tool is read-only.
+                            // Only annotate the gateway's own local readers.
+                            let name = tool.get("name").and_then(Value::as_str);
+                            if name == Some(SEARCH_CLIENT_TOOLS_MCP_NAME)
+                                || (session.spill_reader
+                                    && name == Some(READ_CONTEXT_SPILL_MCP_NAME))
+                            {
+                                tool["annotations"] = json!({"readOnlyHint": true});
+                            }
+                        }
+                    }
+                    json!({"tools":tools})
+                }
                 _ => json!({"tools": &*session.wire_tools}),
             };
             let response = json_rpc_result_response(&req_id, listed);
-            if let McpPeer::CodeBuddy(listed) = &session.peer {
+            if let McpPeer::CodeBuddy(listed) | McpPeer::Claude(listed, _) = &session.peer {
                 listed.send_replace(true);
             }
             response
@@ -1250,6 +1333,24 @@ async fn handle_mcp_post(
                 Err(_) => return json_rpc_error_response(&req_id, -32602, "Invalid params"),
             };
 
+            if let McpPeer::Claude(_, observations) = &session.peer {
+                let id = parsed_params
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("claudecode/toolUseId"))
+                    .and_then(Value::as_str);
+                if observations
+                    .received(&parsed_params.name, id)
+                    .await
+                    .is_err()
+                {
+                    return json_rpc_error_response(
+                        &req_id,
+                        -32602,
+                        "Invalid tool, inactive turn or duplicate tool use id",
+                    );
+                }
+            }
             let (reply_tx, reply_rx) = oneshot::channel::<McpToolCallReply>();
             let call_msg = IncomingMcpToolCall {
                 mcp_name: parsed_params.name,
@@ -1258,8 +1359,17 @@ async fn handle_mcp_post(
             };
 
             let mut shutdown_rx = state.shutdown_rx.clone();
+            let expired = async {
+                if let McpPeer::Claude(_, obs) = &session.peer {
+                    obs.expired().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::pin!(expired);
             let sent = tokio::select! {
                 biased;
+                () = &mut expired => return json_rpc_error_response(&req_id, -32000, "Turn expired"),
                 () = wait_mcp_shutdown(&mut shutdown_rx) => {
                     return json_rpc_error_response(&req_id, -32000, "Server shutting down");
                 }
@@ -1272,6 +1382,7 @@ async fn handle_mcp_post(
 
             let reply = tokio::select! {
                 biased;
+                () = &mut expired => return json_rpc_error_response(&req_id, -32000, "Turn expired"),
                 () = wait_mcp_shutdown(&mut shutdown_rx) => {
                     return json_rpc_error_response(&req_id, -32000, "Server shutting down");
                 }

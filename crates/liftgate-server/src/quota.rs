@@ -77,6 +77,59 @@ pub fn observe_refusal(
     registry.quota_cache().observe(provider_id, snapshot, now);
 }
 
+/// The CLI supplies optional rolling percentages through its status line.
+/// A missing window says nothing about the remaining balance.
+pub(crate) fn observe_claude(
+    telemetry: &TelemetryHub,
+    registry: &ProviderRuntimeRegistry,
+    provider_id: &str,
+    observation: liftgate_claude_tui::Observation,
+) {
+    use liftgate_types::quota::{MeterStatus, QuotaGroup, QuotaMeter, RemainingFraction};
+    let now = crate::telemetry::unix_timestamp_ms();
+    let meters: Vec<_> = [
+        ("five_hour", 300, observation.five_hour),
+        ("seven_day", 10080, observation.seven_day),
+    ]
+    .into_iter()
+    .filter_map(|(id, minutes, window)| {
+        let window = window?;
+        let resets = window.resets_at.checked_mul(1000)?;
+        if resets <= now || !(0.0..=100.0).contains(&window.used_percentage) {
+            return None;
+        }
+        Some(QuotaMeter {
+            id: id.into(),
+            label: None,
+            window_mins: Some(minutes),
+            remaining: RemainingFraction::from_used_percent(window.used_percentage),
+            resets_at_unix_ms: Some(resets),
+            status: if window.used_percentage >= 100.0 {
+                MeterStatus::Exhausted
+            } else {
+                MeterStatus::Active
+            },
+            note: None,
+        })
+    })
+    .collect();
+    if meters.is_empty() {
+        return;
+    }
+    let snapshot = QuotaSnapshot {
+        blocked: meters.iter().any(|m| m.status == MeterStatus::Exhausted),
+        groups: vec![QuotaGroup {
+            id: "claude-subscription".into(),
+            label: "Claude Code".into(),
+            models: None,
+            meters,
+        }],
+        ..Default::default()
+    };
+    record_quota_samples(telemetry, registry, [(provider_id, &snapshot, now)]);
+    registry.quota_cache().observe(provider_id, snapshot, now);
+}
+
 /// What a quota read needs from the running gateway besides the registry.
 #[derive(Clone, Debug)]
 pub struct QuotaContext {
@@ -384,6 +437,13 @@ pub enum QuotaRead {
     CacheOnly,
 }
 
+pub(crate) struct QuotaRequest {
+    pub only: Option<ProviderId>,
+    pub mode: QuotaRead,
+    /// A dashboard may split one bulk read into individual HTTP requests.
+    pub background: bool,
+}
+
 /// Reads quota for enabled providers (or just `only`). On small hosts
 /// Antigravity instances can take turns with one worker.
 /// Providers keep their `providers.json` order.
@@ -393,18 +453,27 @@ pub async fn read_quota_report(
     only: Option<ProviderId>,
     mode: QuotaRead,
 ) -> QuotaReport {
-    read_with_backends::<Arc<LiveAcpClient>>(registry, ctx, only, mode, None).await
+    let request = QuotaRequest {
+        only,
+        mode,
+        background: false,
+    };
+    read_with_backends::<Arc<LiveAcpClient>>(registry, ctx, request, None).await
 }
 
 pub(crate) async fn read_with_backends<B: AcpBackend>(
     registry: Arc<ProviderRuntimeRegistry>,
     ctx: QuotaContext,
-    only: Option<ProviderId>,
-    mode: QuotaRead,
+    request: QuotaRequest,
     state: Option<&AppState<B>>,
 ) -> QuotaReport {
     // One snapshot decides eligibility, command and proxy, so a concurrent edit cannot mix
     // two versions of a profile.
+    let QuotaRequest {
+        only,
+        mode,
+        background,
+    } = request;
     let profiles = registry.profiles_with_effective_proxy();
     registry.forget_removed_quota(&profiles);
 
@@ -415,7 +484,18 @@ pub(crate) async fn read_with_backends<B: AcpBackend>(
         if !profile.enabled || only.as_ref().is_some_and(|id| *id != profile.id) {
             continue;
         }
-        if profile.driver == ProviderDriverKind::CodeBuddyAcp {
+        // Explicitly routed turns can leave useful observations even for a
+        // template. A dashboard read may display them without starting its CLI.
+        let mode = if (only.is_none() || background) && !registry.may_probe_in_background(&profile)
+        {
+            QuotaRead::CacheOnly
+        } else {
+            mode
+        };
+        if matches!(
+            profile.driver,
+            ProviderDriverKind::ClaudeCode | ProviderDriverKind::CodeBuddyAcp
+        ) {
             let mut revision = launch_revision(&profile, proxy.as_ref());
             let generation = registry.stamp_account(profile.id.as_str(), &mut revision);
             let seen = registry.quota_cache().observed(profile.id.as_str());
@@ -528,11 +608,18 @@ fn observed_quota(
         fetched_at_unix_ms,
         cached: true,
         background_refresh: None,
+        error: if profile.driver == ProviderDriverKind::ClaudeCode {
+            snapshot.is_none().then(|| QuotaFailure {
+                kind: QuotaFailureKind::Unsupported,
+                message: "No recent usage windows reported by Claude Code. The next turn can refresh them.".into(),
+            })
+        } else {
+            Some(QuotaFailure {
+                kind: QuotaFailureKind::Unsupported,
+                message: "CodeBuddy Code cannot read the remaining balance; only a refused request reports its quota".to_owned(),
+            })
+        },
         snapshot,
-        error: Some(QuotaFailure {
-            kind: QuotaFailureKind::Unsupported,
-            message: "CodeBuddy Code cannot read the remaining balance; only a refused request reports its quota".to_owned(),
-        }),
     }
 }
 

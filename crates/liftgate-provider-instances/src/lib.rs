@@ -26,6 +26,7 @@ pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::ClaudeCode
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc => ApiKeySource::None,
@@ -167,6 +168,9 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
                 || p.is_builtin_default()
                 || (p.explicit_data_dir().is_none() && !p.uses_default_isolated_dir())
         }
+        // The user must complete onboarding and consent inside the real
+        // terminal. The dashboard returns a host command for this driver.
+        ProviderDriverKind::ClaudeCode => return false,
         ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
         | ProviderDriverKind::CodeBuddyAcp
@@ -198,7 +202,9 @@ pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) 
         ProviderFamily::StatefulSession => {
             if matches!(
                 p.driver,
-                ProviderDriverKind::AgyAcp | ProviderDriverKind::GrokBot
+                ProviderDriverKind::AgyAcp
+                    | ProviderDriverKind::ClaudeCode
+                    | ProviderDriverKind::GrokBot
             ) {
                 supports_native_login(p, state_root)
             } else {
@@ -303,6 +309,7 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
         ProviderDriverKind::CodexAppServer => &["CODEX_HOME", "CODEX_SQLITE_HOME"],
+        ProviderDriverKind::ClaudeCode => &["CLAUDE_CONFIG_DIR"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
         #[cfg(windows)]
         ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR", "HOME", "USERPROFILE"],
@@ -378,6 +385,20 @@ pub const PARENT_SESSION_VARS: &[&str] = &[
 #[must_use]
 pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
+        ProviderDriverKind::ClaudeCode => &[
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "CLAUDECODE",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+            "CLAUDE_CODE_SHELL_PREFIX",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "BUN_OPTIONS",
+            "NODE_OPTIONS",
+        ],
         ProviderDriverKind::CodeBuddyAcp => &[
             "WORKBUDDY_CONFIG_DIR",
             "CODEBUDDY_BASE_URL",

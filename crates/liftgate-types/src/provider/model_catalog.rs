@@ -277,7 +277,7 @@ pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderMode
                 harness_auto_compact_token_limit: None,
             },
         ],
-        ProviderDriverKind::AnthropicMessages => vec![
+        ProviderDriverKind::ClaudeCode | ProviderDriverKind::AnthropicMessages => vec![
             ProviderModelEntry {
                 id: "claude-opus-5-5".to_owned(),
                 display_name: "Claude Opus 5.5".to_owned(),

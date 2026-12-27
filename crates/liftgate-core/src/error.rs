@@ -158,6 +158,9 @@ pub enum DesktopLaunchError {
 #[derive(Debug, Error)]
 pub enum CliError {
     #[error(transparent)]
+    ClaudeCode(#[from] liftgate_claude_tui::Error),
+
+    #[error(transparent)]
     LocalAccount(#[from] liftgate_local_accounts::Error),
 
     #[error("{0}")]
@@ -893,6 +896,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             }
             ProviderRegistryError::LocalAccountBinding | ProviderRegistryError::LocalAccountUnavailable => format!("Check the saved logins with `{bin} account list`."),
             ProviderRegistryError::InstanceLimit => "Choose a custom instance ID.".to_owned(),
+            ProviderRegistryError::ClaudeCodeIsolation => format!("Run `{bin} provider login claude-code` and complete setup in the official CLI."),
             ProviderRegistryError::EndpointUnsupported { .. } => format!(
                 "Leave out `--endpoint`, or add the server as an instance of its own: `{bin} provider add <id> --driver openai|anthropic|gemini --endpoint <url>`."
             ),
@@ -909,7 +913,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|gemini-app|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|claude-code|grok-bot|gemini-app|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
         CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),

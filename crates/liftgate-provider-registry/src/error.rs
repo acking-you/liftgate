@@ -12,6 +12,10 @@ use crate::persist::PersistError;
 #[derive(Debug, Error)]
 pub enum ProviderRegistryError {
     #[error(
+        "Claude Code requires a separate instance directory and CLI sign-in. Omit the key, custom endpoint and extra arguments"
+    )]
+    ClaudeCodeIsolation,
+    #[error(
         "this login is managed in Local accounts. Create a separate instance to use other credentials"
     )]
     LocalAccountBinding,

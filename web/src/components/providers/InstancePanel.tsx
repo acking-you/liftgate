@@ -350,6 +350,16 @@ export function InstancePanel({
       </a>,
     ],
   ];
+  if (p.driver === "claude_code") {
+    facts.push([t.claudeNative, p.code_mode ? t.claudeOn : t.claudeOff]);
+    const actual = p.claude_session;
+    if (actual) {
+      const mode = actual.code_mode ? "Code Mode" : p.code_mode ? t.claudeFallback : t.claudePlain;
+      facts.push([t.claudeLast, [actual.version, actual.model, mode].join(" · ")]);
+    } else if (p.code_mode) {
+      facts.push([t.claudeLast, t.claudeUnconfirmed]);
+    }
+  }
   if (p.data_dir) facts.push([t.profileDir, p.data_dir, p.data_dir]);
 
   return (
@@ -393,10 +403,10 @@ export function InstancePanel({
             <Play />
             {probe === "running" ? t.testing : t.test}
           </Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={onFork}>
+          {p.driver !== "claude_code" && <Button size="sm" variant="ghost" disabled={busy} onClick={onFork}>
             <GitFork />
             {t.fork.action}
-          </Button>
+          </Button>}
           <Button size="sm" variant="ghost" disabled={busy} onClick={onEdit}>
             <Pencil />
             {t.edit}

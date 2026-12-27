@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
@@ -48,7 +48,7 @@ use liftgate_types::{
     acp::{AcpUsage, AvailableModel},
     canonical::{
         AuxiliaryTaskKind, CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolKind,
-        CanonicalToolSpec, NormalizedTurnRequest, ReasoningEffort,
+        CanonicalToolSpec, HistoryScope, NormalizedTurnRequest, ReasoningEffort,
     },
     config::{ModelId, ProxyUrl},
     error::ProtocolError,
@@ -108,6 +108,29 @@ pub use liftgate_provider_registry::{
 /// Dashboard sign-in sessions, shared with `lg provider login`.
 pub use liftgate_login_sessions as login;
 
+// A manual test and a background refresh can overlap. Share their result
+// only while callers are waiting for this instance and account generation.
+type ProbeResult = Result<ProviderProbeReport, Arc<ProviderProbeError>>;
+type TestResult = Result<ProviderProbeReport, ProviderTestFailure>;
+
+/// The public error tag and message for a manual connectivity test.
+#[derive(Clone, Debug)]
+pub struct ProviderTestFailure {
+    pub kind: &'static str,
+    pub error: String,
+}
+
+#[derive(Default)]
+struct ProbeCell {
+    catalog: tokio::sync::OnceCell<ProbeResult>,
+    test: tokio::sync::OnceCell<TestResult>,
+}
+
+pub(crate) struct CatalogProbe {
+    pub(crate) generation: u64,
+    checks: Arc<ProbeCell>,
+}
+
 /// Gateway-side provider registry: the persisted [`ProviderRegistry`] (profiles, credentials,
 /// session pins, continuation stores) plus runtime-only resources owned by this process — the
 /// warm stateful-dialect session pool — and live connectivity probes.
@@ -119,6 +142,7 @@ pub struct ProviderRuntimeRegistry {
     // First launch can race the background discovery pass. Dropping the
     // sender releases all readers, including on probe failure or cancellation.
     cold_catalogs: std::sync::OnceLock<HashMap<ProviderId, tokio::sync::watch::Receiver<()>>>,
+    probes: Mutex<HashMap<(ProviderId, u64), Weak<ProbeCell>>>,
     responses: ResponseHistory,
     stateful_pool: StatefulSessionPool,
     grok_bot_pool: GrokBotInstancePool,
@@ -179,6 +203,9 @@ pub struct ProviderProbeReport {
 pub enum ProviderProbeError {
     #[error(transparent)]
     Registry(#[from] ProviderRegistryError),
+
+    #[error("provider `{provider_id}` changed during the probe")]
+    Changed { provider_id: String },
 
     #[error("provider `{provider_id}` has no HTTP endpoint configured")]
     MissingEndpoint { provider_id: String },
@@ -338,6 +365,7 @@ impl ProviderProbeError {
                 | ProviderRegistryError::ActiveProviderCannotBeDisabled { .. },
             ) => "provider_disabled",
             Self::Registry(_) => "provider_state_error",
+            Self::Changed { .. } => "provider_changed",
             Self::MissingEndpoint { .. } => "missing_endpoint",
             Self::MissingCredentials { .. } => "missing_credentials",
             Self::BinaryNotFound { .. } | Self::CliUnusable { .. } => "binary_not_found",
@@ -469,6 +497,7 @@ impl ProviderRuntimeRegistry {
             core,
             scheduler: Default::default(),
             cold_catalogs: Default::default(),
+            probes: Mutex::default(),
             responses,
             stateful_pool: StatefulSessionPool::default(),
             grok_bot_pool,
@@ -667,6 +696,7 @@ impl ProviderRuntimeRegistry {
                 | ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::ClaudeCode
                 | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::PiRpc
                 | ProviderDriverKind::OmpRpc
@@ -680,6 +710,9 @@ impl ProviderRuntimeRegistry {
 
     /// Ends the turns of every chat runtime, waiting for their cleanup.
     pub async fn shutdown_chat_runtimes(&self) {
+        // Release parked handles before the runtime stops the PTY pumps.
+        // A telemetry snapshot can keep this registry alive past shutdown.
+        self.stateful_pool.evict_all();
         tokio::join!(self.grok_bot_pool.shutdown(), self.gemini_app.shutdown());
     }
 
@@ -688,9 +721,45 @@ impl ProviderRuntimeRegistry {
         self.stateful_pool.evict_provider(provider_id)
     }
 
-    /// Evicts all pooled stateful sessions across every provider.
-    pub fn evict_all_stateful_providers(&self) -> usize {
-        self.stateful_pool.evict_all()
+    /// An unrelated configuration edit must not terminate a live session
+    /// or discard a tool call awaiting its result.
+    pub(crate) fn reload_instances(&self) -> Result<bool, ProviderRegistryError> {
+        let Some(retired) = self.core.reload_changes()? else {
+            return Ok(false);
+        };
+        for id in retired {
+            self.evict_stateful_provider(id.as_str());
+        }
+        Ok(true)
+    }
+
+    // Reserve before queuing for a worker. On a small host the first probe
+    // can already have finished by the time the second gets the permit.
+    fn catalog_probe(&self, id: &ProviderId) -> CatalogProbe {
+        let generation = self.core.catalog_generation(id);
+        let mut probes = self
+            .probes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        probes.retain(|_, cell| cell.strong_count() != 0);
+        let slot = probes.entry((id.clone(), generation)).or_default();
+        let checks = slot.upgrade().unwrap_or_else(|| {
+            let cell = Arc::new(ProbeCell::default());
+            *slot = Arc::downgrade(&cell);
+            cell
+        });
+        CatalogProbe { generation, checks }
+    }
+
+    /// Only explicit tests verify a sign-in and enroll an instance in automatic
+    /// routing. Share that work with other tests, never with a catalog reader.
+    pub(crate) async fn share_provider_test(
+        &self,
+        id: &ProviderId,
+        run: impl AsyncFnOnce(&CatalogProbe) -> TestResult,
+    ) -> TestResult {
+        let probe = self.catalog_probe(id);
+        probe.checks.test.get_or_init(|| run(&probe)).await.clone()
     }
 
     /// Live connectivity check behind `POST /api/telemetry/providers/test` and `lg provider test`.
@@ -698,9 +767,47 @@ impl ProviderRuntimeRegistry {
         &self,
         provider_id: &ProviderId,
         agy_backend: &B,
+    ) -> ProbeResult {
+        let probe = self.catalog_probe(provider_id);
+        self.run_probe(provider_id, agy_backend, &probe).await
+    }
+
+    pub(crate) async fn run_probe<B: AcpBackend>(
+        &self,
+        id: &ProviderId,
+        agy_backend: &B,
+        probe: &CatalogProbe,
+    ) -> ProbeResult {
+        // A cancelled initializer leaves the cell empty for a waiting caller.
+        let result = probe
+            .checks
+            .catalog
+            .get_or_init(|| async {
+                self.probe_current(id, agy_backend, probe.generation)
+                    .await
+                    .map_err(Arc::new)
+            })
+            .await;
+        if self.core.catalog_generation(id) != probe.generation {
+            return Err(Arc::new(ProviderProbeError::Changed {
+                provider_id: id.as_str().to_owned(),
+            }));
+        }
+        result.clone()
+    }
+
+    async fn probe_current<B: AcpBackend>(
+        &self,
+        provider_id: &ProviderId,
+        agy_backend: &B,
+        generation: u64,
     ) -> Result<ProviderProbeReport, ProviderProbeError> {
-        let generation = self.core.catalog_generation(provider_id);
         let (profile, api_key, proxy) = self.core.probe_target(provider_id)?;
+        if self.core.catalog_generation(provider_id) != generation {
+            return Err(ProviderProbeError::Changed {
+                provider_id: provider_id.as_str().to_owned(),
+            });
+        }
         let started = Instant::now();
         let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut report = ProviderProbeReport {
@@ -724,6 +831,41 @@ impl ProviderRuntimeRegistry {
                 })?;
                 let _ = agy_backend.close_session(&session.session_id).await;
                 report.models_discovered = Some(agy_backend.available_models().len());
+            }
+            ProviderDriverKind::ClaudeCode => {
+                let id = profile.id.as_str();
+                let binary = profile
+                    .command
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new("claude"));
+                let found = which_in_path(&binary.to_string_lossy()).ok_or_else(|| {
+                    ProviderProbeError::BinaryNotFound {
+                        provider_id: id.into(),
+                        binary: binary.display().to_string(),
+                    }
+                })?;
+                report.binary = Some(found.display().to_string());
+                let home = self.core.checked_data_dir(&profile)?;
+                let check = async {
+                    let _slot = liftgate_resource_budget::WorkerPermit::acquire()?;
+                    let cli = liftgate_claude_tui::Installation::new(
+                        found,
+                        home.as_deref(),
+                        proxy.as_ref().map(|p| p.as_str()),
+                    )?;
+                    cli.setup(profile.native_code_mode(), profile.default_model.as_str())
+                        .await?;
+                    if !cli.signed_in().await? {
+                        return Err(liftgate_claude_tui::Error::Auth);
+                    }
+                    Ok(())
+                };
+                check
+                    .await
+                    .map_err(|err| ProviderProbeError::SessionFailed {
+                        provider_id: id.into(),
+                        detail: err.to_string(),
+                    })?;
             }
             ProviderDriverKind::CodexAppServer => {
                 let binary = profile
@@ -928,11 +1070,31 @@ impl ProviderRuntimeRegistry {
         }
     }
 
-    /// Refreshes the live model catalog of each enabled API and CLI provider
-    /// whose credentials resolve (best effort; failures keep the previous catalog). Pass `only`
-    /// to refresh one provider.
+    /// Background passes skip untouched templates. A sign-in or an explicit
+    /// edit may request discovery before the instance has passed its first test.
     pub async fn refresh_http_catalogs(&self, only: Option<&ProviderId>) {
-        let cold = only.is_none() && self.cold_catalogs.get().is_none();
+        self.refresh_catalogs(only.is_none(), |profile| match only {
+            Some(id) => id == &profile.id,
+            None => self.may_probe_in_background(profile),
+        })
+        .await;
+    }
+
+    /// Discover a newly selected instance as soon as the graph is committed.
+    /// Drafts and other edits must not relaunch already configured providers.
+    pub(crate) async fn refresh_new_routes(&self, before: &liftgate_route_graph::RoutingConfig) {
+        self.refresh_catalogs(false, |profile| {
+            !self.may_probe_with_routes(profile, before) && self.may_probe_in_background(profile)
+        })
+        .await;
+    }
+
+    async fn refresh_catalogs(
+        &self,
+        full: bool,
+        selected: impl Fn(&ProviderProfileConfig) -> bool,
+    ) {
+        let cold = full && self.cold_catalogs.get().is_none();
         let mut initial = HashMap::new();
         let mut targets: Vec<_> = self
             .core
@@ -953,7 +1115,7 @@ impl ProviderRuntimeRegistry {
                                 | ProviderDriverKind::GrokAcp
                         ))
             })
-            .filter(|p| only.is_none_or(|id| id == &p.id))
+            .filter(|p| selected(p))
             .map(|p| {
                 let family = p.driver.family();
                 let done = (cold && family != ProviderFamily::StatelessHttp).then(|| {
@@ -961,20 +1123,27 @@ impl ProviderRuntimeRegistry {
                     initial.insert(p.id.clone(), rx);
                     tx
                 });
-                (p.id.clone(), family, done, p.verified_ms.is_some())
+                (
+                    p.id.clone(),
+                    family,
+                    done,
+                    p.verified_ms.is_some(),
+                    self.catalog_probe(&p.id),
+                )
             })
             .collect();
         if cold {
             let _ = self.cold_catalogs.set(initial);
-            // Prefer verified CLIs over unused instances and remote HTTP probes.
-            targets.sort_by_key(|(_, family, _, verified)| {
+            // Prefer verified CLIs over other instances and remote HTTP probes.
+            targets.sort_by_key(|(_, family, _, verified, _)| {
                 (*family == ProviderFamily::StatelessHttp, !verified)
             });
         }
         let guarded = liftgate_resource_budget::limits().quota_guard;
         let refresh = async |id: ProviderId,
                              family: ProviderFamily,
-                             _done: Option<tokio::sync::watch::Sender<()>>| {
+                             _done: Option<tokio::sync::watch::Sender<()>>,
+                             probe: CatalogProbe| {
             if self.core.readiness(&id) != Some(ProviderReadiness::Ready) {
                 return;
             }
@@ -992,7 +1161,10 @@ impl ProviderRuntimeRegistry {
                 None
             };
             let no_agy: Option<Arc<crate::acp_client::LiveAcpClient>> = None;
-            if let Err(err) = self.probe_provider(&id, &no_agy).await {
+            if !self.core.profile(&id).as_ref().is_some_and(&selected) {
+                return;
+            }
+            if let Err(err) = self.run_probe(&id, &no_agy, &probe).await {
                 tracing::debug!(provider = %id, error = ?err, "model catalog refresh failed");
             }
             if slot.is_some() {
@@ -1003,8 +1175,8 @@ impl ProviderRuntimeRegistry {
         // sender lives inside its own future so the corresponding picker is
         // released as soon as that provider finishes, even if its peer hangs.
         let mut pending = targets.into_iter();
-        while let Some((id, family, done, _)) = pending.next() {
-            let first = refresh(id, family, done);
+        while let Some((id, family, done, _, probe)) = pending.next() {
+            let first = refresh(id, family, done, probe);
             if cold
                 && !guarded
                 && family != ProviderFamily::StatelessHttp
@@ -1012,9 +1184,9 @@ impl ProviderRuntimeRegistry {
                     .as_slice()
                     .first()
                     .is_some_and(|next| next.1 != ProviderFamily::StatelessHttp)
-                && let Some((other, family, done, _)) = pending.next()
+                && let Some((other, family, done, _, probe)) = pending.next()
             {
-                tokio::join!(first, refresh(other, family, done));
+                tokio::join!(first, refresh(other, family, done, probe));
             } else {
                 first.await;
             }

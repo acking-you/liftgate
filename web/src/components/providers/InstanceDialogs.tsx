@@ -168,7 +168,7 @@ export function WebSignInDialog({
     : null;
   const isNew = target?.kind === "new";
   const local = isNew ? target.local : undefined;
-  const saved = useResource(isNew && !local && !isHttpDriver(driver) && driver !== "grok_bot"
+  const saved = useResource(isNew && !local && !isHttpDriver(driver) && driver !== "grok_bot" && driver !== "claude_code"
     ? client.accounts?.list ?? null : null, client);
   const reusable = saved.data?.accounts.filter((a) => a.available && a.driver === driver) ?? [];
   const [shared, setShared] = useState("");
@@ -347,6 +347,14 @@ export function WebSignInDialog({
       setError(t.editor.invalidId);
       return;
     }
+    if (driver === "claude_code") {
+      if (!wanted || !PROVIDER_ID_PATTERN.test(wanted)) {
+        setError(t.editor.invalidId);
+        return;
+      }
+      setStep({ kind: "host", command: signInCommand({ id: wanted, driver, isNew, method: "cli_oauth" }) });
+      return;
+    }
     const accounts = client.accounts;
     if (linking) {
       if (!accounts || !reusable.some((a) => a.id === shared)) {
@@ -488,7 +496,7 @@ export function WebSignInDialog({
 
       {driver && step.kind === "host" && (
         <div className="mt-4 flex flex-col gap-3">
-          <p className="lg-hint m-0">{t.addInstance.runOnHost}</p>
+          <p className="lg-hint m-0">{driver === "claude_code" ? t.editor.claudeSetup : t.addInstance.runOnHost}</p>
           <div className="flex min-w-0 items-center gap-2 rounded-lg border border-line py-1 pr-1 pl-3">
             <code className="lg-num min-w-0 flex-1 truncate text-[12px]">{step.command}</code>
             <CopyButton value={step.command} title={step.command} />
@@ -515,7 +523,7 @@ export function WebSignInDialog({
         >
           <div className="flex items-start gap-3 rounded-lg bg-sunken p-3">
             <ProviderLogo provider={{ id: existingId ?? driver, driver }} size={24} />
-            <p className="m-0 text-[12.5px] text-fg-2">{local ? m.accounts.loginHint : linking ? m.accounts.linkHint : t.addInstance.body}</p>
+            <p className="m-0 text-[12.5px] text-fg-2">{driver === "claude_code" ? t.editor.claudeSetup : local ? m.accounts.loginHint : linking ? m.accounts.linkHint : t.addInstance.body}</p>
           </div>
 
           {isNew && !local && reusable.length > 0 && (
@@ -607,7 +615,7 @@ export function WebSignInDialog({
             </Field>
           )}
 
-          {isNew && !local && !linking && (
+          {isNew && !local && !linking && driver !== "claude_code" && (
             <p className="lg-hint m-0 flex items-center gap-1.5">
               <GitFork className="size-3.5 shrink-0" aria-hidden="true" />
               {t.addInstance.forkTip}
@@ -626,7 +634,7 @@ export function WebSignInDialog({
             </Button>
             <Button type="submit" variant="primary" disabled={busy || (Boolean(local || linking) && !id.trim())}>
               <LogIn />
-              {linking ? m.accounts.link : isNew && !local ? t.addInstance.create : t.addInstance.startSignIn}
+              {driver === "claude_code" ? t.claudeHostCommand : linking ? m.accounts.link : isNew && !local ? t.addInstance.create : t.addInstance.startSignIn}
             </Button>
           </div>
         </form>

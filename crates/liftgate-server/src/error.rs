@@ -361,6 +361,13 @@ impl From<ProviderRegistryError> for GatewayError {
                 anthropic_type: "invalid_request_error",
                 message: source.to_string(),
             },
+            source @ ProviderRegistryError::ClaudeCodeIsolation => Self::UpstreamProviderHttp {
+                status: StatusCode::BAD_REQUEST,
+                openai_type: "invalid_request_error",
+                openai_code: "claude_code_isolation",
+                anthropic_type: "invalid_request_error",
+                message: source.to_string(),
+            },
             source @ ProviderRegistryError::EndpointUnsupported { .. } => {
                 Self::UpstreamProviderHttp {
                     status: StatusCode::BAD_REQUEST,

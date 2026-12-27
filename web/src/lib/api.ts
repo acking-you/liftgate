@@ -164,6 +164,14 @@ export interface AccountApi {
   link(account: string, provider_id: string): Promise<{ provider_id: string }>;
 }
 
+interface QuotaOptions {
+  provider?: string;
+  refresh?: boolean;
+  cacheOnly?: boolean;
+  /** Apply bulk discovery rules even when the dashboard reads one row at a time. */
+  background?: boolean;
+}
+
 export interface GatewayClient {
   readonly accounts?: AccountApi;
   readonly host?: HostRequest;
@@ -282,7 +290,7 @@ export interface GatewayClient {
    * gateway to skip its short cache (it still reuses an answer a few seconds old); `cacheOnly`
    * reads only that cache and wins over `refresh`.
    */
-  quota(options?: { provider?: string; refresh?: boolean; cacheOnly?: boolean }): Promise<QuotaReport>;
+  quota(options?: QuotaOptions): Promise<QuotaReport>;
   /** What each plan-quota window is worth in USD, from the gateway's own samples (never reads a CLI). */
   quotaEstimates(options?: { provider?: string; lookbackHours?: number }): Promise<QuotaEstimateReport>;
   /** The agent guide: conventions, topics, every operation with its MCP tool, workflows. */
@@ -665,9 +673,10 @@ export class HttpGatewayClient implements GatewayClient {
     });
   }
 
-  quota(options: { provider?: string; refresh?: boolean; cacheOnly?: boolean } = {}): Promise<QuotaReport> {
+  quota(options: QuotaOptions = {}): Promise<QuotaReport> {
     const params = new URLSearchParams();
     if (options.provider) params.set("provider", options.provider);
+    if (options.background) params.set("background", "1");
     if (options.cacheOnly) params.set("cache_only", "1");
     else if (options.refresh) params.set("refresh", "1");
     const query = params.toString();

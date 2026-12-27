@@ -4,23 +4,171 @@ use crate::host_prompt_trace::{
     omp_trace, pi_trace,
 };
 
+/// One winner between dispatching a TUI submission and abandoning a
+/// slow start. The old worker may still be alive when routing times out.
+#[derive(Clone, Default)]
+pub(super) struct Submission(Arc<std::sync::atomic::AtomicBool>);
+
+impl Submission {
+    pub(super) fn claim(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+}
+
+pub(super) struct ClaudeAccess {
+    pub(super) installation: liftgate_claude_tui::Installation,
+    pub(super) login: liftgate_claude_tui::SignIn,
+}
+
+impl ClaudeAccess {
+    fn scope(&self, instance: &ProviderId) -> HistoryScope {
+        self.login
+            .owner()
+            .map_or(HistoryScope::Unverified, |owner| HistoryScope::Account {
+                instance: instance.clone(),
+                owner,
+            })
+    }
+}
+
+impl ProviderRuntimeRegistry {
+    /// Validate the selected account before hydrating gateway-held history,
+    /// matching an idle process or resuming a pending tool operation.
+    async fn claude_access(
+        &self,
+        resolved: &ResolvedRequestProvider,
+    ) -> Result<ClaudeAccess, GatewayError> {
+        let profile = &resolved.profile;
+        let dir = self.checked_data_dir(profile)?;
+        let (program, _) =
+            stateful_command(resolved, StatefulDialect::ClaudeCode, false, false, None);
+        let check = async {
+            let login = self
+                .stateful_pool
+                .claude_login(profile.id.as_str(), resolved.catalog_generation)
+                .ok_or(liftgate_claude_tui::Error::SignInChanged)?;
+            if self.catalog_generation(&profile.id) != resolved.catalog_generation {
+                return Err(liftgate_claude_tui::Error::SignInChanged);
+            }
+            let installation = liftgate_claude_tui::Installation::new(
+                program,
+                dir.as_deref(),
+                resolved.effective_proxy.as_ref().map(ProxyUrl::as_str),
+            )?;
+            let login = login
+                .verify(&installation, profile.id.as_str(), || {
+                    // A sign-in outside Liftgate has no reload notification. Do not
+                    // display the old account's mode or rank by its quota.
+                    if self.catalog_generation(&profile.id) == resolved.catalog_generation {
+                        self.set_claude_session(&profile.id, resolved.catalog_generation, None);
+                        self.quota_cache().signed_in(profile.id.as_str());
+                        self.routing().signed_in(&profile.id);
+                    }
+                })
+                .await?;
+            if self.catalog_generation(&profile.id) != resolved.catalog_generation
+                || login.revoked()
+            {
+                return Err(liftgate_claude_tui::Error::SignInChanged);
+            }
+            Ok(ClaudeAccess {
+                installation,
+                login,
+            })
+        };
+        check.await.map_err(|err| GatewayError::Acp {
+            source: upstream_failure(
+                liftgate_provider_stateful::claude::classify(&err),
+                profile.default_model.as_str(),
+                err.to_string(),
+                None,
+                crate::telemetry::unix_timestamp_ms(),
+            ),
+        })
+    }
+
+    pub(crate) async fn history_scope(
+        &self,
+        resolved: &ResolvedRequestProvider,
+    ) -> Result<HistoryScope, GatewayError> {
+        if resolved.profile.driver == ProviderDriverKind::ClaudeCode {
+            return Ok(self
+                .claude_access(resolved)
+                .await?
+                .scope(&resolved.profile.id));
+        }
+        Ok(HistoryScope::Shared)
+    }
+}
+
+pub(super) struct StatefulAttempt {
+    pub response_id: String,
+    pub delivery: Option<Submission>,
+}
+
 pub(super) async fn execute_stateful_dialect_turn(
     telemetry: &Arc<TelemetryHub>,
     cfg: &GatewayRuntimeConfig,
     resolved: ResolvedRequestProvider,
     protocol: TaskProtocol,
     mut req: NormalizedTurnRequest,
-    response_id: String,
+    attempt: StatefulAttempt,
     slot: Option<(
         liftgate_resource_budget::Permit,
         impl std::future::Future<Output = ()>,
     )>,
 ) -> Result<ActiveTurnStream, GatewayError> {
-    prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
+    let StatefulAttempt {
+        response_id,
+        delivery,
+    } = attempt;
+    let claude = if resolved.profile.driver == ProviderDriverKind::ClaudeCode {
+        Some(
+            telemetry
+                .provider_registry()
+                .claude_access(&resolved)
+                .await
+                .map_err(|err| {
+                    reject_before_task(telemetry, &resolved, protocol, &req, &response_id, err)
+                })?,
+        )
+    } else {
+        None
+    };
+    let scope = claude.as_ref().map_or(HistoryScope::Shared, |access| {
+        access.scope(&resolved.profile.id)
+    });
+    prepare_driver_request(
+        telemetry,
+        &resolved,
+        protocol,
+        &mut req,
+        &response_id,
+        &scope,
+    )?;
+    if scope == HistoryScope::Unverified && !req.client_tools.is_empty() {
+        let err = GatewayError::Acp {
+            source: AcpError::UpstreamFailed {
+                class: ErrorClass::InvalidRequest,
+                detail: "Claude Code must report a stable account to continue tool calls. \
+                         Check the instance login or start a text-only turn."
+                    .into(),
+            },
+        };
+        return Err(reject_before_task(
+            telemetry,
+            &resolved,
+            protocol,
+            &req,
+            &response_id,
+            err,
+        ));
+    }
 
     let dialect = match resolved.profile.driver {
         ProviderDriverKind::CodexAppServer => StatefulDialect::CodexAppServer,
         ProviderDriverKind::GrokAcp => StatefulDialect::GrokAcp,
+        ProviderDriverKind::ClaudeCode => StatefulDialect::ClaudeCode,
         ProviderDriverKind::CodeBuddyAcp => StatefulDialect::CodeBuddyAcp,
         ProviderDriverKind::PiRpc => StatefulDialect::PiRpc,
         ProviderDriverKind::OmpRpc => StatefulDialect::OmpRpc,
@@ -77,11 +225,12 @@ pub(super) async fn execute_stateful_dialect_turn(
             && resolved.capabilities.supports_native_web_search;
     // Grok puts the middle of a long prompt into a file, and its rules keep files from the model.
     // Liftgate shortens the prompt instead. The rest is read through `lg`, also without tools.
+    let is_claude = dialect == StatefulDialect::ClaudeCode;
     let is_grok = dialect == StatefulDialect::GrokAcp;
     let needs_reader = is_grok && grok::is_long(&req);
     // Grok and CodeBuddy have the client's tools from `lg` alone, also when the bridge that is
     // optional for agy is off. Their own workspace tools stay off.
-    let use_loopback_mcp = dialect.is_acp()
+    let use_loopback_mcp = dialect.uses_loopback_mcp()
         && (!req.client_tools.is_empty() || needs_reader)
         && cfg.mcp_server.is_some();
     let (program, args) = stateful_command(
@@ -135,14 +284,15 @@ pub(super) async fn execute_stateful_dialect_turn(
         &resolved.optimization,
         req.auxiliary_task.is_none()
             && !req.client_tools.is_empty()
-            && (!dialect.is_acp() || use_loopback_mcp),
+            && (!dialect.uses_loopback_mcp() || use_loopback_mcp),
         is_grok && use_loopback_mcp,
     );
 
     let data_dir = telemetry
         .provider_registry()
         .checked_data_dir(&resolved.profile)?;
-    if resolved.profile.local_account.is_none()
+    if !is_claude
+        && resolved.profile.local_account.is_none()
         && let Some(ref dir) = data_dir
         && let Err(err) = crate::agy_instances::ensure_instance_dir(dir)
     {
@@ -225,7 +375,16 @@ pub(super) async fn execute_stateful_dialect_turn(
         if !req.client_tools.is_empty()
             && !matches!(resolved.optimization.mode(), OptimizationMode::Passthrough)
         {
-            let rules = if dialect == StatefulDialect::CodeBuddyAcp {
+            let rules = if is_claude {
+                // Claude starts only after tools/list and has no WaitForMcpServers.
+                build_native_api_bridge_rules(
+                    &resolved.capabilities,
+                    catalog.orchestrator_contract(),
+                    &catalog.virtualized_hubs,
+                    catalog.has_virtualized_dispatch,
+                )
+                .unwrap_or_default()
+            } else if dialect == StatefulDialect::CodeBuddyAcp {
                 build_codebuddy_acp_bridge_rules(
                     "lg",
                     &resolved.capabilities,
@@ -285,6 +444,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                         }
                     }
                     StatefulDialect::GrokAcp
+                    | StatefulDialect::ClaudeCode
                     | StatefulDialect::CodeBuddyAcp
                     | StatefulDialect::PiRpc
                     | StatefulDialect::OmpRpc => {
@@ -420,13 +580,16 @@ pub(super) async fn execute_stateful_dialect_turn(
             .unwrap_or_default()
             .iter()
             .map(String::as_str)
-            .chain(
-                use_loopback_mcp.then_some(if dialect == StatefulDialect::CodeBuddyAcp {
+            .chain(use_loopback_mcp.then_some(
+                if matches!(
+                    dialect,
+                    StatefulDialect::ClaudeCode | StatefulDialect::CodeBuddyAcp
+                ) {
                     crate::mcp_bridge::CODEBUDDY_MCP_INSTRUCTIONS
                 } else {
                     crate::mcp_bridge::GROK_MCP_INSTRUCTIONS
-                }),
-            )
+                },
+            ))
     };
     if task_guard.captures_context() {
         let catalog = fresh_mcp_catalog.as_ref().or(dynamic_catalog.as_ref());
@@ -474,30 +637,53 @@ pub(super) async fn execute_stateful_dialect_turn(
         &dynamic_tools,
         fresh_mcp_catalog.as_ref().map_or(&[], |c| &c.wire_tools),
     );
+    // A paused Claude operation owns the original MCP catalog. Let its
+    // results through when the catalog changes, then require a new CLI for
+    // further prompts. Model, effort and caller instructions must still match.
+    let (system_fp, tools_fp) = if is_claude {
+        use std::hash::{Hash, Hasher};
+        let mut identity = std::hash::DefaultHasher::new();
+        for block in sys_blocks.iter().take(harness_sys_block_count) {
+            hash_system_instructions(Some(block), false).hash(&mut identity);
+        }
+        claude
+            .as_ref()
+            .and_then(|access| access.login.owner())
+            .hash(&mut identity);
+        resolved.profile.native_code_mode().hash(&mut identity);
+        resolved_effort.map(|e| e.as_suffix()).hash(&mut identity);
+        let mut catalog = std::hash::DefaultHasher::new();
+        (tools_fp, system_fp, &req.client_tools).hash(&mut catalog);
+        (identity.finish(), catalog.finish())
+    } else {
+        (system_fp, tools_fp)
+    };
     let tools_fixed = !dialect.takes_new_tools()
         && !fresh_mcp_catalog
             .as_ref()
             .or(dynamic_catalog.as_ref())
             .is_some_and(|c| c.has_virtualized_dispatch);
     // An auxiliary turn neither continues a session nor keeps one.
-    let (checkout, mut conv_hashes) = if req.auxiliary_task.is_some() {
-        (StatefulCheckout::ColdNew, ConversationHashes::default())
-    } else {
-        telemetry
-            .provider_registry()
-            .stateful_pool()
-            .checkout(StatefulLookup {
-                provider_id: &provider_id_str,
-                account_generation: resolved.catalog_generation,
-                dialect,
-                model: resolved_model.as_str(),
-                request: &req,
-                conv_msgs: &conv_msgs,
-                system_fingerprint: system_fp,
-                tools_fingerprint: tools_fp,
-                tools_fixed,
-            })
-    };
+    let (checkout, mut conv_hashes) =
+        if req.auxiliary_task.is_some() || scope == HistoryScope::Unverified {
+            (StatefulCheckout::ColdNew, ConversationHashes::default())
+        } else {
+            telemetry
+                .provider_registry()
+                .stateful_pool()
+                .checkout(StatefulLookup {
+                    provider_id: &provider_id_str,
+                    account_generation: resolved.catalog_generation,
+                    dialect,
+                    model: resolved_model.as_str(),
+                    request: &req,
+                    conv_msgs: &conv_msgs,
+                    system_fingerprint: system_fp,
+                    tools_fingerprint: tools_fp,
+                    tools_fixed,
+                })
+                .await
+        };
     let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
     // A process belongs to one sign-in. Its sessions keep the conversations of that account apart.
     let shared_process = (dialect == StatefulDialect::CodexAppServer
@@ -511,9 +697,7 @@ pub(super) async fn execute_stateful_dialect_turn(
     // existing CLI needs no new worker. Keep its peer warm for the next
     // message unless we need the memory or a cold start is unavoidable.
     let slot = if let Some((permit, park)) = slot {
-        if matches!(checkout, StatefulCheckout::ColdNew)
-            || ProviderRuntimeRegistry::cli_under_pressure()
-        {
+        if checkout.is_cold() || ProviderRuntimeRegistry::cli_under_pressure() {
             park.await;
             telemetry
                 .provider_registry()
@@ -544,7 +728,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                 *delta_start,
             )
         }
-        StatefulCheckout::ColdNew => (sess_label.clone(), false, 1u64, 0),
+        StatefulCheckout::ColdNew | StatefulCheckout::Ambiguous | StatefulCheckout::Rejected(_) => {
+            (sess_label.clone(), false, 1u64, 0)
+        }
     };
     task_guard.bind_session(&initial_label, initial_reused, resolved_model.as_str());
     task_guard.set_tool_context(harness_id, orch_mode, initial_turn_idx);
@@ -593,6 +779,14 @@ pub(super) async fn execute_stateful_dialect_turn(
                 session_reused: initial_reused,
                 has_session_prompt: !session_prompt.is_empty(),
             }),
+            StatefulDialect::ClaudeCode => crate::host_prompt_trace::claude_trace(
+                liftgate_claude_tui::Mode::resolve(
+                    resolved.profile.native_code_mode(),
+                    resolved_model.as_str(),
+                ),
+                initial_reused,
+                use_loopback_mcp,
+            ),
             StatefulDialect::CodeBuddyAcp => codebuddy_trace(CodeBuddyTurn {
                 args: &spawn_cfg.args,
                 loopback_mcp: use_loopback_mcp,
@@ -627,6 +821,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         .map(|t| t.name.clone())
         .collect();
 
+    let stream_scope = scope.clone();
     let worker = tokio::spawn(async move {
         let held_slot = slot;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
@@ -673,7 +868,6 @@ pub(super) async fn execute_stateful_dialect_turn(
         let reads = std::sync::atomic::AtomicUsize::new(0);
         let cold_attempt = std::sync::atomic::AtomicBool::new(!initial_reused);
         let provider_id_for_run = provider_id_str.clone();
-        let model_str_for_run = resolved_model_worker.as_str().to_owned();
         let effort_for_run = resolved_effort;
         let mut custom_names_for_run = custom_tool_names.clone();
         for (alias, original) in &codex_aliases {
@@ -683,6 +877,18 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
         let aliases_for_peer = Arc::clone(&alias_to_client);
 
+        // MCP calls stay on the original bounded channel until the client
+        // answers the previous one. Keep a serial turn serial across HTTP
+        // continuations even if a result omits the original tool choice.
+        let serial = is_claude
+            && (req.tool_constraints.as_ref().is_some_and(|r| !r.parallel)
+                || matches!(&checkout, StatefulCheckout::ResumedSuspended { session, .. }
+                if session.attached_state.as_ref()
+                    .and_then(|state| state.downcast_ref::<AttachedGrokMcpState>())
+                    .is_some_and(|state| state.serial)));
+        let claude_stop = claude
+            .as_ref()
+            .map(|access| checkout.claude_stop(&access.login));
         let run_fut = async {
             let st_tx = st_tx;
             let mut on_tool_call = |wire_name: String, args_val: Value| {
@@ -743,49 +949,60 @@ pub(super) async fn execute_stateful_dialect_turn(
                 }
             };
 
-            tokio::time::timeout_at(
-                deadline,
-                drive_stateful_session_step(
-                    checkout,
-                    stateful_pool.stateful_pool(),
-                    shared_process.as_ref(),
-                    &spawn_cfg,
-                    &session_cwd,
-                    base_url.as_deref(),
-                    dialect,
-                    &provider_id_for_run,
-                    resolved.catalog_generation,
-                    &model_str_for_run,
-                    effort_for_run,
-                    joined_system_instructions.as_deref(),
-                    system_fp,
-                    tools_fp,
-                    &dynamic_tools,
-                    &req,
-                    &task_guard,
-                    dynamic_name,
-                    &custom_names_for_run,
-                    &conv_msgs_for_run,
-                    history_spill.as_ref(),
-                    enable_native_web_search,
-                    is_grok_native,
-                    resolved.optimization.code_mode_enhancements,
-                    mcp_server_for_worker.as_ref(),
-                    fresh_mcp_catalog,
-                    bridge_rules_for_mcp.as_deref(),
-                    &shared_mcp_for_run,
-                    &mcp_gen_tx,
-                    mcp_suspend_rx,
-                    &any_emitted_for_run,
-                    &cold_attempt,
-                    &st_tx,
-                    &mut on_tool_call,
-                ),
-            )
-            .await
-            .map_err(|_| StatefulRpcError::Timeout {
-                elapsed_ms: timeout_secs.saturating_mul(1_000),
-            })?
+            let drive = drive_stateful_session_step(
+                checkout,
+                stateful_pool.stateful_pool(),
+                shared_process.as_ref(),
+                &spawn_cfg,
+                &session_cwd,
+                base_url.as_deref(),
+                dialect,
+                &provider_id_for_run,
+                resolved.catalog_generation,
+                &resolved_model_worker,
+                effort_for_run,
+                joined_system_instructions.as_deref(),
+                system_fp,
+                tools_fp,
+                &dynamic_tools,
+                &req,
+                &task_guard,
+                dynamic_name,
+                &custom_names_for_run,
+                &conv_msgs_for_run,
+                history_spill.as_ref(),
+                enable_native_web_search,
+                is_grok_native,
+                resolved.optimization.code_mode_enhancements,
+                resolved.profile.native_code_mode(),
+                claude.as_ref(),
+                claude_stop.as_ref(),
+                delivery.as_ref(),
+                Arc::downgrade(&telemetry_for_worker),
+                mcp_server_for_worker.as_ref(),
+                fresh_mcp_catalog,
+                bridge_rules_for_mcp.as_deref(),
+                &shared_mcp_for_run,
+                &mcp_gen_tx,
+                mcp_suspend_rx,
+                &any_emitted_for_run,
+                &cold_attempt,
+                &st_tx,
+                &mut on_tool_call,
+            );
+            tokio::pin!(drive);
+            match tokio::time::timeout_at(deadline, &mut drive).await {
+                Ok(result) => result,
+                Err(_) => {
+                    if let Some(stop) = &claude_stop {
+                        stop.cancel();
+                        let _ = tokio::time::timeout(Duration::from_millis(1200), &mut drive).await;
+                    }
+                    Err(StatefulRpcError::Timeout {
+                        elapsed_ms: timeout_secs.saturating_mul(1_000),
+                    })
+                }
+            }
         };
         // Keep the session driver out of the worker's state machine so
         // its resources and task borrow end as soon as polling stops.
@@ -809,6 +1026,11 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut assistant_tool_calls: Vec<CanonicalPart> = Vec::new();
         let mut parked_mcp_calls: Vec<ParkedMcpCall> = Vec::new();
         let mut mcp_coalesce_deadline: Option<tokio::time::Instant> = None;
+        // A Claude turn can issue MCP calls before its preceding text has arrived.
+        // Once sealed, leave any later requests on this session's channel.
+        let mut deferred_calls = Vec::new();
+        let mut sealed = false;
+        let mut batch_limit = None;
         let mut mcp_call_seq = 0u64;
         let mut web = HostedWebCalls::default();
         let mut zero_rtt_count = 0usize;
@@ -850,7 +1072,8 @@ pub(super) async fn execute_stateful_dialect_turn(
                 Ok(g) => g.clone(),
                 Err(p) => p.into_inner().clone(),
             };
-            let has_mcp = cur_mcp_handle.is_some();
+            let has_mcp =
+                cur_mcp_handle.is_some() && !sealed && (!serial || deferred_calls.is_empty());
             let mcp_recv_fut = async {
                 match cur_mcp_handle.as_ref() {
                     Some(handle) => {
@@ -868,8 +1091,26 @@ pub(super) async fn execute_stateful_dialect_turn(
             };
             tokio::select! {
                 biased;
-                () = cancel_child.cancelled() => return,
+                () = cancel_child.cancelled() => {
+                    if let Some(stop) = &claude_stop {
+                        stop.cancel();
+                        if !run_done {
+                            let _ = tokio::time::timeout(Duration::from_millis(1200), &mut run_fut).await;
+                        }
+                    }
+                    return;
+                },
                 () = coalesce_sleep_fut, if mcp_coalesce_deadline.is_some() => {
+                    if is_claude {
+                        if let Some(limit) = batch_limit
+                            && tokio::time::Instant::now() < limit
+                            && cur_mcp_handle.as_ref().and_then(|h| h.claude_observations.as_ref())
+                                .is_some_and(liftgate_claude_tui::ToolObservations::pending) {
+                            mcp_coalesce_deadline = Some(limit);
+                            continue;
+                        }
+                        sealed = true;
+                    }
                     mcp_coalesce_deadline = None;
                     let _ = mcp_suspend_tx.send(true);
                 }
@@ -931,18 +1172,22 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 reply_tx,
                             });
                             stop_reason = "tool_use".to_owned();
-                            let _ = events_tx
-                                .send(TurnEvent::ClientToolCall {
-                                    call_id,
-                                    name: client_name,
-                                    arguments,
-                                    is_custom,
-                                })
-                                .await;
-                            if mcp_coalesce_deadline.is_none() {
-                                mcp_coalesce_deadline = Some(
-                                    tokio::time::Instant::now() + Duration::from_millis(15),
-                                );
+                            let call = TurnEvent::ClientToolCall {
+                                call_id, name:client_name, arguments, is_custom,
+                            };
+                            let now = tokio::time::Instant::now();
+                            if is_claude {
+                                deferred_calls.push(call);
+                                let limit = *batch_limit.get_or_insert(now + Duration::from_millis(600));
+                                mcp_coalesce_deadline = Some(if deferred_calls.len() >= 32 {
+                                    batch_limit = Some(now);
+                                    now
+                                } else {
+                                    (now + Duration::from_millis(220)).min(limit)
+                                });
+                            } else {
+                                let _ = events_tx.send(call).await;
+                                mcp_coalesce_deadline.get_or_insert(now + Duration::from_millis(15));
                             }
                         }
                     }
@@ -965,6 +1210,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 let _ = events_tx.send(TurnEvent::ThoughtDelta(d)).await;
                             }
                             StatefulStreamEvent::TextDelta(d) => {
+                                if let Some(limit) = batch_limit && !sealed {
+                                    mcp_coalesce_deadline = Some((tokio::time::Instant::now() + Duration::from_millis(220)).min(limit));
+                                }
                                 any_client_event_emitted.store(true, Ordering::Release);
                                 assistant_text.push_str(&d);
                                 task_guard.record_text(&d);
@@ -1098,6 +1346,39 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
 
         drop(run_fut);
+        if claude.as_ref().is_some_and(|access| {
+            access.login.revoked()
+                || telemetry_for_worker
+                    .provider_registry()
+                    .catalog_generation(&resolved.profile.id)
+                    != resolved.catalog_generation
+        }) {
+            // A canceled login is not an upstream connectivity failure. In
+            // particular a route must not repeat its prompt on a new account.
+            if let Some(gate) = &delivery {
+                gate.claim();
+            }
+            rpc_err = Some(liftgate_provider_stateful::claude::failure(
+                liftgate_claude_tui::Error::SignInChanged,
+            ));
+        }
+        if !deferred_calls.is_empty() && rpc_err.is_none() {
+            if run_outcome
+                .as_ref()
+                .is_some_and(|fin| matches!(fin.outcome, DialectTurnOutcome::SuspendedClaude))
+                && parked_mcp_calls.iter().all(|p| !p.reply_tx.is_closed())
+            {
+                for call in deferred_calls {
+                    if events_tx.send(call).await.is_err() {
+                        return;
+                    }
+                }
+            } else {
+                rpc_err = Some(liftgate_provider_stateful::claude::failure(
+                    liftgate_claude_tui::Error::Incomplete,
+                ));
+            }
+        }
         // Credits the upstream reported are charged whether or not the turn then completes.
         let credits_milli = credits_by_request
             .values()
@@ -1199,19 +1480,30 @@ pub(super) async fn execute_stateful_dialect_turn(
             conv_hashes.push(reply);
         }
 
-        if req.retain_response_history {
+        let current = claude.as_ref().is_none_or(|access| {
+            !access.login.revoked()
+                && telemetry_for_worker
+                    .provider_registry()
+                    .catalog_generation(&resolved.profile.id)
+                    == resolved.catalog_generation
+        });
+        if req.retain_response_history && current && scope != HistoryScope::Unverified {
             let mut accumulated = req.messages.clone();
             accumulated.extend(reply.clone());
-            telemetry_for_worker.provider_registry().responses().save(
-                response_id_for_store.clone(),
-                req.previous_response_id.as_deref(),
-                Conversation {
-                    messages: accumulated,
-                    developer_slots: req.developer_slots.clone(),
-                    client_tools: req.client_tools.clone(),
-                    detected_harness,
-                },
-            );
+            telemetry_for_worker
+                .provider_registry()
+                .responses()
+                .save_for(
+                    response_id_for_store.clone(),
+                    req.previous_response_id.as_deref(),
+                    Conversation {
+                        messages: accumulated,
+                        developer_slots: req.developer_slots.clone(),
+                        client_tools: req.client_tools.clone(),
+                        detected_harness,
+                    },
+                    scope.clone(),
+                );
         }
 
         let mut final_routing_strategy = LowCacheRoutingStrategy::ColdNewSession;
@@ -1249,7 +1541,9 @@ pub(super) async fn execute_stateful_dialect_turn(
             task_guard.set_tool_context(harness_id, orch_mode, final_turn_index);
 
             let mut pending_ids: Vec<String> = match &fin.outcome {
-                DialectTurnOutcome::CompletedIdle => Vec::new(),
+                DialectTurnOutcome::CompletedIdle | DialectTurnOutcome::SuspendedClaude => {
+                    Vec::new()
+                }
                 DialectTurnOutcome::SuspendedCodexTools { pending }
                 | DialectTurnOutcome::SuspendedPiTools { pending }
                 | DialectTurnOutcome::SuspendedOmpTools { pending } => {
@@ -1273,12 +1567,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                 Box::new(AttachedGrokMcpState {
                     handle,
                     parked_calls: parked_mcp_calls,
+                    serial,
                 }) as Box<dyn std::any::Any + Send + Sync>
             });
             if let Some(history) = &history_spill {
                 fin.session.history_refs = history.references();
             }
-            fin.session.tools_fingerprint = tools_fp;
+            if !is_claude {
+                fin.session.tools_fingerprint = tools_fp;
+            }
             fin.session.last_response_id = Some(response_id_for_store);
             fin.session.codex_thread.clone_from(&req.codex_thread);
             fin.session.codex_wait = if pending_ids.len() == 1 {
@@ -1299,8 +1596,53 @@ pub(super) async fn execute_stateful_dialect_turn(
 
             let registry = telemetry_for_worker.provider_registry();
             if req.auxiliary_task.is_none()
+                && current
+                && scope != HistoryScope::Unverified
                 && registry.catalog_generation(&resolved.profile.id) == resolved.catalog_generation
             {
+                if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    version,
+                    active_model,
+                    mode,
+                    checkpoint,
+                    ..
+                } = &fin.session.handle
+                {
+                    if !fin.session.is_suspended()
+                        && fin.session.pending_tool_call_ids.is_empty()
+                        && fin.session.tools_fingerprint == tools_fp
+                        && fin.session.history_refs.is_empty()
+                        && !cancel_child.is_cancelled()
+                        && let (Some(checkpoint), Some(reply), Some(response)) =
+                            (checkpoint, &reply, fin.session.last_response_id.as_deref())
+                    {
+                        let prefix = liftgate_types::session_key::hash_conversation_with_reply(
+                            None,
+                            &req.client_tools,
+                            WebToolBridgeConfig::default(),
+                            &resolved_model_worker,
+                            &req.messages,
+                            reply,
+                        );
+                        checkpoint
+                            .save(prefix, response, fin.session.turn_count)
+                            .await;
+                    }
+                    if claude
+                        .as_ref()
+                        .is_some_and(|access| !access.login.revoked())
+                    {
+                        registry.set_claude_session(
+                            &resolved.profile.id,
+                            resolved.catalog_generation,
+                            Some(liftgate_types::telemetry::ClaudeCodeStatus {
+                                version: version.clone(),
+                                model: active_model.clone(),
+                                code_mode: mode.enabled(),
+                            }),
+                        );
+                    }
+                }
                 let pool = registry.stateful_pool();
                 // Leave at most one completed idle CLI after the parent
                 // finishes. Suspended calls continue to pin their sessions.
@@ -1364,13 +1706,10 @@ pub(super) async fn execute_stateful_dialect_turn(
             .await;
     });
 
-    Ok(ActiveTurnStream::from_parts(
-        resolved_model,
-        response_id,
-        events_rx,
-        cancel_guard,
-        worker,
-    ))
+    let mut stream =
+        ActiveTurnStream::from_parts(resolved_model, response_id, events_rx, cancel_guard, worker);
+    stream.history_scope = stream_scope;
+    Ok(stream)
 }
 
 /// The gateway error for a turn a stateful CLI failed with a typed reason. A refusal that names

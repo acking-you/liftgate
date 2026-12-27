@@ -150,12 +150,19 @@ pub(super) fn spawn_pty<O>(
             Ok(())
         });
     }
-    let mut child = cmd.spawn().map_err(|source| HeadlessPtyError::Spawn {
+    #[cfg(target_os = "macos")]
+    let spawned = liftgate_process_group::spawn_std_group(cmd);
+    #[cfg(not(target_os = "macos"))]
+    let spawned = {
+        let result = cmd.spawn();
+        // Close our copies of the far end before starting the pumps.
+        drop(cmd);
+        result
+    };
+    let mut child = spawned.map_err(|source| HeadlessPtyError::Spawn {
         program: cfg.program.display().to_string(),
         source,
     })?;
-    // The parent's copies of the far end close here, so the terminal closes with the child.
-    drop(cmd);
 
     let killer = Arc::new(ChildKiller {
         control,

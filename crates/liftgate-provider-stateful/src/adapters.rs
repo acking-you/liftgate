@@ -24,6 +24,8 @@ const PARALLEL_TOOL_CALL_SETTLE_MS: u64 = 15;
 pub enum StatefulDialect {
     /// OpenAI codex app-server JSON-RPC 2.0 over stdio.
     CodexAppServer,
+    /// An interactive Claude Code session. Only the in-memory adapter speaks JSONL.
+    ClaudeCode,
     /// Standard ACP JSON-RPC 2.0 over stdio (grok acp and ACP-compliant CLI agents).
     GrokAcp,
     /// The official CodeBuddy Code CLI over ACP (`codebuddy --acp`): standard ACP without
@@ -41,8 +43,13 @@ impl StatefulDialect {
     pub const fn is_acp(self) -> bool {
         match self {
             Self::GrokAcp | Self::CodeBuddyAcp => true,
-            Self::CodexAppServer | Self::PiRpc | Self::OmpRpc => false,
+            Self::ClaudeCode | Self::CodexAppServer | Self::PiRpc | Self::OmpRpc => false,
         }
+    }
+
+    #[must_use]
+    pub const fn uses_loopback_mcp(self) -> bool {
+        self.is_acp() || matches!(self, Self::ClaudeCode)
     }
 
     /// How the sessions of one process are told apart, for a CLI that runs several at once.
@@ -52,7 +59,7 @@ impl StatefulDialect {
         match self {
             Self::CodexAppServer => Some(SessionKind::CodexThread),
             Self::GrokAcp => Some(SessionKind::Acp),
-            Self::CodeBuddyAcp | Self::PiRpc | Self::OmpRpc => None,
+            Self::ClaudeCode | Self::CodeBuddyAcp | Self::PiRpc | Self::OmpRpc => None,
         }
     }
 
@@ -62,7 +69,7 @@ impl StatefulDialect {
     pub const fn takes_new_tools(self) -> bool {
         match self {
             Self::PiRpc | Self::OmpRpc => true,
-            Self::CodexAppServer | Self::GrokAcp | Self::CodeBuddyAcp => false,
+            Self::CodexAppServer | Self::ClaudeCode | Self::GrokAcp | Self::CodeBuddyAcp => false,
         }
     }
 }
@@ -328,6 +335,7 @@ impl StatefulDialect {
     #[must_use]
     pub fn default_args(self) -> Vec<String> {
         match self {
+            Self::ClaudeCode => Vec::new(),
             Self::CodexAppServer => vec![
                 // Headless app-server has no browser host; these default-on features made models
                 // reach for an "unavailable browser host" instead of the caller's or built-in web
@@ -407,6 +415,7 @@ impl StatefulDialect {
             }
             // Whatever the binary is called: `--tools ""` and `--strict-mcp-config` keep the CLI's
             // own tools and the user's MCP servers out of every session.
+            Self::ClaudeCode => Vec::new(),
             Self::CodeBuddyAcp => Self::CodeBuddyAcp.default_args(),
             Self::PiRpc => Self::PiRpc.default_args(),
             Self::OmpRpc => Self::OmpRpc.default_args(),

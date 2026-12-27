@@ -55,19 +55,21 @@ interface Draft {
   opt: OptChoice;
   nativeSearch: boolean | undefined;
   freeform: boolean | undefined;
+  codeMode: boolean;
   nativeChat: boolean;
   enabled: boolean;
 }
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
 /** Drivers that run a local CLI: an executable `command` and a `data_dir`. Only Codex takes an endpoint too. */
-const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp", "pi_rpc", "omp_rpc"]);
+const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "claude_code", "codebuddy_acp", "pi_rpc", "omp_rpc"]);
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
   "google_gemini",
   "codex_app_server",
   "grok_acp",
+  "claude_code",
   "codebuddy_acp",
   "grok_bot",
   "gemini_app",
@@ -151,6 +153,7 @@ function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
     opt: optChoice(profile.optimization),
     nativeSearch: boolExtra("supports_native_web_search"),
     freeform: boolExtra("supports_custom_freeform_tools"),
+    codeMode: profile.code_mode ?? false,
     nativeChat: boolExtra("native_chat") === true,
     enabled: profile.enabled,
   };
@@ -186,6 +189,12 @@ function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
   delete out.gateway_web_search; // Retire the legacy local-search opt-in when saving.
   if (d.freeform === undefined) delete out.supports_custom_freeform_tools;
   else out.supports_custom_freeform_tools = d.freeform;
+  if (d.driver === "claude_code") {
+    out.code_mode = d.codeMode;
+    delete out.cli_default_state;
+    delete out.command_args;
+    out.auth = { kind: "none" };
+  } else delete out.code_mode;
   if (d.driver === "grok_bot" && d.nativeChat) out.native_chat = true;
   else delete out.native_chat;
   return out;
@@ -519,7 +528,9 @@ export function ProviderEditor({
                   className="lg-input lg-num w-full"
                   value={draft.command}
                   placeholder={
-                    draft.driver === "grok_acp"
+                    draft.driver === "claude_code"
+                      ? "claude"
+                      : draft.driver === "grok_acp"
                       ? "grok"
                       : draft.driver === "codebuddy_acp"
                         ? "codebuddy"
@@ -581,7 +592,13 @@ export function ProviderEditor({
             </>
           )}
 
-          {!base?.local_account && <div className="flex flex-col gap-2">
+          {draft.driver === "claude_code" && (
+            <>
+              <SwitchRow title={t.claudeCodeMode} checked={draft.codeMode} onChange={(codeMode) => patch({ codeMode })} />
+              <Note>{t.claudeSetup}</Note>
+            </>
+          )}
+          {!base?.local_account && draft.driver !== "claude_code" && <div className="flex flex-col gap-2">
             <span className="lg-label">{t.auth}</span>
             <Segmented<AuthKind>
               ariaLabel={t.auth}

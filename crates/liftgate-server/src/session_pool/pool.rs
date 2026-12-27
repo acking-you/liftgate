@@ -1130,7 +1130,15 @@ impl SessionPool {
 
     /// Stores a completed OpenAI `ResponseObject` for `GET /v1/responses/{id}` inspection.
     pub fn store_response(&self, response: &ResponseObject) {
-        if !response.store {
+        self.store_response_for(response, &liftgate_types::canonical::HistoryScope::Shared);
+    }
+
+    pub(crate) fn store_response_for(
+        &self,
+        response: &ResponseObject,
+        scope: &liftgate_types::canonical::HistoryScope,
+    ) {
+        if !response.store || *scope == liftgate_types::canonical::HistoryScope::Unverified {
             return;
         }
         let Ok(serialized) = serde_json::to_vec(response) else {
@@ -1163,6 +1171,7 @@ impl SessionPool {
         guard.retained_response_bytes = guard.retained_response_bytes.saturating_add(resp_bytes);
         guard.stored_responses.push_back(StoredResponseEntry {
             id: response.id.clone(),
+            scope: scope.clone(),
             retained_bytes: resp_bytes,
             raw_json,
         });
@@ -1170,6 +1179,15 @@ impl SessionPool {
 
     #[must_use]
     pub fn get_response_json(&self, response_id: &str) -> Option<Bytes> {
+        let (scope, bytes) = self.stored_response(response_id)?;
+        scope.shared().then_some(bytes)
+    }
+
+    /// Snapshot both fields together. No lock is held during the login check.
+    pub(crate) fn stored_response(
+        &self,
+        response_id: &str,
+    ) -> Option<(liftgate_types::canonical::HistoryScope, Bytes)> {
         let guard = match self.inner.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -1179,7 +1197,7 @@ impl SessionPool {
             .iter()
             .rev()
             .find(|entry| entry.id == response_id)
-            .map(|entry| entry.raw_json.clone())
+            .map(|entry| (entry.scope.clone(), entry.raw_json.clone()))
     }
 
     fn take_expired_idle_sessions(

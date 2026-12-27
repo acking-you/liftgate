@@ -12,7 +12,7 @@ pub fn context_limits_for_driver(model_id: &str, driver: ProviderDriverKind) -> 
         ProviderDriverKind::OpenAiResponses | ProviderDriverKind::CodexAppServer => {
             openai_public_limits(&lower)
         }
-        ProviderDriverKind::AnthropicMessages => {
+        ProviderDriverKind::ClaudeCode | ProviderDriverKind::AnthropicMessages => {
             if lower.starts_with("claude") {
                 let long = lower.contains("mythos")
                     || claude_version(&lower)

@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+import os, sys, json, tty, pathlib, http.client, urllib.parse, time, socket
+args = sys.argv[1:]
+root = pathlib.Path(__file__).parent
+home = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]).resolve()
+work = home.parent / "work"
+if home.name != "config" or work != pathlib.Path.cwd() or work.stat().st_mode & 0o077:
+    (pathlib.Path(__file__).parent / "failed").write_text("instance workdir")
+    sys.exit(1)
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)" if sys.argv[0].endswith("older") else "2.1.358 (Claude Code)")
+    sys.exit()
+if args == ["auth", "status", "--json"]:
+    if sys.argv[0].endswith("signed-out"):
+        with (pathlib.Path(__file__).parent / "attempts").open("a") as f: print("signed-out",file=f)
+        print(json.dumps({"loggedIn":False,"authMethod":"none"}))
+        sys.exit(1)
+    config = home.parent / "other" if home.parent.name == "wrong-profile" else home
+    print(json.dumps({"loggedIn":True,"authMethod":"claude.ai","configDirectory":str(config),
+                      "email":"other@example.invalid" if (root / "switched").exists() else "fixture@example.invalid","orgId":"isolated-test"}))
+    sys.exit()
+def opt(k): return args[args.index(k)+1]
+def check(ok, stage):
+    if not ok:
+        (root / "failed").write_text(stage)
+        sys.exit(1)
+def fail(typ, exc, tb):
+    while tb.tb_next: tb = tb.tb_next
+    (root / "failed").write_text(typ.__name__ + " at " + str(tb.tb_lineno))
+sys.excepthook = fail
+check(os.isatty(0) and os.isatty(1) and "-p" not in args, "tty")
+check(not any(k.startswith("ANTHROPIC_") for k in os.environ) and "CLAUDECODE" not in os.environ, "env")
+check(not list(work.iterdir()), "shared workdir has private files")
+check(all(os.environ.get("CLAUDE_CODE_DISABLE_"+k)=="1" for k in ("GIT_INSTRUCTIONS", "ARTIFACT", "AUTO_MEMORY")), "workspace context")
+check(opt("--setting-sources") == "" and "--strict-mcp-config" in args and opt("--permission-mode") == "dontAsk", "isolation")
+enabled = os.environ["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] == "1"
+check(opt("--tools") == ("REPL" if enabled else "") and ("--restricted" in args) != enabled and "--disable-slash-commands" in args, "tools")
+check(("REPL" in args[args.index("--allowedTools")+1:]) == enabled, "repl")
+settings = pathlib.Path(opt("--settings"))
+check(settings.stat().st_mode & 0o777 == 0o600 and settings.parent.stat().st_mode & 0o777 == 0o700, "modes")
+cfg = json.loads(settings.read_text())
+hook = cfg["hooks"]["PreToolUse"][0]["hooks"][0]
+check(hook["onFailure"] == "block" and ("Interrupt" in cfg["hooks"]) != sys.argv[0].endswith("older"), "gate")
+resuming = "--resume" in args
+sid = opt("--resume" if resuming else "--session-id")
+check(settings.parent.resolve() != work and work not in settings.resolve().parents, "private settings")
+check("sensitive instruction" not in " ".join(args) and "sensitive instruction" in pathlib.Path(opt("--system-prompt-file")).read_text(), "system")
+check(hook["headers"]["X-Lg-Hook"] not in " ".join(args), "argv")
+tty.setraw(0)
+def post(url, data, headers={}, expected=200, wait=True):
+    p = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPConnection(p.hostname,p.port,timeout=15)
+    conn.request("POST",p.path,json.dumps(data),dict({"Content-Type":"application/json"},**headers))
+    if not wait: return conn
+    res = conn.getresponse()
+    check(res.status == expected, "callback " + str(res.status))
+    if expected == 200: return json.loads(res.read())
+    res.read()
+def emit(event, **extra):
+    post(hook["url"],dict(session_id=sid,hook_event_name=event,**extra),hook["headers"])
+def stall(stage):
+    path = root / stage
+    if not enabled or not path.exists(): return
+    # Hand the test a delayed callback over a private socket, then block on
+    # the PTY. Any Enter while we are blocked is an extra submission.
+    p = urllib.parse.urlsplit(hook["url"])
+    body = json.dumps(dict(session_id=sid,hook_event_name="Stop",last_assistant_message="late"))
+    packet = (f"{p.port}\nPOST {p.path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+              f"X-Lg-Hook: {hook['headers']['X-Lg-Hook']}\r\nContent-Length: {len(body)}\r\n\r\n{body}")
+    with socket.socket(socket.AF_UNIX) as signal:
+        signal.connect(str(path))
+        signal.sendall(packet.encode())
+        signal.shutdown(socket.SHUT_WR)
+        try:
+            while block := os.read(0,4096): check(b"\r" not in block, "extra Enter")
+        except OSError: pass
+    sys.exit()
+def read():
+    data = b""
+    image = None
+    while not data.endswith(b"\r"):
+        x = os.read(0, 4096)
+        if not x: sys.exit()
+        data += x
+        if data.endswith(b"\033[201~"):
+            pasted = data.replace(b"\033[200~",b"").replace(b"\033[201~",b"").decode()
+            if pasted.endswith(".png"):
+                image = pathlib.Path(pasted)
+                check(image.is_absolute() and "--add-dir" not in args, "attachment scope")
+                if enabled:
+                    check(work not in image.resolve().parents and not list(work.iterdir()), "shared attachment")
+                else:
+                    check(image.resolve().parent.parent == work, "restricted attachment outside workdir")
+                check(settings.parent.resolve() not in image.resolve().parents and image.parent.stat().st_mode & 0o777 == 0o700, "callback path exposed")
+                check(image.stat().st_mode & 0o777 == 0o600 and image.read_bytes().startswith(b"\x89PNG"), "private attachment")
+                pasted = "[Image #1] "
+                data = pasted.encode()
+            if pasted == "exit during paste":
+                check(resuming, "lost session before paste")
+                sys.exit()
+            sys.stdout.write("\r\n" + pasted.replace("\n","\r\n"))
+            sys.stdout.flush()
+    if image: check(not image.parent.exists() and not list(work.iterdir()), "attachment retained")
+    text = data[:-1].replace(b"\033[200~",b"").replace(b"\033[201~",b"").decode()
+    if text == "exit before ack":
+        check(resuming, "lost session before Enter")
+        sys.exit()
+    if text == "slow-after":
+        with (root / "attempts").open("a") as f: print(text,file=f)
+        stall("after")
+    if text in ("mismatch", "forbidden", "limited"):
+        with (root / "attempts").open("a") as f: print(text,file=f)
+        if text == "mismatch":
+            post(hook["url"],dict(session_id=sid,hook_event_name="UserPromptSubmit",prompt=text+"?"),hook["headers"],403)
+        else:
+            emit("UserPromptSubmit",prompt=text,prompt_id="test")
+            if text == "limited":
+                emit("StopFailure",error="rate_limit",error_details="sensitive upstream details")
+            else:
+                post(hook["url"],dict(session_id=sid,hook_event_name="PreToolUse",tool_name="Bash"),hook["headers"],403)
+        os.read(0,1)
+        sys.exit(2)
+    emit("UserPromptSubmit",prompt=text,prompt_id="first" if text.startswith("[user message]") else "second")
+    return text
+def ready():
+    earlier = "\r\n⏺ Earlier explanation: Code Mode is off. The button says 'Yes, turn on Code Mode'." if resuming else ""
+    banner = ("Code Mode on" if enabled else "Ordinary")
+    if enabled and not resuming:
+        banner = "⚠ Code Mode (experimental) is on"
+    print("\033[?2004h\033[2J\033[H"+banner+earlier+"\r\n❯ ",end="",flush=True)
+def display(mid,i,text,last):
+    emit("MessageDisplay",turn_id="turn",message_id=mid,index=i,delta=text,final=last)
+def stop(text):
+    emit("Stop",last_assistant_message=text)
+    ready()
+post(hook["url"],{},expected=401)
+post(hook["url"],dict(session_id="other",hook_event_name="SessionStart"),hook["headers"],403)
+transcript = home / "projects" / "test" / (sid+".jsonl")
+transcript.parent.mkdir(parents=True,exist_ok=True)
+wrong_source = (root / "wrong-source").exists()
+if wrong_source: check(resuming, "missing second resume")
+emit("SessionStart",source="resume" if resuming and not wrong_source else "startup",model=opt("--model"),transcript_path=str(transcript))
+if wrong_source:
+    ready()
+    try:
+        check(not os.read(0,1), "sent delta to fresh CLI")
+    except OSError: pass
+    sys.exit()
+post(hook["url"],dict(session_id=sid,model={"id":opt("--model")},rate_limits=None),dict(hook["headers"], **{"X-Lg-Status":"1"}))
+mcp = json.loads(pathlib.Path(opt("--mcp-config")).read_text())["mcpServers"]["lg"]
+url = mcp["url"]
+check(mcp["headers"]["X-Lg-Mcp"] not in url, "mcp secret")
+post(url,{},expected=401)
+tools = post(url,dict(jsonrpc="2.0",id=1,method="tools/list"),mcp["headers"])["result"]["tools"]
+name = next(t["name"] for t in tools if t["name"] == "lookup" and t["_meta"]["anthropic/maxResultSizeChars"] == 500000)
+stall("before")
+stall("relogin")
+if (root / "external-change").exists():
+    (root / "switched").touch()
+ready()
+first = read()
+check(not (root / "external-change").exists(), "delivered to a replaced login")
+if first == "same branch" or first == "cold follow":
+    mark = root / "earlier"
+    if first == "cold follow":
+        check(resuming and sid != mark.read_text(), "wrong disk branch")
+    elif not mark.exists():
+        mark.write_text(sid)
+    with transcript.open("a") as stream:
+        print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="same",usage=dict(output_tokens=1),stop_reason="end_turn"))),file=stream)
+    display("same",0,"same answer",True)
+    stop("same answer")
+    check(read() == "earlier follow" and sid == mark.read_text(), "wrong warm branch")
+    emit("MessageDisplay",turn_id="second",message_id="next",index=0,delta="earlier",final=True)
+    stop("earlier")
+    read()
+    sys.exit()
+if "item follow" in first:
+    check("same answer" in first, "missing referenced answer")
+    display("item",0,"restored item",True)
+    stop("restored item")
+    read()
+    sys.exit()
+if "while occupied" in first or "full replay" in first:
+    check(not resuming and "again" in first and "done" in first, "invalid session reuse")
+    if "mode changed" in first: check(not enabled, "expected changed mode")
+    display("branch",0,"independent",True)
+    stop("independent")
+    read()
+    sys.exit()
+if first == "[Image #1] show attachment":
+    with transcript.open("w") as stream:
+        print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="image",usage=dict(output_tokens=1),stop_reason="end_turn"))),file=stream)
+    display("image",0,"seen",True)
+    stop("seen")
+    check(read() == "still here", "lost warm peer on index failure")
+    emit("MessageDisplay",turn_id="second",message_id="next",index=0,delta="here",final=True)
+    stop("here")
+    read()
+    sys.exit()
+if first in ("fallback", "slow-before"):
+    if first == "slow-before":
+        with (root / "attempts").open("a") as f: print(first,file=f)
+    check(not enabled, "wrong fallback")
+    display("backup",0,"backup",True)
+    stop("backup")
+    read()
+    sys.exit()
+if resuming:
+    if first == "exit before tool":
+        with transcript.open("a") as stream:
+            print(json.dumps(dict(type="progress")),file=stream)
+        sys.exit()
+    check(transcript.is_file() and first in ("after reclaim","interrupted lookup"),"resume delta")
+    emit("PreToolUse", tool_name="mcp__lg__"+name, tool_use_id="once")
+    params = dict(name=name, arguments={"n":1}, _meta={"claudecode/toolUseId":"once"})
+    received = post(url,dict(jsonrpc="2.0",id=2,method="tools/call",params=params),mcp["headers"])
+    check(received["result"]["content"][0]["text"].strip() == "31", "lost tool result")
+    if first == "interrupted lookup":
+        # No transcript update, even after the side effect. A recovery
+        # relying only on file length or a trailing Stop would replay it.
+        with (root / "delivered").open("a") as f: print(sid,file=f)
+        sys.exit()
+    with transcript.open("a") as stream:
+        print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="restored",usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
+    display("restored",0,"restored",True)
+    stop("restored")
+    read()
+    sys.exit()
+check(first == "[user message]\n!red    blue" or "serial lookups" in first, "prompt")
+if "serial lookups" in first:
+    # Claude treats a per-step call cap as the end of the entire PTY turn.
+    check("at most one client tool call" not in first and "Make only one call." not in first, "serial turn capped at one lookup")
+if enabled: emit("PreToolUse",tool_name="REPL",tool_use_id="outer")
+def call(i):
+    ident = "tool"+str(i)
+    emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id=ident)
+    params = dict(name=name,arguments={"n":i},_meta={"claudecode/toolUseId":ident})
+    if not enabled: del params["_meta"]
+    return post(url,dict(jsonrpc="2.0",id=i+2,method="tools/call",params=params),mcp["headers"],wait=False)
+a = call(1)
+if enabled:
+    display("intro",1,"",True)
+    display("intro",0,"Checking.",False)
+    display("intro",0,"Checking.",False)
+b = call(2)
+def result(conn):
+    return json.loads(conn.getresponse().read())["result"]
+blue, red = result(b)["content"], result(a)["content"]
+check(blue[0]["text"].strip() == "47" and red[0]["text"].strip() == "31","routed replies")
+if not enabled:
+    check(len(blue)==1 and len(red)==2 and red[1]["mimeType"]=="image/png", "result attachment")
+    check(result(call(3))["isError"], "removed tool")
+post(hook["url"],dict(session_id=sid,model={"id":opt("--model")},rate_limits={
+    "five_hour":{"used_percentage":25,"resets_at":int(time.time())+5400}
+}),dict(hook["headers"],**{"X-Lg-Status":"1"}))
+def pad(stream):
+    # Each turn fits the read budget, the full history does not.
+    if enabled: print(json.dumps(dict(type="progress",padding="x"*(4*1024*1024))),file=stream)
+with transcript.open('w') as stream:
+    pad(stream)
+    print(json.dumps(dict(sessionId=sid,type="user",promptId="prior")),file=stream)
+    print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="late",usage=dict(output_tokens=77),stop_reason="end_turn"))),file=stream)
+    print(json.dumps(dict(sessionId=sid,type="user",promptId="first")),file=stream)
+    for m, n, s in [("a",1,sid),("a",2,sid),("b",3,sid),("c",100,"other")]:
+        print(json.dumps(dict(sessionId=s,type="assistant",message=dict(id=m,stop_reason="end_turn" if m=="b" else "tool_use",usage=dict(
+            input_tokens=n,output_tokens=n,cache_read_input_tokens=10,cache_creation_input_tokens=4)))),file=stream)
+display("answer",0,"7",False)
+stop("78")
+display("answer",1,"8",True)
+check(read() == "again", "warm prompt")
+with transcript.open('a') as stream:
+    pad(stream)
+    print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
+    print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="warm",usage=dict(output_tokens=9),stop_reason="end_turn"))),file=stream)
+emit("MessageDisplay",turn_id="second",message_id="last",index=0,delta="done",final=True)
+stop("done")
+read()

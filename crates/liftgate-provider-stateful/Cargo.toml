@@ -11,6 +11,7 @@ repository.workspace = true
 default = []
 
 [dependencies]
+liftgate-claude-tui.workspace = true
 liftgate-acp-catalog.workspace = true
 liftgate-provider-activity = { workspace = true }
 liftgate-pi-catalog = { workspace = true }

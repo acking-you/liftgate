@@ -29,8 +29,9 @@ const fn cli_tool(driver: ProviderDriverKind) -> Option<CliTool> {
         ProviderDriverKind::CodeBuddyAcp => Some(CliTool::CodeBuddy),
         ProviderDriverKind::PiRpc => Some(CliTool::Pi),
         ProviderDriverKind::OmpRpc => Some(CliTool::Omp),
-        // Liftgate manages `agy` itself (`lg agy install`); the rest run no CLI.
-        ProviderDriverKind::AgyAcp
+        // Claude Code is user-installed. Liftgate manages `agy` itself.
+        ProviderDriverKind::ClaudeCode
+        | ProviderDriverKind::AgyAcp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini

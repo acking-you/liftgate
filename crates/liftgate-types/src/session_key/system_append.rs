@@ -334,9 +334,6 @@ impl crate::canonical::ToolCallConstraints {
     /// CLIs do not all expose a native tool_choice. This belongs in the current
     /// prompt, never the cached session instructions or the original history.
     pub fn append_step_instruction(&self, text: &mut String, target: Option<ToolPromptTarget<'_>>) {
-        use ToolPromptTarget::{AgyDispatcher, AgyMcp, CodeBuddyMcp, Direct, GrokMcp};
-        use std::fmt::Write as _;
-
         if !self.requires_call() && self.parallel {
             return;
         }
@@ -348,6 +345,38 @@ impl crate::canonical::ToolCallConstraints {
             text.push_str("make at most one client tool call.\n");
             return;
         }
+        self.append_required_call(text, target);
+        if !self.parallel {
+            text.push_str(" Make only one call.");
+        }
+        text.push_str(" Wait for the result.\n");
+    }
+
+    /// A single interactive prompt spans multiple client tool round trips.
+    /// Serial delivery limits outstanding calls, not the total for that prompt.
+    pub fn append_serial_turn_instruction(
+        &self,
+        text: &mut String,
+        target: Option<ToolPromptTarget<'_>>,
+    ) {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        if self.requires_call() {
+            text.push_str("For the first call (tool_choice), ");
+            self.append_required_call(text, target);
+            text.push(' ');
+        }
+        text.push_str(
+            "For this request, call client tools one at a time. Wait for each result, then \
+             continue with any remaining calls needed for the task in this same turn.\n",
+        );
+    }
+
+    fn append_required_call(&self, text: &mut String, target: Option<ToolPromptTarget<'_>>) {
+        use ToolPromptTarget::{AgyDispatcher, AgyMcp, CodeBuddyMcp, Direct, GrokMcp};
+        use std::fmt::Write as _;
+
         // A caller-supplied label must never become a free-form instruction.
         match target {
             Some(AgyMcp { server, tool })
@@ -385,10 +414,6 @@ impl crate::canonical::ToolCallConstraints {
             }
             _ => text.push_str("call a declared client tool before answering."),
         }
-        if !self.parallel {
-            text.push_str(" Make only one call.");
-        }
-        text.push_str(" Wait for the result.\n");
     }
 }
 

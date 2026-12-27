@@ -2,7 +2,7 @@
 
 Liftgate 最初是把 Google Antigravity 接到标准 API 之后。从 0.3.0 起，同一个网关可以把任意
 Harness 路由到**任意 Provider**：Antigravity、OpenAI / Anthropic / Gemini 官方平台 API、本地
-CLI Agent（`codex app-server`、`grok`、`codebuddy`、`pi`）、Grok Bot（`grok-bot`，通过 Cursor 的
+CLI Agent（`codex app-server`、`grok`、`claude`、`codebuddy`、`pi`）、Grok Bot（`grok-bot`，通过 Cursor 的
 `GrokBotService` Connect RPC）、Gemini App 网页聊天（`gemini-app`），以及任何兼容 OpenAI、Anthropic 或 Gemini 协议的端点
 （vLLM、LM Studio、公司内部代理）。Harness 仍然只和 Liftgate 说 OpenAI Responses 或 Anthropic
 Messages；翻译、优化与转发都由 Liftgate 完成。
@@ -20,7 +20,13 @@ lg provider use anthropic        # 设为新会话的默认 Provider
 lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 ```
 
-监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理。标签按登录方式分为三组：**账号登录**（Antigravity、Codex、Grok、CodeBuddy、Pi、Oh My Pi、Grok Bot、Gemini App）、**官方 API Key**（OpenAI、Anthropic、Gemini 的官方端点）和**自定义**（你自己指定 URL 的实例，例如兼容 OpenAI 或 Anthropic 的服务）。每个标签展开它的**实例流向**：网关、这一类和每个实例连成一张图，实例正在处理请求时连线上有流动的圆点，默认实例和共用账号的实例都有标注。选中一个实例即可登录、复制启动命令和 SDK 地址、查看配置、客户端与额度，并设为默认、测试、Fork、编辑、停用或删除。**删除**会先弹出确认，列出会删掉的内容：实例本身、保存的密钥，以及它自己的登录目录（`~/.liftgate/providers/<id>`，等它不再有任何进程在运行后才删除）。还有其他实例在用的目录、任何不是它自己的目录都会保留，你本机 CLI 自己的登录也不会被碰。**登录**在网关内部运行该实例自己的登录，不打开终端窗口：页面显示 CLI 打印的链接、设备码或问题（Grok 的账号菜单与 CodeBuddy 的站点类型按你的选择自动作答），把你的回答传回去；**取消**会停止它，并删掉它创建的内容。你在页面里输入的密钥（API Provider 或 Pi 的）只留在网关内存里，直到 CLI 或保险库收下：它不会出现在登录记录、日志或指标里，CLI 回显出来的部分也会被抹掉。**登录诊断指标**列出最近的登录：每一步花了多久、失败的停在哪一步。编辑器负责保存密钥（只写）、从端点实时模型目录中选择模型，以及把内置 Provider 恢复默认。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
+监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理。标签按登录方式分为三组：**账号登录**（Antigravity、Codex、Grok、Claude Code、CodeBuddy、Pi、Oh My Pi、Grok Bot、Gemini App）、**官方 API Key**（OpenAI、Anthropic、Gemini 的官方端点）和**自定义**（你自己指定 URL 的实例，例如兼容 OpenAI 或 Anthropic 的服务）。每个标签展开它的**实例流向**：网关、这一类和每个实例连成一张图，实例正在处理请求时连线上有流动的圆点，默认实例和共用账号的实例都有标注。选中一个实例即可登录、复制启动命令和 SDK 地址、查看配置、客户端与额度，并设为默认、测试、Fork、编辑、停用或删除。**删除**会先弹出确认，列出会删掉的内容：实例本身、保存的密钥，以及它自己的登录目录（`~/.liftgate/providers/<id>`，等它不再有任何进程在运行后才删除）。还有其他实例在用的目录、任何不是它自己的目录都会保留，你本机 CLI 自己的登录也不会被碰。Claude Code 的**登录**显示主机终端命令。其他实例在网关内部完成登录，不打开终端窗口：页面显示 CLI 打印的链接、设备码或问题（Grok 的账号菜单与 CodeBuddy 的站点类型按你的选择自动作答），把你的回答传回去；**取消**会停止它，并删掉它创建的内容。你在页面里输入的密钥（API Provider 或 Pi 的）只留在网关内存里，直到 CLI 或保险库收下：它不会出现在登录记录、日志或指标里，CLI 回显出来的部分也会被抹掉。**登录诊断指标**列出最近的登录：每一步花了多久、失败的停在哪一步。编辑器负责保存密钥（只写）、从端点实时模型目录中选择模型，以及把内置 Provider 恢复默认。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
+
+## 什么时候会启动 Provider
+
+内置条目是模板。仅安装 CLI 或保存其他设置不会启动它。对于支持模型发现和额度读取的实例，网关只会在用户添加实例、设为默认、写入路由、配置或验证后自动探测。未指定默认实例时，请求仍会回退到 `agy`。直接发请求、点击**测试**或在单个实例中手动刷新额度可以按需启动对应的 CLI。刷新整个仪表盘时，未配置的模板只显示已有缓存。CLI 自动更新由独立开关控制。
+
+同一实例在配置不变时会共用正在进行的模型探测。重载其他实例的配置会保留原会话，包括正在等待结果的工具调用。账号、命令或实际使用的代理变化时，网关会回收受影响的会话。macOS 上，每个网关按需启动一个辅助进程，网关异常退出时由它清理已登记的 CLI 进程组。
 
 ## 安装缺少的 CLI
 
@@ -68,6 +74,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 | `grok-acp` | 本地 CLI 会话 | `grok agent stdio`（ACP） | `grok` CLI 自身登录，或保存/导出的 `XAI_API_KEY` |
 | `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | Grok Bot 桌面应用的登录，或用 `lg provider login` 走 Cursor 浏览器登录 |
 | `gemini-app` | 网页聊天 | 你浏览器里的 `gemini.google.com` 聊天页面 | 那个浏览器的登录，由面板连接 |
+| `claude-code` | 本地 TUI 会话 | 交互式 `claude` 和官方 Hooks | 按实例登录的 Claude 订阅 |
 | `codebuddy` | 本地 CLI 会话 | `codebuddy --acp`（CodeBuddy Code，ACP） | `codebuddy` CLI 自身登录（WorkBuddy / CodeBuddy 套餐），或保存的 `CODEBUDDY_API_KEY` |
 | `pi` | 本地 CLI 会话 | `pi --mode rpc`（Pi coding agent，JSONL RPC） | `pi auth login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot 等），或 Pi 自己保存的 API Key |
 | `omp` | 本地 CLI 会话 | `omp --mode rpc`（Oh My Pi coding agent，JSONL RPC） | `omp login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot、Cursor 等），或 Oh My Pi 自己保存的 API Key |
@@ -113,6 +120,56 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 - **工具。** 只有 Harness 自己的工具会运行，经由网关的 MCP 服务 `lg`。Grok 2 还会给模型提供 Shell 和文件工具。Liftgate 让 Grok 会话运行在 `~/.liftgate/grok-sessions/` 里，那里的 `.grok/config.toml` 会拒绝这些工具。模型调用时会收到错误，然后继续。只有请求允许使用托管联网时，`WebSearch` 和 `WebFetch` 才会运行。
 - **你自己的设置。** 你为 Grok 配置的 MCP 服务不会出现在这些会话里，插件带来的也一样；要用哪个，就在 Harness 里配置。Grok 还会读取你为 Claude Code 和 Cursor 准备的说明、规则、技能、钩子和 MCP 服务，Liftgate 会关掉这些。Grok 自己的说明、技能和钩子仍然有效：前两者会进入提示，钩子在网关上运行。
 - **长内容。** Grok 一次最多接收 40,000 字节的工具结果和约 100,000 字节的提示。更长的内容由 Liftgate 缩短，模型用 `read_context_spill` 读取其余部分。直通模式下同样如此。
+
+### Claude Code 订阅（实验性）
+
+在网关所在的 macOS 或 Linux 上安装官方 [Claude Code CLI](https://code.claude.com/docs/en/setup)，
+当前支持从 2.1.332 起的 2.1 系列。网页会给出登录命令，首次设置在网关主机终端完成。
+
+```bash
+lg provider login claude-code
+lg provider test claude-code
+lg cx -P claude-code
+```
+
+选择 Claude 订阅登录，核对实例下的 `work` 空目录后再决定是否信任。出现 Code Mode 提示时请亲自确认。
+看到输入框后按两次 Ctrl+C 返回 Liftgate。测试只检查 CLI 版本和登录状态，不发送模型请求。
+每个实例独立登录。第二个账号可以用 `lg provider login cc-work --driver claude-code`。
+`claude` 仍指向 `anthropic` API，`lg cc` 仍用于启动下游客户端。
+
+部分 Codex 版本默认请求缓存网页搜索，这条路由不支持。若看到缓存搜索错误，可以只给当前
+Codex 命令追加 `-c 'web_search="disabled"'`，也可以在生效的 Codex 配置中设置 `web_search = "disabled"`。
+
+**新实例默认关闭原生 Code Mode。** 在实例编辑页开启，或运行 `lg provider add claude-code --code-mode true`，
+改用 `false` 可关闭。旧预览版开启时省略字段，因此已验证且缺字段的旧实例沿用原行为。显式配置值保持不变。
+这个选项和 Liftgate 对客户端工具的优化互相独立。
+支持的模型能在 REPL 内筛选大批结果，小任务可能更慢。旧模型使用普通模式。实例详情显示配置偏好，
+以及最近一次成功会话的实际模式、模型和 CLI 版本。若首次设置或授权尚未完成，重新执行登录命令。
+
+同一实例登录、检查状态、启动和恢复会话都使用同一个私有的 `work` 目录。请将它与项目目录分开。
+每个会话有独立的交互式终端和会话 ID。指令和回调配置保存在每个进程自己的私有临时目录。
+运行配置始终放在 `work` 外。每条消息的图片另用一个私有临时目录。普通模式使用
+`--restricted`，图片临时目录位于已信任的 `work` 内。Code Mode 的图片目录在 `work` 外。
+CLI 确认接收图片后即删除文件。网关不会为图片请求额外的目录信任。
+新终端依次启动，看到输入框后即可启动下一个，已经就绪的会话可以并发运行。
+
+Responses 和 Messages 从官方 Hook 获取文本，工作区工具通过本机回环 MCP 交由客户端授权执行。按本批调用 ID 各返回一个结果，
+顺序不限。只返回部分结果时可在原会话仍等待期间补齐整批。需要串行时，Responses 设 `parallel_tool_calls: false`，
+Messages 在 `tool_choice` 中设 `disable_parallel_tool_use: true`，每次响应只交付一个调用。建议在四分钟内完成，给回传留出时间。
+取消或断连会丢弃当前回合。请为冷启动保留对话历史。网关重启会丢失未完成的工具调用和 REPL 内存。
+
+每轮请求和工具回传前，Liftgate 都通过官方 CLI 核对登录状态。已保存的响应和条目引用绑定到实例、账号和登录代次。
+通过 Liftgate 重新登录或切换账号后，请新建对话。CLI 无法提供稳定身份时，只能使用不带工具的独立请求。
+
+即使提供完整历史，已失效的 `previous_response_id` 也会报错。要用自己的记录新开会话，请移除旧 ID 和条目引用，直接发送完整消息。
+恢复启动中断后，只要原生历史仍与上次完成位置一致，就能再次恢复。对于从已保存响应继续的请求，
+如果工具可能已执行，重复原请求会返回 400。请先检查工具实际结果，再发送不同的追问。
+`liftgate-claude-resume.json` 最多保存 64 条恢复点和防重放标记，每条保留至多 24 小时。
+记录过期或丢失后，请勿依赖网关判断操作是否已执行。退出终端或换号不会删除对话正文。
+网关的 `continuations.json` 按容量保留响应历史。请单独管理[官方 CLI 的本地记录期限](https://code.claude.com/docs/en/data-usage)。
+官方 CLI 在实例的 `CLAUDE_CONFIG_DIR`（`config`）下管理登录和会话记录。Liftgate 只统计匹配当前会话与提示的用量。
+已完成的会话在原终端退出后可以通过 `--resume` 恢复。尚未返回的工具调用必须在原终端完成。
+状态行上报后才显示订阅额度，缺失或过期表示未知。账号由官方 CLI 管理，该 Provider 不接受 API Key。
 
 ### CodeBuddy（WorkBuddy 套餐）
 
@@ -382,12 +439,12 @@ Liftgate 会提供只读的 `search_client_tools`，例如用 `{"names":["edit"]
 
 ## 两类 Provider 的内部差异
 
-| | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`codebuddy`、`pi`、`grok-bot`、`gemini-app`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
+| | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`claude-code`、`codebuddy`、`pi`、`grok-bot`、`gemini-app`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
 | --- | --- | --- |
 | 进程 / 传输 | 本地 CLI：受监管子进程（隔离空目录），Codex 和 Grok 每个登录一个，其他 CLI 每个会话一个；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot；`gemini-app`：HTTPS 请求，每个会话一个 Google 对话 | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
 | 复用 | 热会话池，只发送新一轮或工具结果 | 每次发送完整对话 |
 | `previous_response_id`、`item_reference` | 对话和输出项保存在内存和 `~/.liftgate/continuations.json` 中（[详情](api.md#openai-responses)） | 同上 |
-| 工具 | `agy` 使用[按端点注册的 MCP 名称](harness-tools.zh-CN.md)，Grok 使用 `lg__*`，CodeBuddy 使用 `mcp__lg__*`；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`）；`gemini-app`：对话里的 XML 块 | 原生 API 工具，无前缀 |
+| 工具 | `agy` 使用[按端点注册的 MCP 名称](harness-tools.zh-CN.md)，Grok 使用 `lg__*`，Claude Code 和 CodeBuddy 使用 `mcp__lg__*`；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`）；`gemini-app`：对话里的 XML 块 | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |
 | 缓存 | 会话 KV | 隐式前缀缓存；Anthropic `cache_control` 断点自动对齐 |
 | 推理回放 | 会话内 | 工具续接时回放 Gemini thought signature 与 Anthropic 签名思考块 |

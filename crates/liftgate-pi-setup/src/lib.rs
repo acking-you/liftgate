@@ -114,12 +114,16 @@ pub struct PiSetup {
 
 impl PiSetup {
     /// Looks for `pi` and `omp` (`explicit` being the instance's configured command for `cli`),
-    /// and asks `pi` and `node` for their versions. Blocking: each is given a few seconds.
+    /// and checks the runtime versions. Only Pi needs to run `pi --version`; an absent
+    /// Oh My Pi must not start a different provider. Blocking, with a short deadline.
     #[must_use]
     pub fn detect(cli: PiCli, explicit: Option<&Path>) -> Self {
         let of = |wanted: PiCli| explicit.filter(|_| cli == wanted);
         let pi = resolve_pi_binary(of(PiCli::Pi));
-        let pi_version = pi.as_deref().and_then(pi_version);
+        let pi_version = match cli {
+            PiCli::Pi => pi.as_deref().and_then(pi_version),
+            PiCli::Omp => None,
+        };
         Self::with_pi(explicit, pi, pi_version, resolve_omp_binary(of(PiCli::Omp)))
     }
 
@@ -303,13 +307,21 @@ fn packaged_pi_version(pi: &Path) -> Option<Version> {
 
 /// What `program --version` prints, when it prints it and exits well within `timeout`.
 fn printed_version(program: &Path, timeout: Duration) -> Option<Version> {
-    let mut child = Command::new(program)
-        .arg("--version")
+    let mut cmd = Command::new(program);
+    cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    #[cfg(target_os = "macos")]
+    let (mut child, _group) = {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+        let child = liftgate_process_group::spawn_std_group(cmd).ok()?;
+        let group = liftgate_process_group::ProcessGroupGuard::attach_std(&child).ok()?;
+        (child, group)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + timeout;
     // Read on a thread of its own, once: a read waits on anything the launcher left running with
     // the pipe open, which no deadline here could end.

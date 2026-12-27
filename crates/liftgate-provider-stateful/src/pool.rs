@@ -4,7 +4,7 @@
 //! suspended tool-call continuations (`item/tool/call` and loopback MCP) across HTTP turns.
 
 use std::any::Any;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{
     Arc, Mutex,
@@ -82,6 +82,7 @@ impl PooledDialectSession {
     ) -> Self {
         let slot_id = NEXT_POOL_SLOT_ID.fetch_add(1, Ordering::Relaxed);
         let dialect_tag = match dialect {
+            StatefulDialect::ClaudeCode => "claude-code",
             StatefulDialect::CodexAppServer => "codex",
             StatefulDialect::GrokAcp => "grok-acp",
             StatefulDialect::CodeBuddyAcp => "codebuddy-acp",
@@ -153,21 +154,67 @@ pub enum StatefulCheckout {
         session: Box<PooledDialectSession>,
         delta_start: usize,
     },
+    /// A reply for a live Claude tool turn cannot be replayed as a new prompt.
+    Rejected(&'static str),
     /// No matching warm session exists; caller should spawn and initialize a new session.
     ColdNew,
+    /// Multiple Claude UUIDs match. A new session must skip native resume.
+    Ambiguous,
+}
+
+impl StatefulCheckout {
+    pub fn is_cold(&self) -> bool {
+        matches!(self, Self::ColdNew | Self::Ambiguous)
+    }
+
+    /// The same stop signal stays with the PTY across pooled HTTP turns.
+    pub fn claude_stop(
+        &self,
+        login: &liftgate_claude_tui::SignIn,
+    ) -> tokio_util::sync::CancellationToken {
+        match self {
+            Self::WarmIdle { session, .. } | Self::ResumedSuspended { session, .. } => {
+                if let DialectSessionHandle::ClaudeCode { stop, .. } = &session.handle {
+                    return stop.clone();
+                }
+            }
+            Self::ColdNew | Self::Ambiguous | Self::Rejected(_) => {}
+        }
+        login.child()
+    }
 }
 
 #[derive(Default)]
 struct PoolInner {
     entries: VecDeque<Box<PooledDialectSession>>,
     processes: Processes,
+    claude: Vec<(String, std::sync::Weak<ClaudeLease>)>,
+    logins: HashMap<String, (u64, Arc<liftgate_claude_tui::Login>)>,
+}
+
+/// A lease covers the lifetime of the supervised pump, including startup.
+pub struct ClaudeLease(tokio::sync::watch::Sender<()>);
+
+impl Drop for ClaudeLease {
+    fn drop(&mut self) {
+        self.0.send_replace(());
+    }
 }
 
 impl PoolInner {
     /// Ends the sessions whose process is gone or that nobody used for `idle_ttl`.
     fn evict_expired(&mut self, now: Instant, idle_ttl: Duration) {
         self.entries.retain(|entry| {
-            !entry.peer.is_closed() && now.saturating_duration_since(entry.last_active) <= idle_ttl
+            let mut ttl = idle_ttl;
+            if let DialectSessionHandle::ClaudeCode { stop, .. } = &entry.handle {
+                if stop.is_cancelled() {
+                    return false;
+                }
+                if entry.is_suspended() {
+                    ttl = ttl.min(Duration::from_secs(285));
+                }
+            }
+            !entry.peer.is_closed() && now.saturating_duration_since(entry.last_active) <= ttl
         });
         self.processes.drop_stale();
     }
@@ -193,6 +240,7 @@ impl PoolInner {
 #[derive(Clone)]
 pub struct StatefulSessionPool {
     inner: Arc<Mutex<PoolInner>>,
+    claude_release: tokio::sync::watch::Sender<()>,
     max_sessions: usize,
     idle_ttl: Duration,
 }
@@ -224,6 +272,7 @@ impl StatefulSessionPool {
     pub fn new(max_sessions: usize, idle_ttl: Duration) -> Self {
         Self {
             inner: Arc::new(Mutex::new(PoolInner::default())),
+            claude_release: tokio::sync::watch::channel(()).0,
             max_sessions: max_sessions.max(1),
             idle_ttl,
         }
@@ -239,14 +288,33 @@ impl StatefulSessionPool {
 
     /// Checks out either a suspended tool-continuation session or an idle prefix-matched warm session.
     /// The hashes of `conv_msgs` come back with it, for the turn to add its reply to.
-    #[must_use]
-    pub fn checkout(&self, lookup: StatefulLookup<'_>) -> (StatefulCheckout, ConversationHashes) {
+    pub async fn checkout(
+        &self,
+        lookup: StatefulLookup<'_>,
+    ) -> (StatefulCheckout, ConversationHashes) {
         // A history can run to megabytes: read it before the pool is locked.
         let hashes = ConversationHashes::new(
             ResentHistory::of(&lookup.request.messages),
             lookup.conv_msgs,
         );
-        (self.take(lookup, &hashes), hashes)
+        let by_prefix = lookup.dialect == StatefulDialect::ClaudeCode
+            && lookup.request.previous_response_id.is_none();
+        // The ledger read must happen outside the session pool lock.
+        let checkout = match self.take(lookup, &hashes) {
+            StatefulCheckout::WarmIdle { session, .. }
+                if by_prefix
+                    && let DialectSessionHandle::ClaudeCode {
+                        checkpoint: Some(checkpoint),
+                        ..
+                    } = &session.handle
+                    && checkpoint.has_other_branch().await =>
+            {
+                self.checkin(session);
+                StatefulCheckout::Ambiguous
+            }
+            checkout => checkout,
+        };
+        (checkout, hashes)
     }
 
     fn take(
@@ -285,12 +353,84 @@ impl StatefulSessionPool {
                 && (!tools_fixed || entry.tools_fingerprint == tools_fingerprint)
         };
 
+        // A Claude MCP call owns the original HTTP request. Never consume it
+        // on a partial reply, or replay a reply into a different process.
+        if dialect == StatefulDialect::ClaudeCode {
+            let mut results = conv_msgs
+                .iter()
+                .rev()
+                .take_while(|m| m.role != CanonicalRole::Assistant)
+                .flat_map(|m| &m.parts)
+                .filter_map(|part| match part {
+                    CanonicalPart::ToolResult { call_id, .. } => {
+                        Some(normalize_tool_call_stem(call_id))
+                    }
+                    _ => None,
+                })
+                .peekable();
+            if results.peek().is_some() {
+                let mut supplied = HashSet::new();
+                for id in results {
+                    if !supplied.insert(id) {
+                        return StatefulCheckout::Rejected("Duplicate Claude Code tool result");
+                    }
+                }
+                let mut candidates = guard.entries.iter().enumerate().filter(|(_, entry)| {
+                    same_provider(entry)
+                        && entry.is_suspended()
+                        && entry.codex_thread == request.codex_thread
+                        && entry.handle.active_model() == model
+                        && entry.system_fingerprint == system_fingerprint
+                        && previous_response_id.map_or_else(
+                            || {
+                                conv_hashes
+                                    .after(entry.conversation_len, entry.conversation_hash)
+                                    .is_some()
+                            },
+                            |id| entry.last_response_id.as_deref() == Some(id),
+                        )
+                        && entry
+                            .pending_tool_call_ids
+                            .iter()
+                            .any(|id| supplied.contains(normalize_tool_call_stem(id)))
+                });
+                let Some((idx, _)) = candidates.next() else {
+                    return StatefulCheckout::Rejected(
+                        "Claude Code tool result has no matching live turn. Check the instance, conversation, model and call IDs",
+                    );
+                };
+                if candidates.next().is_some() {
+                    return StatefulCheckout::Rejected("Ambiguous Claude Code tool continuation");
+                }
+                let Some(entry) = guard.entries.get(idx) else {
+                    return StatefulCheckout::Rejected("Claude Code session is no longer active");
+                };
+                let missing = entry
+                    .pending_tool_call_ids
+                    .iter()
+                    .any(|id| !supplied.contains(normalize_tool_call_stem(id)));
+                if missing || supplied.len() != entry.pending_tool_call_ids.len() {
+                    return StatefulCheckout::Rejected(
+                        "Send exactly one result for every outstanding Claude Code tool call in this batch. The original turn is still waiting",
+                    );
+                }
+                if let Some(session) = guard.entries.remove(idx) {
+                    return StatefulCheckout::ResumedSuspended {
+                        delta_start: conv_hashes.end(session.conversation_len),
+                        session,
+                        mail_reply: None,
+                    };
+                }
+            }
+        }
+
         // 1. Priority match: suspended session awaiting tool results for its open turn.
         // The request answers its calls, so nobody else will come for it. If it does not fit, it
         // ends here, and a new session gets the whole history.
         if let Some(session) = guard.take_waiting(
             |entry| {
-                same_provider(entry)
+                dialect != StatefulDialect::ClaudeCode
+                    && same_provider(entry)
                     && entry.codex_thread == request.codex_thread
                     && matches_suspended_entry(entry, previous_response_id, conv_msgs, conv_hashes)
             },
@@ -328,16 +468,24 @@ impl StatefulSessionPool {
             };
         }
 
-        // 2. Prefix match: warm idle session at a completed turn boundary.
-        if let Some(idx) = guard.entries.iter().rposition(|entry| {
+        // An explicit Claude response names one PTY. Never let a newer
+        // conversation with the same visible text shadow it.
+        let mut candidates = guard.entries.iter().enumerate().rev().filter(|(_, entry)| {
             same_provider(entry)
                 && entry.codex_thread == request.codex_thread
                 && !entry.is_suspended()
+                && (dialect != StatefulDialect::ClaudeCode || entry.handle.active_model() == model)
                 && entry.system_fingerprint == system_fingerprint
                 && entry.tools_fingerprint == tools_fingerprint
                 && matches_idle_prefix(entry, previous_response_id, conv_hashes)
-        }) && let Some(session) = guard.entries.remove(idx)
-        {
+        });
+        let Some((idx, _)) = candidates.next() else {
+            return StatefulCheckout::ColdNew;
+        };
+        if dialect == StatefulDialect::ClaudeCode && candidates.next().is_some() {
+            return StatefulCheckout::Ambiguous;
+        }
+        if let Some(session) = guard.entries.remove(idx) {
             let delta_start = conv_hashes.end(session.conversation_len);
             return StatefulCheckout::WarmIdle {
                 session,
@@ -346,6 +494,74 @@ impl StatefulSessionPool {
         }
 
         StatefulCheckout::ColdNew
+    }
+
+    /// Get the login before checking the CLI. Eviction retires this handle
+    /// even if a check or a cold start has not returned to the pool yet.
+    pub fn claude_login(
+        &self,
+        id: &str,
+        generation: u64,
+    ) -> Option<Arc<liftgate_claude_tui::Login>> {
+        let mut pool = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((current, login)) = pool.logins.get(id) {
+            if *current > generation {
+                return None;
+            }
+            if *current == generation {
+                return Some(Arc::clone(login));
+            }
+            login.retire();
+        }
+        let login = Arc::new(liftgate_claude_tui::Login::default());
+        pool.logins
+            .insert(id.to_owned(), (generation, Arc::clone(&login)));
+        Some(login)
+    }
+
+    /// Reserve space before spawning, including checked-out and suspended PTYs.
+    /// The lease lives in the pump so cancelling a launch also releases it.
+    pub async fn reserve_claude(&self, id: &str) -> Option<Arc<ClaudeLease>> {
+        const PER_INSTANCE: usize = 2;
+        const GLOBAL: usize = 4;
+        for attempt in 0..2 {
+            let mut released = {
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.claude.retain(|(_, lease)| lease.strong_count() > 0);
+                let full = guard
+                    .claude
+                    .iter()
+                    .filter(|(provider, _)| provider == id)
+                    .count()
+                    >= PER_INSTANCE;
+                if !full && guard.claude.len() < GLOBAL.min(self.max_sessions) {
+                    let lease = Arc::new(ClaudeLease(self.claude_release.clone()));
+                    guard.claude.push((id.to_owned(), Arc::downgrade(&lease)));
+                    return Some(lease);
+                }
+                if attempt != 0 {
+                    return None;
+                }
+                let index = guard.entries.iter().position(|entry| {
+                    entry.dialect == StatefulDialect::ClaudeCode
+                        && !entry.is_suspended()
+                        && (!full || entry.provider_id == id)
+                })?;
+                // Subscribe before dropping the peer. Its pump owns the
+                // process until the runtime has actually aborted the task.
+                let released = self.claude_release.subscribe();
+                guard.entries.remove(index);
+                released
+            };
+            let _ = tokio::time::timeout(Duration::from_millis(800), released.changed()).await;
+        }
+        None
     }
 
     /// Parks a live session back into the bounded LRU pool after a completed or suspended step.
@@ -358,12 +574,24 @@ impl StatefulSessionPool {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
+        if matches!(&session.handle, DialectSessionHandle::ClaudeCode {stop,..} if stop.is_cancelled())
+        {
+            return;
+        }
         guard.evict_expired(session.last_active, self.idle_ttl);
         while guard.entries.len() >= self.max_sessions {
             if let Some(idle_pos) = guard.entries.iter().position(|e| !e.is_suspended()) {
                 guard.entries.remove(idle_pos);
+            } else if let Some(idx) = guard
+                .entries
+                .iter()
+                .position(|e| e.dialect != StatefulDialect::ClaudeCode)
+            {
+                guard.entries.remove(idx);
             } else {
-                guard.entries.pop_front();
+                // All slots belong to suspended Claude PTYs. The admission
+                // lease makes this impossible for a new Claude session.
+                return;
             }
         }
         guard.entries.push_back(session);
@@ -377,7 +605,9 @@ impl StatefulSessionPool {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let PoolInner { entries, processes } = &mut *guard;
+        let PoolInner {
+            entries, processes, ..
+        } = &mut *guard;
         let kept = keep.and_then(|key| processes.next(key));
         let (stay, end): (VecDeque<_>, VecDeque<_>) = entries.drain(..).partition(|entry| {
             entry.is_suspended()
@@ -417,6 +647,9 @@ impl StatefulSessionPool {
         guard
             .entries
             .retain(|entry| entry.provider_id != provider_id);
+        if let Some((_, login)) = guard.logins.remove(provider_id) {
+            login.retire();
+        }
         guard.processes.evict_provider(provider_id);
         before.saturating_sub(guard.entries.len())
     }
@@ -428,6 +661,9 @@ impl StatefulSessionPool {
             Err(p) => p.into_inner(),
         };
         let count = guard.entries.len();
+        for (_, (_, login)) in guard.logins.drain() {
+            login.retire();
+        }
         guard.entries.clear();
         guard.processes.clear();
         count
@@ -481,10 +717,11 @@ fn matches_idle_prefix(
     {
         return false;
     }
-    if let Some(prev_id) = previous_response_id
-        && entry.last_response_id.as_deref() == Some(prev_id)
-    {
-        return true;
+    if let Some(prev_id) = previous_response_id {
+        let exact = entry.last_response_id.as_deref() == Some(prev_id);
+        if exact || entry.dialect == StatefulDialect::ClaudeCode {
+            return exact;
+        }
     }
     conv_hashes
         .after(entry.conversation_len, entry.conversation_hash)

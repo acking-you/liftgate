@@ -1,0 +1,445 @@
+//! A capability lasts for one process, even when resuming the same native UUID.
+//! Authenticate before reading the body. Authorize input and tools synchronously
+//! so a failed consumer can never grant permission by accident.
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{Error, resume::ToolGuard};
+
+pub const MAX_BODY: usize = 2 * 1024 * 1024;
+const HOOK_QUEUE: usize = 32;
+const MAX_TOOL_IDS: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Window {
+    pub used_percentage: f64,
+    pub resets_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct Observation {
+    pub five_hour: Option<Window>,
+    pub seven_day: Option<Window>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Model {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "hook_event_name")]
+pub(crate) enum Hook {
+    SessionStart {
+        source: Option<String>,
+        model: Option<String>,
+        transcript_path: Option<std::path::PathBuf>,
+    },
+    UserPromptSubmit {
+        prompt: String,
+    },
+    MessageDisplay {
+        turn_id: String,
+        message_id: String,
+        index: u32,
+        delta: String,
+        #[serde(rename = "final")]
+        done: bool,
+    },
+    PreToolUse {
+        tool_name: String,
+        tool_use_id: Option<String>,
+    },
+    Stop {
+        last_assistant_message: Option<String>,
+    },
+    StopFailure {
+        error: String,
+        error_details: Option<String>,
+    },
+    Interrupt,
+}
+
+pub(crate) enum Callback {
+    Hook(Hook),
+    Status {
+        model: Model,
+        limits: Option<Observation>,
+    },
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    session_id: String,
+    prompt_id: Option<String>,
+    #[serde(flatten)]
+    hook: Hook,
+}
+
+#[derive(Deserialize)]
+struct Status {
+    session_id: String,
+    model: Model,
+    rate_limits: Option<Observation>,
+}
+
+#[derive(Default)]
+struct Gate {
+    expected: Option<crate::input::Expected>,
+    prompt_id: Option<String>,
+    active: bool,
+    tool_guard: Option<Arc<ToolGuard>>,
+    started: bool,
+    failed: bool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct Correlation {
+    // Each optional upstream id can appear at most once on each side. It never
+    // replaces a client call id or identifies a reply channel.
+    ids: HashMap<String, (bool, bool)>,
+    pending: usize,
+    displaying: bool,
+    active: bool,
+    tool_guard: Option<Arc<ToolGuard>>,
+}
+
+impl Correlation {
+    fn record(&mut self, id: Option<&str>, hook: bool) -> Result<(), Error> {
+        let Some(id) = id else { return Ok(()) };
+        if id.is_empty() || id.len() > 256 || self.ids.len() >= MAX_TOOL_IDS {
+            return Err(Error::Overflow);
+        }
+        let flags = self.ids.entry(id.to_owned()).or_default();
+        let flag = if hook { &mut flags.0 } else { &mut flags.1 };
+        if std::mem::replace(flag, true) {
+            return Err(Error::Unexpected);
+        }
+        if flags.0 {
+            if flags.1 {
+                if !hook {
+                    self.pending = self.pending.saturating_sub(1);
+                }
+            } else {
+                self.pending += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct ToolObservations {
+    state: Arc<Mutex<Correlation>>,
+    tools: Arc<HashSet<String>>,
+    stop: CancellationToken,
+}
+
+impl ToolObservations {
+    pub fn new(stop: CancellationToken, names: impl Iterator<Item = String>) -> Self {
+        Self {
+            tools: Arc::new(names.collect()),
+            state: Arc::default(),
+            stop,
+        }
+    }
+
+    /// Leave headroom for the CLI's own five-minute MCP deadline. A client
+    /// that abandoned one result cannot later finish a different tool batch.
+    pub async fn expired(&self) {
+        if tokio::time::timeout(std::time::Duration::from_secs(290), self.stop.cancelled())
+            .await
+            .is_err()
+        {
+            self.stop.cancel();
+        }
+    }
+
+    pub fn closed(&self) -> bool {
+        self.stop.is_cancelled()
+    }
+
+    pub async fn received(&self, name: &str, id: Option<&str>) -> Result<(), Error> {
+        let guard = {
+            let mut state = lock(&self.state);
+            if self.closed() || !state.active || !self.tools.contains(name) {
+                return Err(Error::Closed);
+            }
+            let Some(guard) = &state.tool_guard else {
+                return state.record(id, false);
+            };
+            Arc::clone(guard)
+        };
+        // MCP and PreToolUse have independent transports. Neither arrival
+        // order nor the presence of a tool_use_id is guaranteed.
+        guard.authorize(&self.stop).await?;
+        let mut state = lock(&self.state);
+        if self.closed()
+            || !state.active
+            || !state
+                .tool_guard
+                .as_ref()
+                .is_some_and(|g| Arc::ptr_eq(g, &guard))
+        {
+            return Err(Error::Closed);
+        }
+        state.record(id, false)
+    }
+
+    pub fn pending(&self) -> bool {
+        let state = lock(&self.state);
+        state.pending > 0 || state.displaying
+    }
+}
+
+struct Endpoint {
+    session: String,
+    secret: String,
+    gate: Mutex<Gate>,
+    stop: CancellationToken,
+    tx: mpsc::Sender<Callback>,
+    mode: bool,
+    tools: Option<ToolObservations>,
+}
+
+#[derive(Clone)]
+pub struct HookRegistry {
+    port: u16,
+    slots: Arc<Mutex<HashMap<String, Arc<Endpoint>>>>,
+}
+
+impl HookRegistry {
+    pub fn new(port: u16) -> Self {
+        Self {
+            port,
+            slots: Arc::default(),
+        }
+    }
+
+    pub fn authorize(&self, slot: &str, header: &[u8]) -> Option<Ingress> {
+        let endpoint = lock(&self.slots).get(slot)?.clone();
+        constant_time_eq::constant_time_eq(header, endpoint.secret.as_bytes())
+            .then_some(Ingress(endpoint))
+    }
+
+    pub(crate) fn register(
+        &self,
+        session: String,
+        mode: bool,
+        stop: CancellationToken,
+        tools: Option<ToolObservations>,
+    ) -> Result<Registration, Error> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| Error::Random)?;
+        let (tx, rx) = mpsc::channel(HOOK_QUEUE);
+        let slot = uuid::Uuid::new_v4().simple().to_string();
+        let endpoint = Arc::new(Endpoint {
+            session,
+            mode,
+            stop,
+            tools,
+            tx,
+            secret: URL_SAFE_NO_PAD.encode(bytes),
+            gate: Mutex::default(),
+        });
+        lock(&self.slots).insert(slot.clone(), endpoint.clone());
+        Ok(Registration {
+            registry: self.clone(),
+            slot,
+            endpoint,
+            rx,
+        })
+    }
+}
+
+/// A request with valid headers. Invalid bodies and queue overflow revoke the
+/// gate, including requests racing a failed or cancelled turn.
+pub struct Ingress(Arc<Endpoint>);
+
+impl Ingress {
+    pub async fn deliver(&self, body: &[u8], status: bool) -> Result<(), Error> {
+        if let Some(guard) = self.admit(body, status)? {
+            // The CLI blocks on this HTTP response. Do not acknowledge a
+            // tool until the record is durable and still belongs to this turn.
+            guard.authorize(&self.0.stop).await?;
+            let gate = lock(&self.0.gate);
+            if gate.failed
+                || !gate.active
+                || !gate
+                    .tool_guard
+                    .as_ref()
+                    .is_some_and(|g| Arc::ptr_eq(g, &guard))
+            {
+                return Err(Error::Closed);
+            }
+        }
+        Ok(())
+    }
+
+    fn admit(&self, body: &[u8], status: bool) -> Result<Option<Arc<ToolGuard>>, Error> {
+        let parsed = if status {
+            serde_json::from_slice::<Status>(body).map(|s| {
+                (
+                    s.session_id,
+                    None,
+                    Callback::Status {
+                        model: s.model,
+                        limits: s.rate_limits,
+                    },
+                )
+            })
+        } else {
+            serde_json::from_slice::<Envelope>(body)
+                .map(|e| (e.session_id, e.prompt_id, Callback::Hook(e.hook)))
+        };
+        let (sid, prompt_id, event) = parsed.map_err(|_| Error::Unexpected)?;
+        if sid != self.0.session {
+            return Err(Error::Unexpected);
+        }
+        let mut gate = lock(&self.0.gate);
+        if gate.failed
+            || (self.0.stop.is_cancelled() && !matches!(event, Callback::Hook(Hook::Interrupt)))
+        {
+            return Err(Error::Closed);
+        }
+        if prompt_id
+            .as_ref()
+            .is_some_and(|id| id.is_empty() || id.len() > 256)
+            || (gate.active
+                && gate
+                    .prompt_id
+                    .as_ref()
+                    .zip(prompt_id.as_ref())
+                    .is_some_and(|(a, b)| a != b))
+        {
+            return Err(Error::Unexpected);
+        }
+        let valid = match &event {
+            Callback::Status { .. } => true,
+            Callback::Hook(Hook::SessionStart { .. }) => {
+                !std::mem::replace(&mut gate.started, true)
+            }
+            Callback::Hook(Hook::UserPromptSubmit { prompt }) => {
+                let matches = gate
+                    .expected
+                    .take()
+                    .is_some_and(|expected| expected.matches(prompt));
+                gate.active = matches;
+                gate.prompt_id = prompt_id;
+                if let Some(tools) = &self.0.tools {
+                    lock(&tools.state).active = matches;
+                }
+                matches
+            }
+            Callback::Hook(Hook::PreToolUse {
+                tool_name,
+                tool_use_id,
+            }) => {
+                gate.active
+                    && if tool_name == "REPL" {
+                        self.0.mode
+                    } else if let Some(tools) = &self.0.tools {
+                        tool_name
+                            .strip_prefix("mcp__lg__")
+                            .is_some_and(|name| tools.tools.contains(name))
+                            && lock(&tools.state)
+                                .record(tool_use_id.as_deref(), true)
+                                .is_ok()
+                    } else {
+                        false
+                    }
+            }
+            Callback::Hook(Hook::MessageDisplay { done, .. }) => {
+                if let Some(tools) = &self.0.tools {
+                    lock(&tools.state).displaying = !done;
+                }
+                gate.active
+            }
+            Callback::Hook(Hook::Stop { .. } | Hook::StopFailure { .. } | Hook::Interrupt) => {
+                gate.active
+            }
+        };
+        let guard = match &event {
+            Callback::Hook(Hook::PreToolUse { .. }) => gate.tool_guard.clone(),
+            _ => None,
+        };
+        if !valid || self.0.tx.try_send(event).is_err() {
+            gate.failed = true;
+            self.0.stop.cancel();
+            return Err(Error::Unexpected);
+        }
+        Ok(guard)
+    }
+}
+
+pub(crate) struct Registration {
+    registry: HookRegistry,
+    slot: String,
+    endpoint: Arc<Endpoint>,
+    pub rx: mpsc::Receiver<Callback>,
+}
+
+impl Registration {
+    pub fn url(&self) -> String {
+        format!(
+            "http://127.0.0.1:{}/claude/{}",
+            self.registry.port, self.slot
+        )
+    }
+
+    pub fn credentials(&self) -> (u16, &str, &str) {
+        (self.registry.port, &self.slot, &self.endpoint.secret)
+    }
+
+    pub fn expect(&self, input: crate::input::Expected, guard: Option<Arc<ToolGuard>>) {
+        let mut gate = lock(&self.endpoint.gate);
+        gate.expected = Some(input);
+        gate.tool_guard = guard.clone();
+        if let Some(tools) = &self.endpoint.tools {
+            *lock(&tools.state) = Correlation {
+                tool_guard: guard,
+                ..Correlation::default()
+            };
+        }
+    }
+
+    pub fn finish(&self) -> Option<String> {
+        let mut gate = lock(&self.endpoint.gate);
+        gate.active = false;
+        gate.tool_guard = None;
+        if let Some(tools) = &self.endpoint.tools {
+            let mut state = lock(&tools.state);
+            state.active = false;
+            state.tool_guard = None;
+        }
+        gate.prompt_id.take()
+    }
+
+    pub fn tool_refusal(&self) -> Option<Error> {
+        lock(&self.endpoint.gate).tool_guard.as_ref()?.refusal()
+    }
+
+    pub fn failed(&self) -> bool {
+        lock(&self.endpoint.gate).failed
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        lock(&self.endpoint.gate).failed = true;
+        self.endpoint.stop.cancel();
+        self.finish();
+        lock(&self.registry.slots).remove(&self.slot);
+    }
+}

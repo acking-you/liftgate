@@ -31,8 +31,8 @@ const MAX_CHILD_CAPTURE_BYTES: u64 = 128 * 1024;
 
 /// Pluggable OS child process-group / Job Object supervisor injected by the host runtime.
 pub trait ChildGroupSupervisor: Send + Sync {
-    /// Applies pre-spawn process isolation settings (`process_group(0)` / Win32 creation flags).
-    fn configure_command(&self, cmd: &mut Command);
+    /// Starts the child with the host's process isolation and supervision hooks.
+    fn spawn(&self, cmd: Command) -> std::io::Result<Child>;
 
     /// Attaches an RAII process-group / Win32 Job Object guard kept alive until the child exits.
     fn attach_guard(&self, child: &Child) -> Option<Box<dyn Send + Sync>>;
@@ -43,10 +43,11 @@ pub trait ChildGroupSupervisor: Send + Sync {
 pub struct DefaultChildSupervisor;
 
 impl ChildGroupSupervisor for DefaultChildSupervisor {
-    fn configure_command(&self, cmd: &mut Command) {
+    fn spawn(&self, mut cmd: Command) -> std::io::Result<Child> {
         cmd.kill_on_drop(true)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_PAGER", "cat");
+            .env("GIT_PAGER", "cat")
+            .spawn()
     }
 
     fn attach_guard(&self, _child: &Child) -> Option<Box<dyn Send + Sync>> {
@@ -469,10 +470,8 @@ async fn spawn_and_capture(
     {
         cmd.env("PATH", path_env);
     }
-    supervisor.configure_command(&mut cmd);
-
-    let mut child = cmd
-        .spawn()
+    let mut child = supervisor
+        .spawn(cmd)
         .map_err(|e| format!("failed to spawn `{}`: {e}", resolved.program.display()))?;
     let _group_guard = supervisor.attach_guard(&child);
 

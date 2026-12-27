@@ -181,7 +181,9 @@ pub async fn ensure_gateway_ready_for_provider_target(
     };
 
     let registry = state_paths.read_provider_registry();
-    let provider = explicit_prov.as_ref().unwrap_or(&registry.active_provider);
+    let provider = explicit_prov
+        .as_ref()
+        .unwrap_or_else(|| registry.effective_active());
     let allow_missing_agy = provider.as_str() != ProviderId::AGY;
     let mut target = ensure_local_gateway(
         state_paths,

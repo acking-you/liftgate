@@ -151,7 +151,7 @@ function isAuthFailure(err: unknown): boolean {
  * newest request per provider, across every mounted panel, may commit its answer. A gateway
  * without the endpoint is not asked again until the client or the gateway version changes.
  */
-function useProviderQuotas(targets: readonly Target[], gatewayVersion: string, watching: boolean) {
+function useProviderQuotas(targets: readonly Target[], gatewayVersion: string, watching: boolean, single: boolean) {
   const { client } = useGateway();
   const [rows, setRows] = useState<Record<string, Row>>({});
   const [unsupported, setUnsupported] = useState(() => sharedOf(client).unsupported === gatewayVersion);
@@ -199,8 +199,9 @@ function useProviderQuotas(targets: readonly Target[], gatewayVersion: string, w
               : { account, quota: null, stale: null, requestError: null, absent: false };
           return { ...prev, [id]: row };
         });
+        // Only clicking refresh in an individual inspector explicitly targets that CLI.
         client
-          .quota({ provider: id, refresh: force, cacheOnly })
+          .quota({ provider: id, refresh: force, cacheOnly, background: !single || !loud })
           .then(
             (report) => {
               if (!owns()) return;
@@ -261,7 +262,7 @@ function useProviderQuotas(targets: readonly Target[], gatewayVersion: string, w
           });
       }
     },
-    [client],
+    [client, single],
   );
 
   useEffect(() => {
@@ -809,6 +810,7 @@ export function useQuota(provider?: ProviderTelemetrySummary, watching = true): 
     targets,
     snapshot?.gateway_version ?? "",
     watching,
+    !!provider,
   );
   useRefreshAfterTurns(callsKey(snapshot?.usage), refreshQuietly, provider?.id);
 

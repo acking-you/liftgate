@@ -345,7 +345,7 @@ impl ProviderRuntimeRegistry {
             provider_id: id(),
             source,
         };
-        let mut child = cmd.spawn().map_err(logout_error)?;
+        let mut child = crate::job::spawn_group(cmd).map_err(logout_error)?;
         let _group = liftgate_provider_stateful::job::ProcessGroupGuard::attach(&child).ok();
         let status = tokio::time::timeout(PI_LOGOUT_TIMEOUT, child.wait())
             .await

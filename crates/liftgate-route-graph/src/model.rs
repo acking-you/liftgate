@@ -707,6 +707,24 @@ pub struct RoutingConfig {
 }
 
 impl RoutingConfig {
+    /// Literal selections only. A pool expanded from the available instances
+    /// must not itself cause the gateway to start their CLIs.
+    #[must_use]
+    pub fn names_instance(&self, id: &ProviderId) -> bool {
+        fn contains(node: &Node, id: &ProviderId) -> bool {
+            (node.kind == NodeKind::Instance && node.instance.as_ref() == Some(id))
+                || node.children().iter().any(|child| contains(child, id))
+        }
+        self.graphs.values().any(|graph| {
+            graph.preferred.as_ref() == Some(id)
+                || contains(&graph.root, id)
+                || graph
+                    .model_groups
+                    .values()
+                    .any(|group| group.members.iter().any(|member| &member.instance == id))
+        })
+    }
+
     /// The built-in default graph and nothing else.
     #[must_use]
     pub fn builtin() -> Self {
