@@ -48,18 +48,20 @@ def macos(stage, output, arch):
     frameworks = app / "Contents/Frameworks"
     ffi = frameworks / "libliftgate_sidebar_ffi.dylib"
     shutil.copy2(require(output / ffi.name), ffi)
-    run("install_name_tool", "-id", f"@rpath/{ffi.name}", ffi)
-    run("lipo", "-verify_arch", arch, ffi)
-    run("codesign", "--force", "--sign", "-", ffi)
 
     # A universal host with a single-arch FFI can start in the wrong
     # architecture. Thin the runner and every nested framework together.
     def thin(binary):
         binary = require(binary).resolve()
-        run("lipo", "-verify_arch", arch, binary)
-        if len(subprocess.check_output(["lipo", "-archs", binary]).split()) > 1:
+        archs = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
+        if arch not in archs:
+            raise SystemExit(f"{binary.name} has {archs}, expected {arch}")
+        if len(archs) > 1:
             run("lipo", binary, "-thin", arch, "-output", binary)
 
+    thin(ffi)
+    run("install_name_tool", "-id", f"@rpath/{ffi.name}", ffi)
+    run("codesign", "--force", "--sign", "-", ffi)
     thin(app / "Contents/MacOS/liftgate_sidebar")
     for name in ("App", "FlutterMacOS", "cnativeapi"):
         require(frameworks / f"{name}.framework" / name)
@@ -129,7 +131,7 @@ def main():
         parser.error("build on the target architecture")
     version = []
     if args.tag:
-        match = re.fullmatch(r"sidebar-v([0-9]+\.[0-9]+\.[0-9]+)(?:-[A-Za-z0-9.-]+)?", args.tag)
+        match = re.fullmatch(r"sidebar-v([0-9]+\.[0-9]+\.[0-9]+)(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", args.tag)
         if not match:
             parser.error("expected sidebar-vX.Y.Z with an optional prerelease suffix")
         version = ["--build-name", match[1]]

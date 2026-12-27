@@ -13,7 +13,7 @@ import threading
 import time
 
 
-def windows_size(pid):
+def windows_frame(pid):
     import ctypes as c
     from ctypes import wintypes as w
 
@@ -40,18 +40,36 @@ def windows_size(pid):
     style = user.GetWindowLongW(hwnd, -20)
     if style & 0x88 != 0x88:  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         raise RuntimeError("Expected a topmost tool window")
-    user.GetWindowRect(hwnd, c.byref(rect))
+    class MonitorInfo(c.Structure):
+        _fields_ = [("size", w.DWORD), ("monitor", w.RECT), ("work", w.RECT), ("flags", w.DWORD)]
+
+    user.MonitorFromWindow.restype = w.HANDLE
+    info = MonitorInfo(c.sizeof(MonitorInfo))
+    monitor = user.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+    if not user.GetMonitorInfoW(w.HANDLE(monitor), c.byref(info)) or not user.GetWindowRect(hwnd, c.byref(rect)):
+        raise c.WinError(c.get_last_error())
     scale = user.GetDpiForWindow(hwnd) / 96
-    return (rect.right - rect.left) / scale, (rect.bottom - rect.top) / scale
+    # Report logical dimensions, then insets from each edge of the work area.
+    return tuple(n / scale for n in (
+        rect.right - rect.left, rect.bottom - rect.top,
+        rect.left - info.work.left, rect.top - info.work.top,
+        info.work.right - rect.right, info.work.bottom - rect.bottom,
+    ))
 
 
-def macos_size(pid):
+def macos_frame(pid):
     source = """
-import CoreGraphics
+import AppKit
+let screens = NSScreen.screens
+let top = screens.first?.frame.maxY ?? 0
 let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]] ?? []
 for row in rows where row[kCGWindowOwnerPID as String] as? Int == PID {
-  if let b = row[kCGWindowBounds as String] as? [String:Double], let w = b["Width"], w > 150, let h = b["Height"] {
-    print(w,h)
+  if let b = row[kCGWindowBounds as String] as? [String:Double], let w = b["Width"], w > 150, let h = b["Height"],
+     let x = b["X"], let y = b["Y"] {
+    let frame = NSRect(x: x, y: top-y-h, width: w, height: h)
+    if let work = screens.first(where: { $0.frame.contains(NSPoint(x:frame.midX, y:frame.midY)) })?.visibleFrame {
+      print(w, h, frame.minX-work.minX, work.maxY-frame.maxY, work.maxX-frame.maxX, frame.minY-work.minY)
+    }
   }
 }
 """
@@ -61,18 +79,24 @@ for row in rows where row[kCGWindowOwnerPID as String] as? Int == PID {
     return max((tuple(map(float, row.split())) for row in sizes.splitlines()), default=None)
 
 
-def check_window(child, expanded):
+def check_window(child, expanded, edge):
     if sys.platform == "linux":
         return  # the test X server has no window manager
-    size = windows_size if sys.platform == "win32" else macos_size
+    frame = windows_frame if sys.platform == "win32" else macos_frame
     deadline = time.monotonic() + 25
     while child.poll() is None:
-        bounds = size(child.pid)
-        if bounds and (bounds[1] > 240) == expanded and bounds[1] >= 35:
-            print(f"Sidebar pid={child.pid}, expanded={expanded}, size={bounds}", flush=True)
-            return
+        bounds = frame(child.pid)
+        if bounds:
+            width, height, left, top, right, bottom = bounds
+            inside = min(left, top, right, bottom) >= -1
+            docked = (abs(left-right) <= 3 and abs(top-6) <= 2 if edge == "top"
+                      else abs(right-16) <= 2 and abs(bottom-14) <= 2)
+            sized = (width >= 320 and height >= 240) if expanded else (280 <= width <= 305 and 35 <= height <= 52)
+            if inside and docked and sized:
+                print(f"Sidebar pid={child.pid}, expanded={expanded}, edge={edge}, frame={bounds}", flush=True)
+                return
         if time.monotonic() > deadline:
-            raise RuntimeError(f"Unexpected window bounds {bounds}, expanded={expanded}")
+            raise RuntimeError(f"Unexpected window bounds {bounds}, expanded={expanded}, edge={edge}")
         time.sleep(0.15)
     raise RuntimeError(f"Sidebar exited early with {child.returncode}")
 
@@ -127,7 +151,9 @@ def verify(archive, cli, tag=None):
             return json.loads(subprocess.check_output([cli, *args, "--json"], env=env, timeout=90))
 
         try:
-            lg("install", "sidebar", "--check", "--version", tag)
+            check = lg("install", "sidebar", "--check", "--version", tag)
+            if check["installed"] or not check["update_available"] or lg("sidebar", "status")["installed"]:
+                raise RuntimeError("Checking a release must not install it")
             report = lg("install", "sidebar", "--version", tag)
             status = lg("sidebar", "status")
             if report["sha256"] != digest or not status["installed"] or status["manifest"]["tag"] != tag:
@@ -141,10 +167,18 @@ def verify(archive, cli, tag=None):
                 try:
                     if not read.wait(25):
                         raise RuntimeError(f"No authenticated gateway check, exit={child.poll()}")
-                    check_window(child, False)
-                    subprocess.run([cli, "sidebar", "--foreground", "--expanded", *args],
-                                   check=True, timeout=25, env=env)
-                    check_window(child, True)
+                    edge = "top" if sys.platform == "darwin" else "bottom-right"
+                    check_window(child, False, edge)
+                    blocked = subprocess.run([cli, "uninstall", "sidebar", "--json"], env=env,
+                                             capture_output=True, timeout=15)
+                    if not blocked.returncode or not exe.is_file():
+                        raise RuntimeError("A running installation was removable")
+                    if lg("sidebar", "update", "--check", "--version", tag)["update_available"]:
+                        raise RuntimeError("An identical release was marked as an update")
+                    opposite = "bottom-right" if edge == "top" else "top"
+                    subprocess.run([cli, "sidebar", "--install", "--foreground", "--expanded",
+                                    "--edge", opposite, *args], check=True, timeout=25, env=env)
+                    check_window(child, True, opposite)
                     if child.poll() is not None:
                         raise RuntimeError("Original sidebar did not survive reactivation")
                 finally:
@@ -155,4 +189,4 @@ def verify(archive, cli, tag=None):
                 raise RuntimeError("Uninstall left a launchable bundle")
         finally:
             server.shutdown()
-    print("Verified install, gateway request, window reuse and uninstall")
+    print("Verified check, install, gateway request, in-use lock, window reuse and uninstall")
