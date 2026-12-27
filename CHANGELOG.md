@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Run `lg install sidebar --launch` to install the optional desktop panel for usage, estimated cost and quota. Open it again with `lg sidebar`. The panel has its own checksummed releases for macOS, Windows and Linux.
+- Use `lg sidebar snapshot --json` to read the same gateway data without a GUI. Only `--refresh` requests a live quota probe.
+
 ## [0.3.65] - 2026-12-27
 
 ### Added

@@ -136,10 +136,12 @@ lg cc -P grok                    # 本次会话使用你的 Grok 订阅
 lg provider login openai         # 隐藏输入保存 API 密钥并测试
 lg web                           # 再次打开面板
 lg quota                         # 查看套餐剩余额度和重置时间
-lg sidebar install               # 安装 Flutter+Rust 悬浮侧边栏 HUD（SHA-256 校验）
-lg sidebar                       # 启动悬浮侧边栏（macOS 顶部悬浮条；Windows/Linux 右下角可收缩条）
+lg install sidebar --launch      # 可选，安装并打开桌面用量与配额面板
+lg sidebar                       # 再次打开，已有窗口会直接展开
 lg resources                     # 查看网关的推荐值、手动设置与生效值
 ```
+
+[桌面侧边栏](docs/usage.zh-CN.md#桌面侧边栏)默认在 macOS 屏幕顶部、Windows 和 Linux 工作区右下角显示。运行 `lg sidebar update` 可单独更新侧边栏。
 
 本机默认免密。用 SSH 管理服务器时，也可以运行 `lg agy login`。使用[远端网关](docs/remote.zh-CN.md)时，运行 `lg remote add sg 192.0.2.7` 配对一次，之后直接用 `lg cx` 或 `lg cc`。用 `lg remote local` 切回本机。网关会按内存和 CPU [自动调整资源限制](docs/resources.zh-CN.md)。各客户端的工具调用和审批区别见[本机工具和远端模型](docs/harness-tools.zh-CN.md)。
 

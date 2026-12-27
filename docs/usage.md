@@ -1049,6 +1049,29 @@ To use your WorkBuddy plan as a provider instead, see
 Point an OpenAI Responses client at `http://127.0.0.1:8787/v1` and an Anthropic
 Messages client at `http://127.0.0.1:8787` ([API](api.md)).
 
+## Desktop sidebar
+
+To see usage and quota without keeping a browser open, run the following commands
+on the desktop where you want the panel. A remote gateway does not need the GUI.
+
+```sh
+lg install sidebar --launch
+lg sidebar                       # open again or expand the existing panel
+lg sidebar --remote work         # use a saved gateway
+lg sidebar --edge top --lang en --expanded
+lg sidebar snapshot --json       # works without the desktop package
+```
+
+Click the bar or tray icon to toggle the panel. Right-click the tray icon to quit
+before updating with `lg sidebar update`. Check the installed version and paths
+with `lg sidebar status`. Remove the app with `lg uninstall sidebar`, adding
+`--purge` to delete the panel's preferences.
+
+The panel reads cached quota on a timer. Use the refresh button or
+`lg sidebar snapshot --refresh` for an explicit live probe. See the
+[sidebar guide](../sidebar/README.md) for shortcuts, display placement, version
+selection and troubleshooting.
+
 ## Dashboard
 
 - **Overview** shows request latency, TTFT, price or credits and the tools each turn used. A neutral `CodeMode · exec ×0` means the contract was enabled and the gateway recorded no orchestrator calls for that turn. A positive count shows recorded calls, including failed attempts. Counts inside a script refer to recognizable call sites. Loops, branches and dynamic calls can change what actually ran.

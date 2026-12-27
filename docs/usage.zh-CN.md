@@ -710,6 +710,45 @@ WorkBuddy 条目（或任何 Responses 客户端）发送的 `max_output_tokens`
 
 OpenAI Responses 客户端指向 `http://127.0.0.1:8787/v1`，Anthropic Messages 客户端指向 `http://127.0.0.1:8787`（见 [API](api.md)）。
 
+## 桌面侧边栏
+
+在需要显示悬浮条的电脑上安装即可。连接远程网关时，服务器无需安装桌面组件。
+
+```sh
+lg install sidebar --launch                 # 首次安装，校验 SHA-256 后启动
+lg sidebar                                  # 再次打开，同一状态目录和目标复用已有窗口
+lg sidebar --install                        # 缺少组件时才安装
+lg sidebar --remote work                    # 使用已保存的远程网关
+lg sidebar --edge top --lang zh --expanded  # 本次从顶部展开，使用中文
+lg sidebar snapshot --json                  # 无需桌面组件，适合脚本读取
+```
+
+| 系统 | 默认位置 | 全局快捷键 |
+| --- | --- | --- |
+| macOS | 工作区顶部居中 | `⌘ Shift L` |
+| Windows、Linux | 工作区右下角 | `Ctrl Shift L` |
+
+单击悬浮条或托盘图标展开，右键点图标可刷新或退出。快捷键被占用时仍可使用悬浮条。
+在详情页按 `Esc` 返回总览，再按一次收起。默认失焦收起，点图钉可以保持展开。
+设置里可切换位置、语言、刷新间隔和未验证实例的显示方式。命令行传入的 `--lang`
+和 `--edge` 只影响本次窗口。通过底部网关菜单可切换目标，或恢复跟随启动参数和 CLI 默认设置。
+
+自动刷新只读取缓存。点击刷新、在窗口中按 `⌘ R` 或 `Ctrl R`、运行
+`lg sidebar snapshot --refresh` 才会主动请求实时配额。费用是估算值，历史数据
+缺失时显示 `—`。点击 Web 入口打开当前网关的控制台，HTTPS 网关使用浏览器自己的登录状态。
+
+```sh
+lg sidebar status                           # 查看版本、路径与安装状态
+lg sidebar update --check                   # 仅检查更新
+lg sidebar update                           # 先从托盘退出，再更新
+lg uninstall sidebar                        # 保留侧边栏偏好
+lg uninstall sidebar --purge                # 同时删除偏好，保留网关和账号设置
+```
+
+侧边栏有[独立的发布流程](../sidebar/README.md#release-process)，`lg upgrade` 更新 CLI。
+安装器默认选择稳定版，`--prerelease` 允许预发布版，`--version sidebar-vX.Y.Z`
+指定版本。若启动异常，用 `lg sidebar --foreground` 查看诊断信息。
+
 ## 监控面板
 
 - **总览**按请求显示 TTFT、总耗时、费用或积分和工具明细。灰色的 `CodeMode · exec ×0` 表示本轮已开启 CodeMode，网关未记录到编排器调用。大于零的数字表示记录到的调用次数，包括失败的尝试。脚本内另列可识别的调用位置，循环、分支和动态调用会影响实际运行次数。
