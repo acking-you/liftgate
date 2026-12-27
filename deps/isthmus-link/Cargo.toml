@@ -1,0 +1,29 @@
+[package]
+name = "isthmus-link"
+version = "0.1.9"
+edition = "2024"
+license = "MIT"
+description = "Isthmus between computers: the service that joins discovery, pairing, sessions and transfers, and the status the window shows"
+publish = false
+
+[workspace]
+
+[dependencies]
+fs4 = "0.13.1"
+isthmus-core = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-discovery = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-files = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-identity = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-pairing = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-path = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-platform = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-protocol = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-store = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-link-wire = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-state-file = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+snafu = "0.9.2"
+socket2 = { version = "0.6.5", features = ["all"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "fs", "io-util", "time", "sync", "macros"] }
+tracing = "0.1"
