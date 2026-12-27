@@ -2486,6 +2486,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-sidebar-core"
+version = "0.3.64"
+dependencies = [
+ "liftgate-cli-args",
+ "liftgate-core",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "liftgate-sidebar-ffi"
+version = "0.3.64"
+dependencies = [
+ "liftgate-sidebar-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "liftgate-sidebar-install"
+version = "0.3.64"
+dependencies = [
+ "flate2",
+ "liftgate-cli-args",
+ "liftgate-core",
+ "liftgate-state-file",
+ "liftgate-transfer-progress",
+ "liftgate-upgrade",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+ "zip",
+]
+
+[[package]]
 name = "liftgate-spill"
 version = "0.3.64"
 dependencies = [
@@ -2585,6 +2629,8 @@ dependencies = [
  "liftgate-routing",
  "liftgate-routing-cli",
  "liftgate-server",
+ "liftgate-sidebar-core",
+ "liftgate-sidebar-install",
  "liftgate-transfer-progress",
  "liftgate-types",
  "ratatui",

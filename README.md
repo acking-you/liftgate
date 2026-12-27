@@ -168,6 +168,8 @@ lg cc -P grok                    # this session on your Grok plan
 lg provider login openai         # store an API key (hidden prompt) and test it
 lg web                           # reopen the dashboard
 lg quota                         # show subscription windows and reset times
+lg sidebar install               # install the Flutter+Rust floating sidebar HUD (SHA-256 verified)
+lg sidebar                       # launch the HUD (top bar on macOS; bottom-right bar on Win/Linux)
 lg resources                     # inspect automatic sizing and overrides
 ```
 

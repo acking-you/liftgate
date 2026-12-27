@@ -309,6 +309,10 @@ async fn dispatch(
             render::run_doctor(&state_paths, args).await?;
             Ok(0)
         }
+        Some(Commands::Sidebar(args)) => {
+            render::run_sidebar(&state_paths, args).await?;
+            Ok(0)
+        }
         Some(Commands::Upgrade(args)) => {
             render::run_upgrade(&state_paths, args).await?;
             Ok(0)

@@ -115,6 +115,9 @@ members = [
     "crates/liftgate-config-defaults",
     "crates/liftgate-cli-args",
     "crates/liftgate-core",
+    "crates/liftgate-sidebar-core",
+    "crates/liftgate-sidebar-ffi",
+    "crates/liftgate-sidebar-install",
     "crates/liftgate-cli-ui",
     "crates/liftgate-routing-cli",
     "crates/liftgate-tui",
@@ -252,6 +255,8 @@ liftgate-config-defaults = { path = "crates/liftgate-config-defaults" }
 liftgate-cli-args = { path = "crates/liftgate-cli-args" }
 liftgate-browser-bridge = { path = "crates/liftgate-browser-bridge" }
 liftgate-core = { path = "crates/liftgate-core", default-features = false }
+liftgate-sidebar-core = { path = "crates/liftgate-sidebar-core" }
+liftgate-sidebar-install = { path = "crates/liftgate-sidebar-install" }
 liftgate-cli-ui = { path = "crates/liftgate-cli-ui", default-features = false }
 liftgate-routing-cli = { path = "crates/liftgate-routing-cli", default-features = false }
 liftgate-tui = { path = "crates/liftgate-tui", default-features = false }

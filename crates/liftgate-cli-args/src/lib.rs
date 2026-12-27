@@ -243,6 +243,10 @@ pub enum Commands {
     /// Show plan allowances from the selected gateway. Use --refresh for a new reading.
     Quota(QuotaArgs),
 
+    /// Install, inspect, or launch the cross-platform Flutter+Rust Liftgate floating sidebar HUD.
+    #[command(visible_aliases = ["hud", "bar", "panel"])]
+    Sidebar(SidebarArgs),
+
     /// Check GitHub Releases and automatically upgrade `lg` and `liftgate` with SHA-256 verification.
     #[command(visible_aliases = ["update", "self-update", "upg"])]
     Upgrade(UpgradeArgs),

@@ -255,6 +255,17 @@ impl StatePaths {
         self.root.join("desktop-journals")
     }
 
+    #[must_use]
+    pub fn sidebar_dir(&self) -> PathBuf {
+        self.root.join("sidebar")
+    }
+
+    pub fn ensure_sidebar_dir(&self) -> Result<PathBuf, CliError> {
+        let dir = self.sidebar_dir();
+        ensure_private_dir(&dir)?;
+        Ok(canonicalize_clean(&dir))
+    }
+
     pub fn ensure_root_dir(&self) -> Result<(), CliError> {
         ensure_private_dir(&self.root)
     }

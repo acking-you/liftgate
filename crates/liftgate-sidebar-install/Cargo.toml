@@ -1,0 +1,28 @@
+[package]
+name = "liftgate-sidebar-install"
+description = "GitHub Release discovery, SHA-256 verified installation, and cross-platform launcher for the Liftgate Sidebar HUD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+flate2.workspace = true
+liftgate-cli-args.workspace = true
+liftgate-core.workspace = true
+liftgate-state-file.workspace = true
+liftgate-transfer-progress.workspace = true
+liftgate-upgrade.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+uuid.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }

@@ -252,6 +252,7 @@ jobs:
           sh -n scripts/ci/install-cargo-fork.sh
           bash -n scripts/ci/setup-release-toolchain.sh
           bash -n scripts/ci/check-rust.sh
+          bash -n scripts/release/build-sidebar.sh
 
       - name: Test Rust package selection
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v

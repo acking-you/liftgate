@@ -1,0 +1,211 @@
+name: Sidebar Release
+
+on:
+  push:
+    tags:
+      - "sidebar-v[0-9]+.[0-9]+.[0-9]+"
+      - "sidebar-v[0-9]+.[0-9]+.[0-9]+-*"
+      - "v[0-9]+.[0-9]+.[0-9]+-sidebar"
+  pull_request:
+    paths:
+      - "sidebar/**"
+      - "crates/liftgate-sidebar-core/**"
+      - "crates/liftgate-sidebar-ffi/**"
+      - "crates/liftgate-sidebar-install/**"
+      - "scripts/release/build-sidebar.*"
+      - ".github/workflows/sidebar-release.yml"
+  workflow_dispatch:
+    inputs:
+      publish_draft:
+        description: "Create or update a draft GitHub Release on a sidebar tag; branches are dry runs"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: sidebar-release-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  FLUTTER_VERSION: "3.50.1"
+
+jobs:
+  check:
+    name: Flutter Analyze & Test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Install Linux desktop headers for nativeapi hook
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libx11-dev libxi-dev libayatana-appindicator3-dev
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Analyze & Test Flutter Sidebar
+        working-directory: sidebar
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+  build:
+    name: Build Sidebar (${{ matrix.platform.target }})
+    needs: check
+    runs-on: ${{ matrix.platform.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            ext: tar.gz
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install Linux Flutter desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libx11-dev libxi-dev libayatana-appindicator3-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.platform.target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: sidebar-ffi-${{ runner.os }}-${{ matrix.platform.target }}
+          cache-workspace-crates: true
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build & Package (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/release/build-sidebar.sh "${{ matrix.platform.target }}" dist
+
+      - name: Build & Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -File scripts/release/build-sidebar.ps1 -Target "${{ matrix.platform.target }}" -OutDir dist
+
+      - name: Upload sidebar bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: pkg-sidebar-${{ matrix.platform.target }}
+          path: dist/liftgate-sidebar-${{ matrix.platform.target }}.${{ matrix.platform.ext }}
+          if-no-files-found: error
+
+  checksums:
+    name: Generate Sidebar SHA256SUMS
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-sidebar-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          LC_ALL=C sha256sum liftgate-sidebar-* | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sidebar-checksums
+          path: release-assets/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: Publish Sidebar GitHub Release
+    needs: checksums
+    if: startsWith(github.ref, 'refs/tags/') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-sidebar-*
+          merge-multiple: true
+          path: release-assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: sidebar-checksums
+          path: release-assets
+
+      - name: Write sidebar release notes
+        shell: bash
+        run: |
+          cat <<EOF > release_notes.md
+          ## Liftgate Sidebar ${{ github.ref_name }}
+
+          Cross-platform Flutter + Rust floating HUD for Liftgate account instances, plan quotas, cost analytics, and authenticated Web Dashboard quick links.
+
+          - **macOS**: Top-center collapsible floating bar + menu bar tray (`aarch64-apple-darwin`, `x86_64-apple-darwin`)
+          - **Windows**: Bottom-right collapsible floating bar + system tray (`x86_64-pc-windows-msvc`)
+          - **Linux**: Bottom-right collapsible floating bar + system tray (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`)
+
+          ### Install via Liftgate CLI
+
+          \`\`\`bash
+          lg sidebar install
+          lg sidebar
+          \`\`\`
+          EOF
+
+      - name: Create or update Sidebar GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Liftgate Sidebar ${{ github.ref_name }}
+          body_path: release_notes.md
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') }}
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: release-assets/*

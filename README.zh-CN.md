@@ -136,6 +136,8 @@ lg cc -P grok                    # 本次会话使用你的 Grok 订阅
 lg provider login openai         # 隐藏输入保存 API 密钥并测试
 lg web                           # 再次打开面板
 lg quota                         # 查看套餐剩余额度和重置时间
+lg sidebar install               # 安装 Flutter+Rust 悬浮侧边栏 HUD（SHA-256 校验）
+lg sidebar                       # 启动悬浮侧边栏（macOS 顶部悬浮条；Windows/Linux 右下角可收缩条）
 lg resources                     # 查看网关的推荐值、手动设置与生效值
 ```
 

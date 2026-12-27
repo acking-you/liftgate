@@ -1,0 +1,31 @@
+name: liftgate_sidebar
+description: "Cross-platform Flutter+Rust floating sidebar HUD for Liftgate account instances, plan quotas, and usage analytics."
+publish_to: 'none'
+version: 0.3.64+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  ffi: ^2.2.0
+  flutter_svg: ^2.6.0
+  nativeapi: ^0.6.4
+  nativeapi_flutter: ^0.6.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [android, ios]
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icons/

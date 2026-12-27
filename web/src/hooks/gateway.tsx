@@ -53,16 +53,20 @@ function initialConnection(): ConnectionConfig {
     const params = new URLSearchParams(hash.slice(1));
     hashKey = params.get("api_key")?.trim() || undefined;
     hashBase = params.get("base_url")?.trim().replace(/\/+$/, "") || undefined;
-    if (hashKey !== undefined || hashBase !== undefined) {
+    const hashRoute = params.get("route")?.trim() || undefined;
+    if (hashKey !== undefined || hashBase !== undefined || hashRoute !== undefined) {
       if (hashKey) writeStorage(STORAGE_API_KEY, hashKey);
       if (hashBase) writeStorage(STORAGE_BASE_URL, hashBase);
       params.delete("api_key");
       params.delete("base_url");
+      params.delete("route");
+      const routeFragment =
+        hashRoute && hashRoute.startsWith("/") ? `#${hashRoute}` : "";
       const rest = params.toString();
       window.history.replaceState(
         null,
         "",
-        window.location.pathname + window.location.search + (rest ? `#${rest}` : ""),
+        window.location.pathname + window.location.search + (routeFragment || (rest ? `#${rest}` : "")),
       );
     }
   }

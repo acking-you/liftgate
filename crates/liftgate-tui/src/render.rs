@@ -14,8 +14,10 @@ use liftgate_cli_args::{
     AgyArgs, AgyCommand, AgyInstallArgs, AgyLoginArgs, AgyStatusArgs, AgyUpdateArgs, AliasArgs,
     AutoUpdateArgs, AutoUpdateCommand, ClaudeArgs, ClaudeDesktopArgs, CodexAppArgs, CodexArgs,
     ConfigArgs, DoctorArgs, DshArgs, LogsArgs, ModelsArgs, OmpArgs, OpencodeArgs, PiArgs,
-    ProviderArgs, ProviderCommand, ProxyArgs, RemoteArgs, RestartArgs, ServeArgs, StartArgs,
-    StatusArgs, UiArgs, UpgradeArgs, WorkBuddyArgs, WorkBuddyBuild, invoked_bin_name,
+    ProviderArgs, ProviderCommand, ProxyArgs, RemoteArgs, RestartArgs, ServeArgs, SidebarArgs,
+    SidebarCommand, SidebarInstallArgs, SidebarLaunchArgs, SidebarSnapshotArgs, SidebarStatusArgs,
+    SidebarUninstallArgs, StartArgs, StatusArgs, UiArgs, UpgradeArgs, WorkBuddyArgs,
+    WorkBuddyBuild, invoked_bin_name,
 };
 use liftgate_core::{
     agy_manager::{
@@ -554,6 +556,9 @@ mod providers;
 pub use providers::*;
 mod accounts;
 pub use accounts::run_account;
+
+mod sidebar;
+pub use sidebar::run_sidebar;
 
 pub use liftgate_routing_cli::render::{
     run_cooldown, run_guide, run_mcp, run_route, run_session, run_trace,
