@@ -47,17 +47,21 @@ class OverviewView extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                zh
-                    ? '${overview.loggedInCount} 已登录 / ${overview.totalCount} 总计'
-                    : '${overview.loggedInCount} ready / ${overview.totalCount} total',
-                style: const TextStyle(
-                  color: ObsidianColors.textMuted,
-                  fontSize: 11,
-                  fontFeatures: tabularDigits,
+              Expanded(
+                child: Text(
+                  zh
+                      ? '${overview.loggedInCount} 已登录 / ${overview.totalCount} 总计'
+                      : '${overview.loggedInCount} ready / ${overview.totalCount} total',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: ObsidianColors.textMuted,
+                    fontSize: 11,
+                    fontFeatures: tabularDigits,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               _InlineLinkButton(
                 label: zh ? '在 Web 管理' : 'Manage in Web',
                 onTap: () => controller.openWebRoute('/providers'),
@@ -447,7 +451,7 @@ class _InstanceRowCardState extends State<_InstanceRowCard> {
                       inst.plan ??
                           (inst.loggedIn
                               ? inst.defaultModel
-                              : (zh ? '未登录 / 未启用' : inst.readiness)),
+                              : localizedReadiness(inst.readiness, zh: zh)),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(

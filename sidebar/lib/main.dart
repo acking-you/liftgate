@@ -28,22 +28,52 @@ class LiftgateSidebarApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Liftgate Sidebar',
-      debugShowCheckedModeBanner: false,
-      theme: buildObsidianTheme(),
-      home: _SidebarRootScaffold(controller: controller),
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        return MaterialApp(
+          title: controller.zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar',
+          locale: controller.zh ? const Locale('zh') : const Locale('en'),
+          debugShowCheckedModeBanner: false,
+          theme: buildObsidianTheme(),
+          home: _SidebarRootScaffold(controller: controller),
+        );
+      },
     );
   }
 }
 
-class _SidebarRootScaffold extends StatelessWidget {
+class _SidebarRootScaffold extends StatefulWidget {
   const _SidebarRootScaffold({required this.controller});
 
   final SidebarController controller;
 
   @override
+  State<_SidebarRootScaffold> createState() => _SidebarRootScaffoldState();
+}
+
+class _SidebarRootScaffoldState extends State<_SidebarRootScaffold>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    widget.controller.handleSystemLocalesChanged();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {

@@ -1138,10 +1138,10 @@ fn infer_brand_key(
 
 fn format_window_label(window_mins: Option<u32>, group_label: &str) -> String {
     match window_mins {
-        Some(mins) if mins >= 7 * 1440 => "每周额度".to_owned(),
-        Some(mins) if mins >= 1440 => format!("{}天额度", mins / 1440),
-        Some(mins) if mins >= 60 && mins % 60 == 0 => format!("{}小时额度", mins / 60),
-        Some(mins) if mins > 0 => format!("{mins}分钟额度"),
+        Some(mins) if mins >= 7 * 1440 => "Weekly Quota".to_owned(),
+        Some(mins) if mins >= 1440 => format!("{}d Quota", mins / 1440),
+        Some(mins) if mins >= 60 && mins % 60 == 0 => format!("{}h Quota", mins / 60),
+        Some(mins) if mins > 0 => format!("{mins}m Quota"),
         _ => group_label.to_owned(),
     }
 }

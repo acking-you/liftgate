@@ -387,7 +387,7 @@ class ExpandedHudPanel extends StatelessWidget {
   Widget _buildFooter(bool zh) {
     final snap = controller.snapshot;
     final updatedAt = snap != null ? formatClockHm(snap.generatedAtUnixMs) : '--:--';
-    final targetName = snap?.gateway.targetName ?? 'Local';
+    final targetName = snap?.gateway.targetName ?? (zh ? '本地' : 'Local');
     final connected = snap?.gateway.connected ?? false;
 
     return Container(

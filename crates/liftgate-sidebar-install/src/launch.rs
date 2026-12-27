@@ -30,6 +30,7 @@ pub fn launch_sidebar(
         cmd.arg("--remote").arg(remote);
     }
     cmd.arg("--edge").arg(args.edge.as_str());
+    cmd.arg("--lang").arg(args.lang.as_str());
     if args.expanded {
         cmd.arg("--expanded");
     }

@@ -14,6 +14,7 @@ abstract interface class DesktopShell {
   Future<void> initialize({
     required DockPlacement placement,
     required bool expanded,
+    required bool zh,
     required VoidCallback onToggle,
     required VoidCallback onBlur,
     required VoidCallback onRefreshQuota,
@@ -40,6 +41,7 @@ class NoopDesktopShell implements DesktopShell {
   Future<void> initialize({
     required DockPlacement placement,
     required bool expanded,
+    required bool zh,
     required VoidCallback onToggle,
     required VoidCallback onBlur,
     required VoidCallback onRefreshQuota,
@@ -79,11 +81,17 @@ class NativeDesktopShell implements DesktopShell {
   na.Shortcut? _globalShortcut;
   bool _suppressBlurUntilSettled = false;
   Timer? _blurGuardTimer;
+  VoidCallback? _onToggle;
+  VoidCallback? _onRefreshQuota;
+  void Function(String? route)? _onOpenWeb;
+  VoidCallback? _onQuit;
+  bool? _trayMenuZh;
 
   @override
   Future<void> initialize({
     required DockPlacement placement,
     required bool expanded,
+    required bool zh,
     required VoidCallback onToggle,
     required VoidCallback onBlur,
     required VoidCallback onRefreshQuota,
@@ -126,6 +134,7 @@ class NativeDesktopShell implements DesktopShell {
     );
 
     await _setupTray(
+      zh: zh,
       onToggle: onToggle,
       onRefreshQuota: onRefreshQuota,
       onOpenWeb: onOpenWeb,
@@ -135,11 +144,16 @@ class NativeDesktopShell implements DesktopShell {
   }
 
   Future<void> _setupTray({
+    required bool zh,
     required VoidCallback onToggle,
     required VoidCallback onRefreshQuota,
     required void Function(String? route) onOpenWeb,
     required VoidCallback onQuit,
   }) async {
+    _onToggle = onToggle;
+    _onRefreshQuota = onRefreshQuota;
+    _onOpenWeb = onOpenWeb;
+    _onQuit = onQuit;
     try {
       final tray = na.TrayIcon.create();
       if (tray == null) return;
@@ -148,44 +162,8 @@ class NativeDesktopShell implements DesktopShell {
       final image = ImageAsset.fromAsset('assets/icons/liftgate.png');
       tray.icon = image;
       tray.iconSize = const na.Size(width: 18, height: 18);
-      tray.setTooltip('Liftgate Sidebar');
-
-      final menu = na.Menu.create();
-      if (menu != null) {
-        void addAction(String label, VoidCallback handler) {
-          final item = na.MenuItem.createWithLabelAndType(
-            label,
-            na.MenuItemType.normal,
-          );
-          if (item == null) return;
-          item.addListener((na.MenuEvent event) {
-            if (event is na.MenuItemClickedEvent) handler();
-          });
-          menu.addItem(item);
-          _menuItems.add(item);
-        }
-
-        void addSeparator() {
-          final sep = na.MenuItem.createWithLabelAndType(
-            '',
-            na.MenuItemType.separator,
-          );
-          if (sep != null) {
-            menu.addItem(sep);
-            _menuItems.add(sep);
-          }
-        }
-
-        addAction('Toggle Sidebar (⇧⌘L / Ctrl+Shift+L)', onToggle);
-        addSeparator();
-        addAction('Open Web Dashboard', () => onOpenWeb('/overview'));
-        addAction('Usage & Quota (Web)', () => onOpenWeb('/usage'));
-        addAction('Providers & Accounts (Web)', () => onOpenWeb('/providers'));
-        addSeparator();
-        addAction('Refresh Plan Quota Now', onRefreshQuota);
-        addAction('Quit Liftgate Sidebar', onQuit);
-        tray.setContextMenu(menu);
-      }
+      tray.setTooltip(zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar');
+      _rebuildTrayMenu(zh: zh);
 
       _trayListenerId = tray.addListener((na.TrayIconEvent event) {
         if (event is na.TrayIconClickedEvent) {
@@ -196,6 +174,63 @@ class NativeDesktopShell implements DesktopShell {
     } catch (_) {
       // Tray integration is optional (e.g., minimal Linux window managers).
     }
+  }
+
+  void _rebuildTrayMenu({required bool zh}) {
+    final tray = _trayIcon;
+    final onToggle = _onToggle;
+    final onRefreshQuota = _onRefreshQuota;
+    final onOpenWeb = _onOpenWeb;
+    final onQuit = _onQuit;
+    if (tray == null ||
+        onToggle == null ||
+        onRefreshQuota == null ||
+        onOpenWeb == null ||
+        onQuit == null) {
+      return;
+    }
+    _trayMenuZh = zh;
+    _menuItems.clear();
+    final shortcut = Platform.isMacOS ? '⇧⌘L' : 'Ctrl+Shift+L';
+    final menu = na.Menu.create();
+    if (menu == null) return;
+
+    void addAction(String label, VoidCallback handler) {
+      final item = na.MenuItem.createWithLabelAndType(
+        label,
+        na.MenuItemType.normal,
+      );
+      if (item == null) return;
+      item.addListener((na.MenuEvent event) {
+        if (event is na.MenuItemClickedEvent) handler();
+      });
+      menu.addItem(item);
+      _menuItems.add(item);
+    }
+
+    void addSeparator() {
+      final sep = na.MenuItem.createWithLabelAndType(
+        '',
+        na.MenuItemType.separator,
+      );
+      if (sep != null) {
+        menu.addItem(sep);
+        _menuItems.add(sep);
+      }
+    }
+
+    addAction(
+      zh ? '显示 / 收起侧边栏 ($shortcut)' : 'Toggle Sidebar ($shortcut)',
+      onToggle,
+    );
+    addSeparator();
+    addAction(zh ? '打开 Web 控制台' : 'Open Web Dashboard', () => onOpenWeb('/overview'));
+    addAction(zh ? '用量与配额 (Web)' : 'Usage & Quota (Web)', () => onOpenWeb('/usage'));
+    addAction(zh ? '账号与实例 (Web)' : 'Providers & Accounts (Web)', () => onOpenWeb('/providers'));
+    addSeparator();
+    addAction(zh ? '立即刷新配额' : 'Refresh Plan Quota Now', onRefreshQuota);
+    addAction(zh ? '退出 Liftgate 侧边栏' : 'Quit Liftgate Sidebar', onQuit);
+    tray.setContextMenu(menu);
   }
 
   void _registerShortcut(VoidCallback onToggle) {
@@ -317,9 +352,12 @@ class NativeDesktopShell implements DesktopShell {
     final tray = _trayIcon;
     if (tray == null) return;
     try {
+      if (_trayMenuZh != zh) {
+        _rebuildTrayMenu(zh: zh);
+      }
       tray.setTooltip(
         summaryText == null || summaryText.isEmpty
-            ? 'Liftgate Sidebar'
+            ? (zh ? 'Liftgate 侧边栏' : 'Liftgate Sidebar')
             : 'Liftgate · $summaryText',
       );
       if (Platform.isMacOS) {

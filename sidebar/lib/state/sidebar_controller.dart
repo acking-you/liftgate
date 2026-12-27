@@ -14,13 +14,18 @@ class SidebarController extends ChangeNotifier {
     required this._shell,
     this._backend,
     this._persistPrefs = true,
+    this.systemIsZhResolver,
   })  : _expanded = launchConfig.startExpanded,
-        _prefs = SidebarPrefs(dockPlacement: launchConfig.initialEdge);
+        _prefs = SidebarPrefs(
+          dockPlacement: launchConfig.initialEdge,
+          locale: launchConfig.initialLocale,
+        );
 
   final SidebarLaunchConfig launchConfig;
   final DesktopShell _shell;
   SidebarBackend? _backend;
   final bool _persistPrefs;
+  final bool Function()? systemIsZhResolver;
 
   SidebarPrefs _prefs;
   SidebarSnapshot? _snapshot;
@@ -51,7 +56,9 @@ class SidebarController extends ChangeNotifier {
   ActivityMode get activityMode => _activityMode;
   String? get ffiError => _ffiError;
   String? get toastMessage => _toastMessage;
-  bool get zh => _prefs.localeZh;
+  bool get zh => _prefs.locale.resolveIsZh(
+        systemIsZhOverride: systemIsZhResolver?.call(),
+      );
 
   DockPlacement get resolvedPlacement => _prefs.dockPlacement.resolvedForHost();
 
@@ -89,10 +96,14 @@ class SidebarController extends ChangeNotifier {
     if (launchConfig.initialEdge != DockPlacement.auto) {
       _prefs = _prefs.copyWith(dockPlacement: launchConfig.initialEdge);
     }
+    if (launchConfig.initialLocale != SidebarLocale.auto) {
+      _prefs = _prefs.copyWith(locale: launchConfig.initialLocale);
+    }
 
     await _shell.initialize(
       placement: _prefs.dockPlacement,
       expanded: _expanded,
+      zh: zh,
       onToggle: toggleExpanded,
       onBlur: _handleWindowBlur,
       onRefreshQuota: () => refresh(forceQuota: true),
@@ -278,10 +289,26 @@ class SidebarController extends ChangeNotifier {
     _updatePrefs(_prefs.copyWith(autoCollapseOnBlur: enabled));
   }
 
-  void setLocaleZh(bool isZh) {
-    _updatePrefs(_prefs.copyWith(localeZh: isZh));
+  void setLocale(SidebarLocale locale) {
+    _updatePrefs(_prefs.copyWith(locale: locale));
     final snap = _snapshot;
-    if (snap != null) _syncTraySummary(snap);
+    if (snap != null) {
+      _syncTraySummary(snap);
+    } else {
+      unawaited(_shell.updateTraySummary(null, zh: zh));
+    }
+  }
+
+  /// Called when the host operating system's preferred language list changes at runtime.
+  void handleSystemLocalesChanged() {
+    if (_disposed || _prefs.locale != SidebarLocale.auto) return;
+    notifyListeners();
+    final snap = _snapshot;
+    if (snap != null) {
+      _syncTraySummary(snap);
+    } else {
+      unawaited(_shell.updateTraySummary(null, zh: zh));
+    }
   }
 
   void setShowOfflineInstances(bool show) {

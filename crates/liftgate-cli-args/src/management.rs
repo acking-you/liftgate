@@ -741,6 +741,31 @@ impl SidebarDockEdge {
     }
 }
 
+/// Preferred UI language for the Liftgate floating sidebar HUD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum SidebarLang {
+    /// Follow the operating system's preferred language (Chinese on `zh*` locales, English otherwise).
+    #[default]
+    Auto,
+    /// Force Simplified Chinese UI.
+    #[value(aliases = ["zh-cn", "zh_cn", "zh-hans", "chinese"])]
+    Zh,
+    /// Force English UI.
+    #[value(aliases = ["en-us", "en_us", "english"])]
+    En,
+}
+
+impl SidebarLang {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Zh => "zh",
+            Self::En => "en",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Args)]
 #[command(
     subcommand_precedence_over_arg = true,
@@ -795,6 +820,10 @@ pub struct SidebarLaunchArgs {
     /// Initial dock placement (`auto`, `top`, `bottom-right`).
     #[arg(long, value_enum, default_value_t = SidebarDockEdge::Auto)]
     pub edge: SidebarDockEdge,
+
+    /// Preferred UI language (`auto`, `zh`, `en`). Defaults to following OS locale.
+    #[arg(long, visible_alias = "locale", env = "LIFTGATE_LANG", value_enum, default_value_t = SidebarLang::Auto)]
+    pub lang: SidebarLang,
 
     /// Open expanded immediately instead of starting as the compact floating bar pill.
     #[arg(long)]

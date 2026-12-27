@@ -189,6 +189,30 @@ class _FakeBackend implements SidebarBackend {
   Future<void> dispose() async {}
 }
 
+class _RecordingDesktopShell extends NoopDesktopShell {
+  final List<bool> trayZhUpdates = <bool>[];
+  bool? initializedZh;
+
+  @override
+  Future<void> initialize({
+    required DockPlacement placement,
+    required bool expanded,
+    required bool zh,
+    required VoidCallback onToggle,
+    required VoidCallback onBlur,
+    required VoidCallback onRefreshQuota,
+    required void Function(String? route) onOpenWeb,
+    required VoidCallback onQuit,
+  }) async {
+    initializedZh = zh;
+  }
+
+  @override
+  Future<void> updateTraySummary(String? summaryText, {required bool zh}) async {
+    trayZhUpdates.add(zh);
+  }
+}
+
 void main() {
   test('computeWindowRect anchors top-center on macOS and bottom-right on Windows/Linux', () {
     const workArea = Rect.fromLTWH(0, 28, 1920, 1012);
@@ -217,6 +241,60 @@ void main() {
     expect(winExpanded.top, lessThan(winCollapsed.top));
   });
 
+  test('SidebarLocale auto-detects OS Chinese/English locales and migrates legacy prefs', () {
+    expect(
+      SidebarLocale.detectSystemZh(
+        platformLocales: const <Locale>[Locale('zh', 'CN')],
+        environment: const <String, String>{},
+      ),
+      isTrue,
+    );
+    expect(
+      SidebarLocale.detectSystemZh(
+        platformLocales: const <Locale>[Locale('zh', 'TW'), Locale('en', 'US')],
+        environment: const <String, String>{},
+      ),
+      isTrue,
+    );
+    expect(
+      SidebarLocale.detectSystemZh(
+        platformLocales: const <Locale>[Locale('en', 'US'), Locale('zh', 'CN')],
+        environment: const <String, String>{},
+      ),
+      isFalse,
+    );
+    expect(
+      SidebarLocale.detectSystemZh(
+        platformLocales: const <Locale>[],
+        localeName: 'C',
+        environment: const <String, String>{'LANG': 'zh_CN.UTF-8'},
+      ),
+      isTrue,
+    );
+    expect(
+      SidebarLocale.detectSystemZh(
+        platformLocales: const <Locale>[Locale('en', 'US')],
+        environment: const <String, String>{'LIFTGATE_LANG': 'zh'},
+      ),
+      isTrue,
+    );
+
+    final migratedEn = SidebarPrefs.fromJson(const <String, dynamic>{
+      'locale_zh': false,
+    });
+    expect(migratedEn.locale, SidebarLocale.en);
+
+    final freshDefault = SidebarPrefs.fromJson(const <String, dynamic>{});
+    expect(freshDefault.locale, SidebarLocale.auto);
+
+    final parsedArgs = SidebarLaunchConfig.fromArgs(
+      const <String>['--edge=bottom-right', '--lang=en', '--expanded'],
+    );
+    expect(parsedArgs.initialEdge, DockPlacement.bottomRight);
+    expect(parsedArgs.initialLocale, SidebarLocale.en);
+    expect(parsedArgs.startExpanded, isTrue);
+  });
+
   testWidgets('expands from compact pill, drills into provider detail, and opens Web link', (
     WidgetTester tester,
   ) async {
@@ -230,6 +308,7 @@ void main() {
       shell: NoopDesktopShell(),
       backend: backend,
       persistPrefs: false,
+      systemIsZhResolver: () => true,
     );
     await controller.initialize();
     addTearDown(controller.dispose);
@@ -251,9 +330,73 @@ void main() {
     expect(find.text('Pro 5x'), findsOneWidget);
     expect(find.text('2次'), findsOneWidget);
     expect(find.text('\$1,301'), findsOneWidget);
+    expect(find.text('每周额度'), findsOneWidget);
 
     await tester.tap(find.text('Web'));
     await tester.pumpAndSettle();
     expect(backend.openedRoutes, contains('/providers/codex'));
+  });
+
+  testWidgets('auto-detects English locale, switches languages live, and updates tray', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(560, 680);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    var hostSystemIsZh = false;
+    final shell = _RecordingDesktopShell();
+    final controller = SidebarController(
+      launchConfig: const SidebarLaunchConfig(startExpanded: true),
+      shell: shell,
+      backend: _FakeBackend(),
+      persistPrefs: false,
+      systemIsZhResolver: () => hostSystemIsZh,
+    );
+    await controller.initialize();
+    addTearDown(controller.dispose);
+
+    expect(shell.initializedZh, isFalse);
+    expect(controller.prefs.locale, SidebarLocale.auto);
+    expect(controller.zh, isFalse);
+
+    await tester.pumpWidget(LiftgateSidebarApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    // Overview renders clean English automatically on non-Chinese OS.
+    expect(find.text('Account Instances'), findsOneWidget);
+    expect(find.text('Total Cost'), findsOneWidget);
+    expect(find.text('Token Activity'), findsOneWidget);
+
+    // Detail view translates generic window meter labels cleanly to English.
+    await tester.tap(find.text('Codex').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Weekly Quota'), findsOneWidget);
+    expect(find.text('2x'), findsOneWidget);
+
+    // Live OS locale change while on Auto switches UI & tray to Chinese automatically.
+    hostSystemIsZh = true;
+    controller.handleSystemLocalesChanged();
+    await tester.pumpAndSettle();
+    expect(find.text('每周额度'), findsOneWidget);
+    expect(find.text('2次'), findsOneWidget);
+    expect(shell.trayZhUpdates.last, isTrue);
+
+    // Manual override via SettingsSheet pins English even while OS is Chinese.
+    controller.toggleSettings();
+    await tester.pumpAndSettle();
+    expect(find.text('自动'), findsNWidgets(2));
+    await tester.tap(find.text('EN'));
+    await tester.pumpAndSettle();
+    expect(controller.prefs.locale, SidebarLocale.en);
+    expect(find.text('Weekly Quota'), findsOneWidget);
+    expect(find.text('Auto'), findsNWidgets(2));
+    expect(shell.trayZhUpdates.last, isFalse);
+
+    // Returning to Auto resumes following the host OS language (Chinese).
+    await tester.tap(find.text('Auto').last);
+    await tester.pumpAndSettle();
+    expect(controller.prefs.locale, SidebarLocale.auto);
+    expect(find.text('每周额度'), findsOneWidget);
   });
 }

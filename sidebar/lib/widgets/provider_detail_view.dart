@@ -32,7 +32,7 @@ class ProviderDetailView extends StatelessWidget {
           _buildInstanceHeader(zh),
           const SizedBox(height: 14),
           if (allMeters.length > 1) ...<Widget>[
-            _buildMeterSwitcher(allMeters, meter),
+            _buildMeterSwitcher(allMeters, meter, zh),
             const SizedBox(height: 10),
           ],
           _buildQuotaAndAccountSplit(zh, meter),
@@ -108,7 +108,7 @@ class ProviderDetailView extends StatelessWidget {
         ? (zh ? '默认' : 'Active')
         : instance.loggedIn
             ? (zh ? '已登录' : 'Ready')
-            : (zh ? '未就绪' : instance.readiness);
+            : localizedReadiness(instance.readiness, zh: zh);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(
@@ -141,6 +141,7 @@ class ProviderDetailView extends StatelessWidget {
   Widget _buildMeterSwitcher(
     List<SidebarQuotaMeter> meters,
     SidebarQuotaMeter? active,
+    bool zh,
   ) {
     return SizedBox(
       height: 24,
@@ -153,11 +154,12 @@ class ProviderDetailView extends StatelessWidget {
           final selected = active?.uniqueKey == m.uniqueKey;
           final pctText =
               m.remainingPct != null ? ' ${m.remainingPct!.round()}%' : '';
+          final meterTitle = localizedMeterLabel(m, zh: zh);
           final title = m.groupLabel.isNotEmpty &&
-                  m.groupLabel.toLowerCase() != m.label.toLowerCase() &&
+                  m.groupLabel.toLowerCase() != meterTitle.toLowerCase() &&
                   meters.any((other) => other.groupId != m.groupId)
-              ? '${m.groupLabel} · ${m.label}'
-              : m.label;
+              ? '${m.groupLabel} · $meterTitle'
+              : meterTitle;
           return GestureDetector(
             onTap: () => controller.selectMeter(instance.id, m.uniqueKey),
             child: MouseRegion(
@@ -220,7 +222,7 @@ class ProviderDetailView extends StatelessWidget {
                 children: <Widget>[
                   Flexible(
                     child: Text(
-                      meter?.label ?? (zh ? '配额状态' : 'Plan Quota'),
+                      localizedMeterLabel(meter, zh: zh),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(

@@ -130,6 +130,7 @@ async fn run_sidebar_launch(
             ui::headline(Tone::Ok, "Launched Liftgate Sidebar HUD");
             ui::kv("Executable", &exe.display().to_string());
             ui::kv("Dock Edge", args.edge.as_str());
+            ui::kv("Language", args.lang.as_str());
             Ok(())
         }
         Err(SidebarInstallError::NotInstalled) if auto_install => {

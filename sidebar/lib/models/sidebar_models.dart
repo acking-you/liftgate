@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show Locale, PlatformDispatcher;
 
 enum DockPlacement {
   auto,
@@ -37,6 +38,114 @@ enum DockPlacement {
   }
 }
 
+/// Language preference for the Liftgate floating sidebar HUD.
+/// Defaults to `auto`, following the operating system's preferred language
+/// (Chinese on any `zh*` locale, English otherwise).
+enum SidebarLocale {
+  auto,
+  zh,
+  en;
+
+  static SidebarLocale fromWire(String? raw) {
+    final normalized = raw?.trim().toLowerCase() ?? '';
+    if (normalized.isEmpty ||
+        normalized == 'auto' ||
+        normalized == 'system') {
+      return SidebarLocale.auto;
+    }
+    if (isChineseTag(normalized) || normalized == 'chinese') {
+      return SidebarLocale.zh;
+    }
+    if (normalized == 'en' ||
+        normalized.startsWith('en-') ||
+        normalized.startsWith('en_') ||
+        normalized == 'english') {
+      return SidebarLocale.en;
+    }
+    return SidebarLocale.auto;
+  }
+
+  String toWire() {
+    return switch (this) {
+      SidebarLocale.auto => 'auto',
+      SidebarLocale.zh => 'zh',
+      SidebarLocale.en => 'en',
+    };
+  }
+
+  /// Returns true when `raw` names any Chinese locale tag (for example `zh`,
+  /// `zh-CN`, `zh_Hans`, `zh_TW.UTF-8`).
+  static bool isChineseTag(String? raw) {
+    if (raw == null) return false;
+    final trimmed = raw.trim().toLowerCase();
+    if (!trimmed.startsWith('zh')) return false;
+    if (trimmed.length == 2) return true;
+    final next = trimmed[2];
+    return next == '-' || next == '_' || next == '.' || next == '@';
+  }
+
+  /// Auto-detects whether the host OS prefers Chinese (`zh*`) or English.
+  static bool detectSystemZh({
+    Iterable<Locale>? platformLocales,
+    String? localeName,
+    Map<String, String>? environment,
+  }) {
+    final env = environment ?? Platform.environment;
+    final explicitEnv = env['LIFTGATE_LANG']?.trim();
+    if (explicitEnv != null && explicitEnv.isNotEmpty) {
+      final parsed = SidebarLocale.fromWire(explicitEnv);
+      if (parsed == SidebarLocale.zh) return true;
+      if (parsed == SidebarLocale.en) return false;
+    }
+
+    final locales = platformLocales ?? PlatformDispatcher.instance.locales;
+    for (final loc in locales) {
+      final code = loc.languageCode.trim();
+      if (code.isNotEmpty) {
+        return code.toLowerCase() == 'zh';
+      }
+    }
+
+    final hostLocale = (localeName ?? Platform.localeName).trim();
+    if (hostLocale.isNotEmpty &&
+        hostLocale.toUpperCase() != 'C' &&
+        hostLocale.toUpperCase() != 'POSIX') {
+      return isChineseTag(hostLocale);
+    }
+
+    for (final key in const <String>['LC_ALL', 'LC_MESSAGES', 'LANG']) {
+      final value = env[key]?.trim();
+      if (value != null &&
+          value.isNotEmpty &&
+          value.toUpperCase() != 'C' &&
+          value.toUpperCase() != 'POSIX') {
+        return isChineseTag(value);
+      }
+    }
+
+    return false;
+  }
+
+  bool resolveIsZh({
+    bool? systemIsZhOverride,
+    Iterable<Locale>? platformLocales,
+    String? localeName,
+    Map<String, String>? environment,
+  }) {
+    return switch (this) {
+      SidebarLocale.zh => true,
+      SidebarLocale.en => false,
+      SidebarLocale.auto =>
+        systemIsZhOverride ??
+            detectSystemZh(
+              platformLocales: platformLocales,
+              localeName: localeName,
+              environment: environment,
+            ),
+    };
+  }
+}
+
 enum ActivityMode { daily, weekly, cumulative }
 
 class SidebarLaunchConfig {
@@ -45,6 +154,7 @@ class SidebarLaunchConfig {
     this.listen,
     this.remote,
     this.initialEdge = DockPlacement.auto,
+    this.initialLocale = SidebarLocale.auto,
     this.startExpanded = false,
   });
 
@@ -52,6 +162,7 @@ class SidebarLaunchConfig {
   final String? listen;
   final String? remote;
   final DockPlacement initialEdge;
+  final SidebarLocale initialLocale;
   final bool startExpanded;
 
   factory SidebarLaunchConfig.fromArgs(List<String> args) {
@@ -59,6 +170,7 @@ class SidebarLaunchConfig {
     String? listen;
     String? remote;
     var edge = DockPlacement.auto;
+    var locale = SidebarLocale.fromWire(Platform.environment['LIFTGATE_LANG']);
     var expanded = false;
 
     for (var i = 0; i < args.length; i++) {
@@ -79,6 +191,12 @@ class SidebarLaunchConfig {
         edge = DockPlacement.fromWire(args[++i]);
       } else if (arg.startsWith('--edge=')) {
         edge = DockPlacement.fromWire(arg.substring('--edge='.length));
+      } else if ((arg == '--lang' || arg == '--locale') && i + 1 < args.length) {
+        locale = SidebarLocale.fromWire(args[++i]);
+      } else if (arg.startsWith('--lang=')) {
+        locale = SidebarLocale.fromWire(arg.substring('--lang='.length));
+      } else if (arg.startsWith('--locale=')) {
+        locale = SidebarLocale.fromWire(arg.substring('--locale='.length));
       } else if (arg == '--expanded') {
         expanded = true;
       }
@@ -89,6 +207,7 @@ class SidebarLaunchConfig {
       listen: listen?.trim().isEmpty == true ? null : listen?.trim(),
       remote: remote?.trim().isEmpty == true ? null : remote?.trim(),
       initialEdge: edge,
+      initialLocale: locale,
       startExpanded: expanded,
     );
   }
@@ -106,7 +225,7 @@ class SidebarPrefs {
     this.pinned = false,
     this.autoCollapseOnBlur = true,
     this.refreshSeconds = 30,
-    this.localeZh = true,
+    this.locale = SidebarLocale.auto,
     this.showOfflineInstances = true,
     this.targetOverride,
   });
@@ -115,7 +234,7 @@ class SidebarPrefs {
   final bool pinned;
   final bool autoCollapseOnBlur;
   final int refreshSeconds;
-  final bool localeZh;
+  final SidebarLocale locale;
   final bool showOfflineInstances;
   final String? targetOverride;
 
@@ -124,7 +243,7 @@ class SidebarPrefs {
     bool? pinned,
     bool? autoCollapseOnBlur,
     int? refreshSeconds,
-    bool? localeZh,
+    SidebarLocale? locale,
     bool? showOfflineInstances,
     String? targetOverride,
     bool clearTargetOverride = false,
@@ -134,7 +253,7 @@ class SidebarPrefs {
       pinned: pinned ?? this.pinned,
       autoCollapseOnBlur: autoCollapseOnBlur ?? this.autoCollapseOnBlur,
       refreshSeconds: refreshSeconds ?? this.refreshSeconds,
-      localeZh: localeZh ?? this.localeZh,
+      locale: locale ?? this.locale,
       showOfflineInstances: showOfflineInstances ?? this.showOfflineInstances,
       targetOverride:
           clearTargetOverride ? null : (targetOverride ?? this.targetOverride),
@@ -143,12 +262,19 @@ class SidebarPrefs {
 
   factory SidebarPrefs.fromJson(Map<String, dynamic> json) {
     final refreshRaw = (json['refresh_seconds'] as num?)?.toInt() ?? 30;
+    final rawLocale = json['locale'] as String?;
+    final legacyZh = json['locale_zh'] as bool?;
+    final locale = rawLocale != null
+        ? SidebarLocale.fromWire(rawLocale)
+        : (legacyZh != null
+            ? (legacyZh ? SidebarLocale.zh : SidebarLocale.en)
+            : SidebarLocale.auto);
     return SidebarPrefs(
       dockPlacement: DockPlacement.fromWire(json['dock_placement'] as String?),
       pinned: (json['pinned'] as bool?) ?? false,
       autoCollapseOnBlur: (json['auto_collapse_on_blur'] as bool?) ?? true,
       refreshSeconds: refreshRaw.clamp(10, 300),
-      localeZh: (json['locale_zh'] as bool?) ?? true,
+      locale: locale,
       showOfflineInstances: (json['show_offline_instances'] as bool?) ?? true,
       targetOverride: json['target_override'] as String?,
     );
@@ -159,7 +285,7 @@ class SidebarPrefs {
         'pinned': pinned,
         'auto_collapse_on_blur': autoCollapseOnBlur,
         'refresh_seconds': refreshSeconds,
-        'locale_zh': localeZh,
+        'locale': locale.toWire(),
         'show_offline_instances': showOfflineInstances,
         if (targetOverride != null) 'target_override': targetOverride,
       };
@@ -399,7 +525,7 @@ class SidebarPillQuota {
       providerId: (json['provider_id'] as String?) ?? '',
       displayName: (json['display_name'] as String?) ?? '',
       brandKey: (json['brand_key'] as String?) ?? 'liftgate',
-      meterLabel: (json['meter_label'] as String?) ?? '额度',
+      meterLabel: (json['meter_label'] as String?) ?? 'Quota',
       windowMins: (json['window_mins'] as num?)?.toInt(),
       remainingPct: (json['remaining_pct'] as num?)?.toDouble() ?? 0,
       usedPct: (json['used_pct'] as num?)?.toDouble() ?? 0,
@@ -822,14 +948,67 @@ String shortMeterTitle(SidebarPillQuota quota, {required bool zh}) {
   if (mins != null && mins >= 7 * 1440) {
     return zh ? '周额度' : 'Weekly';
   }
+  if (mins != null && mins >= 1440) {
+    final d = mins ~/ 1440;
+    return zh ? '$d天额度' : '${d}d';
+  }
   if (mins != null && mins >= 60 && mins % 60 == 0) {
     final h = mins ~/ 60;
     return zh ? '${h}h额度' : '${h}h';
   }
-  if (quota.meterLabel.isNotEmpty) {
-    return quota.meterLabel.length > 8
-        ? quota.meterLabel.substring(0, 8)
-        : quota.meterLabel;
+  final raw = quota.meterLabel.trim();
+  if (raw.isNotEmpty && !_isGenericQuotaLabel(raw)) {
+    return raw.length > 8 ? raw.substring(0, 8) : raw;
   }
   return zh ? '额度' : 'Quota';
+}
+
+final RegExp _genericWindowLabelRe = RegExp(
+  r'^(每周额度|配额状态|额度|weekly\s*quota|weekly|plan\s*quota|quota|\d+(天|小时|分钟)额度|\d+[dhm]\s*quota)$',
+  caseSensitive: false,
+);
+
+bool _isGenericQuotaLabel(String raw) => _genericWindowLabelRe.hasMatch(raw.trim());
+
+/// Formats a quota meter title in Chinese or English while preserving provider-specific
+/// model/pool names (such as `Claude Opus` or `Flash`).
+String localizedMeterLabel(SidebarQuotaMeter? meter, {required bool zh}) {
+  if (meter == null) return zh ? '配额状态' : 'Plan Quota';
+  final raw = meter.label.trim();
+  if (raw.isNotEmpty && !_isGenericQuotaLabel(raw)) {
+    return raw;
+  }
+  final mins = meter.windowMins;
+  if (mins != null && mins >= 7 * 1440) {
+    return zh ? '每周额度' : 'Weekly Quota';
+  }
+  if (mins != null && mins >= 1440) {
+    return zh ? '${mins ~/ 1440}天额度' : '${mins ~/ 1440}d Quota';
+  }
+  if (mins != null && mins >= 60 && mins % 60 == 0) {
+    return zh ? '${mins ~/ 60}小时额度' : '${mins ~/ 60}h Quota';
+  }
+  if (mins != null && mins > 0) {
+    return zh ? '$mins分钟额度' : '${mins}m Quota';
+  }
+  if (raw.toLowerCase() == 'weekly' ||
+      raw.toLowerCase() == 'weekly quota' ||
+      raw == '每周额度') {
+    return zh ? '每周额度' : 'Weekly Quota';
+  }
+  return zh ? '配额状态' : 'Plan Quota';
+}
+
+/// Localized human-friendly status for Liftgate provider readiness values.
+String localizedReadiness(String readiness, {required bool zh}) {
+  switch (readiness.trim().toLowerCase()) {
+    case 'ready':
+      return zh ? '已登录' : 'Ready';
+    case 'missing_credentials':
+      return zh ? '未登录' : 'Sign in needed';
+    case 'disabled':
+      return zh ? '已停用' : 'Disabled';
+    default:
+      return zh ? '未就绪' : 'Unavailable';
+  }
 }

@@ -21,7 +21,7 @@ class SettingsSheet extends StatelessWidget {
     final shortcutHint = Platform.isMacOS ? '⇧⌘L' : 'Ctrl+Shift+L';
 
     return Container(
-      width: 320,
+      width: 344,
       padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
         color: const Color(0xFA14161D),
@@ -47,15 +47,19 @@ class SettingsSheet extends StatelessWidget {
                 color: ObsidianColors.textPrimary,
               ),
               const SizedBox(width: 7),
-              Text(
-                zh ? '侧边栏设置' : 'Sidebar Preferences',
-                style: const TextStyle(
-                  color: ObsidianColors.textPrimary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+              Expanded(
+                child: Text(
+                  zh ? '侧边栏设置' : 'Sidebar Preferences',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: ObsidianColors.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 shortcutHint,
                 style: const TextStyle(
@@ -124,14 +128,18 @@ class SettingsSheet extends StatelessWidget {
           const SizedBox(height: 10),
           Row(
             children: <Widget>[
-              Text(
-                zh ? '刷新周期' : 'Refresh',
-                style: const TextStyle(
-                  color: ObsidianColors.textSecondary,
-                  fontSize: 11.5,
+              Expanded(
+                child: Text(
+                  zh ? '刷新周期' : 'Refresh',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: ObsidianColors.textSecondary,
+                    fontSize: 11.5,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               for (final secs in const <int>[15, 30, 60, 120]) ...<Widget>[
                 _tinyChip(
                   label: '${secs}s',
@@ -145,24 +153,34 @@ class SettingsSheet extends StatelessWidget {
           const SizedBox(height: 10),
           Row(
             children: <Widget>[
-              Text(
-                zh ? '界面语言' : 'Language',
-                style: const TextStyle(
-                  color: ObsidianColors.textSecondary,
-                  fontSize: 11.5,
+              Expanded(
+                child: Text(
+                  zh ? '界面语言' : 'Language',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: ObsidianColors.textSecondary,
+                    fontSize: 11.5,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
+              _tinyChip(
+                label: zh ? '自动' : 'Auto',
+                selected: prefs.locale == SidebarLocale.auto,
+                onTap: () => controller.setLocale(SidebarLocale.auto),
+              ),
+              const SizedBox(width: 4),
               _tinyChip(
                 label: '中文',
-                selected: prefs.localeZh,
-                onTap: () => controller.setLocaleZh(true),
+                selected: prefs.locale == SidebarLocale.zh,
+                onTap: () => controller.setLocale(SidebarLocale.zh),
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 4),
               _tinyChip(
                 label: 'EN',
-                selected: !prefs.localeZh,
-                onTap: () => controller.setLocaleZh(false),
+                selected: prefs.locale == SidebarLocale.en,
+                onTap: () => controller.setLocale(SidebarLocale.en),
               ),
             ],
           ),
@@ -341,12 +359,16 @@ class SettingsSheet extends StatelessWidget {
             children: <Widget>[
               Icon(icon, size: 13.5, color: fg),
               const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: fg,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],
