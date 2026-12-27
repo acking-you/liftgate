@@ -188,6 +188,10 @@ jobs:
     needs: [check, build]
     if: needs.check.outputs.sign_macos == 'true'
     uses: ./.github/workflows/sign-macos.yml
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
     with:
       product: sidebar
 

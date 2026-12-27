@@ -2,6 +2,13 @@ name: Sign macOS archives
 
 on:
   workflow_call:
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64:
+        required: true
+      MACOS_CERTIFICATE_PASSWORD:
+        required: true
+      APPLE_NOTARY_PRIVATE_KEY:
+        required: true
     inputs:
       product:
         description: cli or sidebar
