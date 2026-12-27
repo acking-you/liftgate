@@ -187,6 +187,7 @@ pub fn uninstall_sidebar(
     let app = root.join(APP_DIR);
     if app.try_exists().map_err(|e| io(&app, e))? {
         managed(&app)?;
+        liftgate_sidebar_startup::disable(&root).map_err(|e| io(&root, e))?;
         fs::remove_dir_all(&app).map_err(|e| io(&app, e))?;
         report.removed_bundle = true;
     }

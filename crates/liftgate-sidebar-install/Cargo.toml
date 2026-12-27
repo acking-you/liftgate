@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+liftgate-sidebar-startup.workspace = true
 flate2.workspace = true
 liftgate-cli-args.workspace = true
 liftgate-core.workspace = true

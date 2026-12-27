@@ -1,0 +1,142 @@
+//! A Link runtime is created only by an explicit local action. The old
+//! installation's lock is the only file shared with standalone Isthmus.
+use super::{Failure, Result, legacy};
+use isthmus_clipboard::{Access, Pasteboard, SystemPasteboard, Watcher};
+use isthmus_core::instance::InstanceLock;
+use isthmus_link::{DeviceId, LinkOptions, LinkService};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Default)]
+struct Clipboard {
+    watcher: Option<Watcher<super::privacy::Filtered>>,
+    problem: bool,
+}
+impl Clipboard {
+    fn write(&mut self, text: &str) -> Result<()> {
+        let result = match &self.watcher {
+            Some(w) => w.put(text),
+            None => SystemPasteboard.write(text),
+        };
+        self.problem = result.is_err();
+        result.map_err(|_| Failure::Clipboard)
+    }
+}
+
+pub struct Link {
+    pub service: Arc<LinkService>,
+    board: Arc<Mutex<Clipboard>>,
+    _legacy: Option<InstanceLock>,
+}
+impl Link {
+    pub fn start(dir: &Path, loopback: bool) -> Result<Self> {
+        let guard = if loopback {
+            None
+        } else {
+            Some(legacy("link.lock")?)
+        };
+        let mut options = LinkOptions::new(dir.to_owned(), Some(Arc::new(super::signal)));
+        if loopback {
+            options.discovery = false;
+            options.loopback = true;
+            options.port = Some(0);
+            let dest = dir.join("inbox");
+            std::fs::create_dir_all(&dest).map_err(|_| Failure::Source)?;
+            options.receive_dir = Some(dest);
+        }
+        let board = Arc::new(Mutex::new(Clipboard::default()));
+        let sink = Arc::clone(&board);
+        options.on_clipboard = Some(Arc::new(move |_, text, authorized| {
+            let mut board = super::guard(&sink);
+            authorized() && board.write(&text).is_ok()
+        }));
+        let service = Arc::new(LinkService::start(options).map_err(|_| Failure::Network)?);
+        Ok(Self {
+            service,
+            board,
+            _legacy: guard,
+        })
+    }
+    pub fn copy(&self, text: &str) -> Result<()> {
+        super::guard(&self.board).write(text)
+    }
+    pub fn policy(
+        &self,
+        peer: &DeviceId,
+        send: bool,
+        receive: bool,
+        excluded: Vec<String>,
+    ) -> Result<()> {
+        self.service.grant(peer, false, false)?;
+        let mut board = super::guard(&self.board);
+        // Restart the counter baseline so a newly authorized peer never gets
+        // a copy that predates its grant.
+        if let Some(old) = board.watcher.take() {
+            old.stop()
+        }
+        if send || self.service.sharing().iter().any(|(_, s, _)| *s) {
+            let weak = Arc::downgrade(&self.service);
+            let watcher =
+                Watcher::start(Arc::new(super::privacy::Filtered(excluded)), move |text| {
+                    if let Some(s) = weak.upgrade() {
+                        s.share_clipboard(&text)
+                    }
+                })
+                .map_err(|_| {
+                    // An older sender must not remain enabled without a watcher.
+                    self.service.pause_clipboard();
+                    Failure::Clipboard
+                })?;
+            board.watcher = Some(watcher);
+        }
+        self.service.grant(peer, send, receive)?;
+        Ok(())
+    }
+    pub fn request_access(&self) -> Result<()> {
+        let board = super::guard(&self.board);
+        board
+            .watcher
+            .as_ref()
+            .ok_or(Failure::Clipboard)?
+            .request_access();
+        Ok(())
+    }
+    pub fn pause(&self) {
+        self.service.pause_clipboard();
+        if let Some(w) = super::guard(&self.board).watcher.take() {
+            w.stop()
+        }
+    }
+    pub fn snapshot(&self) -> Value {
+        let mut state = self.service.status();
+        // Never pass arbitrary saved paths or low level diagnostics to the UI.
+        for t in &mut state.transfers {
+            t.saved_to = None;
+            if let Some(r) = &mut t.retry {
+                r.detail = None
+            }
+        }
+        let sharing = self.service.sharing();
+        let mut board = super::guard(&self.board);
+        if !sharing.iter().any(|(_, s, _)| *s)
+            && let Some(w) = board.watcher.take()
+        {
+            w.stop()
+        }
+        let access = board.watcher.as_ref().map(|w| match w.access() {
+            Access::Allowed => "allowed",
+            Access::Denied => "denied",
+            Access::Ask => "ask",
+        });
+        json!({"status":state,"inbox":self.service.inbox_peers(),"sharing":sharing,"access":access,"writeError":board.problem})
+    }
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.pause();
+        self.service.shutdown()
+    }
+}

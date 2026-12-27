@@ -146,7 +146,7 @@ pub async fn set_active_provider(
 }
 
 /// The running executable in a cdylib is the Flutter host, never the daemon.
-fn cli_executable() -> Option<PathBuf> {
+pub fn cli_executable() -> Option<PathBuf> {
     let name = if cfg!(windows) { "lg.exe" } else { "lg" };
     let installed = if cfg!(windows) {
         env::var_os("LOCALAPPDATA").map(|home| PathBuf::from(home).join("Programs/liftgate-cli"))

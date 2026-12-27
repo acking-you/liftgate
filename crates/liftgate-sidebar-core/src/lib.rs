@@ -21,7 +21,13 @@ use liftgate_types::{
 
 use calendar::Calendar;
 pub use snapshot::*;
-pub use target::{SidebarError, open_web_route, set_active_provider, start_local_gateway};
+pub use target::{
+    SidebarError, cli_executable, open_web_route, set_active_provider, start_local_gateway,
+};
+
+pub fn sidebar_directory(config: &SidebarConfig) -> Result<std::path::PathBuf, SidebarError> {
+    Ok(StatePaths::resolve(config.state_dir.clone())?.sidebar_dir())
+}
 
 /// A loaded desktop library must keep its assets until the process exits.
 pub fn hold_bundle(config: &SidebarConfig) -> Result<std::fs::File, SidebarError> {
