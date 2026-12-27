@@ -27,6 +27,7 @@ must keep. Start with the [usage guide](usage.md); contributor rules are in
 | --- | --- |
 | [Architecture](architecture.md) | why ACP, provider routing, the request path for stateful sessions and HTTP APIs, session reuse, model routing, process supervision, workspace layout |
 | [Claude Code provider implementation plan (中文)](claude-code-provider-plan.zh-CN.md) | working directories, terminal sessions, Code Mode, MCP tool delivery, recovery and verification |
+| [Sidebar and Isthmus integration plan (中文)](sidebar-isthmus-plan.zh-CN.md) | proposed file transfers, dedicated translation sessions, window behavior, device ownership and rollout for #182 |
 | [MCP tool virtualization](mcp-tool-virtualization.md) | `agy acp` Eager tool budget adaptation, namespace action hubs, 0-RTT gateway-local `search_client_tools`, preflight self-healing |
 | [`agy acp` 1.5.18 verification & elastic I/O plan](agy-acp-optimization-plan.md) | empirical `agy acp 1.5.18` protocol benchmarks, budget recalibration, and Bash-first / orchestrator-first read-write design |
 | [Timing wheel and background jobs (中文)](timing-wheel-design.md) | the layered timing wheel behind quota warming, idle-session cleanup and auto-update: ownership, the call chain from scheduling to execution, timing precision, failure cases, adding a job |
