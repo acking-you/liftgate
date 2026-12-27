@@ -19,7 +19,9 @@ use std::thread;
 use std::time::Duration;
 
 use liftgate_state_file::write_compact_json_private;
-use liftgate_types::canonical::{CanonicalToolSpec, NormalizedTurnRequest, ProtocolDeveloperSlot};
+use liftgate_types::canonical::{
+    CanonicalToolSpec, HistoryScope, NormalizedTurnRequest, ProtocolDeveloperSlot,
+};
 use liftgate_types::openai::{ResponseInputItem, ResponseOutputItem};
 use serde_json::value::to_raw_value;
 use thiserror::Error;
@@ -74,12 +76,22 @@ impl ResponseHistory {
     /// what is new in the request. If nobody knows the answer, a request that has a past of its own
     /// only loses the name.
     pub fn restore(&self, req: &mut NormalizedTurnRequest) -> Result<Restored, UnknownResponse> {
+        self.restore_for(req, &HistoryScope::Shared)
+    }
+
+    pub fn restore_for(
+        &self,
+        req: &mut NormalizedTurnRequest,
+        scope: &HistoryScope,
+    ) -> Result<Restored, UnknownResponse> {
         let Some(named) = req.previous_response_id.as_deref() else {
             return Ok(Restored::default());
         };
-        let stored = lock(&self.store).get(named);
+        let stored = lock(&self.store).get(named, scope)?;
         let Some(stored) = stored else {
-            if exchange::has_a_past(&req.messages) {
+            // Never turn an explicit session ID into an ambiguous prefix
+            // match for an account-bound or unverified request.
+            if scope.shared() && exchange::has_a_past(&req.messages) {
                 req.previous_response_id = None;
                 return Ok(Restored::default());
             }
@@ -110,31 +122,70 @@ impl ResponseHistory {
         })
     }
 
-    /// Puts the stored items in the place of the references to them, so that the request is like one
-    /// that sends them. Returns how many references stay, because their item is not stored.
-    pub fn resolve(&self, input: &mut Vec<ResponseInputItem>) -> usize {
+    /// Find the first stored reference's required scope without expanding
+    /// any content. All references must agree when we resolve them.
+    /// Only shared drivers can use the legacy note for a missing item.
+    pub fn required_scope(&self, input: &[ResponseInputItem]) -> Option<HistoryScope> {
+        let mut ids = input.iter().filter_map(ResponseInputItem::reference);
+        let first = ids.next()?;
+        let store = lock(&self.store);
+        store
+            .items
+            .scope(first)
+            .or_else(|| ids.find_map(|id| store.items.scope(id)))
+            .or(Some(HistoryScope::Shared))
+    }
+
+    /// Scope and fetch each wire item under the same lock. A mixed-account
+    /// request is rejected, even when the client supplied additional history.
+    pub fn resolve_for(
+        &self,
+        input: &mut Vec<ResponseInputItem>,
+        scope: HistoryScope,
+    ) -> Result<usize, UnknownResponse> {
         let mut seen = HashSet::new();
         let mut missing = 0;
+        let mut rejected = None;
         input.retain_mut(|item| {
             let Some(id) = item.reference() else {
                 return true;
             };
-            // An item is in a conversation only once.
             if !seen.insert(id.to_owned()) {
                 return false;
             }
-            let stored = lock(&self.store).items.get(id);
+            let stored = {
+                let mut store = lock(&self.store);
+                if store.items.scope(id).is_some_and(|owner| owner != scope) {
+                    rejected = Some(UnknownResponse {
+                        response_id: id.to_owned(),
+                    });
+                    return true;
+                }
+                store.items.get(id)
+            };
             match stored.and_then(|wire| serde_json::from_str(wire.get()).ok()) {
                 Some(stored) => *item = stored,
-                None => missing += 1,
+                None if scope.shared() => missing += 1,
+                None => {
+                    rejected = Some(UnknownResponse {
+                        response_id: id.to_owned(),
+                    })
+                }
             }
             true
         });
-        missing
+        rejected.map_or(Ok(missing), Err)
     }
 
     /// Stores what the client got of an answer, for a request that refers to it.
     pub fn save_items(&self, output: &[ResponseOutputItem]) {
+        self.save_items_for(output, HistoryScope::Shared);
+    }
+
+    pub fn save_items_for(&self, output: &[ResponseOutputItem], scope: HistoryScope) {
+        if scope == HistoryScope::Unverified {
+            return;
+        }
         let items: Vec<_> = output
             .iter()
             .filter_map(|item| Some((item.replayed_id()?.into(), to_raw_value(item).ok()?.into())))
@@ -142,7 +193,7 @@ impl ResponseHistory {
         if !items.is_empty() {
             self.change(|store| {
                 for (id, wire) in items {
-                    store.items.put(id, wire);
+                    store.items.put(id, wire, scope.clone());
                 }
             });
         }
@@ -150,9 +201,22 @@ impl ResponseHistory {
 
     /// Stores the conversation of an answer, for a request that names it. `named` is the answer that
     /// this one's request named.
-    pub fn save(&self, response_id: String, named: Option<&str>, mut conversation: Conversation) {
+    pub fn save(&self, response_id: String, named: Option<&str>, conversation: Conversation) {
+        self.save_for(response_id, named, conversation, HistoryScope::Shared);
+    }
+
+    pub fn save_for(
+        &self,
+        response_id: String,
+        named: Option<&str>,
+        mut conversation: Conversation,
+        scope: HistoryScope,
+    ) {
+        if scope == HistoryScope::Unverified {
+            return;
+        }
         conversation.answer_hosted_image();
-        self.change(|store| store.put(response_id, named, conversation));
+        self.change(|store| store.put(response_id, named, conversation, scope));
     }
 
     /// Changes what is stored. The file follows in the background, so that no request waits for the

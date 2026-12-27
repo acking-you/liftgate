@@ -683,6 +683,7 @@ pub fn normalize_responses_request_with_options(
             .filter(|key| !key.is_empty() && key.len() <= 64 && !key.chars().any(char::is_control))
             .map(str::to_owned),
         retain_response_history: req.store.unwrap_or(true),
+        referenced_scope: None,
         reasoning_effort,
         include_thinking,
         thinking_disabled: reasoning_effort == Some(ReasoningEffort::Off),

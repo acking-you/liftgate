@@ -139,6 +139,7 @@ pub enum TurnEvent {
 
 /// Active turn stream handle; dropping it before completion cancels the turn immediately.
 pub struct ActiveTurnStream {
+    pub(crate) history_scope: liftgate_types::canonical::HistoryScope,
     pub resolved_model: ModelId,
     pub response_id: String,
     pub rx: mpsc::Receiver<TurnEvent>,
@@ -160,6 +161,7 @@ impl ActiveTurnStream {
             resolved_model,
             response_id,
             rx,
+            history_scope: Default::default(),
             _cancel_guard: cancel_guard,
             _worker: worker,
         }

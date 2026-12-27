@@ -581,6 +581,8 @@ pub(super) async fn handle_get_quota<B: AcpBackend>(
     };
     let force = query_param(req.uri(), "refresh")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let registry = state.telemetry.provider_registry();
+    let background = query_param(req.uri(), "background") == Some("1");
     let cache_only = query_param(req.uri(), "cache_only")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let mode = match (cache_only, force) {
@@ -589,10 +591,13 @@ pub(super) async fn handle_get_quota<B: AcpBackend>(
         (false, false) => crate::quota::QuotaRead::Normal,
     };
     let ctx = crate::quota::QuotaContext::for_gateway(&state);
-    let registry = state.telemetry.provider_registry();
+    let request = crate::quota::QuotaRequest {
+        only,
+        mode,
+        background,
+    };
     let report =
-        crate::quota::read_with_backends(Arc::clone(&registry), ctx, only, mode, Some(&state))
-            .await;
+        crate::quota::read_with_backends(Arc::clone(&registry), ctx, request, Some(&state)).await;
     crate::quota::record_quota_samples(
         &state.telemetry,
         &registry,

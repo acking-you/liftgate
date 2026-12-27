@@ -295,10 +295,21 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
     /// Starts the turn on `resolved`.
     async fn start(
         &self,
+        delivery: Option<Submission>,
         backend: Arc<B>,
         resolved: ResolvedRequestProvider,
         mut req: NormalizedTurnRequest,
     ) -> Result<ActiveTurnStream, GatewayError> {
+        if resolved.profile.driver != ProviderDriverKind::ClaudeCode
+            && req
+                .referenced_scope
+                .as_ref()
+                .is_some_and(|scope| !scope.shared())
+        {
+            return Err(GatewayError::PreviousResponseNotFound {
+                response_id: "item_reference".into(),
+            });
+        }
         if !resolved.optimization.prompt_distillation {
             req.allow_prompt_distillation = false;
         }
@@ -315,13 +326,14 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 err.into(),
             ));
         }
-        self.dispatch(backend, resolved, req).await
+        self.dispatch(backend, resolved, req, delivery).await
     }
 
     /// Starts the turn and waits for its first event, at most `slow_start_ms`: a failure before
     /// it is the attempt's, so another instance can take the turn.
     async fn start_held(
         &self,
+        delivery: Option<Submission>,
         backend: Arc<B>,
         resolved: ResolvedRequestProvider,
         req: NormalizedTurnRequest,
@@ -344,20 +356,22 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
         let (stream, first) = match slow_start_ms {
             Some(ms) => {
                 let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
-                let mut stream =
-                    match tokio::time::timeout_at(deadline, self.start(backend, resolved, req))
-                        .await
-                    {
-                        Ok(stream) => stream?,
-                        Err(_) => return Err(slow(ms)),
-                    };
+                let mut stream = match tokio::time::timeout_at(
+                    deadline,
+                    self.start(delivery, backend, resolved, req),
+                )
+                .await
+                {
+                    Ok(stream) => stream?,
+                    Err(_) => return Err(slow(ms)),
+                };
                 match tokio::time::timeout_at(deadline, stream.rx.recv()).await {
                     Ok(first) => (stream, first),
                     Err(_) => return Err(slow(ms)),
                 }
             }
             None => {
-                let mut stream = self.start(backend, resolved, req).await?;
+                let mut stream = self.start(delivery, backend, resolved, req).await?;
                 let first = stream.rx.recv().await;
                 (stream, first)
             }
@@ -375,6 +389,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
         backend: Arc<B>,
         resolved: ResolvedRequestProvider,
         req: NormalizedTurnRequest,
+        delivery: Option<Submission>,
     ) -> Result<ActiveTurnStream, GatewayError> {
         let response_id = self.response_id.clone();
         match resolved.profile.driver {
@@ -414,6 +429,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             }
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::ClaudeCode
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OmpRpc => {
@@ -438,7 +454,10 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                     resolved,
                     self.protocol,
                     req,
-                    response_id,
+                    StatefulAttempt {
+                        response_id,
+                        delivery,
+                    },
                     slot,
                 )
                 .await
@@ -493,6 +512,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::GoogleGemini
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::ClaudeCode
                 | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::PiRpc
                 | ProviderDriverKind::OmpRpc
@@ -796,16 +816,32 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
     };
     let registry = telemetry.provider_registry();
     let (mut resolved, mut pick) = (Ok(resolved), pick);
+    let returning_tools = req
+        .messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role != CanonicalRole::Assistant)
+        .any(|m| {
+            m.parts
+                .iter()
+                .any(|p| matches!(p, CanonicalPart::ToolResult { .. }))
+        });
     loop {
+        let mut can_retry = pick.can_fail_over;
         // Starting the pick's instance (an `agy` instance's own backend) is part of its attempt:
         // an instance that cannot start fails over like one that answered with an error.
         let failure = match resolved {
             Err(error) => AttemptFailure::from(error),
             Ok(current) => match attempts.backend_for(&current, Arc::clone(&backend)).await {
                 Err(error) => AttemptFailure::from(error),
-                Ok(instance) if !pick.can_fail_over => {
+                // A result belongs to one specific pending MCP request.
+                Ok(instance)
+                    if !pick.can_fail_over
+                        || (current.profile.driver == ProviderDriverKind::ClaudeCode
+                            && returning_tools) =>
+                {
                     let optimization = current.optimization.clone();
-                    return match attempts.start(instance, current, req).await {
+                    return match attempts.start(None, instance, current, req).await {
                         Ok(mut stream) => {
                             attempts.tag(&routed);
                             let observer = RouteObserver {
@@ -839,8 +875,16 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                 }
                 Ok(instance) => {
                     let optimization = current.optimization.clone();
+                    let delivery = (current.profile.driver == ProviderDriverKind::ClaudeCode)
+                        .then(Submission::default);
                     match attempts
-                        .start_held(instance, current, req.clone(), pick.slow_start_ms)
+                        .start_held(
+                            delivery.clone(),
+                            instance,
+                            current,
+                            req.clone(),
+                            pick.slow_start_ms,
+                        )
                         .await
                     {
                         Ok((mut stream, first, first_byte_ms)) => {
@@ -863,13 +907,18 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                             relay_turn(&mut stream, first, anchor, None, telemetry);
                             return Ok(stream);
                         }
-                        Err(failure) => failure,
+                        Err(failure) => {
+                            // Even a timeout must atomically exclude the old
+                            // worker before the route starts a second attempt.
+                            can_retry &= delivery.is_none_or(|gate| gate.claim());
+                            failure
+                        }
                     }
                 }
             },
         };
         let next = attempts.settle(&registry, &mut routed, &failure);
-        let Some((class, next)) = failure.class.zip(next).filter(|_| pick.can_fail_over) else {
+        let Some((class, next)) = failure.class.zip(next).filter(|_| can_retry) else {
             registry.routing().gave_up(
                 routed,
                 failure.class,

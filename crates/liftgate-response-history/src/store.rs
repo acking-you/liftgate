@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use liftgate_state_file::read_json_lenient;
+use liftgate_types::canonical::HistoryScope;
 use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolSpec, ProtocolDeveloperSlot,
 };
@@ -79,7 +80,7 @@ impl Conversation {
 #[derive(Debug, Serialize)]
 pub(crate) struct File {
     entries: Vec<Record>,
-    items: Vec<Arc<RawValue>>,
+    items: Vec<crate::items::FileItem>,
 }
 
 /// What an earlier run left. An entry that this version cannot read does not take the others with
@@ -94,8 +95,25 @@ struct Left {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
-    response_id: String,
+    response_id: StoredId,
     entry: Conversation,
+}
+
+// Older gateways only accept a plain string ID. A scoped answer must be
+// unreadable to them, even if they ignore new fields on the record.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredId {
+    Shared(String),
+    Scoped { id: String, scope: HistoryScope },
+}
+
+/// Upper bound for both scoped JSON wrappers, including decimal byte arrays.
+pub(crate) fn scope_bytes(scope: &HistoryScope) -> usize {
+    match scope {
+        HistoryScope::Account { instance, owner } => 80 + instance.as_str().len() + 4 * owner.len(),
+        HistoryScope::Shared | HistoryScope::Unverified => 0,
+    }
 }
 
 /// Every tool call ends an answer. So that a long conversation is not kept again for each of them,
@@ -103,6 +121,7 @@ struct Record {
 #[derive(Debug)]
 struct Answer {
     id: String,
+    scope: HistoryScope,
     messages: Box<[Arc<CanonicalMessage>]>,
     developer_slots: Vec<ProtocolDeveloperSlot>,
     client_tools: Arc<Vec<CanonicalToolSpec>>,
@@ -213,7 +232,12 @@ impl Store {
         store.items.restore(items);
         for entry in entries {
             if let Ok(Record { response_id, entry }) = serde_json::from_str(entry.get()) {
-                store.put(response_id, None, entry);
+                let (id, scope) = match response_id {
+                    StoredId::Shared(id) => (id, HistoryScope::Shared),
+                    StoredId::Scoped { id, scope } if !scope.shared() => (id, scope),
+                    StoredId::Scoped { .. } => continue,
+                };
+                store.put(id, None, entry, scope);
             }
         }
         store.trim();
@@ -237,9 +261,30 @@ impl Store {
     }
 
     /// Finds the conversation of a named answer, and keeps it as one that is in use.
-    pub(crate) fn get(&mut self, id: &str) -> Option<Conversation> {
-        self.use_again(id)
-            .map(|answer| answer.conversation(Clone::clone))
+    pub(crate) fn get(
+        &mut self,
+        id: &str,
+        scope: &HistoryScope,
+    ) -> Result<Option<Conversation>, super::UnknownResponse> {
+        let Some((at, answer)) = self
+            .answers
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, answer)| answer.id == id)
+        else {
+            return Ok(None);
+        };
+        if &answer.scope != scope {
+            return Err(super::UnknownResponse {
+                response_id: id.to_owned(),
+            });
+        }
+        let conversation = answer.conversation(Clone::clone);
+        if let Some(answer) = self.answers.remove(at) {
+            self.answers.push_back(answer);
+        }
+        Ok(Some(conversation))
     }
 
     pub(crate) fn limit_bytes(&mut self, max_bytes: usize) {
@@ -251,20 +296,19 @@ impl Store {
         self.bytes + self.items.bytes()
     }
 
-    fn use_again(&mut self, id: &str) -> Option<&Answer> {
-        let at = self.answers.iter().rposition(|answer| answer.id == id)?;
-        let answer = self.answers.remove(at)?;
-        self.answers.push_back(answer);
-        self.answers.back()
-    }
-
     fn remove(&mut self, at: usize) -> Option<Answer> {
         let answer = self.answers.remove(at)?;
         self.bytes = self.bytes.saturating_sub(answer.own_bytes());
         Some(answer)
     }
 
-    pub(crate) fn put(&mut self, id: String, named: Option<&str>, conversation: Conversation) {
+    pub(crate) fn put(
+        &mut self,
+        id: String,
+        named: Option<&str>,
+        conversation: Conversation,
+        scope: HistoryScope,
+    ) {
         if let Some(at) = self.answers.iter().position(|answer| answer.id == id) {
             self.remove(at);
         }
@@ -278,18 +322,23 @@ impl Store {
         let given = messages.split_last().map_or(&[][..], |(_, given)| given);
         let mut alike = None;
         for (at, answer) in self.answers.iter_mut().enumerate() {
-            if answer.first_question() == question {
+            if answer.scope == scope && answer.first_question() == question {
                 answer.is_earlier = answer.is_earlier || answer.is_in(given);
                 alike = Some(at);
             }
         }
-        let bytes_in_file = std::iter::once(id.len() + tool_bytes(&client_tools))
-            .chain([slot_bytes(&developer_slots)])
-            .chain(messages.iter().map(bytes_in_file))
-            .sum();
+        let bytes_in_file =
+            std::iter::once(id.len() + tool_bytes(&client_tools) + scope_bytes(&scope))
+                .chain([slot_bytes(&developer_slots)])
+                .chain(messages.iter().map(bytes_in_file))
+                .sum();
         // The named answer has the beginning of this conversation. In a tool loop that names the
         // same answer again, the last step has more of it.
-        let named = named.and_then(|id| self.answers.iter().rposition(|answer| answer.id == id));
+        let named = named.and_then(|id| {
+            self.answers
+                .iter()
+                .rposition(|answer| answer.id == id && answer.scope == scope)
+        });
         let others = [named, alike].map(|at| self.answers.get(at?));
         let messages = messages
             .into_iter()
@@ -305,6 +354,7 @@ impl Store {
         let client_tools = same.unwrap_or_else(|| Arc::new(client_tools));
         let answer = Answer {
             id,
+            scope,
             messages,
             developer_slots,
             client_tools,
@@ -375,7 +425,14 @@ impl Store {
                 answer.bytes_in_file
             };
             entries.push(Record {
-                response_id: answer.id.clone(),
+                response_id: if answer.scope.shared() {
+                    StoredId::Shared(answer.id.clone())
+                } else {
+                    StoredId::Scoped {
+                        id: answer.id.clone(),
+                        scope: answer.scope.clone(),
+                    }
+                },
                 entry: answer.conversation(without_large_pictures),
             });
         }

@@ -67,7 +67,14 @@ pub(super) async fn execute_chat_turn<P: ChatProvider>(
     mut req: NormalizedTurnRequest,
     response_id: String,
 ) -> Result<ActiveTurnStream, GatewayError> {
-    prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
+    prepare_driver_request(
+        telemetry,
+        &resolved,
+        protocol,
+        &mut req,
+        &response_id,
+        &HistoryScope::Shared,
+    )?;
 
     let registry = telemetry.provider_registry();
     let (model, effort) = resolve_non_agy_model_and_effort(

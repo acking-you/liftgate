@@ -27,9 +27,15 @@ pub(super) async fn handle_responses_transport<B: AcpBackend>(
 pub(super) async fn handle_get_provider_response<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-    Path((_provider_spec, response_id)): Path<(String, String)>,
+    Path((provider_spec, response_id)): Path<(String, String)>,
 ) -> Response {
-    handle_get_response(State(state), headers, Path(response_id)).await
+    stored_response(
+        state,
+        headers,
+        response_id,
+        &format!("/p/{provider_spec}/v1/responses"),
+    )
+    .await
 }
 
 pub(super) async fn handle_get_response<B: AcpBackend>(
@@ -37,16 +43,50 @@ pub(super) async fn handle_get_response<B: AcpBackend>(
     headers: HeaderMap,
     Path(response_id): Path<String>,
 ) -> Response {
+    stored_response(state, headers, response_id, "/v1/responses").await
+}
+
+async fn stored_response<B: AcpBackend>(
+    state: AppState<B>,
+    headers: HeaderMap,
+    response_id: String,
+    path: &str,
+) -> Response {
+    use liftgate_types::{canonical::HistoryScope, provider::ProviderRouteSource};
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    match state.pool.get_response_json(&response_id) {
-        Some(raw_json) => ([(header::CONTENT_TYPE, "application/json")], raw_json).into_response(),
-        None => GatewayError::NotFound {
-            resource: response_id,
+    let missing = || {
+        GatewayError::NotFound {
+            resource: response_id.clone(),
         }
-        .into_openai_response(),
+        .into_openai_response()
+    };
+    let Some((scope, raw_json)) = state.pool.stored_response(&response_id) else {
+        return missing();
+    };
+    if let HistoryScope::Account { instance, .. } = &scope {
+        let Ok(request) = RequestScope::from_request(path, &headers) else {
+            return missing();
+        };
+        if request.instance().is_some_and(|id| id != instance) {
+            return missing();
+        }
+        let registry = state.telemetry.provider_registry();
+        let Ok(resolved) =
+            registry.resolve_instance(instance, ProviderRouteSource::Session, None, None)
+        else {
+            return missing();
+        };
+        if !registry
+            .history_scope(&resolved)
+            .await
+            .is_ok_and(|current| current == scope)
+        {
+            return missing();
+        }
     }
+    ([(header::CONTENT_TYPE, "application/json")], raw_json).into_response()
 }
 
 // ============================================================================
@@ -199,15 +239,25 @@ pub(super) async fn create_response<B: AcpBackend>(
     render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
     let registry = state.telemetry.provider_registry();
-    if let Some(ResponseInput::Items(items)) = &mut req.input {
-        let missing = registry.responses().resolve(items);
-        if missing > 0 {
-            tracing::warn!(
-                missing,
-                "a request refers to output items that are not stored; the model gets a note in their place"
-            );
+    let history = registry.responses();
+    let referenced_scope = if let Some(ResponseInput::Items(items)) = &mut req.input {
+        let required = history.required_scope(items);
+        // Ordinary items still participate in routing as before. Defer
+        // account-bound items until the selected CLI has verified its user.
+        if required.as_ref().is_none_or(|s| s.shared()) {
+            match history.resolve_for(items, liftgate_types::canonical::HistoryScope::Shared) {
+                Ok(0) => {}
+                Ok(missing) => tracing::warn!(
+                    missing,
+                    "a request refers to output items that are not stored; the model gets a note in their place"
+                ),
+                Err(err) => return GatewayError::from(err).into_openai_response(),
+            }
         }
-    }
+        required
+    } else {
+        None
+    };
     let scope = match RequestScope::from_request(&req_uri_path, &req_headers) {
         Ok(scope) => scope,
         Err(err) => {
@@ -311,15 +361,40 @@ pub(super) async fn create_response<B: AcpBackend>(
             return err.into_openai_response();
         }
     };
-    if turn.resolved.optimization.strip_billing_noise != provisional.strip_billing_noise
-        && let Ok(renorm) = normalize_responses_request_with_options(
+    let scoped_items = referenced_scope.as_ref().is_some_and(|s| !s.shared());
+    if scoped_items && let Some(ResponseInput::Items(items)) = &mut req.input {
+        let resolved = match registry.history_scope(&turn.resolved).await {
+            Ok(verified) if Some(&verified) == referenced_scope.as_ref() => history
+                .resolve_for(items, verified)
+                .map_err(GatewayError::from),
+            Ok(_) => Err(GatewayError::PreviousResponseNotFound {
+                response_id: "item_reference".into(),
+            }),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = resolved {
+            turn.abandon(&registry, &err);
+            return err.into_openai_response();
+        }
+        turn.pick.can_fail_over = false;
+    }
+    if scoped_items
+        || turn.resolved.optimization.strip_billing_noise != provisional.strip_billing_noise
+    {
+        normalized = match normalize_responses_request_with_options(
             &req,
             turn.resolved.optimization.strip_billing_noise,
-        )
-    {
-        normalized = renorm;
+        ) {
+            Ok(request) => request,
+            Err(err) => {
+                let err = GatewayError::from(err);
+                turn.abandon(&registry, &err);
+                return err.into_openai_response();
+            }
+        };
         apply_codex(&mut normalized);
     }
+    normalized.referenced_scope = referenced_scope;
     if !codex && scope.harness(None).is_none_or(|name| name == "pi") {
         normalized.pi_replay = pi_marker;
     }
@@ -759,6 +834,7 @@ async fn collect_openai_response<B: AcpBackend>(
         });
     }
 
+    let history_scope = turn.stream.history_scope.clone();
     if turn.has_image() {
         let id = format!("ig_{}", generate_short_nonce());
         match turn.generate(id, &mut final_usage).await {
@@ -795,8 +871,10 @@ async fn collect_openai_response<B: AcpBackend>(
     finish_response(&mut resp, &final_stop_reason);
     resp.usage = Some(ResponsesUsage::from(final_usage));
     if resp.store {
-        pool.store_response(&resp);
-        registry.responses().save_items(&resp.output);
+        pool.store_response_for(&resp, &history_scope);
+        registry
+            .responses()
+            .save_items_for(&resp.output, history_scope);
     }
 
     render_json(resp)

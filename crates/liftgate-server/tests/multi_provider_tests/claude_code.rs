@@ -1,0 +1,898 @@
+//! One interactive driver contract. The peer answers on the actual PTY,
+//! loopback hook route and MCP HTTP requests. It needs no Claude installation.
+
+use super::*;
+use liftgate_server::mcp_bridge::LoopbackMcpServer;
+use std::os::unix::fs::PermissionsExt;
+
+const CLI: &str = include_str!("fixtures/claude_code.py");
+const RESPONSES: &str = "/p/claude-code/v1/responses";
+
+#[tokio::test]
+async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_calls() {
+    let test = Fixture::start().await;
+    let completed = test.responses_with_tools().await;
+    test.recovery(&completed).await;
+    test.image_and_broken_cache().await;
+    test.account_and_branches().await;
+    test.serial_calls().await;
+    test.failover().await;
+    test.messages_with_tools().await;
+}
+
+fn body(input: Value, previous: &Value) -> Value {
+    let mut v = json!({
+        "model":"claude-sonnet-5-5","stream":false,
+        "instructions":"sensitive instruction","input":input,
+        "tools":[{"type":"function","name":"lookup","parameters":{
+            "type":"object","properties":{"n":{"type":"integer"}},"required":["n"]
+        }}]
+    });
+    if !previous.is_null() {
+        v["previous_response_id"] = previous.clone();
+    }
+    v
+}
+
+struct Fixture {
+    router: axum::Router,
+    telemetry: Arc<TelemetryHub>,
+    mcp: Arc<LoopbackMcpServer>,
+    cfg: ProviderRegistryConfig,
+    tmp: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn start() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("claude");
+        std::fs::write(&exe, CLI).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The CLI owns the login. A reported profile mismatch and a shared or
+        // redirected working directory are all rejected before a prompt.
+        let wrong = tmp.path().join("wrong-profile");
+        let install =
+            liftgate_claude_tui::Installation::new(exe.clone(), Some(&wrong), None).unwrap();
+        let setup = install.setup(true, "claude-sonnet-5-5").await.unwrap();
+        assert_eq!(setup.cwd, wrong.join("work"));
+        assert!(matches!(
+            install.signed_in().await,
+            Err(liftgate_claude_tui::Error::Isolation)
+        ));
+        std::fs::set_permissions(&setup.cwd, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            install.setup(true, "claude-sonnet-5-5").await,
+            Err(liftgate_claude_tui::Error::Isolation)
+        ));
+        std::fs::remove_dir(&setup.cwd).unwrap();
+        std::os::unix::fs::symlink(wrong.join("config"), &setup.cwd).unwrap();
+        assert!(matches!(
+            install.setup(true, "claude-sonnet-5-5").await,
+            Err(liftgate_claude_tui::Error::Isolation)
+        ));
+        let mut cfg = ProviderRegistryConfig::default();
+        let mut profile = ProviderProfileConfig::builtin(
+            ProviderId::claude_code(),
+            ProviderDriverKind::ClaudeCode,
+        );
+        profile.command = Some(exe);
+        let mut plain = profile.clone();
+        let older = tmp.path().join("older");
+        std::fs::copy(profile.command.as_ref().unwrap(), &older).unwrap();
+        plain.command = Some(older);
+        // The ordinary session exercises the default. Only the REPL instance opts in.
+        assert_eq!(plain.code_mode, Some(false));
+        plain.verified_ms = Some(1);
+        profile.code_mode = Some(true);
+        plain.id = ProviderId::try_new("claude-plain").unwrap();
+        cfg.upsert(plain);
+        let mut logged_out = profile.clone();
+        let invalid = tmp.path().join("signed-out");
+        std::fs::copy(profile.command.as_ref().unwrap(), &invalid).unwrap();
+        logged_out.command = Some(invalid);
+        logged_out.id = ProviderId::try_new("claude-signed-out").unwrap();
+        cfg.upsert(logged_out);
+        cfg.upsert(profile);
+        std::fs::write(
+            tmp.path().join("providers.json"),
+            serde_json::to_vec(&cfg).unwrap(),
+        )
+        .unwrap();
+        let limits = GatewayLimits::default();
+        let mcp = LoopbackMcpServer::bind(limits.max_body_bytes(), limits.channel_capacity())
+            .await
+            .unwrap();
+        let registry =
+            ProviderRuntimeRegistry::load_from_dir(tmp.path(), &ModelId::fallback_primary(), None)
+                .unwrap();
+        let (router, telemetry) = build_router_with_mcp(registry, None, Some(Arc::clone(&mcp)));
+
+        Self {
+            router,
+            telemetry,
+            mcp,
+            cfg,
+            tmp,
+        }
+    }
+
+    fn failure(&self) -> String {
+        std::fs::read_to_string(self.tmp.path().join("failed")).unwrap_or_default()
+    }
+
+    fn ledger(&self) -> std::path::PathBuf {
+        self.tmp
+            .path()
+            .join("providers/claude-code/liftgate-claude-resume.json")
+    }
+
+    async fn responses_with_tools(&self) -> Value {
+        let uri = RESPONSES;
+        let (status, first) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(body(json!("!red\tblue"), &Value::Null)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{first} {}", self.failure());
+        let output = first["output"].as_array().unwrap();
+        let [intro, one, two] = &output[..] else {
+            panic!("unexpected output {output:?}")
+        };
+        assert_eq!(intro["content"][0]["text"], "Checking.");
+        assert_eq!(one["name"], "lookup");
+        assert_eq!(two["name"], "lookup");
+        assert_ne!(one["call_id"], two["call_id"]);
+        let reply = |call: &Value| {
+            let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+            json!({"type":"function_call_output","call_id":call["call_id"],"output":if args["n"]==1 {"31"} else {"47"}})
+        };
+        let resume = |input| body(input, &first["id"]);
+        let (status, partial) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(resume(json!([reply(two)]))),
+        )
+        .await;
+        assert!(status.is_client_error(), "{status} {partial}");
+        let mut different_model = resume(json!([reply(one), reply(two)]));
+        different_model["model"] = json!("claude-sonnet-4-6");
+        let (status, _) = api(&self.router, "POST", uri, None, Some(different_model)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // A provider edit elsewhere must leave these two in-flight tool
+        // requests attached to the same CLI, with their original call IDs.
+        let (status, _) = api(
+            &self.router,
+            "POST",
+            "/api/admin/providers/reload",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        self.telemetry
+            .provider_registry()
+            .stateful_pool()
+            .retire_idle(None);
+        let (status, second) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(resume(json!([reply(two), reply(one)]))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{second} {}", self.failure());
+        assert_eq!(second["output"][0]["content"][0]["text"], "78");
+        let (status, third) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(body(json!("again"), &second["id"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{third} {}", self.failure());
+        assert_eq!(third["output"][0]["content"][0]["text"], "done");
+        third["id"].clone()
+    }
+
+    async fn recovery(&self, previous: &Value) {
+        let uri = RESPONSES;
+        let registry = self.telemetry.provider_registry();
+        // A second pool with the same complete history shares the trusted cwd.
+        // It must leave the first pool's live UUID and bookmark alone.
+        registry.responses().flush().await;
+        let other = ProviderRuntimeRegistry::load_from_dir(
+            self.tmp.path(),
+            &ModelId::fallback_primary(),
+            None,
+        )
+        .unwrap();
+        let (other_router, other_hub) =
+            build_router_with_mcp(other, None, Some(Arc::clone(&self.mcp)));
+        let (status, branch) = api(
+            &other_router,
+            "POST",
+            uri,
+            None,
+            Some(body(json!("while occupied"), previous)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{branch} {}", self.failure());
+        assert_eq!(branch["output"][0]["content"][0]["text"], "independent");
+        other_hub.provider_registry().stateful_pool().evict_all();
+        other_hub.provider_registry().responses().flush().await;
+        assert_eq!(registry.stateful_pool().retire_idle(None), 1);
+
+        // A different login may not replay stored history. A changed mode,
+        // catalog or damaged index may replay it within the same login.
+        let ledger = self.ledger();
+        let saved = std::fs::read(&ledger).unwrap();
+        let switched = self.tmp.path().join("switched");
+        for reason in ["account", "tools", "mode", "broken index"] {
+            let mut req = body(json!(format!("full replay {reason} changed")), previous);
+            let config = self.tmp.path().join("providers.json");
+            let mut alternate = self.cfg.clone();
+            match reason {
+                "account" => std::fs::write(&switched, []).unwrap(),
+                "tools" => {
+                    req["tools"][0]["parameters"]["properties"]["n"]["type"] = json!("number")
+                }
+                "mode" => {
+                    alternate
+                        .get_mut(&ProviderId::claude_code())
+                        .unwrap()
+                        .code_mode = Some(false)
+                }
+                _ => std::fs::write(&ledger, b"[").unwrap(),
+            }
+            std::fs::write(&config, serde_json::to_vec(&alternate).unwrap()).unwrap();
+            let reload = ProviderRuntimeRegistry::load_from_dir(
+                self.tmp.path(),
+                &ModelId::fallback_primary(),
+                None,
+            )
+            .unwrap();
+            std::fs::write(&config, serde_json::to_vec(&self.cfg).unwrap()).unwrap();
+            let (fresh, hub) = build_router_with_mcp(reload, None, Some(Arc::clone(&self.mcp)));
+            let (status, replay) = api(&fresh, "POST", uri, None, Some(req)).await;
+            if reason == "account" {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{replay}");
+                assert_eq!(replay["error"]["code"], "previous_response_not_found");
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{reason} {replay} {}",
+                    self.failure()
+                );
+                assert_eq!(replay["output"][0]["content"][0]["text"], "independent");
+            }
+            hub.provider_registry().stateful_pool().evict_all();
+            hub.provider_registry().responses().flush().await;
+            match reason {
+                "account" => std::fs::remove_file(&switched).unwrap(),
+                "broken index" => std::fs::write(&ledger, &saved).unwrap(),
+                _ => {}
+            }
+        }
+        let request = body(json!("after reclaim"), previous);
+        let result = self.lookup_reply(&request).await;
+        let (status, restored) = api(&self.router, "POST", uri, None, Some(result)).await;
+        assert_eq!(status, StatusCode::OK, "{restored} {}", self.failure());
+        assert_eq!(restored["output"][0]["content"][0]["text"], "restored");
+        assert_eq!(restored["usage"]["output_tokens"], 11, "{restored}");
+        // A CLI that ignored --resume must never receive just the new prompt.
+        assert_eq!(registry.stateful_pool().retire_idle(None), 1);
+        // The completed answer could have been lost in transit.
+        let (status, err) = api(&self.router, "POST", uri, None, Some(request)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+        assert!(err.to_string().contains("already have run"), "{err}");
+        let before = std::fs::read(&ledger).unwrap();
+        let wrong_source = self.tmp.path().join("wrong-source");
+        std::fs::write(&wrong_source, []).unwrap();
+        let (status, refused) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(body(json!("no orphan delta"), &restored["id"])),
+        )
+        .await;
+        assert!(status.is_server_error(), "{refused}");
+        assert!(
+            refused.to_string().contains("resume"),
+            "{refused} {}",
+            self.failure()
+        );
+        std::fs::remove_file(wrong_source).unwrap();
+        assert_eq!(std::fs::read(&ledger).unwrap(), before);
+        self.interrupted_recovery(&restored["id"]).await;
+        let quota = registry.quota_cache().observed("claude-code").unwrap();
+        assert_eq!(quota.snapshot.groups[0].meters.len(), 1);
+        assert_eq!(quota.snapshot.groups[0].meters[0].window_mins, Some(300));
+        registry.stateful_pool().evict_all();
+    }
+
+    async fn lookup_reply(&self, request: &Value) -> Value {
+        let (status, result) =
+            api(&self.router, "POST", RESPONSES, None, Some(request.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
+        let call = &result["output"][0];
+        assert_eq!(call["type"], "function_call");
+        body(
+            json!([{"type":"function_call_output","call_id":call["call_id"],"output":"31"}]),
+            &result["id"],
+        )
+    }
+
+    async fn interrupted_recovery(&self, previous: &Value) {
+        let follow = |input| body(input, previous);
+        for stage in ["exit during paste", "exit before ack", "exit before tool"] {
+            let (status, err) = api(
+                &self.router,
+                "POST",
+                RESPONSES,
+                None,
+                Some(follow(json!(stage))),
+            )
+            .await;
+            assert!(status.is_server_error(), "{stage} {err}");
+            assert_eq!(self.failure(), "", "{stage}");
+        }
+        let request = follow(json!("interrupted lookup"));
+        let reply = self.lookup_reply(&request).await;
+        let (status, _) = api(&self.router, "POST", RESPONSES, None, Some(reply.clone())).await;
+        assert!(
+            status.is_server_error(),
+            "expected the peer to exit after the result"
+        );
+        let delivered = || std::fs::read_to_string(self.tmp.path().join("delivered")).unwrap();
+        assert_eq!(delivered().lines().count(), 1);
+
+        // A new gateway has neither the PTY nor the outstanding MCP request.
+        // Neither a late result nor a retry of the original prompt may recreate it.
+        self.telemetry.provider_registry().responses().flush().await;
+        let other = ProviderRuntimeRegistry::load_from_dir(
+            self.tmp.path(),
+            &ModelId::fallback_primary(),
+            None,
+        )
+        .unwrap();
+        let (router, hub) = build_router_with_mcp(other, None, Some(Arc::clone(&self.mcp)));
+        let (status, err) = api(&router, "POST", RESPONSES, None, Some(reply)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+        let mut changed = request.clone();
+        changed["tools"][0]["parameters"]["properties"]["n"]["type"] = json!("number");
+        for retry in [request.clone(), changed] {
+            let (status, err) = api(&router, "POST", RESPONSES, None, Some(retry)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{err} {}", self.failure());
+            assert!(err.to_string().contains("already have run"), "{err}");
+        }
+        // A route configured to retry invalid requests must keep this refusal
+        // on the original instance, even before it starts a new terminal.
+        Self::fallback_route(&router, "recovery", "claude-code").await;
+        let (status, err) = api(
+            &router,
+            "POST",
+            "/p/route:recovery/v1/responses",
+            None,
+            Some(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+        assert!(err.to_string().contains("already have run"), "{err}");
+
+        // A different follow-up may use complete client history in a fresh CLI.
+        let (status, answer) = api(
+            &router,
+            "POST",
+            RESPONSES,
+            None,
+            Some(follow(json!("full replay new question"))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer} {}", self.failure());
+        assert_eq!(answer["output"][0]["content"][0]["text"], "independent");
+        assert_eq!(delivered().lines().count(), 1);
+        hub.provider_registry().stateful_pool().evict_all();
+        hub.provider_registry().responses().flush().await;
+    }
+
+    async fn image_and_broken_cache(&self) {
+        let uri = RESPONSES;
+        let registry = self.telemetry.provider_registry();
+        let ledger = self.ledger();
+        let media = json!([{"role":"user","content":[
+            {"type":"input_text","text":"show attachment"},
+            {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}
+        ]}]);
+        // Restricted mode accepts only images under the trusted folder.
+        let (status, plain) = api(
+            &self.router,
+            "POST",
+            "/p/claude-plain/v1/responses",
+            None,
+            Some(body(media.clone(), &Value::Null)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{plain} {}", self.failure());
+        assert_eq!(plain["output"][0]["content"][0]["text"], "seen");
+        registry.stateful_pool().evict_all();
+        // A failed bookmark write must not break the live process either.
+        std::fs::write(&ledger, b"[").unwrap();
+        let (status, seen) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(body(media, &Value::Null)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{seen} {}", self.failure());
+        assert_eq!(seen["output"][0]["content"][0]["text"], "seen");
+        let (status, warm) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(body(json!("still here"), &seen["id"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{warm} {}", self.failure());
+        assert_eq!(warm["output"][0]["content"][0]["text"], "here");
+        registry.stateful_pool().evict_all();
+        std::fs::remove_file(&ledger).unwrap();
+    }
+
+    async fn account_and_branches(&self) {
+        // No /reload notification here. The CLI account changes while
+        // the initial process is starting, after the first status check.
+        let switch = self.tmp.path().join("external-change");
+        std::fs::write(&switch, []).unwrap();
+        let (status, rejected) = api(
+            &self.router,
+            "POST",
+            RESPONSES,
+            None,
+            Some(body(json!("do not submit"), &Value::Null)),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{rejected} {}",
+            self.failure()
+        );
+        assert!(
+            rejected.to_string().contains("sign-in changed"),
+            "{rejected}"
+        );
+        std::fs::remove_file(switch).unwrap();
+        std::fs::remove_file(self.tmp.path().join("switched")).unwrap();
+        let registry = self.telemetry.provider_registry();
+        let (status, _) = api(
+            &self.router,
+            "POST",
+            "/api/admin/providers/reload?signed_in=claude-code",
+            None,
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let start = || {
+            api(
+                &self.router,
+                "POST",
+                RESPONSES,
+                None,
+                Some(body(json!("same branch"), &Value::Null)),
+            )
+        };
+        let (status, earlier) = start().await;
+        assert_eq!(status, StatusCode::OK, "{earlier} {}", self.failure());
+        let (status, later) = start().await;
+        assert_eq!(status, StatusCode::OK, "{later} {}", self.failure());
+        assert_ne!(earlier["id"], later["id"]);
+        let (status, continued) = api(
+            &self.router,
+            "POST",
+            RESPONSES,
+            None,
+            Some(body(json!("earlier follow"), &earlier["id"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{continued} {}", self.failure());
+        assert_eq!(continued["output"][0]["content"][0]["text"], "earlier");
+
+        // Do not drop an explicit ID and accidentally select a live
+        // conversation by its text when a full history also came in.
+        let unknown = body(
+            json!([
+                {"role":"user","content":"same branch"},
+                {"role":"assistant","content":"same answer"},
+                {"role":"user","content":"earlier follow"}
+            ]),
+            &json!("resp_expired"),
+        );
+        let (status, err) = api(&self.router, "POST", RESPONSES, None, Some(unknown)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+        assert_eq!(err["error"]["code"], "previous_response_not_found");
+
+        let reference = || {
+            body(
+                json!([
+                    {"type":"item_reference", "id":later["output"][0]["id"]},
+                    {"role":"user","content":"item follow"}
+                ]),
+                &Value::Null,
+            )
+        };
+        let follow = || body(json!("cold follow"), &later["id"]);
+        registry.responses().flush().await;
+        let id = later["id"].as_str().unwrap();
+        let stored = format!("/v1/responses/{id}");
+        for (path, expected) in [
+            (&stored, StatusCode::OK),
+            (&format!("{RESPONSES}/{id}"), StatusCode::OK),
+            (
+                &format!("/p/claude-plain/v1/responses/{id}"),
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let (status, _) = api(&self.router, "GET", path, None, None).await;
+            assert_eq!(status, expected);
+        }
+        let generation = registry.quota_cache().generation("claude-code");
+        let relog = self.tmp.path().join("switched");
+        std::fs::write(&relog, []).unwrap();
+        let (status, _) = api(&self.router, "GET", &stored, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(registry.quota_cache().generation("claude-code") > generation);
+        for req in [follow(), reference()] {
+            let (status, err) = api(&self.router, "POST", RESPONSES, None, Some(req)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+            assert_eq!(err["error"]["code"], "previous_response_not_found");
+        }
+        registry.stateful_pool().evict_all();
+        let restart = ProviderRuntimeRegistry::load_from_dir(
+            self.tmp.path(),
+            &ModelId::fallback_primary(),
+            None,
+        )
+        .unwrap();
+        let (router, hub) = build_router_with_mcp(restart, None, Some(Arc::clone(&self.mcp)));
+        let (status, err) = api(&router, "POST", RESPONSES, None, Some(reference())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+        std::fs::remove_file(relog).unwrap();
+        for (req, text) in [(follow(), "same answer"), (reference(), "restored item")] {
+            let (status, result) = api(&router, "POST", RESPONSES, None, Some(req)).await;
+            assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
+            assert_eq!(result["output"][0]["content"][0]["text"], text);
+        }
+        hub.provider_registry().stateful_pool().evict_all();
+        hub.provider_registry().responses().flush().await;
+
+        // A successful local login must retire saved IDs even with the
+        // same CLI identity, without depending on a running gateway.
+        let install = liftgate_claude_tui::Installation::new(
+            self.tmp.path().join("claude"),
+            self.ledger().parent(),
+            None,
+        )
+        .unwrap();
+        assert!(install.finish_login().await.unwrap());
+        for req in [follow(), reference()] {
+            let (status, err) = api(&router, "POST", RESPONSES, None, Some(req)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+            assert_eq!(err["error"]["code"], "previous_response_not_found");
+        }
+
+        // Only one branch is still warm. Its indistinguishable sibling
+        // is on disk, so an ID-less follow-up must start a fresh CLI.
+        assert_eq!(start().await.0, StatusCode::OK);
+        assert_eq!(registry.stateful_pool().retire_idle(None), 1);
+        assert_eq!(start().await.0, StatusCode::OK);
+        let ambiguous = body(
+            json!([
+                {"role":"user","content":"same branch"},
+                {"role":"assistant","content":"same answer"},
+                {"role":"user","content":"item follow"}
+            ]),
+            &Value::Null,
+        );
+        let (status, result) = api(&self.router, "POST", RESPONSES, None, Some(ambiguous)).await;
+        assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
+        assert_eq!(result["output"][0]["content"][0]["text"], "restored item");
+        registry.stateful_pool().evict_all();
+    }
+
+    async fn serial_calls(&self) {
+        // Both calls arrive together. Only the original prompt opts out of
+        // parallelism. Each follow-up must answer one original HTTP call.
+        let mut request = body(json!("serial lookups"), &Value::Null);
+        request["parallel_tool_calls"] = json!(false);
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let (status, result) = api(&self.router, "POST", RESPONSES, None, Some(request)).await;
+            assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
+            let mut calls = result["output"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["type"] == "function_call");
+            let call = calls.next().expect("a single lookup");
+            assert!(calls.next().is_none());
+            let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+            let n = args["n"].as_u64().unwrap();
+            seen.push(n);
+            request = body(
+                json!([{"type":"function_call_output", "call_id":call["call_id"],
+                "output": if n == 1 {"31"} else {"47"}}]),
+                &result["id"],
+            );
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [1, 2]);
+        let (status, result) = api(&self.router, "POST", RESPONSES, None, Some(request)).await;
+        assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
+        assert_eq!(result["output"][0]["content"][0]["text"], "78");
+        self.telemetry
+            .provider_registry()
+            .stateful_pool()
+            .evict_all();
+    }
+
+    async fn fallback_route(router: &axum::Router, id: &str, main: &str) {
+        commit_ops(router, json!([
+            {"op": "create_route", "id": id},
+            {"op": "replace", "route": id, "document": {
+                "id": id,
+                "root": {"kind": "chain", "id": "root", "stages": [
+                    {"kind": "pool", "id": "primary", "members": [
+                        {"kind": "instance", "id": "primary.cc", "instance": main}
+                    ]},
+                    {"kind": "pool", "id": "fallback", "when": {"errors": ["auth_failed","rate_limited","invalid_request"],"slow_start_ms":5000}, "members": [
+                        {"kind": "instance", "id": "fallback.cc", "instance": "claude-plain"}
+                    ]}
+                ]}
+            }}
+        ])).await;
+    }
+
+    async fn failover(&self) {
+        let uri = RESPONSES;
+        let registry = self.telemetry.provider_registry();
+        // Sign-in failure is before submission. A route can still pick another
+        // instance. A rate limit *after* Enter is final even without any text.
+        for (id, main) in [("startup", "claude-signed-out"), ("sent", "claude-code")] {
+            Self::fallback_route(&self.router, id, main).await;
+        }
+        let (status, backup) = api(
+            &self.router,
+            "POST",
+            "/p/route:startup/v1/responses",
+            None,
+            Some(body(json!("fallback"), &Value::Null)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{backup} {}", self.failure());
+        assert_eq!(backup["output"][0]["content"][0]["text"], "backup");
+        registry.stateful_pool().evict_all();
+        tokio::time::timeout(std::time::Duration::from_secs(45), self.slow_start())
+            .await
+            .expect("slow-start barriers and socket cleanup completed");
+        // No second Enter or replay after lack of acknowledgement, a denied
+        // host tool or a typed StopFailure. The last one's raw details stay local.
+        for prompt in ["mismatch", "forbidden", "limited"] {
+            let uri = if prompt == "limited" {
+                "/p/route:sent/v1/responses"
+            } else {
+                uri
+            };
+            let (status, error) = api(
+                &self.router,
+                "POST",
+                uri,
+                None,
+                Some(body(json!(prompt), &Value::Null)),
+            )
+            .await;
+            if prompt == "limited" {
+                assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{error}");
+            } else {
+                assert!(status.is_server_error(), "{status} {error}");
+            }
+            assert!(!error.to_string().contains("sensitive"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(self.tmp.path().join("attempts")).unwrap(),
+            "signed-out\nslow-before\nslow-after\nmismatch\nforbidden\nlimited\n"
+        );
+    }
+
+    async fn slow_start(&self) {
+        let uri = RESPONSES;
+        let registry = self.telemetry.provider_registry();
+        for stage in ["before", "after", "relogin"] {
+            let path = self.tmp.path().join(stage);
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let attempt = api(
+                &self.router,
+                "POST",
+                "/p/route:sent/v1/responses",
+                None,
+                Some(body(json!(format!("slow-{stage}")), &Value::Null)),
+            );
+            tokio::pin!(attempt);
+            let (mut signal, _) = tokio::select! {
+                result = &mut attempt => panic!("finished before barrier: {result:?}"),
+                pair = listener.accept() => pair.unwrap(),
+            };
+            let mut delayed = String::new();
+            signal.read_to_string(&mut delayed).await.unwrap();
+            std::fs::remove_file(&path).unwrap();
+            if stage == "before" {
+                // A second request can reserve a process, but cannot launch while
+                // the first is still starting. Disconnect that waiting client.
+                let pool = registry.stateful_pool();
+                {
+                    let queued = api(
+                        &self.router,
+                        "POST",
+                        uri,
+                        None,
+                        Some(body(json!("never submit"), &Value::Null)),
+                    );
+                    tokio::pin!(queued);
+                    tokio::select! {
+                        result = &mut queued => panic!("unexpected queued response {result:?}"),
+                        () = async {
+                            while pool.reserve_claude("claude-code").await.is_some() {
+                                tokio::task::yield_now().await;
+                            }
+                        } => {}
+                    }
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while pool.reserve_claude("claude-code").await.is_none() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("cancelled waiter released its reservation");
+            }
+
+            // The fake owns a real PTY. Advance only the route clock once the
+            // exact point in the input protocol is known.
+            if stage == "relogin" {
+                let (status, _) = api(
+                    &self.router,
+                    "POST",
+                    "/api/admin/providers/reload?signed_in=claude-code",
+                    None,
+                    Some(json!({})),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK);
+            } else {
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_millis(5100)).await;
+                tokio::time::resume();
+            }
+            let (status, result) = attempt.await;
+            if stage == "relogin" {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+                assert!(result.to_string().contains("sign-in changed"), "{result}");
+            } else if stage == "before" {
+                assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
+                assert_eq!(result["output"][0]["content"][0]["text"], "backup");
+            } else {
+                assert!(status.is_server_error(), "{result} {}", self.failure());
+            }
+            // The abandoned worker's capability must not reach any new turn.
+            let (port, request) = delayed.split_once('\n').unwrap();
+            let mut socket =
+                tokio::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap()))
+                    .await
+                    .unwrap();
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 401") || response.starts_with("HTTP/1.1 403"));
+            registry.stateful_pool().evict_all();
+        }
+    }
+
+    async fn messages_with_tools(&self) {
+        let registry = self.telemetry.provider_registry();
+        // Messages resends the actual conversation, with toolu_ IDs. This older
+        // CLI has neither Code Mode nor Interrupt, and omits the optional MCP IDs.
+        let uri = "/p/claude-plain/v1/messages";
+        let user = json!({"role":"user","content":"!red\tblue"});
+        let messages = |history| {
+            json!({
+                "model":"claude-sonnet-5-5","stream":false,"max_tokens":128,
+                "system":"sensitive instruction","messages":history,
+                "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}}]
+            })
+        };
+        let (status, first) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(messages(json!([user]))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{first} {}", self.failure());
+        assert_eq!(first["stop_reason"], "tool_use");
+        let calls = first["content"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        let results: Vec<_> = calls
+        .iter()
+        .rev()
+        .map(|call| {
+            json!({
+                "type":"tool_result","tool_use_id":call["id"],
+                "content":if call["input"]["n"] == 1 {
+                    json!([{"type":"text","text":"31"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}])
+                } else {json!("47")}
+            })
+        })
+        .collect();
+        let follow = |results: Value| {
+            messages(json!([
+                user,{"role":"assistant","content":calls},{"role":"user","content":results}
+            ]))
+        };
+        let (status, _) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(follow(json!([results[0], results[0]]))),
+        )
+        .await;
+        assert!(status.is_client_error());
+        let mut changed = follow(json!(results));
+        changed["tools"] = json!([]);
+        let (status, last) = api(&self.router, "POST", uri, None, Some(changed)).await;
+        assert_eq!(status, StatusCode::OK, "{last} {}", self.failure());
+        assert_eq!(last["content"][0]["text"], "78");
+        assert_eq!(last["usage"]["output_tokens"], 5, "{last}");
+        assert_eq!(last["usage"]["cache_read_input_tokens"], 20);
+        assert_eq!(last["usage"]["cache_creation_input_tokens"], 8);
+        registry.stateful_pool().evict_all();
+
+        // Even a complete set of replies cannot outlive the original MCP calls.
+        let (status, pending) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(messages(json!([user]))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{pending} {}", self.failure());
+        registry.shutdown_chat_runtimes().await;
+        let mut orphan = follow(json!(results));
+        orphan["messages"][1]["content"] = pending["content"].clone();
+        for (reply, call) in orphan["messages"][2]["content"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(pending["content"].as_array().unwrap().iter().rev())
+        {
+            reply["tool_use_id"] = call["id"].clone();
+        }
+        let (status, rejected) = api(&self.router, "POST", uri, None, Some(orphan)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert!(self.failure().is_empty(), "{}", self.failure());
+    }
+}

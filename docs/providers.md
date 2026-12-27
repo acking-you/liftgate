@@ -3,7 +3,7 @@
 Liftgate started as a way to put Google Antigravity behind standard APIs. Since
 0.3.0 the same gateway can route any harness to **any provider**: Antigravity,
 the OpenAI, Anthropic and Gemini platform APIs, local CLI agents (`codex
-app-server`, `grok`, `codebuddy`, `pi`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
+app-server`, `grok`, `claude`, `codebuddy`, `pi`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
 Connect RPC), the Gemini App web chat (`gemini-app`), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
 (vLLM, LM Studio, a company proxy). The harness keeps speaking OpenAI Responses
 or Anthropic Messages to Liftgate; Liftgate translates, optimizes, and forwards.
@@ -23,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok, CodeBuddy, Pi, Oh My Pi, Grok Bot, Gemini App), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, Claude Code, CodeBuddy, Pi, Oh My Pi, Grok Bot, Gemini App), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -34,7 +34,7 @@ the default, test, fork, edit, disable or delete it. **Delete** asks first and
 lists what goes: the instance, its stored key and its own sign-in directory
 (`~/.liftgate/providers/<id>`, deleted once nothing of it runs any more). A
 directory another instance still signs in with, or any directory that is not the
-instance's own, stays, and your own CLI sign-in is never touched. **Sign in** runs the instance's own sign-in inside the gateway, with no terminal window: the
+instance's own, stays, and your own CLI sign-in is never touched. For Claude Code, **Sign in** shows a command to run in the host terminal. For other instances it runs the sign-in inside the gateway, with no terminal window: the
 page shows the link, device code or question the CLI prints (Grok's account menu answered as
 you chose), sends your answer back, and **Cancel** stops it and removes what it made. A key
 you type there, for an API provider or for Pi, stays in the gateway's memory until the CLI or
@@ -44,6 +44,22 @@ each step took and where a failed one stopped. The editor stores keys (write-onl
 the endpoint's live catalog and resets built-in providers. The **Routing** view (`#/routing`) shows which instance each
 recent request reached and which rule chose it. `lg top` shows the default
 provider and optimization mode in its header.
+
+## When Liftgate starts a provider
+
+Built-in entries are templates. Installing a CLI or saving an unrelated setting
+does not start it. The gateway automatically discovers models and reads quotas
+for eligible instances you add, select as the default, name in a route, configure
+or verify. With no saved default, requests still fall back to `agy`. A direct
+request, **Test** or a refresh in an individual quota inspector can use that
+instance on demand. A dashboard-wide refresh only shows cached observations
+for untouched templates. CLI auto-update settings are separate.
+
+Concurrent model checks for the same instance and configuration share one
+probe. Reloading an unrelated instance keeps existing sessions and pending
+tool calls. Changes to the account, command or effective proxy retire the
+affected sessions. On macOS the gateway starts one helper on demand to stop
+its registered CLI process groups if the gateway exits abruptly.
 
 ## Install a missing provider CLI
 
@@ -129,6 +145,7 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
 | `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
 | `gemini-app` | web chat | the chat page of `gemini.google.com` in your browser | the sign-in of that browser, which the dashboard connects |
+| `claude-code` | local TUI session | interactive `claude` with official hooks | Claude subscription, signed in per instance |
 | `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
 | `pi` | local CLI session | `pi --mode rpc` (Pi coding agent, JSONL RPC) | whatever `pi auth login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, …) or an API key Pi keeps |
 | `omp` | local CLI session | `omp --mode rpc` (Oh My Pi coding agent, JSONL RPC) | whatever `omp login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, Cursor, …) or an API key Oh My Pi keeps |
@@ -242,6 +259,82 @@ of the prompt, and the hooks that you trusted in Codex still run on the gateway.
 - **Long input.** Grok takes 40,000 bytes of a tool result and about 100,000 of a prompt. Liftgate
   shortens anything longer, and the model reads the rest with `read_context_spill`. This also
   applies in passthrough mode.
+
+### Claude Code (subscription, experimental)
+
+On macOS or Linux, install the official [Claude Code CLI](https://code.claude.com/docs/en/setup)
+on the gateway host. The driver currently supports the 2.1 series from 2.1.332.
+Use the host terminal for the first sign-in, including when the dashboard shows this command.
+
+```bash
+lg provider login claude-code
+lg provider test claude-code
+lg cx -P claude-code
+```
+
+Choose your Claude subscription. Check the empty `work` directory under the instance
+before trusting it. Answer any Code Mode prompt yourself, then press Ctrl+C twice at
+the input prompt to return to Liftgate. The test checks the CLI version and sign-in
+without sending a model request. Each instance needs its own directory and login.
+For a second account run `lg provider login cc-work --driver claude-code`.
+The `claude` alias still selects the `anthropic` API provider. `lg cc` still launches
+the downstream client.
+
+Codex may request cached web search by default. This route does not provide that service.
+If Codex reports a cached search error, set `web_search = "disabled"` in the active
+Codex configuration or pass `-c 'web_search="disabled"'` to Codex for this run.
+
+**Native Code Mode defaults to off for new instances.** Enable it in the instance editor
+or run `lg provider add claude-code --code-mode true`. Use `false` to turn it off.
+The preview omitted the field when enabled. Previously verified instances without the
+field keep the old behavior. Explicit choices are preserved.
+This setting is independent of Liftgate's client tool optimizations. A supported model
+can filter large results inside Claude's REPL. Small tasks may take longer. Older models
+use ordinary mode. The dashboard shows the configured preference and the last accepted
+session's model, CLI version and actual mode. If setup or consent is incomplete, run
+the login command again.
+
+Sign-in, status checks, new terminals and resumed conversations use the same private
+`work` directory for that instance. Keep it separate from your projects. Each conversation
+has its own terminal and session ID. Liftgate stores instructions and callback settings
+in a private temporary directory outside `work` for that process. Each message gets
+its own image directory. With `--restricted` in ordinary mode this directory is inside
+the trusted `work` folder. In Code Mode it is outside. Liftgate deletes each image as
+soon as the CLI acknowledges it and requests no extra directory access. Liftgate starts
+terminals one at a time until the prompt appears. Ready sessions can run concurrently.
+
+Responses and Messages receive text from official hooks. Workspace tools stay with
+the calling client over loopback MCP. To receive one call at a time, set
+`parallel_tool_calls` to `false` in Responses or `disable_parallel_tool_use` to `true`
+in Messages tool choice. Return one result per call ID
+in the current batch, in any order. A partial batch can be corrected while the original
+session is waiting. Finish within four minutes to leave time for delivery. A cancelled
+or disconnected turn is discarded. Keep the conversation history for cold starts.
+A restart loses pending calls and REPL state.
+
+Liftgate checks the CLI's sign-in before each turn, including tool results. A stored
+response or item reference belongs to one instance, account and sign-in. After a
+new Liftgate login or an account change, start a new conversation. When the CLI
+withholds a stable identity, only independent turns without tools are available.
+
+An expired `previous_response_id` fails even when you include the conversation. To start
+a new conversation with your own copy, omit the ID and send the full messages without
+item references. After an interrupted launch, Liftgate can try to resume again if the
+native transcript still matches the last completed turn. When continuing a saved response,
+repeating a request whose tool may have run returns 400. Check the tool's actual result
+before sending a different follow-up. The recovery index (`liftgate-claude-resume.json`)
+holds up to 64 bookmarks and replay markers in total, for at most 24 hours each.
+Once a record expires or is lost, Liftgate cannot use it to detect a duplicate.
+Closing a terminal or changing accounts does not delete conversation text. The gateway's
+`continuations.json` keeps response history under its own size limit. Manage the CLI's
+[local transcript retention](https://code.claude.com/docs/en/data-usage) separately.
+The CLI manages sign-in and transcripts under the instance's `CLAUDE_CONFIG_DIR`
+(`config`). Liftgate reads usage only for matching sessions and prompts. It can use
+`--resume` for a completed conversation once the original terminal has closed. A
+session with an outstanding tool call must finish in its original terminal.
+Quota windows appear when the status line reports them. An absent or stale window
+means the balance is unknown.
+Use the official CLI to manage the subscription. This provider accepts no API keys.
 
 ### CodeBuddy (WorkBuddy plans)
 
@@ -677,12 +770,12 @@ header). Changes never affect sessions already running.
 
 ## How providers differ under the hood
 
-| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`, `gemini-app`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
+| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `claude-code`, `codebuddy`, `pi`, `grok-bot`, `gemini-app`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
 | Process / transport | local CLIs: a supervised child in an isolated empty directory, one per sign-in for Codex and Grok and one per session for the others; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session; `gemini-app`: a page in your browser, one chat per request | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | the whole conversation is sent each time |
 | `previous_response_id`, `item_reference` | conversations and output items are kept in memory and in `~/.liftgate/continuations.json` ([details](api.md#openai-responses)) | same |
-| Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`); `gemini-app`: XML blocks in the conversation | native API tools, unprefixed |
+| Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, Claude Code and CodeBuddy use `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`); `gemini-app`: XML blocks in the conversation | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

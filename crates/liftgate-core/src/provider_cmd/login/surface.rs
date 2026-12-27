@@ -60,6 +60,7 @@ impl Surface<'_> {
                     login.args,
                     login.cwd.unwrap_or_else(crate::agy_manager::session_cwd),
                 );
+                cfg.inherit_env = login.inherit_env;
                 cfg.env_set = login.env_set;
                 cfg.env_remove = login.env_remove;
                 let ran = run_headless_cli_login(
@@ -168,6 +169,9 @@ impl Surface<'_> {
 async fn run_in_terminal(session: &Session, id: &str, login: CliLogin) -> Result<(), CliError> {
     let mut cmd = tokio::process::Command::new(&login.program);
     cmd.args(&login.args).kill_on_drop(true);
+    if !login.inherit_env {
+        cmd.env_clear();
+    }
     if let Some(cwd) = &login.cwd {
         cmd.current_dir(cwd);
     }

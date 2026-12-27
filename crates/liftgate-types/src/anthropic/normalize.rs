@@ -464,6 +464,7 @@ pub fn normalize_anthropic_request_with_policy(
         previous_response_id: None,
         prompt_cache_key: None,
         retain_response_history: false,
+        referenced_scope: None,
         reasoning_effort,
         include_thinking,
         thinking_disabled,

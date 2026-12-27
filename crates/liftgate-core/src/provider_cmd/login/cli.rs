@@ -20,6 +20,7 @@ pub(super) struct CliLogin {
     pub tool: &'static str,
     pub program: PathBuf,
     pub args: Vec<String>,
+    pub inherit_env: bool,
     pub env_set: Vec<(String, String)>,
     pub env_remove: Vec<String>,
     /// Where it runs: `None` is the caller's directory in a terminal and the isolated session
@@ -57,6 +58,33 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
     let options = &run.request.options;
     let on_page = !surface.is_terminal();
     match profile.driver {
+        ProviderDriverKind::ClaudeCode => {
+            let program = profile.command.clone().unwrap_or_else(|| "claude".into());
+            let install = liftgate_claude_tui::Installation::new(
+                program.clone(),
+                dir,
+                proxy.as_ref().map(|p| p.as_str()),
+            )?;
+            let _slot = liftgate_resource_budget::WorkerPermit::acquire()
+                .map_err(liftgate_claude_tui::Error::Io)?;
+            let setup = install
+                .setup(profile.native_code_mode(), profile.default_model.as_str())
+                .await?;
+            let login = CliLogin {
+                tool: "claude",
+                program,
+                args: setup.args,
+                inherit_env: false,
+                env_set: setup.environment,
+                env_remove: Vec::new(),
+                cwd: Some(setup.cwd),
+                select: None,
+                takes_key: false,
+                owns_ctrl_c: true,
+            };
+            surface.run_cli(run.session, &id, login).await?;
+            Ok(install.finish_login().await?)
+        }
         ProviderDriverKind::AgyAcp => {
             use crate::agy_manager::{
                 AgyLoginCheck, agy_flags, prepare_agy_home, require_usable_agy,
@@ -138,6 +166,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 profile, dir, root,
             ));
             let login = CliLogin {
+                inherit_env: true,
                 tool: "agy",
                 program: agy_bin.clone(),
                 args,
@@ -196,6 +225,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 })
                 .flatten();
             let login = CliLogin {
+                inherit_env: true,
                 tool,
                 program: program.clone(),
                 args,
@@ -266,6 +296,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             }
             let env = CliEnv::of(profile, dir, proxy.as_ref());
             let login = CliLogin {
+                inherit_env: true,
                 tool: "pi",
                 program: pi.program.clone(),
                 args,
@@ -327,6 +358,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             let device_code = !api_key && options.no_browser;
             let env = CliEnv::of(profile, dir, proxy.as_ref());
             let login = CliLogin {
+                inherit_env: true,
                 tool: "omp",
                 program: omp.clone(),
                 args: strings(["login", omp_login_slug(provider, device_code)]),

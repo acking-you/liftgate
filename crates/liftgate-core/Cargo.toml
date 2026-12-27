@@ -14,6 +14,7 @@ default = []
 liftgate-web-build.workspace = true
 
 [dependencies]
+liftgate-claude-tui.workspace = true
 liftgate-codex-models.workspace = true
 liftgate-codex-sessions.workspace = true
 liftgate-remotes.workspace = true

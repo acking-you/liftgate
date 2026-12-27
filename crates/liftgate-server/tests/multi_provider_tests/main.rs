@@ -257,6 +257,14 @@ fn build_test_router(
     registry: ProviderRuntimeRegistry,
     capture_dir: Option<std::path::PathBuf>,
 ) -> (axum::Router, Arc<TelemetryHub>) {
+    build_router_with_mcp(registry, capture_dir, None)
+}
+
+fn build_router_with_mcp(
+    registry: ProviderRuntimeRegistry,
+    capture_dir: Option<std::path::PathBuf>,
+    mcp_server: Option<Arc<liftgate_server::mcp_bridge::LoopbackMcpServer>>,
+) -> (axum::Router, Arc<TelemetryHub>) {
     let spill_dir = capture_dir.as_ref().map(|dir| dir.join("spills"));
     let mut ctx_cfg = ContextCaptureConfig::default();
     if let Some(dir) = capture_dir {
@@ -293,7 +301,7 @@ fn build_test_router(
             limits,
             vision_offload: Arc::new(AtomicBool::new(false)),
             mcp_tool_bridge: Arc::new(AtomicBool::new(true)),
-            mcp_server: None,
+            mcp_server,
             isolated_session_cwd: None,
         },
         ui_dist_dir: None,
@@ -309,6 +317,9 @@ mod upstream_errors;
 
 #[cfg(unix)]
 mod session_affinity;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod claude_code;
 
 mod provider_admin;
 

@@ -1,0 +1,506 @@
+//! One owner per PTY. Its pump runs even while the caller is between HTTP turns.
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use liftgate_headless_pty::{HeadlessPtyError, HeadlessPtySession, PtyEvent};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_util::sync::CancellationToken;
+
+use crate::display::Display;
+use crate::files::{self, Files};
+use crate::hooks::{Callback, Hook, Registration};
+use crate::input::{self, Screen};
+use crate::{Error, HookRegistry, Installation, Mode, Observation, ToolObservations};
+
+const START: Duration = Duration::from_secs(20);
+// Once an input prompt, session and model are all confirmed, allow a
+// final screen redraw without consuming the entire turn deadline.
+const BANNER: Duration = Duration::from_secs(1);
+const PASTE: Duration = Duration::from_secs(45);
+const DELIVERY: Duration = Duration::from_secs(10);
+const RESPONSE: Duration = Duration::from_secs(600);
+const DRAIN: Duration = Duration::from_millis(100);
+
+pub struct Launch {
+    pub resume: Option<crate::ResumeKey>,
+    pub installation: Installation,
+    pub sign_in: crate::SignIn,
+    pub hooks: HookRegistry,
+    pub stop: CancellationToken,
+    pub model: String,
+    pub effort: Option<String>,
+    pub system: String,
+    pub code_mode: bool,
+    pub mcp: Option<(String, ToolObservations)>,
+    pub observation: watch::Sender<Option<Observation>>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Image {
+    pub media_type: String,
+    pub data: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub enum Command {
+    Submit { text: String, images: Vec<Image> },
+    Cancel,
+}
+
+pub enum Event {
+    Submitted,
+    Text(String),
+    Usage(crate::Usage),
+    Complete,
+}
+
+pub struct Session {
+    pty: HeadlessPtySession,
+    // Release the native UUID only after the PTY has shut down.
+    checkpoint: Option<crate::Checkpoint>,
+    registration: Registration,
+    sign_in: crate::SignIn,
+    stop: CancellationToken,
+    files: Files,
+    screen: Screen,
+    id: String,
+    model: String,
+    mode: Mode,
+    version: crate::launch::Version,
+    observed_model: bool,
+    mode_confirmed: bool,
+    started: bool,
+    observation: watch::Sender<Option<Observation>>,
+    transcript: crate::usage::Transcript,
+    last_turn: Option<String>,
+}
+
+impl Session {
+    pub async fn start(launch: Launch) -> Result<Self, Error> {
+        let stop = launch.stop.clone();
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => Err(Error::Interrupted),
+            result = Self::open(launch) => result,
+        }
+    }
+
+    async fn open(launch: Launch) -> Result<Self, Error> {
+        if !launch.model.starts_with("claude-")
+            || launch.model.len() > 128
+            || !launch
+                .model
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'[' | b']'))
+        {
+            return Err(Error::Model);
+        }
+        let version = launch.installation.version().await?;
+        let checkpoint =
+            crate::Checkpoint::open(&launch, launch.sign_in.owner(), version.patch).await?;
+        let native = checkpoint
+            .as_ref()
+            .map_or_else(uuid::Uuid::new_v4, crate::Checkpoint::id);
+        let resuming = checkpoint.as_ref().is_some_and(|c| c.prior_turns() > 0);
+        let id = native.to_string();
+        let mode = Mode::resolve(launch.code_mode, &launch.model);
+        let registration = launch.hooks.register(
+            id.clone(),
+            mode.enabled(),
+            launch.stop.clone(),
+            launch.mcp.as_ref().map(|(_, obs)| obs.clone()),
+        )?;
+        let files = Files::create(mode, launch.installation.work_root()).await?;
+        let config = files
+            .configure(&launch, &id, version, mode, &registration, resuming)
+            .await?;
+        // A cancelled launch cannot abort spawn_blocking. Keep the lease
+        // with the PTY until the returned pair is adopted or dropped.
+        let (pty, checkpoint) = tokio::task::spawn_blocking(move || {
+            HeadlessPtySession::spawn(&config).map(|pty| (pty, checkpoint))
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        // The transcript can be much larger than the per-turn read budget.
+        // Only skip history whose tail was checked while claiming this UUID.
+        let offset = checkpoint
+            .as_ref()
+            .map_or(0, crate::Checkpoint::prior_offset);
+        let mut session = Self {
+            checkpoint,
+            transcript: crate::usage::Transcript::new(&launch.installation.home, &id, offset),
+            pty,
+            files,
+            id,
+            registration,
+            stop: launch.stop,
+            sign_in: launch.sign_in,
+            screen: Screen::new(),
+            model: launch.model,
+            mode,
+            version,
+            observed_model: false,
+            mode_confirmed: false,
+            started: false,
+            observation: launch.observation,
+            last_turn: None,
+        };
+        timeout(START, session.ready())
+            .await
+            .map_err(|_| Error::Setup)??;
+        Ok(session)
+    }
+
+    pub fn checkpoint(&self) -> Option<crate::Checkpoint> {
+        self.checkpoint.clone()
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn version(&self) -> String {
+        format!("2.1.{}", self.version.patch)
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    fn observe(&mut self, event: Callback) -> Result<Option<Hook>, Error> {
+        let model = match event {
+            Callback::Status { model, limits } => {
+                if let Some(limits) = limits {
+                    self.observation.send_replace(Some(limits));
+                }
+                Some(model.id)
+            }
+            Callback::Hook(Hook::SessionStart {
+                model,
+                transcript_path,
+                source,
+            }) => {
+                if self
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|c| c.prior_turns() > 0)
+                    && source.as_deref() != Some("resume")
+                {
+                    return Err(Error::Resume);
+                }
+                self.transcript.set_path(transcript_path);
+                self.started = true;
+                model
+            }
+            Callback::Hook(hook) => return Ok(Some(hook)),
+        };
+        if let Some(id) = model {
+            if id != self.model {
+                return Err(Error::Model);
+            }
+            self.observed_model = true;
+        }
+        Ok(None)
+    }
+
+    fn output(&mut self, event: Option<PtyEvent>) -> Result<(), Error> {
+        match event {
+            Some(PtyEvent::Output(bytes)) => {
+                let reply = self.screen.process(bytes.as_bytes());
+                if !reply.is_empty() {
+                    self.pty.write_bytes(reply.as_bytes())?;
+                }
+                Ok(())
+            }
+            Some(PtyEvent::OutputOverflow { .. }) => Err(Error::Overflow),
+            None => Err(Error::Closed),
+        }
+    }
+
+    async fn ready(&mut self) -> Result<(), Error> {
+        let mut banner = None;
+        loop {
+            if self.screen.dialog() {
+                return Err(Error::Setup);
+            }
+            if self.started && self.observed_model && self.screen.ready() {
+                if self.mode_confirmed {
+                    return Ok(());
+                }
+                // Ordinary sessions enforce --restricted and don't always
+                // display a label. A REPL must announce itself explicitly.
+                match self.screen.mode() {
+                    Some(actual) if actual != self.mode.enabled() => return Err(Error::Mode),
+                    None if self.mode.enabled() => {
+                        banner.get_or_insert_with(|| Instant::now() + BANNER);
+                    }
+                    _ => {
+                        self.mode_confirmed = true;
+                        return Ok(());
+                    }
+                }
+            }
+            tokio::select! {
+                () = async { if let Some(at) = banner { sleep_until(at).await; } },
+                    if banner.is_some() => return Err(Error::Mode),
+                output = self.pty.next_event() => self.output(output)?,
+                event = self.registration.rx.recv() => {
+                    if self.observe(event.ok_or(Error::Closed)?)?.is_some() {
+                        return Err(Error::Unexpected);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A full input queue means nothing was admitted. A successful write only
+    /// enqueues the bytes; it is never evidence that the CLI submitted them.
+    async fn paste(&mut self, text: &str) -> Result<(), Error> {
+        let bytes = format!("\x1b[200~{text}\x1b[201~");
+        loop {
+            match self
+                .sign_in
+                .deliver(|| self.pty.write_bytes(bytes.as_bytes()))?
+            {
+                Ok(()) => break,
+                Err(HeadlessPtyError::WriteInput(e))
+                    if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
+            }
+            self.drain(Duration::from_millis(3)).await?;
+        }
+        self.drain(Duration::from_millis(2)).await
+    }
+
+    async fn drain(&mut self, duration: Duration) -> Result<(), Error> {
+        let deadline = Instant::now() + duration;
+        loop {
+            tokio::select! {
+                biased;
+                () = sleep_until(deadline) => return Ok(()),
+                output = self.pty.next_event() => self.output(output)?,
+            }
+        }
+    }
+
+    async fn prepare_input(
+        &mut self,
+        text: &str,
+        images: Vec<Image>,
+    ) -> Result<input::Expected, Error> {
+        self.ready().await?;
+        let (labels, paths) = self.paste_images(images).await?;
+        let normalized = if !paths.is_empty() && text.trim().is_empty() {
+            "[User attached images]".to_owned()
+        } else {
+            input::normalize(text)?
+        };
+        let mut remaining = normalized.as_str();
+        while !remaining.is_empty() {
+            let (part, next) = input::chunk(remaining);
+            self.paste(part).await?;
+            remaining = next;
+        }
+        if normalized.ends_with('\\') {
+            self.paste(" ").await?;
+        }
+        self.drain(DRAIN).await?;
+        while !self.screen.has_suffix(&normalized) {
+            if self.screen.dialog() {
+                return Err(Error::Unexpected);
+            }
+            let output = self.pty.next_event().await;
+            self.output(output)?;
+        }
+        Ok(input::Expected {
+            text: normalized,
+            labels,
+            paths,
+        })
+    }
+
+    async fn paste_images(&mut self, images: Vec<Image>) -> Result<(String, String), Error> {
+        if images.is_empty() {
+            return Ok(Default::default());
+        }
+        if images.len() > 16 {
+            return Err(Error::Overflow);
+        }
+        let mut labels = String::new();
+        let mut paths = String::new();
+        let scratch = self.files.images().await?;
+        let mut bytes = 0;
+        for image in images {
+            let ext = match image.media_type.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => return Err(Error::Input),
+            };
+            bytes += image.data.len();
+            if bytes > 24 * 1024 * 1024 {
+                return Err(Error::Overflow);
+            }
+            let path = scratch
+                .path()
+                .join(format!("{}.{}", uuid::Uuid::new_v4(), ext));
+            let raw = STANDARD.decode(image.data).map_err(|_| Error::Input)?;
+            files::write(&path, &raw).await?;
+            let count = self.screen.images();
+            let name = path.to_str().ok_or(Error::Input)?;
+            if name.chars().any(char::is_control) {
+                return Err(Error::Input);
+            }
+            self.paste(name).await?;
+            let deadline = Instant::now() + DELIVERY;
+            loop {
+                if self.screen.dialog() {
+                    return Err(Error::Unexpected);
+                }
+                let current = self.screen.images();
+                if current != count
+                    && let (_, Some(id)) = current
+                {
+                    labels.push_str(&format!("[Image #{id}] "));
+                    break;
+                }
+                let output = tokio::time::timeout_at(deadline, self.pty.next_event())
+                    .await
+                    .map_err(|_| Error::Image)?;
+                self.output(output)?;
+            }
+            tokio::fs::remove_file(&path).await?;
+            paths.push_str(name);
+            paths.push('\n');
+        }
+        Ok((labels, paths))
+    }
+
+    async fn interrupt(&mut self) {
+        if self.pty.write_bytes(b"\x1b").is_ok() {
+            let _ = timeout(Duration::from_secs(1), async {
+                while let Some(event) = self.registration.rx.recv().await {
+                    if matches!(event, Callback::Hook(Hook::Interrupt)) {
+                        break;
+                    }
+                }
+            })
+            .await;
+        }
+        // Discard even a confirmed cancellation. A later HTTP request cannot
+        // accidentally consume delayed callbacks from this process.
+        self.pty.terminate();
+    }
+
+    pub async fn drive(
+        mut self,
+        mut commands: mpsc::Receiver<Command>,
+        events: mpsc::Sender<Event>,
+    ) -> Result<(), Error> {
+        let mut active = false;
+        let mut submitted = false;
+        let mut display = Display::default();
+        let mut deadline = Instant::now() + RESPONSE;
+        let cancel = self.stop.clone();
+        loop {
+            let stop = display.deadline();
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    if let Some(error) = self.registration.tool_refusal() {
+                        return Err(error);
+                    }
+                    if self.registration.failed() {
+                        return Err(if submitted { Error::Unexpected } else { Error::Delivery });
+                    }
+                    if active { self.interrupt().await; }
+                    return Err(Error::Interrupted);
+                }
+                cmd = commands.recv() => match cmd {
+                    Some(Command::Submit {text,images}) if !active => {
+                        let expected = tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => return Err(Error::Interrupted),
+                            result = timeout(PASTE, self.prepare_input(&text, images)) => result.map_err(|_| Error::Delivery)??,
+                        };
+                        if cancel.is_cancelled() || commands.is_closed() || !commands.is_empty() || events.is_closed() {
+                            return Err(Error::Closed);
+                        }
+                        if self.screen.dialog() { return Err(Error::Unexpected); }
+                        let guard = self.checkpoint.as_ref().and_then(crate::Checkpoint::tool_guard);
+                        self.registration.expect(expected, guard);
+                        // One attempt. Never send a second Enter on a missing acknowledgement.
+                        self.sign_in.deliver(|| self.pty.write_bytes(b"\r"))??;
+                        active = true;
+                        deadline = Instant::now()+DELIVERY;
+                    }
+                    Some(Command::Submit {..}) => return Err(Error::Unexpected),
+                    Some(Command::Cancel) | None => {
+                        if active { self.interrupt().await; }
+                        return Err(Error::Interrupted);
+                    }
+                },
+                event = self.registration.rx.recv() => {
+                    let Some(hook) = self.observe(event.ok_or(Error::Closed)?)? else { continue };
+                    match hook {
+                        Hook::UserPromptSubmit { .. } if active && !submitted => {
+                            submitted = true;
+                            deadline = Instant::now()+RESPONSE;
+                            send(&events, Event::Submitted)?;
+                        }
+                        Hook::MessageDisplay {turn_id, message_id,index,delta,done} if submitted => {
+                            if self.last_turn.as_ref() == Some(&turn_id) { continue; }
+                            let text = display.append(turn_id,message_id,index,delta,done)?;
+                            if !text.is_empty() { send(&events, Event::Text(text))?; }
+                        }
+                        Hook::PreToolUse {..} if submitted => {}
+                        Hook::Stop {last_assistant_message} if submitted => display.stop(last_assistant_message),
+                        Hook::StopFailure {error,error_details} => return Err(failure(&error, error_details.as_deref())),
+                        Hook::Interrupt => return Err(Error::Interrupted),
+                        _ => return Err(Error::Unexpected),
+                    }
+                }
+                () = sleep_until(stop.unwrap_or(deadline)), if active => {
+                    if stop.is_none() {
+                        self.interrupt().await;
+                        return Err(if submitted {Error::Timeout} else {Error::Delivery});
+                    }
+                    let (turn, suffix) = std::mem::take(&mut display).finish()?;
+                    self.last_turn = turn;
+                    let prompt = self.registration.finish();
+                    active = false;
+                    submitted = false;
+                    if !suffix.is_empty() { send(&events, Event::Text(suffix))?; }
+                    if let Some(prompt) = prompt
+                        && let Some(usage) = self.transcript.usage(&prompt).await {
+                        send(&events,Event::Usage(usage))?;
+                    }
+                    if let Some(checkpoint) = &self.checkpoint {
+                        checkpoint.completed(self.transcript.take_seal());
+                    }
+                    send(&events, Event::Complete)?;
+                }
+                output = self.pty.next_event() => self.output(output)?,
+            }
+        }
+    }
+}
+
+fn send(events: &mpsc::Sender<Event>, event: Event) -> Result<(), Error> {
+    events.try_send(event).map_err(|_| Error::Overflow)
+}
+
+fn failure(kind: &str, details: Option<&str>) -> Error {
+    match kind {
+        "rate_limit" => Error::RateLimit,
+        "authentication_failed" | "permission_error" | "billing_error" => Error::Auth,
+        "invalid_request"
+            if details.is_some_and(|s| s.contains("context") || s.contains("too long")) =>
+        {
+            Error::Context
+        }
+        "invalid_request" => Error::Invalid,
+        _ => Error::Service,
+    }
+}

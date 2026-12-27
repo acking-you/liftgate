@@ -4,6 +4,24 @@ use std::sync::{Mutex, Once};
 use thiserror::Error;
 use tokio::process::{Child, Command};
 
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+/// Spawn a command prepared by `configure_command_group` or
+/// `configure_command_session`. The registration hook is for this spawn only.
+pub fn spawn_group(mut cmd: Command) -> io::Result<Child> {
+    #[cfg(target_os = "macos")]
+    let _watch = macos::register(cmd.as_std_mut())?;
+    cmd.spawn()
+}
+
+/// Blocking commands must set up a private process group or PTY session first.
+#[cfg(target_os = "macos")]
+pub fn spawn_std_group(mut cmd: std::process::Command) -> io::Result<std::process::Child> {
+    let _watch = macos::register(&mut cmd)?;
+    cmd.spawn()
+}
+
 /// Errors returned when attaching an ACP child process to an OS process group or Job Object.
 #[derive(Debug, Error)]
 pub enum ProcessGroupError {
@@ -250,6 +268,15 @@ mod imp {
     impl ProcessGroupGuard {
         pub fn attach(child: &Child) -> Result<Self, ProcessGroupError> {
             let pid = child.id().ok_or(ProcessGroupError::ChildExited)?;
+            Self::register(pid)
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn attach_std(child: &std::process::Child) -> Result<Self, ProcessGroupError> {
+            Self::register(child.id())
+        }
+
+        fn register(pid: u32) -> Result<Self, ProcessGroupError> {
             let pgid = i32::try_from(pid).map_err(|_| ProcessGroupError::PidOutOfRange { pid })?;
             match ACTIVE_PGIDS.lock() {
                 Ok(mut guard) => guard.push(pgid),

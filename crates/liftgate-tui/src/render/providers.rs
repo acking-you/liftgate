@@ -299,7 +299,9 @@ pub(super) const fn gateway_sync_label(sync: GatewaySync) -> &'static str {
 /// missing credential is a key.
 const fn signs_in_to_account(driver: ProviderDriverKind) -> bool {
     match driver {
-        ProviderDriverKind::GrokBot | ProviderDriverKind::GeminiApp => true,
+        ProviderDriverKind::ClaudeCode
+        | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::GeminiApp => true,
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
@@ -366,6 +368,7 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => "stdio session",
             ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => "stdio session",
+            ProviderDriverKind::ClaudeCode => "Claude Code TUI",
             ProviderDriverKind::GrokBot => "Cursor RPC",
             ProviderDriverKind::GeminiApp => "Gemini App",
             ProviderDriverKind::OpenAiResponses
@@ -442,6 +445,36 @@ fn render_provider_detail(report: &ProviderDetailReport) {
         ui::kv("Same account as", &p.shares_sign_in_with.join(", "));
     }
     ui::kv("Default model", &p.default_model);
+    if let Some(enabled) = p.code_mode {
+        ui::kv(
+            "Native Code Mode",
+            if enabled {
+                "on (supported models)"
+            } else {
+                "off"
+            },
+        );
+        if let Some(actual) = &p.claude_session {
+            let mode = match (enabled, actual.code_mode) {
+                (_, true) => "Code Mode",
+                (true, false) => "ordinary (model does not support Code Mode)",
+                (false, false) => "ordinary",
+            };
+            ui::kv(
+                "Last Claude session",
+                &format!("{} · {} · {mode}", actual.version, actual.model),
+            );
+        } else if enabled {
+            ui::kv(
+                "Last Claude session",
+                "not observed yet. Confirm first-time setup in the gateway terminal if prompted.",
+            );
+        }
+        ui::cmd_hint(
+            "Change for this instance",
+            &format!("lg provider add {} --code-mode {}", p.id, !enabled),
+        );
+    }
     if let Some(fm) = &p.fast_model {
         ui::kv("Fast model", fm);
     }
@@ -520,7 +553,8 @@ fn render_provider_detail(report: &ProviderDetailReport) {
     ui::kv_accent("Anthropic SDK", &report.usage.anthropic_base_url);
     if p.isolated_state {
         match p.driver {
-            liftgate_types::provider::ProviderDriverKind::AgyAcp => {
+            liftgate_types::provider::ProviderDriverKind::ClaudeCode
+            | liftgate_types::provider::ProviderDriverKind::AgyAcp => {
                 ui::cmd_hint(
                     "Sign in to this isolated instance",
                     &format!("lg provider login {}", p.id),

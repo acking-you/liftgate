@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.65] - 2026-12-27
+
+### Added
+
+- On macOS and Linux, you can now use a Claude subscription from Codex and other Responses or Messages clients. Run `lg provider login claude-code` in a terminal on the gateway host, then `lg provider test claude-code`. Each instance uses its own sign-in and a stable working directory. The client keeps control of workspace tools. This provider is experimental, and native Code Mode is off by default for new instances. The `claude` alias still selects the Anthropic API (#172, #179).
+- Claude Code can resume a completed conversation after a restart. If recovery stops halfway through, Liftgate keeps the last verified checkpoint. If a tool may already have run, Liftgate refuses to replay the call. Pending calls and REPL state do not survive a restart.
+
+### Fixed
+
+- Starting the gateway, refreshing the dashboard or reloading settings no longer runs a provider CLI just because it is installed. Configured providers still discover models automatically. Overlapping checks share one probe, and editing an unrelated instance keeps live conversations and pending tool calls intact (#179).
+- On macOS, a helper now cleans up registered CLI process groups if the gateway is killed before it can shut them down itself (#179).
+- Antigravity's standalone `([{thought continues silently}])` placeholder no longer appears in streamed replies or conversation history. Literal mentions in an explanation and replies from other providers are preserved (#178).
+
 ## [0.3.64] - 2026-12-26
 
 ### Fixed

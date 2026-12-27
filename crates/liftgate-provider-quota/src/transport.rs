@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use liftgate_executable_path::is_executable_file;
 use liftgate_provider_stateful::{
-    job::{ProcessGroupGuard, configure_command_group},
+    job::{ProcessGroupGuard, configure_command_group, spawn_group},
     stdio_rpc::{StatefulRpcError, StdioRpcPeer},
 };
 use serde::de::DeserializeOwned;
@@ -183,7 +183,7 @@ async fn spawn(
         .stderr(Stdio::null());
     // Own process group (a Job Object on Windows), `kill_on_drop`, no git prompts or pagers.
     configure_command_group(&mut cmd);
-    let child = cmd.spawn().map_err(|source| QuotaError::Spawn {
+    let child = spawn_group(cmd).map_err(|source| QuotaError::Spawn {
         program: probe.program.display().to_string(),
         source,
     })?;

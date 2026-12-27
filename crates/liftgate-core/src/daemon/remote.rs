@@ -408,7 +408,7 @@ pub async fn inspect_quota(
         EffectiveTargetMode::Local { explicit_listen } => {
             let allow_missing_agy = state_paths
                 .read_provider_registry()
-                .active_provider
+                .effective_active()
                 .as_str()
                 != ProviderId::AGY;
             ensure_local_gateway(

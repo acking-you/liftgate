@@ -140,6 +140,7 @@ pub fn build_driver_http_request(
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::ClaudeCode
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc
@@ -240,6 +241,7 @@ pub async fn pump_opened_driver_sse_step(
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::ClaudeCode
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc
@@ -311,6 +313,7 @@ pub async fn discover_http_models<T: HttpSseTransport>(
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::ClaudeCode
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc
@@ -473,6 +476,7 @@ fn parse_model_list(driver: ProviderDriverKind, body: &Value) -> Vec<DiscoveredH
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::ClaudeCode
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OmpRpc

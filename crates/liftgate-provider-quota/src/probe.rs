@@ -438,6 +438,7 @@ impl QuotaDriver {
             | ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini
+            | ProviderDriverKind::ClaudeCode
             | ProviderDriverKind::CodeBuddyAcp => None,
         }
     }

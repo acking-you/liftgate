@@ -10,7 +10,14 @@ pub(super) async fn execute_stateless_http_turn(
     response_id: String,
     conversation_keys: &[String],
 ) -> Result<ActiveTurnStream, GatewayError> {
-    prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
+    prepare_driver_request(
+        telemetry,
+        &resolved,
+        protocol,
+        &mut req,
+        &response_id,
+        &HistoryScope::Shared,
+    )?;
     let Some(endpoint) = resolved.profile.effective_endpoint().map(str::to_owned) else {
         let err = GatewayError::NotFound {
             resource: format!("endpoint:{}", resolved.profile.id),

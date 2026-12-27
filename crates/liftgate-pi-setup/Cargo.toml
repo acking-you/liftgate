@@ -11,3 +11,6 @@ repository.workspace = true
 liftgate-executable-path = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+liftgate-process-group.workspace = true

@@ -344,15 +344,19 @@ pub fn targets_without_probes(
     lg: ProbedTargetInfo,
     agy: ProbedTargetInfo,
 ) -> [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] {
-    let mut targets = AutoUpdateTarget::ALL.map(|target| ProbedTargetInfo {
-        binary_path: resolve_harness_for_target(target)
-            .map(|resolved| resolved.program.display().to_string()),
-        installed_version: None,
-    });
+    let mut targets = AutoUpdateTarget::ALL.map(harness_location);
     let [local, provider, ..] = &mut targets;
     *local = lg;
     *provider = agy;
     targets
+}
+
+fn harness_location(target: AutoUpdateTarget) -> ProbedTargetInfo {
+    ProbedTargetInfo {
+        binary_path: resolve_harness_for_target(target)
+            .map(|resolved| resolved.program.display().to_string()),
+        installed_version: None,
+    }
 }
 
 /// Probes `lg`, `agy`, and all 6 coding harnesses concurrently.
@@ -364,21 +368,30 @@ pub async fn probe_all_targets_concurrently<F>(
 where
     F: Future<Output = ProbedTargetInfo>,
 {
-    let codex_fut = probe_harness_info(AutoUpdateTarget::Codex, supervisor);
-    let claude_fut = probe_harness_info(AutoUpdateTarget::Claude, supervisor);
-    let opencode_fut = probe_harness_info(AutoUpdateTarget::Opencode, supervisor);
-    let omp_fut = probe_harness_info(AutoUpdateTarget::Omp, supervisor);
-    let pi_fut = probe_harness_info(AutoUpdateTarget::Pi, supervisor);
-    let dsh_fut = probe_harness_info(AutoUpdateTarget::Dsh, supervisor);
+    probe_targets(lg_info, agy_fut, supervisor, |_| true).await
+}
 
+async fn probe_targets(
+    lg_info: ProbedTargetInfo,
+    agy_fut: impl Future<Output = ProbedTargetInfo>,
+    supervisor: &dyn ChildGroupSupervisor,
+    should_run: impl Fn(AutoUpdateTarget) -> bool,
+) -> [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] {
+    let probe = async |target| {
+        if should_run(target) {
+            probe_harness_info(target, supervisor).await
+        } else {
+            harness_location(target)
+        }
+    };
     let (agy_i, codex_i, claude_i, opencode_i, omp_i, pi_i, dsh_i) = tokio::join!(
         agy_fut,
-        codex_fut,
-        claude_fut,
-        opencode_fut,
-        omp_fut,
-        pi_fut,
-        dsh_fut
+        probe(AutoUpdateTarget::Codex),
+        probe(AutoUpdateTarget::Claude),
+        probe(AutoUpdateTarget::Opencode),
+        probe(AutoUpdateTarget::Omp),
+        probe(AutoUpdateTarget::Pi),
+        probe(AutoUpdateTarget::Dsh)
     );
     [
         lg_info, agy_i, codex_i, claude_i, opencode_i, omp_i, pi_i, dsh_i,
@@ -517,11 +530,14 @@ impl Fleet {
             return report;
         }
         if !self.initialized {
-            // Installed versions are read once, even while the gateway is busy, so the
-            // dashboard shows them before the first idle sweep.
+            // Installing a CLI does not opt it into background execution. Keep
+            // its path visible without running --version for disabled targets.
             let (lg, agy) = backend.probe_lg_and_agy(switches).await;
             self.probed = if backend.background_version_probes() {
-                probe_all_targets_concurrently(lg, async { agy }, backend.child_supervisor()).await
+                probe_targets(lg, async { agy }, backend.child_supervisor(), |target| {
+                    switches.is_enabled(target)
+                })
+                .await
             } else {
                 targets_without_probes(lg, agy)
             };

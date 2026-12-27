@@ -20,7 +20,10 @@ struct ResponseItems {
     used_web_grounding: bool,
     finalized_items: Vec<ResponseOutputItem>,
     /// Set if the client wants the response stored.
-    history: Option<Arc<ProviderRuntimeRegistry>>,
+    history: Option<(
+        Arc<ProviderRuntimeRegistry>,
+        liftgate_types::canonical::HistoryScope,
+    )>,
 }
 
 pub(super) fn stream_openai_responses<B: AcpBackend>(
@@ -36,7 +39,9 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
 
     tokio::spawn(async move {
         let mut stream = ResponseItems::default();
-        stream.history = resp.store.then_some(registry);
+        stream.history = resp
+            .store
+            .then(|| (registry, turn.stream.history_scope.clone()));
 
         if !send_sse_frame(
             &sse_tx,
@@ -993,8 +998,8 @@ pub(super) fn stream_openai_responses<B: AcpBackend>(
         let terminal_event = finish_response(&mut resp, &final_stop_reason);
         resp.output = stream.finish();
         resp.usage = Some(ResponsesUsage::from(final_usage));
-        if resp.store {
-            pool.store_response(&resp);
+        if let Some((_, scope)) = &stream.history {
+            pool.store_response_for(&resp, scope);
         }
 
         #[derive(serde::Serialize)]
@@ -1033,8 +1038,10 @@ impl Drop for ResponseItems {
 impl ResponseItems {
     /// All that the client got. It can refer to it once it has the last event, so call this before.
     fn finish(&mut self) -> Vec<ResponseOutputItem> {
-        if let Some(registry) = &self.history {
-            registry.responses().save_items(&self.finalized_items);
+        if let Some((registry, scope)) = &self.history {
+            registry
+                .responses()
+                .save_items_for(&self.finalized_items, scope.clone());
         }
         std::mem::take(&mut self.finalized_items)
     }

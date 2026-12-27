@@ -37,7 +37,7 @@ pub(crate) fn codex_effort(
         ProviderDriverKind::GeminiApp => {
             configured(None).unwrap_or_else(|| Effort::field(&["low", "medium", "high"]))
         }
-        ProviderDriverKind::AnthropicMessages => codec(
+        ProviderDriverKind::ClaudeCode | ProviderDriverKind::AnthropicMessages => codec(
             liftgate_provider_http::codecs::anthropic_reasoning_levels(model),
         ),
         ProviderDriverKind::GoogleGemini => codec(
@@ -171,6 +171,7 @@ fn select_driver_model(
             // CodeBuddy and Pi serve several vendors' models; an id their CLI does not list
             // falls back to the session's own model in the dialect.
             ProviderDriverKind::AgyAcp
+            | ProviderDriverKind::ClaudeCode
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OmpRpc => false,
@@ -685,7 +686,17 @@ pub(super) fn prepare_driver_request(
     protocol: TaskProtocol,
     req: &mut NormalizedTurnRequest,
     response_id: &str,
+    scope: &HistoryScope,
 ) -> Result<(), GatewayError> {
+    if req
+        .referenced_scope
+        .as_ref()
+        .is_some_and(|owner| owner != scope)
+    {
+        return Err(GatewayError::PreviousResponseNotFound {
+            response_id: "item_reference".into(),
+        });
+    }
     if let Some(aux_kind) = req.auxiliary_task {
         req.client_tools.clear();
         if !matches!(aux_kind, AuxiliaryTaskKind::WebSearchSubrequest) {
@@ -696,7 +707,7 @@ pub(super) fn prepare_driver_request(
     let restored = telemetry
         .provider_registry()
         .responses()
-        .restore(req)
+        .restore_for(req, scope)
         .map_err(|err| {
             reject_before_task(telemetry, resolved, protocol, req, response_id, err.into())
         })?;

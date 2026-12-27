@@ -1,0 +1,110 @@
+//! MessageDisplay and Stop travel on independent HTTP requests.
+
+use crate::Error;
+use std::collections::{BTreeMap, HashSet};
+use tokio::time::{Duration, Instant};
+
+const MAX_DISPLAY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BATCHES: usize = 65_536;
+const STOP_GRACE: Duration = Duration::from_millis(180);
+
+#[derive(Default)]
+struct Message {
+    id: String,
+    pending: BTreeMap<u32, (String, bool)>,
+    next: u32,
+    text: String,
+    complete: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Display {
+    turn: Option<String>,
+    seen: HashSet<String>,
+    current: Message,
+    bytes: usize,
+    batches: usize,
+    stop: Option<(Instant, Option<String>)>,
+}
+
+impl Display {
+    pub fn append(
+        &mut self,
+        turn: String,
+        id: String,
+        index: u32,
+        delta: String,
+        done: bool,
+    ) -> Result<String, Error> {
+        if id.is_empty()
+            || id.len() > 256
+            || turn.is_empty()
+            || turn.len() > 256
+            || self.turn.as_ref().is_some_and(|t| t != &turn)
+        {
+            return Err(Error::Unexpected);
+        }
+        self.turn.get_or_insert(turn);
+        if self.current.id != id {
+            if self.seen.contains(&id) {
+                return Ok(String::new());
+            }
+            if !self.current.id.is_empty() && !self.current.complete {
+                return Err(Error::Incomplete);
+            }
+            self.seen.insert(id.clone());
+            self.current = Message {
+                id,
+                ..Message::default()
+            };
+        }
+        let msg = &mut self.current;
+        if index < msg.next || msg.pending.contains_key(&index) {
+            return Ok(String::new());
+        }
+        self.bytes += delta.len();
+        self.batches += 1;
+        if self.bytes > MAX_DISPLAY_BYTES || self.batches > MAX_BATCHES || msg.pending.len() >= 64 {
+            return Err(Error::Overflow);
+        }
+        msg.pending.insert(index, (delta, done));
+        let mut emit = String::new();
+        while let Some((text, last)) = msg.pending.remove(&msg.next) {
+            if msg.complete {
+                return Err(Error::Incomplete);
+            }
+            msg.text.push_str(&text);
+            emit.push_str(&text);
+            msg.next += 1;
+            msg.complete = last;
+        }
+        Ok(emit)
+    }
+
+    pub fn stop(&mut self, text: Option<String>) {
+        self.stop.get_or_insert((Instant::now() + STOP_GRACE, text));
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        let (deadline, text) = self.stop.as_ref()?;
+        if self.current.complete && text.as_ref().is_some_and(|s| s == &self.current.text) {
+            Some(Instant::now())
+        } else {
+            Some(*deadline)
+        }
+    }
+
+    /// Only a verified suffix may be added to text that already left the gateway.
+    pub fn finish(self) -> Result<(Option<String>, String), Error> {
+        let (_, text) = self.stop.ok_or(Error::Incomplete)?;
+        let suffix = match text {
+            Some(full) => full
+                .strip_prefix(&self.current.text)
+                .ok_or(Error::Incomplete)?
+                .to_owned(),
+            None if self.current.complete => String::new(),
+            None => return Err(Error::Incomplete),
+        };
+        Ok((self.turn, suffix))
+    }
+}

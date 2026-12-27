@@ -14,6 +14,7 @@ fn driver_for(id: &ProviderId, explicit: Option<&str>) -> Result<ProviderDriverK
         ProviderId::GEMINI => Ok(ProviderDriverKind::GoogleGemini),
         ProviderId::CODEX_APP_SERVER => Ok(ProviderDriverKind::CodexAppServer),
         ProviderId::GROK_ACP => Ok(ProviderDriverKind::GrokAcp),
+        ProviderId::CLAUDE_CODE => Ok(ProviderDriverKind::ClaudeCode),
         ProviderId::CODEBUDDY => Ok(ProviderDriverKind::CodeBuddyAcp),
         ProviderId::GROK_BOT => Ok(ProviderDriverKind::GrokBot),
         ProviderId::GEMINI_APP => Ok(ProviderDriverKind::GeminiApp),
@@ -200,6 +201,19 @@ pub(super) async fn add_provider(
 
     let before = profile.clone();
     profile.driver = explicit_driver.unwrap_or(before.driver);
+    if let Some(enabled) = args.code_mode {
+        if profile.driver != ProviderDriverKind::ClaudeCode {
+            return Err(CliError::NativeLaunch(
+                "--code-mode is only available for Claude Code instances",
+            ));
+        }
+        profile.code_mode = Some(enabled);
+    }
+    if profile.driver == ProviderDriverKind::ClaudeCode
+        && (args.api_key_env.is_some() || args.api_key_stdin)
+    {
+        return Err(registry_error(ProviderRegistryError::ClaudeCodeIsolation));
+    }
     let of_vendor = |ep: &str| {
         let vendor = before.driver.default_endpoint();
         extract_endpoint_host(ep) == vendor.and_then(extract_endpoint_host)
@@ -583,6 +597,7 @@ mod tests {
             from: None,
             name: None,
             endpoint: None,
+            code_mode: None,
             default_model: None,
             fast_model: None,
             title_model: None,

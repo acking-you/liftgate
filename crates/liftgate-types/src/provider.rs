@@ -303,6 +303,7 @@ impl ProviderId {
     pub const GEMINI: &'static str = "gemini";
     pub const CODEX_APP_SERVER: &'static str = "codex-app-server";
     pub const GROK_ACP: &'static str = "grok-acp";
+    pub const CLAUDE_CODE: &'static str = "claude-code";
     pub const CODEBUDDY: &'static str = "codebuddy";
     pub const GROK_BOT: &'static str = "grok-bot";
     pub const GEMINI_APP: &'static str = "gemini-app";
@@ -330,6 +331,7 @@ impl ProviderId {
             "google" | "google-gemini" | "gemini-api" => Self::GEMINI.to_owned(),
             "codex" | "codex-acp" | "codex_app_server" => Self::CODEX_APP_SERVER.to_owned(),
             "grok" | "grok_acp" => Self::GROK_ACP.to_owned(),
+            "claude_code" => Self::CLAUDE_CODE.to_owned(),
             "codebuddy-acp" | "codebuddy_acp" | "codebuddy-code" => Self::CODEBUDDY.to_owned(),
             "pi-agent" | "pi_agent" | "pi-rpc" | "pi_rpc" => Self::PI.to_owned(),
             "omp-agent" | "omp_agent" | "omp-rpc" | "omp_rpc" | "oh-my-pi" | "oh_my_pi" => {
@@ -364,6 +366,8 @@ impl ProviderId {
                 | "grok-acp"
                 | "grok"
                 | "grok_acp"
+                | "claude-code"
+                | "claude_code"
                 | "codebuddy"
                 | "codebuddy-acp"
                 | "codebuddy_acp"
@@ -413,6 +417,11 @@ impl ProviderId {
     #[must_use]
     pub fn grok_acp() -> Self {
         Self(Arc::from(Self::GROK_ACP))
+    }
+
+    #[must_use]
+    pub fn claude_code() -> Self {
+        Self(Arc::from(Self::CLAUDE_CODE))
     }
 
     #[must_use]
@@ -498,6 +507,7 @@ impl ProviderFamily {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpstreamWireProtocol {
+    ClaudeTui,
     AcpSession,
     AppServerSession,
     GrokBotRpc,
@@ -514,6 +524,7 @@ impl UpstreamWireProtocol {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::ClaudeTui => "claude_tui",
             Self::AcpSession => "acp_session",
             Self::AppServerSession => "app_server_session",
             Self::GrokBotRpc => "grok_bot_rpc",
@@ -570,6 +581,8 @@ pub enum ProviderDriverKind {
     /// The official CodeBuddy Code CLI (`codebuddy --acp`), serving a WorkBuddy / CodeBuddy plan.
     #[serde(rename = "codebuddy_acp")]
     CodeBuddyAcp,
+    /// An interactive official Claude Code session with loopback MCP.
+    ClaudeCode,
     GrokBot,
     GeminiApp,
     PiRpc,
@@ -581,7 +594,7 @@ pub enum ProviderDriverKind {
 }
 
 impl ProviderDriverKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::AgyAcp,
         Self::OpenAiResponses,
         Self::AnthropicMessages,
@@ -589,6 +602,7 @@ impl ProviderDriverKind {
         Self::CodexAppServer,
         Self::GrokAcp,
         Self::CodeBuddyAcp,
+        Self::ClaudeCode,
         Self::GrokBot,
         Self::GeminiApp,
         Self::PiRpc,
@@ -601,6 +615,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "agy_acp",
             Self::CodexAppServer => "codex_app_server",
             Self::GrokAcp => "grok_acp",
+            Self::ClaudeCode => "claude_code",
             Self::CodeBuddyAcp => "codebuddy_acp",
             Self::GrokBot => "grok_bot",
             Self::GeminiApp => "gemini_app",
@@ -620,6 +635,7 @@ impl ProviderDriverKind {
                 Some(Self::CodexAppServer)
             }
             "grok" | "grok_acp" | "grok-acp" => Some(Self::GrokAcp),
+            "claude_code" | "claude-code" => Some(Self::ClaudeCode),
             "codebuddy" | "codebuddy_acp" | "codebuddy-acp" | "codebuddy-code" | "workbuddy" => {
                 Some(Self::CodeBuddyAcp)
             }
@@ -644,6 +660,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "Google Antigravity (agy acp)",
             Self::CodexAppServer => "OpenAI Codex App-Server (stdio)",
             Self::GrokAcp => "Grok ACP (stdio)",
+            Self::ClaudeCode => "Claude Code (TUI)",
             Self::CodeBuddyAcp => "CodeBuddy Code ACP (stdio)",
             Self::GrokBot => "Grok Bot (Cursor RPC)",
             Self::GeminiApp => "Gemini App (gemini.google.com)",
@@ -661,6 +678,7 @@ impl ProviderDriverKind {
             Self::AgyAcp
             | Self::CodexAppServer
             | Self::GrokAcp
+            | Self::ClaudeCode
             | Self::CodeBuddyAcp
             | Self::PiRpc
             | Self::OmpRpc
@@ -676,6 +694,7 @@ impl ProviderDriverKind {
     pub const fn wire_protocol(self) -> UpstreamWireProtocol {
         match self {
             Self::AgyAcp | Self::GrokAcp | Self::CodeBuddyAcp => UpstreamWireProtocol::AcpSession,
+            Self::ClaudeCode => UpstreamWireProtocol::ClaudeTui,
             Self::CodexAppServer => UpstreamWireProtocol::AppServerSession,
             Self::GrokBot => UpstreamWireProtocol::GrokBotRpc,
             Self::GeminiApp => UpstreamWireProtocol::GeminiAppWeb,
@@ -693,6 +712,7 @@ impl ProviderDriverKind {
             Self::AgyAcp
             | Self::CodexAppServer
             | Self::GrokAcp
+            | Self::ClaudeCode
             | Self::CodeBuddyAcp
             | Self::OmpRpc
             | Self::PiRpc => None,
@@ -715,6 +735,7 @@ impl ProviderDriverKind {
             | Self::GoogleGemini => true,
             Self::AgyAcp
             | Self::GrokAcp
+            | Self::ClaudeCode
             | Self::CodeBuddyAcp
             | Self::PiRpc
             | Self::OmpRpc
@@ -728,6 +749,7 @@ impl ProviderDriverKind {
         match self {
             Self::GrokBot => "Cursor sign-in",
             Self::GeminiApp => "browser connection",
+            Self::ClaudeCode => "Claude Code sign-in",
             Self::AgyAcp
             | Self::CodexAppServer
             | Self::GrokAcp
@@ -748,6 +770,7 @@ impl ProviderDriverKind {
             Self::AgyAcp
             | Self::CodexAppServer
             | Self::GrokAcp
+            | Self::ClaudeCode
             | Self::CodeBuddyAcp
             | Self::PiRpc
             | Self::OmpRpc
@@ -766,7 +789,8 @@ impl ProviderDriverKind {
             Self::CodexAppServer => &["OPENAI_API_KEY", "CODEX_API_KEY"],
             Self::GrokAcp => &["XAI_API_KEY"],
             Self::CodeBuddyAcp => &["CODEBUDDY_API_KEY"],
-            Self::AgyAcp
+            Self::ClaudeCode
+            | Self::AgyAcp
             | Self::GrokBot
             | Self::GeminiApp
             | Self::PiRpc
@@ -796,6 +820,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => Some("agy"),
             Self::CodexAppServer => Some("codex"),
             Self::GrokAcp => Some("grok"),
+            Self::ClaudeCode => Some("claude"),
             Self::CodeBuddyAcp => Some("codebuddy"),
             Self::PiRpc => Some("pi"),
             Self::OmpRpc => Some("omp"),
@@ -819,7 +844,7 @@ impl ProviderDriverKind {
             Self::PiRpc => "gemini-4-carbon",
             Self::OmpRpc => "gemini-4-carbon",
             Self::OpenAiResponses => "gpt-6.2-astra",
-            Self::AnthropicMessages => "claude-opus-5-5",
+            Self::ClaudeCode | Self::AnthropicMessages => "claude-opus-5-5",
             Self::GoogleGemini => "gemini-4-carbon",
         }
     }
@@ -836,7 +861,7 @@ impl ProviderDriverKind {
             Self::PiRpc => "gemini-3.5-flash-lite",
             Self::OmpRpc => "gemini-3.5-flash-lite",
             Self::OpenAiResponses => "gpt-6-luna",
-            Self::AnthropicMessages => "claude-haiku-5-5",
+            Self::ClaudeCode | Self::AnthropicMessages => "claude-haiku-5-5",
             Self::GoogleGemini => "gemini-3.5-flash-lite",
         }
     }
@@ -855,6 +880,7 @@ impl ProviderDriverKind {
             Self::GoogleGemini => ProviderId::GEMINI,
             Self::CodexAppServer => ProviderId::CODEX_APP_SERVER,
             Self::GrokAcp => ProviderId::GROK_ACP,
+            Self::ClaudeCode => ProviderId::CLAUDE_CODE,
             Self::CodeBuddyAcp => ProviderId::CODEBUDDY,
             Self::GrokBot => ProviderId::GROK_BOT,
             Self::GeminiApp => ProviderId::GEMINI_APP,
@@ -870,6 +896,7 @@ impl ProviderDriverKind {
             Self::AgyAcp
                 | Self::CodexAppServer
                 | Self::GrokAcp
+                | Self::ClaudeCode
                 | Self::CodeBuddyAcp
                 | Self::PiRpc
                 | Self::OmpRpc
@@ -964,9 +991,9 @@ impl ProviderCapabilities {
                 supports_vision_inline: true,
                 default_context_window_tokens: 500_000,
             },
-            ProviderDriverKind::CodeBuddyAcp => Self {
+            ProviderDriverKind::ClaudeCode | ProviderDriverKind::CodeBuddyAcp => Self {
                 family: ProviderFamily::StatefulSession,
-                wire_protocol: UpstreamWireProtocol::AcpSession,
+                wire_protocol: driver.wire_protocol(),
                 tool_wire_mode: ToolWireMode::AcpLoopbackMcp,
                 tool_dispatch: ToolDispatchStyle::NativeParallel,
                 cache_semantics: PromptCacheSemantics::ImplicitPrefix,

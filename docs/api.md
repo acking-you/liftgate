@@ -71,6 +71,12 @@ Captured image parts use `media_type` for the format sent to the provider. If
 the original request specified a different format, `declared_media_type` records
 that label even when the image exceeded the capture preview limit.
 
+When splitting a dashboard quota read into separate requests per provider,
+include `background=1` on `GET /api/telemetry/quota`. This applies the same
+discovery rules as an unfiltered read, even with `refresh=1`. An untouched
+template can return a cached observation without launching a CLI. An explicit
+read for one provider can still start its CLI.
+
 ## Quota estimates
 
 Each meter uses the same instance, quota group and reset window for each pair of samples.

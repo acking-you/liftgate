@@ -466,7 +466,7 @@ pub enum ProviderCommand {
     /// environment variable or stored key.
     Fork(ProviderForkArgs),
 
-    /// Store an API key in the owner-only vault (hidden prompt, or stdin when piped) and test it.
+    /// Sign in with the provider's CLI or store an API key and test the instance.
     #[command(visible_alias = "key")]
     Login(ProviderLoginArgs),
 
@@ -527,7 +527,7 @@ pub struct ProviderAddArgs {
     /// Provider id slug (built-in `openai`, `anthropic`, `gemini`, `codex-app-server`, `grok-acp`, or a custom id; omit with `--driver` or `--from` to auto-generate).
     pub id: Option<String>,
 
-    /// Wire driver for custom ids: `openai` (Responses), `anthropic` (Messages), `gemini`, `codex-app-server`, `grok-acp`, or `agy-acp`.
+    /// Wire driver for custom ids: `openai` (Responses), `anthropic` (Messages), `gemini`, `codex-app-server`, `grok-acp`, `claude-code`, or `agy-acp`.
     #[arg(long)]
     pub driver: Option<String>,
 
@@ -543,6 +543,10 @@ pub struct ProviderAddArgs {
     /// Base URL of an HTTP provider or of `codex-app-server` (e.g. an OpenAI-compatible server); empty clears it.
     #[arg(long)]
     pub endpoint: Option<String>,
+
+    /// Native Claude Code REPL for this instance (default false). Independent of provider opt.
+    #[arg(long, value_name = "BOOL")]
+    pub code_mode: Option<bool>,
 
     /// Default model for sessions on this provider.
     #[arg(short = 'm', long)]
@@ -620,7 +624,7 @@ pub struct ProviderLoginArgs {
     #[arg(long, value_name = "VAR")]
     pub env: Option<String>,
 
-    /// Run the CLI's own sign-in (`agy acp --login`, `codex login`, `grok login`, `codebuddy --acp` `authenticate`, `pi auth login`, or `omp login`) instead of storing an API key.
+    /// Run the CLI's own sign-in (interactive Claude Code, `agy acp --login`, `codex login`, `grok login`, `codebuddy --acp` `authenticate`, `pi auth login`, or `omp login`) instead of storing an API key.
     #[arg(long)]
     pub cli: bool,
 

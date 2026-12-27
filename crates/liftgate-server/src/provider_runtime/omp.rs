@@ -107,7 +107,7 @@ impl ProviderRuntimeRegistry {
             cmd.env_remove(key);
         }
         liftgate_provider_stateful::job::configure_command_group(&mut cmd);
-        let mut child = cmd.spawn().map_err(|err| omp_error(spawn_error(err)))?;
+        let mut child = crate::job::spawn_group(cmd).map_err(|err| omp_error(spawn_error(err)))?;
         let _group = liftgate_provider_stateful::job::ProcessGroupGuard::attach(&child).ok();
         let stdout = child.stdout.take();
         let listing = async {

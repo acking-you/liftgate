@@ -16,7 +16,9 @@ use liftgate_types::provider::{
     ProviderId, ProviderModelEntry, ProviderProfileConfig, ProviderRegistryConfig,
     ProviderRouteSource, ProxyChoice,
 };
-use liftgate_types::telemetry::{ProviderLaunchModel, ProviderReadiness, ProviderTelemetrySummary};
+use liftgate_types::telemetry::{
+    ClaudeCodeStatus, ProviderLaunchModel, ProviderReadiness, ProviderTelemetrySummary,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::continuation::{
@@ -64,6 +66,7 @@ struct RegistryInner {
     /// Only for in-flight catalog writers. Never persisted or derived from credentials.
     catalog_clock: u64,
     catalog_generations: HashMap<ProviderId, u64>,
+    claude_sessions: HashMap<ProviderId, ClaudeCodeStatus>,
     credentials: StoredCredentialsFile,
     proxies: ProxyRegistryConfig,
     providers_path: Option<PathBuf>,
@@ -75,6 +78,26 @@ struct RegistryInner {
 }
 
 impl RegistryInner {
+    /// One comparison for retiring live sessions, invalidating discovery,
+    /// and committing a test after another writer may have edited the file.
+    fn launch_changed(&self, next: &Self, profile: &ProviderProfileConfig) -> bool {
+        let id = &profile.id;
+        self.config.get(id).is_none_or(|old| {
+            old.driver != profile.driver
+                || old.enabled != profile.enabled
+                || old.data_dir != profile.data_dir
+                || old.local_account != profile.local_account
+                || old.cli_default_state != profile.cli_default_state
+                || old.auth != profile.auth
+                || old.command != profile.command
+                || old.command_args != profile.command_args
+                || old.native_code_mode() != profile.native_code_mode()
+                || old.endpoint != profile.endpoint
+                || self.effective_proxy(old) != next.effective_proxy(profile)
+                || self.credentials.keys.get(id.as_str()) != next.credentials.keys.get(id.as_str())
+        })
+    }
+
     fn catalog_generation(&self, id: &ProviderId) -> u64 {
         self.catalog_generations
             .get(id)
@@ -83,6 +106,7 @@ impl RegistryInner {
     }
 
     fn advance_catalog(&mut self, id: &ProviderId) {
+        self.claude_sessions.remove(id);
         self.catalog_clock = self.catalog_clock.wrapping_add(1);
         self.catalog_generations
             .insert(id.clone(), self.catalog_clock);
@@ -389,6 +413,32 @@ impl RegistryInner {
         &self,
         p: &ProviderProfileConfig,
     ) -> Result<Option<PathBuf>, ProviderRegistryError> {
+        if p.driver == ProviderDriverKind::ClaudeCode
+            && (p.auth != ApiKeySource::None
+                || p.cli_default_state
+                || p.local_account.is_some()
+                || !p.command_args.is_empty()
+                || p.endpoint.is_some())
+        {
+            return Err(ProviderRegistryError::ClaudeCodeIsolation);
+        }
+        // An explicitly chosen instance root is supported. Unlike a fork
+        // of another CLI, Claude cannot share a subscription directory.
+        if p.driver == ProviderDriverKind::ClaudeCode
+            && let Some(dir) = self.resolved_data_dir(p)
+            && self.config.providers.iter().any(|other| {
+                other.id != p.id
+                    && other.driver == p.driver
+                    && self.resolved_data_dir(other).is_some_and(|used| {
+                        used == dir
+                            || ((p.explicit_data_dir().is_some()
+                                || other.explicit_data_dir().is_some())
+                                && canonical_path(&used) == canonical_path(&dir))
+                    })
+            })
+        {
+            return Err(ProviderRegistryError::ClaudeCodeIsolation);
+        }
         if p.local_account.is_none() {
             return Ok(None);
         }
@@ -584,6 +634,7 @@ impl ProviderRegistry {
             inner: RwLock::new(RegistryInner {
                 catalog_clock: 0,
                 catalog_generations: HashMap::new(),
+                claude_sessions: HashMap::new(),
                 config: config.normalized(),
                 credentials: StoredCredentialsFile::default(),
                 proxies: ProxyRegistryConfig::default(),
@@ -646,6 +697,7 @@ impl ProviderRegistry {
             inner: RwLock::new(RegistryInner {
                 catalog_clock: 0,
                 catalog_generations: HashMap::new(),
+                claude_sessions: HashMap::new(),
                 config,
                 credentials,
                 proxies,
@@ -752,7 +804,7 @@ impl ProviderRegistry {
         if next.proxies != proxies || proxies_unsaved {
             persist(next.proxies_write())?;
         }
-        self.replace_state(next);
+        self.replace_state(next, |_| {});
         Ok(out)
     }
 
@@ -760,11 +812,17 @@ impl ProviderRegistry {
     /// (`lg provider`). Returns `Ok(false)` for in-memory registries; on a corrupt file the current
     /// state is kept.
     pub fn reload_from_disk(&self) -> Result<bool, ProviderRegistryError> {
+        self.reload_changes().map(|changes| changes.is_some())
+    }
+
+    /// Return just the retired launch identities. Collect them under the
+    /// registry lock, then let the caller close their sessions outside it.
+    pub fn reload_changes(&self) -> Result<Option<Vec<ProviderId>>, ProviderRegistryError> {
         let _files = self.lock_files();
         let (prov_path, cred_path, prox_path) = {
             let guard = self.read_guard();
             let Some(prov_path) = guard.providers_path.clone() else {
-                return Ok(false);
+                return Ok(None);
             };
             (
                 prov_path,
@@ -789,8 +847,9 @@ impl ProviderRegistry {
         if let Some(px) = proxies {
             next.proxies = px.normalized();
         }
-        self.replace_state(next);
-        Ok(true)
+        let mut retired = Vec::new();
+        self.replace_state(next, |id| retired.push(id.clone()));
+        Ok(Some(retired))
     }
 
     /// Whether `providers.json` holds profile `id` now: another process may have saved it since
@@ -854,8 +913,8 @@ impl ProviderRegistry {
         profile: &ProviderProfileConfig,
     ) -> Result<Option<PathBuf>, ProviderRegistryError> {
         let guard = self.read_guard();
-        if profile.local_account.is_some() {
-            return guard.check_local_account(profile);
+        if let Some(dir) = guard.check_local_account(profile)? {
+            return Ok(Some(dir));
         }
         Ok(guard.resolved_data_dir(profile))
     }
@@ -1012,7 +1071,15 @@ impl ProviderRegistry {
 
     #[must_use]
     pub fn active_provider(&self) -> ProviderId {
-        self.read_guard().config.active_provider.clone()
+        self.read_guard().config.effective_active().clone()
+    }
+
+    /// Background work needs an explicit selection. Request routing still
+    /// uses the fallback provider when no selection has been saved.
+    #[must_use]
+    pub fn configured_for_discovery(&self, profile: &ProviderProfileConfig) -> bool {
+        profile.chosen_for_routing(self.read_guard().config.active_provider.as_ref())
+            || profile.has_discovery_settings()
     }
 
     /// Records that `id` passed a sign-in or connection test at `now_ms`. Every pass is
@@ -1020,6 +1087,7 @@ impl ProviderRegistry {
     pub fn mark_verified(
         &self,
         id: &ProviderId,
+        generation: u64,
         now_ms: u64,
     ) -> Result<bool, ProviderRegistryError> {
         if self
@@ -1029,14 +1097,24 @@ impl ProviderRegistry {
             return Ok(false);
         }
         self.commit(|next| {
+            // The file lock covers the reload and this comparison. A saved
+            // replacement must not inherit the previous account's test.
+            let current = self.read_guard();
+            if current.catalog_generation(id) != generation
+                || next
+                    .config
+                    .get(id)
+                    .is_none_or(|p| current.launch_changed(next, p))
+            {
+                return Ok(false);
+            }
             let profile = next
                 .config
                 .get_mut(id)
                 .ok_or_else(|| unknown_provider(id))?;
             profile.verified_ms = Some(profile.verified_ms.map_or(now_ms, |at| at.max(now_ms)));
-            Ok(())
+            Ok(true)
         })
-        .map(|()| true)
     }
 
     /// The instances automatic pools take in, in order: ready instances the person chose — the
@@ -1046,17 +1124,13 @@ impl ProviderRegistry {
     #[must_use]
     pub fn automatic_instances(&self) -> Vec<ProviderId> {
         let guard = self.read_guard();
-        let active = &guard.config.active_provider;
+        let active = guard.config.effective_active();
         guard
             .config
             .providers
             .iter()
             .filter(|p| {
-                guard.readiness(p) == ProviderReadiness::Ready
-                    && (&p.id == active
-                        || !p.is_builtin_default()
-                        || matches!(p.auth, ApiKeySource::Stored)
-                        || p.verified_ms.is_some())
+                guard.readiness(p) == ProviderReadiness::Ready && p.chosen_for_routing(Some(active))
             })
             .map(|p| p.id.clone())
             .collect()
@@ -1071,7 +1145,7 @@ impl ProviderRegistry {
                     provider_id: id.as_str().to_owned(),
                 });
             }
-            next.config.active_provider = id.clone();
+            next.config.active_provider = Some(id.clone());
             Ok(())
         })
     }
@@ -1094,7 +1168,7 @@ impl ProviderRegistry {
         enabled: bool,
     ) -> Result<(), ProviderRegistryError> {
         self.commit(|next| {
-            let is_active = &next.config.active_provider == id;
+            let is_active = next.config.effective_active() == id;
             let profile = next
                 .config
                 .get_mut(id)
@@ -1222,7 +1296,7 @@ impl ProviderRegistry {
             if !free {
                 return Ok(false);
             }
-            if !profile.enabled && profile.id == next.config.active_provider {
+            if !profile.enabled && &profile.id == next.config.effective_active() {
                 return Err(ProviderRegistryError::ActiveProviderCannotBeDisabled {
                     provider_id: profile.id.as_str().to_owned(),
                 });
@@ -1265,6 +1339,11 @@ impl ProviderRegistry {
                 })
             {
                 return Err(ProviderRegistryError::LocalAccountBinding);
+            }
+            if profile.driver == ProviderDriverKind::ClaudeCode
+                && secret.as_deref().is_some_and(|s| !s.trim().is_empty())
+            {
+                return Err(ProviderRegistryError::ClaudeCodeIsolation);
             }
             next.check_local_account(&profile)?;
             let id = profile.id.as_str().to_owned();
@@ -1322,6 +1401,12 @@ impl ProviderRegistry {
                 return Err(ProviderRegistryError::LocalAccountBinding);
             }
             profile.auth = auth;
+            if profile.driver == ProviderDriverKind::ClaudeCode {
+                if secret.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                    return Err(ProviderRegistryError::ClaudeCodeIsolation);
+                }
+                next.check_local_account(&profile)?;
+            }
             next.config.upsert(profile);
             match secret.as_deref().map(str::trim) {
                 Some("") => {
@@ -1583,32 +1668,26 @@ impl ProviderRegistry {
 
     // Lock order is always registry, then discovered models. A concurrent CLI
     // sign-in can advance the generation while a file edit is being persisted.
-    fn replace_state(&self, mut next: RegistryInner) {
+    fn replace_state(&self, mut next: RegistryInner, mut retire: impl FnMut(&ProviderId)) {
         let mut previous = self.write_guard();
         next.catalog_clock = previous.catalog_clock;
+        next.claude_sessions = std::mem::take(&mut previous.claude_sessions);
+        next.claude_sessions
+            .retain(|id, _| next.config.get(id).is_some());
         next.catalog_generations = std::mem::take(&mut previous.catalog_generations);
         next.catalog_generations
             .retain(|id, _| next.config.get(id).is_some());
         for old in &previous.config.providers {
             if next.config.get(&old.id).is_none() {
+                retire(&old.id);
                 self.set_discovered_models(&old.id, Vec::new());
             }
         }
         for profile in &next.config.providers {
             let id = &profile.id;
-            let changed = previous.config.get(id).is_none_or(|old| {
-                old.driver != profile.driver
-                    || old.data_dir != profile.data_dir
-                    || old.local_account != profile.local_account
-                    || old.cli_default_state != profile.cli_default_state
-                    || old.auth != profile.auth
-                    || old.command != profile.command
-                    || old.command_args != profile.command_args
-                    || old.endpoint != profile.endpoint
-                    || previous.credentials.keys.get(id.as_str())
-                        != next.credentials.keys.get(id.as_str())
-            });
-            if changed {
+            if previous.launch_changed(&next, profile) {
+                retire(id);
+                next.claude_sessions.remove(id);
                 next.catalog_clock = next.catalog_clock.wrapping_add(1);
                 next.catalog_generations
                     .insert(id.clone(), next.catalog_clock);
@@ -1616,6 +1695,28 @@ impl ProviderRegistry {
             }
         }
         *previous = next;
+    }
+
+    /// Accept observations only from the current launch configuration and sign-in.
+    pub fn set_claude_session(
+        &self,
+        id: &ProviderId,
+        generation: u64,
+        sample: Option<ClaudeCodeStatus>,
+    ) {
+        let mut state = self.write_guard();
+        if state.catalog_generation(id) == generation
+            && state
+                .config
+                .get(id)
+                .is_some_and(|p| p.driver == ProviderDriverKind::ClaudeCode)
+        {
+            if let Some(sample) = sample {
+                state.claude_sessions.insert(id.clone(), sample);
+            } else {
+                state.claude_sessions.remove(id);
+            }
+        }
     }
 
     /// Invalidate previous CLI account data, even when the profile is identical.
@@ -1779,6 +1880,7 @@ impl ProviderRegistry {
             | ProviderDriverKind::GoogleGemini
             | ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::ClaudeCode
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OmpRpc
@@ -1808,7 +1910,7 @@ impl ProviderRegistry {
                 default_model: profile.default_model.as_str().to_owned(),
             })
             .collect();
-        (config.active_provider.clone(), models)
+        (config.effective_active().clone(), models)
     }
 
     /// Redacted view of every provider (secrets are never included).
@@ -1868,11 +1970,14 @@ impl ProviderRegistry {
                     wire_protocol: caps.wire_protocol,
                     tool_wire_mode: caps.tool_wire_mode,
                     enabled: p.enabled,
-                    active: p.id == guard.config.active_provider,
+                    active: &p.id == guard.config.effective_active(),
                     status: guard.readiness(p),
                     auth_configured,
                     auth_source: p.auth.summary_label(),
                     endpoint: p.effective_endpoint().map(str::to_owned),
+                    code_mode: (p.driver == ProviderDriverKind::ClaudeCode)
+                        .then_some(p.native_code_mode()),
+                    claude_session: guard.claude_sessions.get(&p.id).cloned(),
                     default_model: p.default_model.as_str().to_owned(),
                     fast_model: p.fast_model.as_ref().map(|m| m.as_str().to_owned()),
                     title_model: p.title_model.as_ref().map(|m| m.as_str().to_owned()),
@@ -1911,7 +2016,7 @@ impl ProviderRegistry {
             })
             .collect();
         ProviderSnapshot {
-            active_provider: guard.config.active_provider.as_str().to_owned(),
+            active_provider: guard.config.effective_active().as_str().to_owned(),
             optimization_mode: opt_policy.mode(),
             optimization_policy: opt_policy,
             providers,
@@ -2049,6 +2154,7 @@ pub fn launch_revision(profile: &ProviderProfileConfig, proxy: Option<&ProxyUrl>
         profile.driver,
         &profile.command,
         &profile.command_args,
+        profile.native_code_mode(),
         profile.auth.summary_label(),
         profile.force_direct_proxy,
         &profile.endpoint,

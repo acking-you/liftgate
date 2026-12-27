@@ -933,6 +933,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     };
 
     Ok(ActiveTurnStream {
+        history_scope: Default::default(),
         resolved_model,
         response_id,
         rx: events_rx,

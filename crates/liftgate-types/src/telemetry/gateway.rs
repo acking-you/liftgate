@@ -143,6 +143,14 @@ pub struct AutoUpdateTelemetrySummary {
     pub targets: Vec<AutoUpdateTargetTelemetry>,
 }
 
+/// Last accepted turn of this instance. Never persisted with account data.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ClaudeCodeStatus {
+    pub version: String,
+    pub model: String,
+    pub code_mode: bool,
+}
+
 /// Live status of one configured upstream provider surfaced on telemetry snapshots.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProviderTelemetrySummary {
@@ -161,6 +169,11 @@ pub struct ProviderTelemetrySummary {
     pub auth_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// Configured native Code Mode. Only present for the Claude Code TUI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session: Option<ClaudeCodeStatus>,
     pub default_model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_model: Option<String>,

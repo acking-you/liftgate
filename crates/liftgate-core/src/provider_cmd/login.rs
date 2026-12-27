@@ -634,7 +634,11 @@ impl<H: SignInHost> LoginRun<'_, H> {
     ) -> Result<ProviderLoginReport, CliError> {
         let reg = self.host.registry();
         let id = profile.id.clone();
-        let dir = reg.resolved_data_dir(&profile);
+        let dir = if profile.driver == ProviderDriverKind::ClaudeCode {
+            reg.checked_data_dir(&profile).map_err(registry_error)?
+        } else {
+            reg.resolved_data_dir(&profile)
+        };
         let mut made_dir = NewInstanceDir {
             dir: None,
             claim: uuid::Uuid::new_v4().simple().to_string(),
@@ -824,9 +828,20 @@ impl<H: SignInHost> LoginRun<'_, H> {
     ) -> Result<LoginMode, CliError> {
         let want = &self.request.want;
         match profile.driver {
-            ProviderDriverKind::AgyAcp | ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => {
-                Ok(LoginMode::Cli)
+            ProviderDriverKind::ClaudeCode
+                if matches!(want, Want::Key | Want::Env(_)) || surface.key_given() =>
+            {
+                Err(registry_error(ProviderRegistryError::ClaudeCodeIsolation))
             }
+            ProviderDriverKind::ClaudeCode if !surface.is_terminal() => {
+                Err(CliError::NativeLaunch(
+                    "Complete Claude Code setup in the terminal on the gateway host",
+                ))
+            }
+            ProviderDriverKind::ClaudeCode
+            | ProviderDriverKind::AgyAcp
+            | ProviderDriverKind::PiRpc
+            | ProviderDriverKind::OmpRpc => Ok(LoginMode::Cli),
             ProviderDriverKind::CodexAppServer
                 if *want == Want::Cli && profile.codex_base_url().is_some() =>
             {

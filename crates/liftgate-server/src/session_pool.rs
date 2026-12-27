@@ -281,6 +281,7 @@ pub(crate) struct Owner {
 
 struct StoredResponseEntry {
     id: String,
+    scope: liftgate_types::canonical::HistoryScope,
     retained_bytes: usize,
     raw_json: Bytes,
 }

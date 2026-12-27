@@ -141,7 +141,7 @@ impl StatefulRpcError {
 }
 
 /// Why an upstream failed a turn, as its typed error says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UpstreamFailure {
     QuotaExhausted,
     /// Too many requests (HTTP 429), after the CLI's own retries.
@@ -406,7 +406,7 @@ impl StdioRpcPeer {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
 
-        let mut child = cmd.spawn().map_err(|source| StatefulRpcError::Spawn {
+        let mut child = crate::job::spawn_group(cmd).map_err(|source| StatefulRpcError::Spawn {
             program: cfg.program.display().to_string(),
             source,
         })?;
@@ -533,7 +533,7 @@ impl StdioRpcPeer {
         )
     }
 
-    fn connect<R, W>(
+    pub(crate) fn connect<R, W>(
         mut tasks: JoinSet<()>,
         reader: R,
         mut writer: W,

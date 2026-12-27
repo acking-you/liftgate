@@ -88,7 +88,7 @@ impl LiveAcpGeneration {
         cmd.env(NO_WORKFLOWS.0, NO_WORKFLOWS.1);
         configure_command_group(&mut cmd);
 
-        let mut child = cmd.spawn().map_err(|source| AcpError::SpawnProcess {
+        let mut child = crate::job::spawn_group(cmd).map_err(|source| AcpError::SpawnProcess {
             path: cfg.binary_path.clone(),
             source,
         })?;

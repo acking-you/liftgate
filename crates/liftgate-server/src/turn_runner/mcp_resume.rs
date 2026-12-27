@@ -512,6 +512,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
     });
 
     ActiveTurnStream {
+        history_scope: Default::default(),
         resolved_model,
         response_id,
         rx: events_rx,

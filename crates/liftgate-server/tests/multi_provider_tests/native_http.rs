@@ -641,6 +641,9 @@ async fn codex_app_server_provider_executes_client_tools_and_restores_continuati
         r#"#!/usr/bin/env python3
 import json, sys
 log_file = {log_lit}
+if sys.argv[1:] == ["login", "status"]:
+    with open(log_file + ".checks", "a") as checks: checks.write("status\n")
+    sys.exit(0)
 for raw in sys.stdin:
     msg = json.loads(raw)
     method = msg.get("method", "")
@@ -651,6 +654,8 @@ for raw in sys.stdin:
     elif method == "model/list":
         assert msg["params"]["modelProvider"] == "openai"
         first = not msg["params"].get("cursor")
+        if first:
+            with open(log_file + ".catalog", "a") as starts: starts.write("start\n")
         row = dict(id="gpt-6.2-astra" if first else "lab-next", defaultReasoningEffort="ultra",
                    supportedReasoningEfforts=[dict(reasoningEffort=k) for k in ["low","ultra","persistent"]])
         page = dict(data=[row,dict(id="private",hidden=True)],nextCursor="second" if first else None)
@@ -696,15 +701,39 @@ for raw in sys.stdin:
     );
     codex_prov.command = Some(script_path);
     codex_prov.command_args = Vec::new();
+    codex_prov.verified_ms = Some(1);
     let id = codex_prov.id.clone();
     reg_cfg.upsert(codex_prov);
     let registry = ProviderRuntimeRegistry::in_memory(reg_cfg, None);
-    let probe = registry
-        .probe_provider(&id, &DummyAcpBackend)
-        .await
-        .unwrap();
-    assert_eq!(probe.models_discovered, Some(2));
+    // An installed but unselected CLI must not use its own sign-in. The
+    // configured instance can be discovered while its user tests it.
+    for builtin in [ProviderId::codebuddy(), ProviderId::agy(), ProviderId::pi()] {
+        assert!(!registry.may_probe_in_background(&registry.profile(&builtin).unwrap()));
+    }
     let (router, telemetry) = build_test_router(registry, Some(tmp_dir.join("captures")));
+    let registry = telemetry.provider_registry();
+    let test = || {
+        api(
+            &router,
+            "POST",
+            "/api/telemetry/providers/test",
+            None,
+            Some(json!({"provider_id":id.as_str()})),
+        )
+    };
+    let (first, second, ()) = tokio::join!(test(), test(), registry.refresh_http_catalogs(None));
+    for (status, result) in [first, second] {
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["models_discovered"], 2);
+    }
+    assert_eq!(
+        std::fs::read_to_string(tmp_dir.join("prompts.log.checks")).unwrap(),
+        "status\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp_dir.join("prompts.log.catalog")).unwrap(),
+        "start\n"
+    );
     let (status, menu) = api(
         &router,
         "GET",

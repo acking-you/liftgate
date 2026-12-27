@@ -332,11 +332,31 @@ impl QuotaCache {
     /// The last quota `provider_id` reported on its own, at any age.
     #[must_use]
     pub fn observed(&self, provider_id: &str) -> Option<LastGood> {
-        self.observed
+        let mut seen = self
+            .observed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(provider_id)
-            .cloned()
+            .cloned()?;
+        if let [group] = seen.snapshot.groups.as_mut_slice()
+            && group.id == "claude-subscription"
+        {
+            let now = unix_now_ms();
+            if now.saturating_sub(seen.fetched_at_unix_ms) > OBSERVED_UNTIMED_MS {
+                return None;
+            }
+            group
+                .meters
+                .retain(|m| m.resets_at_unix_ms.is_some_and(|t| t > now));
+            if group.meters.is_empty() {
+                return None;
+            }
+            seen.snapshot.blocked = group
+                .meters
+                .iter()
+                .any(|m| m.status == liftgate_types::quota::MeterStatus::Exhausted);
+        }
+        Some(seen)
     }
 
     /// Last completed answer for exactly this probe, even while a replacement is running.

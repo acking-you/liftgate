@@ -205,6 +205,15 @@ async fn apply_acp_effort(
 /// Live dialect session handle established after `initialize` + `thread/start` or `session/new`.
 #[derive(Clone, Debug)]
 pub enum DialectSessionHandle {
+    ClaudeCode {
+        session_id: String,
+        stop: tokio_util::sync::CancellationToken,
+        mode: liftgate_claude_tui::Mode,
+        version: String,
+        active_model: String,
+        queued: crate::claude::FollowUp,
+        checkpoint: Option<liftgate_claude_tui::Checkpoint>,
+    },
     Codex {
         thread_id: String,
         active_model: String,
@@ -255,7 +264,8 @@ impl DialectSessionHandle {
     pub fn remote_id(&self) -> &str {
         match self {
             Self::Codex { thread_id, .. } => thread_id,
-            Self::GrokAcp { session_id, .. }
+            Self::ClaudeCode { session_id, .. }
+            | Self::GrokAcp { session_id, .. }
             | Self::PiRpc { session_id, .. }
             | Self::OmpRpc { session_id, .. } => session_id,
         }
@@ -276,7 +286,10 @@ impl DialectSessionHandle {
     pub fn acp_catalog(&self) -> (&[AcpModel], Option<&str>) {
         match self {
             Self::GrokAcp { catalog, .. } => (&catalog.models, catalog.current.as_deref()),
-            Self::Codex { .. } | Self::PiRpc { .. } | Self::OmpRpc { .. } => (&[], None),
+            Self::ClaudeCode { .. }
+            | Self::Codex { .. }
+            | Self::PiRpc { .. }
+            | Self::OmpRpc { .. } => (&[], None),
         }
     }
 
@@ -289,6 +302,7 @@ impl DialectSessionHandle {
     pub fn active_model(&self) -> &str {
         match self {
             Self::Codex { active_model, .. }
+            | Self::ClaudeCode { active_model, .. }
             | Self::GrokAcp { active_model, .. }
             | Self::PiRpc { active_model, .. }
             | Self::OmpRpc { active_model, .. } => active_model,
@@ -299,6 +313,8 @@ impl DialectSessionHandle {
 /// Suspension state returned at the end of a turn step when the session remains warm.
 #[derive(Debug)]
 pub enum DialectTurnOutcome {
+    /// The PTY is still working. Only the parked MCP requests can resume it.
+    SuspendedClaude,
     /// Turn finished cleanly (`end_turn`, `max_tokens`, etc.); session is idle at a turn boundary.
     CompletedIdle,
     /// `codex app-server` is paused awaiting `DynamicToolCallResponse` on `pending` JSON-RPC request IDs.
@@ -388,6 +404,9 @@ where
     .await?;
 
     match outcome {
+        DialectTurnOutcome::SuspendedClaude => {
+            let _ = peer.notify("claude/cancel", &()).await;
+        }
         DialectTurnOutcome::CompletedIdle => {}
         DialectTurnOutcome::SuspendedCodexTools { .. } => {
             let _ = peer
@@ -585,6 +604,7 @@ pub async fn start_dialect_session_with_auth(
     credentials: SessionCredentials<'_>,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
     match (input.dialect, credentials) {
+        (StatefulDialect::ClaudeCode, _) => Err(crate::claude::requires_pty()),
         (StatefulDialect::PiRpc, SessionCredentials::PiSyncToken(token)) => {
             pi::start_pi_session(peer, input, token).await
         }
@@ -669,6 +689,7 @@ pub async fn open_dialect_session(
     is_grok_native: bool,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
     match input.dialect {
+        StatefulDialect::ClaudeCode => Err(crate::claude::requires_pty()),
         StatefulDialect::CodexAppServer => {
             let own_servers = own_codex_servers(peer, input).await?;
             let mut thread_params = json!({
@@ -905,6 +926,17 @@ where
     Fut: Future<Output = DynamicToolDisposition> + Send,
 {
     match handle {
+        DialectSessionHandle::ClaudeCode {
+            active_model,
+            queued,
+            ..
+        } => {
+            if active_model != model {
+                return Err(crate::claude::failure(liftgate_claude_tui::Error::Model));
+            }
+            crate::claude::submit(peer, prompt_text, images).await?;
+            crate::claude::pump(peer, queued, events_tx, external_mcp_suspend).await
+        }
         DialectSessionHandle::Codex {
             thread_id,
             active_model,
@@ -1101,6 +1133,15 @@ where
     Fut: Future<Output = DynamicToolDisposition> + Send,
 {
     match suspended {
+        DialectTurnOutcome::SuspendedClaude => {
+            let DialectSessionHandle::ClaudeCode { queued, .. } = handle else {
+                return Err(crate::claude::requires_pty());
+            };
+            if let Some(note) = trailing_user_note.filter(|s| !s.is_empty()) {
+                queued.push_note(note)?;
+            }
+            crate::claude::pump(peer, queued, events_tx, external_mcp_suspend).await
+        }
         DialectTurnOutcome::CompletedIdle => Ok(DialectTurnOutcome::CompletedIdle),
         DialectTurnOutcome::SuspendedCodexTools { pending } => {
             let total_pending = pending.len();
@@ -1146,7 +1187,8 @@ where
             let mut scratch = AcpUsage::default();
             let baseline = match handle {
                 DialectSessionHandle::Codex { usage_baseline, .. } => usage_baseline,
-                DialectSessionHandle::GrokAcp { .. }
+                DialectSessionHandle::ClaudeCode { .. }
+                | DialectSessionHandle::GrokAcp { .. }
                 | DialectSessionHandle::PiRpc { .. }
                 | DialectSessionHandle::OmpRpc { .. } => &mut scratch,
             };

@@ -32,6 +32,7 @@ impl Driver {
             ProviderDriverKind::AgyAcp => Some(Self::Antigravity),
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::ClaudeCode
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::GrokBot
             | ProviderDriverKind::GeminiApp

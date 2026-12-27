@@ -233,6 +233,7 @@ impl CodexReply {
 pub(super) struct AttachedGrokMcpState {
     pub(super) handle: Arc<McpSessionHandle>,
     pub(super) parked_calls: Vec<ParkedMcpCall>,
+    pub(super) serial: bool,
 }
 
 pub(super) struct StatefulStepCompletion {
@@ -257,7 +258,10 @@ fn apply_step_choice(
             .named()
             .and_then(|name| handle.direct_name(name))
             .map(|name| {
-                if dialect == StatefulDialect::CodeBuddyAcp {
+                if matches!(
+                    dialect,
+                    StatefulDialect::CodeBuddyAcp | StatefulDialect::ClaudeCode
+                ) {
                     ToolPromptTarget::CodeBuddyMcp(name)
                 } else {
                     ToolPromptTarget::GrokMcp(name)
@@ -265,7 +269,11 @@ fn apply_step_choice(
             }),
         None => dynamic_name.map(ToolPromptTarget::Direct),
     };
-    rules.append_step_instruction(prompt, target);
+    if dialect == StatefulDialect::ClaudeCode && !rules.parallel {
+        rules.append_serial_turn_instruction(prompt, target);
+    } else {
+        rules.append_step_instruction(prompt, target);
+    }
 }
 
 async fn format_stateful_prompt_slice(
@@ -443,7 +451,8 @@ fn render_stateful_prompt(
 
 fn extract_resumed_tool_outputs(
     delta_msgs: &[CanonicalMessage],
-) -> (Vec<ResumedToolOutput>, Option<String>) {
+    mut follow_up: Option<&mut liftgate_provider_stateful::claude::FollowUp>,
+) -> Result<(Vec<ResumedToolOutput>, Option<String>), StatefulRpcError> {
     let mut outputs: Vec<ResumedToolOutput> = Vec::new();
     let mut notes: Vec<&str> = Vec::new();
     let mut trailing_images: Vec<StatefulInputImage> = Vec::new();
@@ -474,12 +483,22 @@ fn extract_resumed_tool_outputs(
                     notes.push(t.trim());
                 }
                 CanonicalPart::ImageBase64 {
-                    media_type, data, ..
-                } if msg.role == CanonicalRole::User => {
-                    trailing_images.push(StatefulInputImage {
+                    media_type,
+                    data,
+                    in_tool_result,
+                    ..
+                } if msg.role == CanonicalRole::User || *in_tool_result => {
+                    let image = StatefulInputImage {
                         media_type: media_type.clone(),
                         data: data.clone(),
-                    });
+                    };
+                    if *in_tool_result && let Some(result) = outputs.last_mut() {
+                        result.images.push(image);
+                    } else if let Some(queue) = follow_up.as_deref_mut() {
+                        queue.push_image(image)?;
+                    } else {
+                        trailing_images.push(image);
+                    }
                 }
                 _ => {}
             }
@@ -491,7 +510,7 @@ fn extract_resumed_tool_outputs(
         last.images.extend(trailing_images);
     }
     let joined_note = (!notes.is_empty()).then(|| notes.join("\n\n"));
-    (outputs, joined_note)
+    Ok((outputs, joined_note))
 }
 
 #[expect(
@@ -508,7 +527,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     dialect: StatefulDialect,
     provider_id: &str,
     account_generation: u64,
-    model: &str,
+    model_id: &ModelId,
     effort: Option<liftgate_types::canonical::ReasoningEffort>,
     system_instructions: Option<&str>,
     system_fp: u64,
@@ -523,6 +542,11 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     enable_native_web_search: bool,
     is_grok_native: bool,
     code_mode_enhancements: bool,
+    claude_code_mode: bool,
+    claude: Option<&ClaudeAccess>,
+    claude_stop: Option<&CancellationToken>,
+    delivery: Option<&Submission>,
+    telemetry: std::sync::Weak<crate::telemetry::TelemetryHub>,
     mcp_server: Option<&Arc<crate::mcp_bridge::LoopbackMcpServer>>,
     fresh_mcp_catalog: Option<McpSessionCatalog>,
     bridge_rules_for_mcp: Option<&str>,
@@ -538,6 +562,17 @@ where
     F: FnMut(String, Value) -> Fut + Send,
     Fut: std::future::Future<Output = DynamicToolDisposition> + Send,
 {
+    let model = model_id.as_str();
+    if claude_stop.is_some_and(CancellationToken::is_cancelled) {
+        return Err(liftgate_provider_stateful::claude::failure(
+            liftgate_claude_tui::Error::Interrupted,
+        ));
+    }
+    let claude_control = || {
+        claude_stop.cloned().ok_or_else(|| {
+            liftgate_provider_stateful::claude::failure(liftgate_claude_tui::Error::Isolation)
+        })
+    };
     let active_client_tools = &req.client_tools;
     let tool_choice = req.tool_constraints.as_deref();
     // The turn takes tool calls from the newest registration, and none that comes too late.
@@ -555,7 +590,8 @@ where
             err,
             StatefulRpcError::ChannelClosed | StatefulRpcError::Spawn { .. }
         );
-        (died || (shared_process.is_some() && err.shows_stale_process()))
+        dialect != StatefulDialect::ClaudeCode
+            && (died || (shared_process.is_some() && err.shows_stale_process()))
             && !any_client_event_emitted.load(Ordering::Acquire)
             && st_tx.capacity() == st_tx.max_capacity()
     };
@@ -567,7 +603,42 @@ where
             reason: "the gateway's loopback MCP server is unavailable",
         });
     }
+    if dialect == StatefulDialect::ClaudeCode && mcp_server.is_none() {
+        return Err(liftgate_provider_stateful::claude::failure(
+            liftgate_claude_tui::Error::Isolation,
+        ));
+    }
+    let before_submission = || {
+        if delivery.is_some_and(|gate| !gate.claim()) {
+            return Err(liftgate_provider_stateful::claude::failure(
+                liftgate_claude_tui::Error::Interrupted,
+            ));
+        }
+        Ok(())
+    };
+    // Use the same canonical user input on a warm PTY and after a restart.
+    // Rendered prompts can include cold history, ephemeral paths or tool hints.
+    let claude_prompt = || {
+        hash_conversation_state(
+            None,
+            &[],
+            WebToolBridgeConfig::default(),
+            model_id,
+            req.messages.last().map_or(&[], std::slice::from_ref),
+        )
+    };
+    let ambiguous = matches!(checkout, StatefulCheckout::Ambiguous);
+    if !checkout.is_cold() {
+        before_submission()?;
+    }
     match checkout {
+        StatefulCheckout::Rejected(reason) => {
+            return Err(StatefulRpcError::Upstream {
+                kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::InvalidRequest,
+                message: reason.to_owned(),
+                refusal: None,
+            });
+        }
         StatefulCheckout::ResumedSuspended {
             mut session,
             delta_start,
@@ -580,10 +651,19 @@ where
                 std::slice::from_ref,
             );
             // Grok gets each reply on its own, and each may have so many bytes.
-            let own_limit = (dialect == StatefulDialect::GrokAcp).then_some(grok::MAX_RESULT_BYTES);
+            let own_limit = match dialect {
+                StatefulDialect::GrokAcp => Some(grok::MAX_RESULT_BYTES),
+                StatefulDialect::ClaudeCode => Some(500_000),
+                StatefulDialect::CodeBuddyAcp
+                | StatefulDialect::CodexAppServer
+                | StatefulDialect::PiRpc
+                | StatefulDialect::OmpRpc => None,
+            };
             let replies = match own_limit {
-                Some(_) => std::borrow::Cow::Borrowed(delta_slice),
-                None => liftgate_spill::fit_replies(history, delta_slice, delta_start)
+                Some(_) if dialect == StatefulDialect::GrokAcp => {
+                    std::borrow::Cow::Borrowed(delta_slice)
+                }
+                Some(_) | None => liftgate_spill::fit_replies(history, delta_slice, delta_start)
                     .await
                     .map_err(history_error)?,
             };
@@ -607,7 +687,18 @@ where
                     }
                 }
             }
-            let (tool_outputs, mut trailing_note) = extract_resumed_tool_outputs(&replies);
+            let follow_up =
+                if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    queued,
+                    ..
+                } = &mut session.handle
+                {
+                    Some(queued)
+                } else {
+                    None
+                };
+            let (tool_outputs, mut trailing_note) =
+                extract_resumed_tool_outputs(&replies, follow_up)?;
 
             if let Some(attached) = session
                 .attached_state
@@ -665,7 +756,8 @@ where
                         ),
                     };
                     let mut note = String::new();
-                    if idx + 1 == parked_len
+                    if dialect != StatefulDialect::ClaudeCode
+                        && idx + 1 == parked_len
                         && let Some(said) = trailing_note.take()
                     {
                         let gap = if text.is_empty() { "" } else { "\n\n" };
@@ -702,7 +794,17 @@ where
                             mime_type: img.media_type.clone(),
                         });
                     }
-                    let _ = parked.reply_tx.send(McpToolCallReply { content, is_error });
+                    let send = || parked.reply_tx.send(McpToolCallReply { content, is_error });
+                    if let Some(access) = claude {
+                        use liftgate_provider_stateful::claude::failure;
+                        access
+                            .login
+                            .deliver(send)
+                            .map_err(failure)?
+                            .map_err(|_| failure(liftgate_claude_tui::Error::Closed))?;
+                    } else {
+                        let _ = send();
+                    }
                 }
             }
 
@@ -757,6 +859,13 @@ where
                 take_calls_from(Some(Arc::clone(handle)));
             }
 
+            if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                checkpoint: Some(checkpoint),
+                ..
+            } = &session.handle
+            {
+                checkpoint.next_prompt(claude_prompt());
+            }
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
             let (mut delta_text, delta_images) =
                 format_stateful_prompt_slice(delta_slice, delta_start, history, false).await?;
@@ -801,7 +910,7 @@ where
                 }
             }
         }
-        StatefulCheckout::ColdNew => {}
+        StatefulCheckout::ColdNew | StatefulCheckout::Ambiguous => {}
     }
 
     // Render cold history only when a new session will actually receive it.
@@ -813,17 +922,35 @@ where
         && active_client_tools
             .iter()
             .any(liftgate_types::session_key::is_codex_exec_orchestrator_tool);
-    let (mut full_prompt_text, full_turn_images) =
-        format_stateful_prompt_slice(conv_msgs, 0, history, archive_cells).await?;
+    // The native CLI can only decide whether it can resume after checking
+    // its current account. Don't spill or flatten history until then.
+    let (mut full_prompt_text, full_turn_images) = if dialect == StatefulDialect::ClaudeCode {
+        (String::new(), Vec::new())
+    } else {
+        format_stateful_prompt_slice(conv_msgs, 0, history, archive_cells).await?
+    };
+    let mut prior_turns = 0;
+    let mut start = 0;
     let mut mcp_servers = Vec::new();
-    let mut codebuddy_catalog = None;
+    let mut awaited_catalog = None;
+    let mut claude_tools = None;
     let spare_catalog = shared_process.and_then(|_| fresh_mcp_catalog.clone());
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
         let handle = match dialect {
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
+            StatefulDialect::ClaudeCode => {
+                let observations = liftgate_claude_tui::ToolObservations::new(
+                    claude_control()?,
+                    cat.wire_tools.iter().map(|tool| tool.name.clone()),
+                );
+                let (handle, ready) = mcp_srv.register_claude_session(cat, observations.clone());
+                awaited_catalog = Some(ready);
+                claude_tools = Some(observations);
+                handle
+            }
             StatefulDialect::CodeBuddyAcp => {
                 let (handle, ready) = mcp_srv.register_codebuddy_session(cat);
-                codebuddy_catalog = Some(ready);
+                awaited_catalog = Some(ready);
                 handle
             }
             StatefulDialect::CodexAppServer | StatefulDialect::PiRpc | StatefulDialect::OmpRpc => {
@@ -840,15 +967,17 @@ where
             }
         }
         mcp_servers.push(handle.server_config().clone());
-        apply_step_choice(
-            &mut full_prompt_text,
-            tool_choice,
-            dialect,
-            Some(&handle),
-            dynamic_name,
-        );
+        if dialect != StatefulDialect::ClaudeCode {
+            apply_step_choice(
+                &mut full_prompt_text,
+                tool_choice,
+                dialect,
+                Some(&handle),
+                dynamic_name,
+            );
+        }
         take_calls_from(Some(handle));
-    } else {
+    } else if dialect != StatefulDialect::ClaudeCode {
         apply_step_choice(
             &mut full_prompt_text,
             tool_choice,
@@ -919,6 +1048,154 @@ where
                 .await;
                 (peer, opened)
             }
+            None if dialect == StatefulDialect::ClaudeCode => {
+                use liftgate_provider_stateful::claude;
+                let hooks = mcp_server
+                    .ok_or_else(|| claude::failure(liftgate_claude_tui::Error::Isolation))?
+                    .hooks
+                    .clone();
+                let access =
+                    claude.ok_or_else(|| claude::failure(liftgate_claude_tui::Error::Isolation))?;
+                let reservation = pool.reserve_claude(provider_id).await.ok_or_else(|| StatefulRpcError::Upstream {
+                    kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::Unavailable,
+                    message:"Claude Code is busy. Finish an active turn before starting another session.".into(),
+                    refusal:None,
+                })?;
+                // Concurrent cold starts can starve each other on small hosts.
+                // Queue only admitted launches, under the turn's deadline.
+                // A waiter holds no worker slot and never blocks a warm turn.
+                static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+                let stop = claude_control()?;
+                let starting = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => return Err(claude::failure(liftgate_claude_tui::Error::Interrupted)),
+                    guard = STARTING.lock() => guard,
+                };
+                let worker = liftgate_resource_budget::WorkerPermit::acquire_or_reclaim(async {
+                    pool.retire_idle(None);
+                    tokio::task::yield_now().await;
+                })
+                .await
+                .map_err(|e| claude::failure(e.into()))?;
+                let resume = req.auxiliary_task.is_none().then(|| {
+                    let prefix = match req.messages.split_last() {
+                        Some((last, prior))
+                            if last.role == CanonicalRole::User
+                                && prior
+                                    .last()
+                                    .is_some_and(|m| m.role == CanonicalRole::Assistant)
+                                && conv_msgs.len() > 1
+                                && conv_msgs.last() == Some(last) =>
+                        {
+                            Some(hash_conversation_state(
+                                None,
+                                &req.client_tools,
+                                WebToolBridgeConfig::default(),
+                                model_id,
+                                prior,
+                            ))
+                        }
+                        _ => None,
+                    };
+                    liftgate_claude_tui::ResumeKey::new(
+                        provider_id,
+                        req.codex_thread.as_deref(),
+                        tools_fp,
+                        prefix,
+                        req.previous_response_id.as_deref(),
+                        claude_prompt(),
+                        ambiguous,
+                    )
+                });
+                let launch = liftgate_claude_tui::Launch {
+                    resume,
+                    hooks,
+                    stop,
+                    installation: access.installation.clone(),
+                    sign_in: access.login.clone(),
+                    model: model.to_owned(),
+                    code_mode: claude_code_mode,
+                    system: system_instructions.unwrap_or_default().to_owned(),
+                    effort: effort.map(|e| e.as_suffix().to_owned()),
+                    mcp: turn_input
+                        .mcp_servers
+                        .first()
+                        .and_then(|m| m.url.clone())
+                        .zip(claude_tools.clone()),
+                    observation: watch::channel(None).0,
+                };
+                let weak = telemetry.clone();
+                let provider = ProviderId::try_new(provider_id)
+                    .map_err(|_| claude::failure(liftgate_claude_tui::Error::Isolation))?;
+                let active_login = access.login.clone();
+                let (peer, handle) = claude::open(
+                    launch,
+                    spawn_cfg.max_line_bytes,
+                    (reservation, worker),
+                    move |sample| {
+                        if let Some(hub) = weak.upgrade() {
+                            let registry = hub.provider_registry();
+                            if !active_login.revoked()
+                                && registry.catalog_generation(&provider) == account_generation
+                            {
+                                crate::quota::observe_claude(
+                                    &hub,
+                                    &registry,
+                                    provider.as_str(),
+                                    sample,
+                                );
+                            }
+                        }
+                    },
+                )
+                .await
+                .map_err(|err| {
+                    // Routing can explicitly retry invalid requests. A previous
+                    // tool admission rules out replay on another instance too.
+                    if matches!(err, liftgate_claude_tui::Error::ToolInterrupted)
+                        && let Some(gate) = delivery
+                    {
+                        gate.claim();
+                    }
+                    claude::failure(err)
+                })?;
+                access
+                    .login
+                    .confirm(&access.installation, provider_id)
+                    .await
+                    .map_err(claude::failure)?;
+                drop(starting);
+                if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    checkpoint: Some(checkpoint),
+                    ..
+                } = &handle
+                {
+                    prior_turns = checkpoint.prior_turns();
+                    if prior_turns > 0 {
+                        start = conv_msgs.len().saturating_sub(1);
+                        cold_attempt.store(false, Ordering::Relaxed);
+                    }
+                }
+                (turn_input.prompt_text, turn_input.images) = format_stateful_prompt_slice(
+                    conv_msgs.get(start..).unwrap_or_default(),
+                    start,
+                    history,
+                    archive_cells,
+                )
+                .await?;
+                let active = shared_mcp_handle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                apply_step_choice(
+                    &mut turn_input.prompt_text,
+                    tool_choice,
+                    dialect,
+                    active.as_deref(),
+                    dynamic_name,
+                );
+                (peer, Ok(handle))
+            }
             None => {
                 let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
                 let opened = start_dialect_session_with_auth(
@@ -934,7 +1211,7 @@ where
         };
         let finished = match opened {
             Ok(mut handle) => {
-                if let Some(catalog) = &mut codebuddy_catalog
+                if let Some(catalog) = &mut awaited_catalog
                     && !matches!(
                         tokio::time::timeout(
                             Duration::from_secs(5),
@@ -944,10 +1221,14 @@ where
                         Ok(Ok(_))
                     )
                 {
+                    if dialect == StatefulDialect::ClaudeCode {
+                        return Err(claude_catalog_timeout());
+                    }
                     return Err(StatefulRpcError::CodeBuddyMcp {
                         reason: "the CLI did not fetch the lg tool catalog before the first prompt",
                     });
                 }
+                before_submission()?;
                 execute_session_turn_step(
                     &peer,
                     &mut handle,
@@ -968,7 +1249,7 @@ where
         };
         match finished {
             Ok((handle, outcome)) => {
-                let session = Box::new(PooledDialectSession::new(
+                let mut session = Box::new(PooledDialectSession::new(
                     provider_id.to_owned(),
                     account_generation,
                     dialect,
@@ -979,11 +1260,12 @@ where
                     custom_tool_names.clone(),
                     None,
                 ));
+                session.turn_count = prior_turns;
                 return Ok(StatefulStepCompletion {
                     session,
                     outcome,
-                    reused: false,
-                    delta_start: 0,
+                    reused: prior_turns > 0,
+                    delta_start: start,
                     idle_ms: None,
                 });
             }
@@ -1004,5 +1286,13 @@ where
                 }
             }
         }
+    }
+}
+
+fn claude_catalog_timeout() -> StatefulRpcError {
+    StatefulRpcError::Upstream {
+        kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::Connection,
+        message: "Claude Code did not fetch the lg tool catalog before the first prompt".into(),
+        refusal: None,
     }
 }

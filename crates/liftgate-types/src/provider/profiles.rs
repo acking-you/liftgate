@@ -55,6 +55,10 @@ pub struct ProviderProfileConfig {
     pub cli_default_state: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_args: Vec<String>,
+    /// Native REPL in the upstream Claude Code session. Independent of client tool rewrites.
+    /// Persist both choices for Claude. Only older profiles and other drivers omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_mode: Option<bool>,
     #[serde(default)]
     pub auth: ApiKeySource,
     /// A saved proxy from `proxies.json`. These three fields store one [`ProxyChoice`]: read
@@ -125,6 +129,7 @@ impl ProviderProfileConfig {
             local_account: None,
             cli_default_state: false,
             command_args: Vec::new(),
+            code_mode: (driver == ProviderDriverKind::ClaudeCode).then_some(false),
             auth,
             proxy_id: None,
             proxy: None,
@@ -138,6 +143,12 @@ impl ProviderProfileConfig {
             verified_ms: None,
             extra: BTreeMap::new(),
         }
+    }
+
+    /// Only a configured Claude Code instance can opt in to its native REPL.
+    #[must_use]
+    pub fn native_code_mode(&self) -> bool {
+        self.driver == ProviderDriverKind::ClaudeCode && self.code_mode == Some(true)
     }
 
     /// How the instance reaches its upstream. A direct override wins over a saved proxy, which
@@ -172,10 +183,41 @@ impl ProviderProfileConfig {
         self.id.as_str() == self.driver.default_instance_id_prefix()
     }
 
+    /// A choice strong enough to send real requests through an automatic pool.
+    #[must_use]
+    pub fn chosen_for_routing(&self, active: Option<&ProviderId>) -> bool {
+        Some(&self.id) == active
+            || !self.is_builtin_default()
+            || matches!(self.auth, ApiKeySource::Stored)
+            || self.verified_ms.is_some()
+    }
+
+    /// An edited launch or model catalog also warrants discovery. Legacy files
+    /// contain every built-in, often with old labels and model defaults. Neither
+    /// those fields nor a key in the default environment variable imply consent.
+    #[must_use]
+    pub fn has_discovery_settings(&self) -> bool {
+        self.command.is_some()
+            || !self.command_args.is_empty()
+            || self.explicit_data_dir().is_some()
+            || self.cli_default_state
+            || self.local_account.is_some()
+            || self.proxy_id.is_some()
+            || self.proxy.is_some()
+            || self.force_direct_proxy
+            || !self.custom_models.is_empty()
+            || !self.codex_efforts.is_empty()
+            || self
+                .endpoint
+                .as_deref()
+                .is_some_and(|url| Some(url) != self.driver.default_endpoint())
+            || matches!(&self.auth, ApiKeySource::Env { var } if Some(var.as_str()) != self.driver.default_api_key_env())
+    }
+
     #[must_use]
     pub fn uses_default_isolated_dir(&self) -> bool {
         self.driver.uses_isolated_state_dir()
-            && !self.is_builtin_default()
+            && (!self.is_builtin_default() || self.driver == ProviderDriverKind::ClaudeCode)
             && !self.cli_default_state
             && self.local_account.is_none()
     }
@@ -233,6 +275,7 @@ impl ProviderProfileConfig {
                 ProviderDriverKind::GeminiApp
                 | ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::ClaudeCode
                 | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::PiRpc
                 | ProviderDriverKind::OmpRpc => {}
@@ -323,7 +366,9 @@ impl ProviderProfileConfig {
         // necessarily the largest one the model could theoretically serve.
         let acp = matches!(
             self.driver,
-            ProviderDriverKind::GrokAcp | ProviderDriverKind::CodeBuddyAcp
+            ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::ClaudeCode
+                | ProviderDriverKind::CodeBuddyAcp
         );
         let curated = builtin_models_for_driver(self.driver);
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -484,6 +529,7 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
             ProviderDriverKind::CodexAppServer,
         ),
         ProviderProfileConfig::builtin(ProviderId::grok_acp(), ProviderDriverKind::GrokAcp),
+        ProviderProfileConfig::builtin(ProviderId::claude_code(), ProviderDriverKind::ClaudeCode),
         ProviderProfileConfig::builtin(ProviderId::codebuddy(), ProviderDriverKind::CodeBuddyAcp),
         ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot),
         ProviderProfileConfig::builtin(ProviderId::gemini_app(), ProviderDriverKind::GeminiApp),
@@ -495,8 +541,10 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
 /// Top-level multi-provider configuration persisted in `~/.liftgate/providers.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderRegistryConfig {
-    #[serde(default)]
-    pub active_provider: ProviderId,
+    /// Keep an absent selection absent across unrelated saves. Routing has
+    /// always fallen back to agy, which alone is no reason to launch it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_provider: Option<ProviderId>,
     #[serde(default)]
     pub optimization: OptimizationPolicy,
     #[serde(default)]
@@ -508,7 +556,7 @@ pub struct ProviderRegistryConfig {
 impl Default for ProviderRegistryConfig {
     fn default() -> Self {
         Self {
-            active_provider: ProviderId::agy(),
+            active_provider: None,
             optimization: OptimizationPolicy::optimized(),
             providers: builtin_provider_profiles(),
             extra: BTreeMap::new(),
@@ -525,6 +573,13 @@ impl ProviderRegistryConfig {
             }
         }
         for profile in &mut self.providers {
+            // The preview omitted true. Keep that behavior for already activated
+            // instances only. Freeze the value before a later verification can change it.
+            if profile.driver == ProviderDriverKind::ClaudeCode {
+                profile
+                    .code_mode
+                    .get_or_insert(profile.verified_ms.is_some());
+            }
             // Before 0.3.1 the built-in `grok-acp` profile required `XAI_API_KEY`, which hid the
             // `grok` CLI's own login. The child still inherits an exported `XAI_API_KEY`, so
             // switching that exact old default to CLI login changes nothing but readiness.
@@ -551,8 +606,12 @@ impl ProviderRegistryConfig {
                 }
             }
         }
-        if !self.providers.iter().any(|p| p.id == self.active_provider) {
-            self.active_provider = ProviderId::agy();
+        if self
+            .active_provider
+            .as_ref()
+            .is_some_and(|id| self.get(id).is_none())
+        {
+            self.active_provider = None;
         }
         self
     }
@@ -567,11 +626,21 @@ impl ProviderRegistryConfig {
     }
 
     #[must_use]
-    pub fn active(&self) -> Option<&ProviderProfileConfig> {
-        self.get(&self.active_provider)
+    pub fn effective_active(&self) -> &ProviderId {
+        static FALLBACK: std::sync::LazyLock<ProviderId> =
+            std::sync::LazyLock::new(ProviderId::agy);
+        self.active_provider.as_ref().unwrap_or(&FALLBACK)
     }
 
-    pub fn upsert(&mut self, profile: ProviderProfileConfig) {
+    #[must_use]
+    pub fn active(&self) -> Option<&ProviderProfileConfig> {
+        self.get(self.effective_active())
+    }
+
+    pub fn upsert(&mut self, mut profile: ProviderProfileConfig) {
+        if profile.driver == ProviderDriverKind::ClaudeCode {
+            profile.code_mode.get_or_insert(false);
+        }
         if let Some(existing) = self.get_mut(&profile.id) {
             *existing = profile;
         } else {

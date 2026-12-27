@@ -85,7 +85,8 @@ async fn restart_changed_runtimes<B: AcpBackend>(state: &AppState<B>, before: Re
             continue;
         }
         registry.evict_stateful_provider(profile.id.as_str());
-        if profile.enabled && profile.driver.default_endpoint().is_some() {
+        if profile.driver.default_endpoint().is_some() && registry.may_probe_in_background(profile)
+        {
             let (registry, id) = (Arc::clone(&registry), profile.id.clone());
             tokio::spawn(async move { registry.refresh_http_catalogs(Some(&id)).await });
         }

@@ -11,6 +11,9 @@ repository.workspace = true
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time", "rt"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+liftgate-process-group.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 

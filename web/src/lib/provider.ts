@@ -14,6 +14,7 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   google_gemini: "Google Gemini",
   codex_app_server: "Codex App-Server",
   grok_acp: "Grok ACP",
+  claude_code: "Claude Code (TUI)",
   codebuddy_acp: "CodeBuddy Code ACP",
   grok_bot: "Grok Bot",
   gemini_app: "Gemini App",
@@ -28,6 +29,7 @@ const CANONICAL_DRIVER_ORDER: readonly string[] = [
   "google_gemini",
   "codex_app_server",
   "grok_acp",
+  "claude_code",
   "codebuddy_acp",
   "grok_bot",
   "gemini_app",
@@ -41,6 +43,7 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
   "anthropic",
   "gemini",
   "codex-app-server",
+  "claude-code",
   "grok-acp",
   "grok-bot",
   "gemini-app",
@@ -95,6 +98,7 @@ const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
   anthropic: { id: "anthropic", label: "Anthropic Platform", short: "anthropic", color: "#d97706" },
   gemini: { id: "gemini", label: "Google Gemini API", short: "gemini", color: "#3b82f6" },
   "codex-app-server": { id: "codex-app-server", label: "Codex App-Server", short: "codex", color: "#14b8a6" },
+  "claude-code": { id: "claude-code", label: "Claude Code", short: "cc", color: "#c6613f" },
   "grok-acp": { id: "grok-acp", label: "Grok ACP", short: "grok", color: "#8b5cf6" },
   "grok-bot": { id: "grok-bot", label: "Grok Bot", short: "grok-bot", color: "#6366f1" },
   "gemini-app": { id: "gemini-app", label: "Gemini App", short: "gemini-app", color: "#3b82f6" },
@@ -102,7 +106,7 @@ const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
   omp: { id: "omp", label: "Oh My Pi (omp)", short: "omp", color: "#06b6d4" },
 };
 
-const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "gemini-app", "codex-app-server", "grok-acp", "grok-bot", "omp", "pi"];
+const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "gemini-app", "codex-app-server", "claude-code", "grok-acp", "grok-bot", "omp", "pi"];
 
 /** Fallback swatches for custom providers, picked deterministically from the id. */
 const CUSTOM_COLORS = ["#64748b", "#e11d48", "#0ea5e9", "#a855f7", "#84cc16", "#f97316"];
@@ -185,7 +189,7 @@ export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" 
 }
 
 /** Drivers that sign in through their CLI (Grok Bot: in the browser) when no key is given. */
-const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "grok_acp", "codebuddy_acp", "grok_bot"]);
+const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "grok_acp", "claude_code", "codebuddy_acp", "grok_bot"]);
 
 /** `lg provider login <id>`, with `--cli` for a Codex, Grok, CodeBuddy or Grok Bot instance that signs in without a key. */
 export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey: boolean): string {

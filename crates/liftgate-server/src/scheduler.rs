@@ -343,6 +343,9 @@ fn specs<B: AcpBackend>(
     let profiles = registry.profiles_with_effective_proxy();
     registry.forget_removed_quota(&profiles);
     for (profile, proxy) in profiles {
+        if !registry.may_probe_in_background(&profile) {
+            continue;
+        }
         let eligible = plan_quota_probe(&registry, ctx, &profile, proxy.as_ref(), Some(state))
             .is_some_and(|planned| planned.is_automatic(&profile, ctx));
         if eligible {
@@ -442,6 +445,9 @@ async fn refresh_quota<B: AcpBackend>(state: AppState<B>, id: &str, revision: &s
     else {
         return "cancelled".into();
     };
+    if !registry.may_probe_in_background(&profile) {
+        return "cancelled".into();
+    }
     let ctx = QuotaContext::for_gateway(&state);
     let proxy = registry.effective_proxy_for(&profile);
     let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), Some(&state))

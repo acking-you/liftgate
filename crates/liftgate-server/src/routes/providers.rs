@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider_runtime::{CatalogProbe, ProviderTestFailure};
 
 #[derive(Deserialize)]
 struct SetActiveProviderPayload {
@@ -59,11 +60,15 @@ pub(super) async fn handle_set_active_provider<B: AcpBackend>(
     };
     let chosen = id.clone();
     let registry = state.telemetry.provider_registry();
-    if let Err(response) =
-        write_off_workers(registry, move |r| r.set_active_provider(&chosen)).await
+    if let Err(response) = write_off_workers(Arc::clone(&registry), move |r| {
+        r.set_active_provider(&chosen)
+    })
+    .await
     {
         return response;
     }
+    let selected = id.clone();
+    tokio::spawn(async move { registry.refresh_http_catalogs(Some(&selected)).await });
     state.telemetry.notify_change();
     Json(json!({ "ok": true, "active_provider": id.as_str() })).into_response()
 }
@@ -110,13 +115,6 @@ pub(super) async fn handle_set_optimization_policy<B: AcpBackend>(
     .into_response()
 }
 
-/// Why a provider test failed: a stable tag and the reason, for the page and `lg provider test`.
-#[derive(Clone, Debug)]
-pub struct ProviderTestFailure {
-    pub kind: &'static str,
-    pub error: String,
-}
-
 impl<B: AcpBackend> AppState<B> {
     /// An account change invalidates both main agents, unlike parking a single worker.
     pub(super) fn evict_agy_sessions(&self, id: &str, backend: &Arc<B>) {
@@ -131,6 +129,17 @@ impl<B: AcpBackend> AppState<B> {
     pub async fn test_provider(
         &self,
         id: &liftgate_types::provider::ProviderId,
+    ) -> Result<crate::provider_runtime::ProviderProbeReport, ProviderTestFailure> {
+        self.telemetry
+            .provider_registry()
+            .share_provider_test(id, async |probe| self.test_provider_once(id, probe).await)
+            .await
+    }
+
+    async fn test_provider_once(
+        &self,
+        id: &liftgate_types::provider::ProviderId,
+        probe: &CatalogProbe,
     ) -> Result<crate::provider_runtime::ProviderProbeReport, ProviderTestFailure> {
         let registry = self.telemetry.provider_registry();
         let agy = registry
@@ -151,7 +160,7 @@ impl<B: AcpBackend> AppState<B> {
                         .pool
                         .prepare_worker(&agy_backend, Some(&self.agy_backends), permit)
                         .await;
-                    registry.probe_provider(id, agy_backend.as_ref()).await
+                    registry.run_probe(id, agy_backend.as_ref(), probe).await
                 }
                 Err(err) => {
                     tracing::warn!(provider = %id, error = ?err, "failed to start agy instance for probe");
@@ -161,7 +170,7 @@ impl<B: AcpBackend> AppState<B> {
                     });
                 }
             },
-            None => registry.probe_provider(id, self.backend.as_ref()).await,
+            None => registry.run_probe(id, self.backend.as_ref(), probe).await,
         };
         let report = probed.map_err(|err| {
             tracing::warn!(provider = %id, error = ?err, "provider connectivity probe failed");
@@ -203,12 +212,20 @@ impl<B: AcpBackend> AppState<B> {
                 }
             }
         }
-        // A passed test is the person's choice to use the instance: automatic pools take it in.
+        // Only the tested launch may enter automatic pools. Recheck after
+        // the write, which also loads any edits another process just saved.
         let marked = write_off_workers(Arc::clone(&registry), {
             let id = id.clone();
-            move |r| r.mark_verified(&id, unix_timestamp_ms())
+            let generation = probe.generation;
+            move |r| r.mark_verified(&id, generation, unix_timestamp_ms())
         })
         .await;
+        if registry.catalog_generation(id) != probe.generation {
+            return Err(ProviderTestFailure {
+                kind: "provider_changed",
+                error: format!("Provider `{id}` changed during the test"),
+            });
+        }
         if matches!(marked, Ok(true)) {
             self.with_directory(|registry, dir| registry.routing().instances_changed(dir));
             self.telemetry.notify_change();
@@ -282,7 +299,7 @@ impl<B: AcpBackend> AppState<B> {
     pub fn reload_providers(&self) -> Result<bool, crate::provider_runtime::ProviderRegistryError> {
         let registry = self.telemetry.provider_registry();
         let prev_agy_rev = builtin_agy_revision(&registry);
-        let reloaded = registry.reload_from_disk()?;
+        let reloaded = registry.reload_instances()?;
         let profiles = registry.profiles_with_effective_proxy();
         evict_stale_provider_runtimes(self, &registry, &profiles);
         if builtin_agy_revision(&registry) != prev_agy_rev {
@@ -290,7 +307,6 @@ impl<B: AcpBackend> AppState<B> {
         }
         self.pool
             .retain_resumable_providers(|pid| profiles.iter().any(|(p, _)| p.id.as_str() == pid));
-        registry.evict_all_stateful_providers();
         registry.forget_removed_quota(&profiles);
         tokio::spawn(async move { registry.refresh_http_catalogs(None).await });
         self.with_directory(|registry, dir| registry.routing().instances_changed(dir));
@@ -331,7 +347,7 @@ pub(super) async fn handle_reload_providers<B: AcpBackend>(
         return invalid_provider_id_response();
     };
     let reload = if signed_in.is_some() {
-        state.telemetry.provider_registry().reload_from_disk()
+        state.telemetry.provider_registry().reload_instances()
     } else {
         state.reload_providers()
     };
@@ -737,6 +753,12 @@ pub(super) async fn handle_set_provider_enabled<B: AcpBackend>(
     {
         Ok(()) => {
             registry.retain_live_chat_runtimes(&registry.profiles_with_effective_proxy());
+            if enabled {
+                let selected = id.clone();
+                tokio::spawn(async move { registry.refresh_http_catalogs(Some(&selected)).await });
+            } else {
+                registry.evict_stateful_provider(id.as_str());
+            }
             state.telemetry.notify_change();
             Json(json!({ "ok": true, "provider_id": id.as_str(), "enabled": payload.enabled }))
                 .into_response()

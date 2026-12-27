@@ -250,7 +250,7 @@ impl CanonicalMessage {
 }
 
 /// Kind of client-declared tool.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CanonicalToolKind {
     Function { parameters_json: String },
     Custom { format_json: Option<String> },
@@ -348,7 +348,7 @@ impl ToolCallConstraints {
 }
 
 /// Normalized client tool definition passed by the harness (e.g. Codex or Claude Code).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CanonicalToolSpec {
     pub name: String,
     pub description: Option<String>,
@@ -493,6 +493,7 @@ impl HostedWebPolicy {
             | D::AgyAcp
             | D::CodexAppServer
             | D::GrokAcp
+            | D::ClaudeCode
             | D::CodeBuddyAcp
             | D::PiRpc
             | D::OmpRpc
@@ -528,6 +529,37 @@ pub struct PiHiddenTail {
 impl std::fmt::Debug for PiReplayMarker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PiReplayMarker").finish_non_exhaustive()
+    }
+}
+
+/// Provenance of history the gateway supplies on a client's behalf.
+/// Account tags are local digests, never supplied over the wire.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryScope {
+    #[default]
+    Shared,
+    Account {
+        instance: crate::provider::ProviderId,
+        owner: [u8; 32],
+    },
+    /// A CLI that cannot identify the current user may only run fresh turns.
+    #[serde(skip)]
+    Unverified,
+}
+
+impl HistoryScope {
+    pub const fn shared(&self) -> bool {
+        matches!(self, Self::Shared)
+    }
+}
+
+impl std::fmt::Debug for HistoryScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Shared => "Shared",
+            Self::Account { .. } => "Account",
+            Self::Unverified => "Unverified",
+        })
     }
 }
 
@@ -569,6 +601,8 @@ pub struct NormalizedTurnRequest {
     /// The caller's upstream prompt cache key, independent of session-affinity identifiers.
     pub prompt_cache_key: Option<String>,
     pub retain_response_history: bool,
+    /// Origin of item references expanded before the provider starts.
+    pub referenced_scope: Option<HistoryScope>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub include_thinking: bool,
     /// Caller explicitly disabled thinking via Messages or Responses.

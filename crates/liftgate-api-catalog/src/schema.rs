@@ -45,6 +45,7 @@ const DRIVERS: &[&str] = &[
     "agy_acp",
     "codex_app_server",
     "grok_acp",
+    "claude_code",
     "codebuddy_acp",
     "grok_bot",
     "gemini_app",

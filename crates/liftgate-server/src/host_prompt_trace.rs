@@ -365,3 +365,40 @@ pub(crate) fn omp_trace(turn: PiTurn) -> ProviderHostPromptTrace {
         ..pi_trace(turn)
     }
 }
+
+pub(crate) fn claude_trace(
+    mode: liftgate_claude_tui::Mode,
+    session_reused: bool,
+    tools: bool,
+) -> ProviderHostPromptTrace {
+    use liftgate_claude_tui::Mode;
+    let mut host_components = vec![
+        match mode {
+            Mode::Enabled => {
+                "Native Code Mode requested. Requires REPL confirmation in Claude Code."
+            }
+            Mode::Disabled => "Native Code Mode disabled by this instance.",
+            Mode::UnsupportedModel => {
+                "Native Code Mode requested. Using ordinary mode because the model is unsupported."
+            }
+        }
+        .to_owned(),
+    ];
+    if tools {
+        host_components.push("Client tools from loopback MCP server lg".to_owned());
+    }
+    ProviderHostPromptTrace {
+        driver: ProviderDriverKind::ClaudeCode,
+        agent_name: Some("claude".into()),
+        agent_version: None,
+        disposition: HostSystemPromptDisposition::OverriddenByGateway,
+        session_reused,
+        session_wire_field: "--system-prompt-file".into(),
+        host_components,
+        suppressed_or_neutralized: vec![
+            "Built-in workspace tools, inherited settings and user MCP servers disabled".into(),
+        ],
+        effective_system_prompt: None,
+        effective_system_bytes: 0,
+    }
+}
