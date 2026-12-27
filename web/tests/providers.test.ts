@@ -1,3 +1,4 @@
+import { dashboardLaunch } from "../src/lib/dashboardLaunch";
 import { expect, test } from "bun:test";
 import { removalPlan } from "../src/components/providers/model";
 import { installLine } from "../src/lib/host";
@@ -70,4 +71,14 @@ test("deleting an instance takes its own sign-in and key, never a shared or chos
   expect([env.ownDir, env.shared]).toEqual(["/home/me/.liftgate/providers/codex-2", []]);
   const keyed = removalPlan(profile("kiro", "anthropic_messages", { auth_source: "stored:vault" }));
   expect(keyed).toEqual({ ownDir: null, customDir: null, storedKey: true, shared: [], cli: null });
+});
+
+test("dashboard launches scrub credentials and never inherit the previous gateway or key", () => {
+  expect(dashboardLaunch("#api_key=demo&route=%2Fproviders%2Fteam")).toEqual({
+    connection: { baseUrl: "", apiKey: "demo" }, hash: "#/providers/team",
+  });
+  expect(dashboardLaunch("#base_url=https%3A%2F%2Fexample.test%2F")).toEqual({
+    connection: { baseUrl: "https://example.test", apiKey: "" }, hash: "",
+  });
+  expect(dashboardLaunch("#/usage")).toBeNull();
 });

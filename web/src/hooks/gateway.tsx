@@ -1,3 +1,4 @@
+import { dashboardLaunch } from "@/lib/dashboardLaunch";
 import { useWebAccess } from "./webAccess";
 import * as React from "react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -14,24 +15,7 @@ import type {
   ToolCallRecord,
 } from "@/types/telemetry";
 
-const STORAGE_BASE_URL = "agy_gateway_base_url";
-const STORAGE_API_KEY = "agy_gateway_api_key";
-
-function readStorage(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeStorage(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Storage can be unavailable in restricted privacy contexts.
-  }
-}
+const STORAGE_CONNECTION = "agy_gateway_connection";
 
 interface ConnectionConfig {
   baseUrl: string;
@@ -40,43 +24,40 @@ interface ConnectionConfig {
 
 let bootstrapped: ConnectionConfig | null = null;
 
-/**
- * `lg` opens the dashboard as `/#api_key=…&base_url=…`. Persist those once and
- * scrub them from the address bar so the key never lingers in history.
- */
+function remember(config: ConnectionConfig): ConnectionConfig {
+  try {
+    // One update keeps credentials bound to the selected gateway even when
+    // another tab changes settings or storage runs out of space.
+    localStorage.setItem(STORAGE_CONNECTION, JSON.stringify(config));
+    localStorage.removeItem("agy_gateway_base_url");
+    localStorage.removeItem("agy_gateway_api_key");
+  } catch {
+    // A private browser window may allow only the in-memory configuration.
+  }
+  bootstrapped = config;
+  return config;
+}
+
 function initialConnection(): ConnectionConfig {
   if (bootstrapped) return bootstrapped;
-  let hashKey: string | undefined;
-  let hashBase: string | undefined;
-  const hash = window.location.hash;
-  if (hash.startsWith("#") && !hash.startsWith("#/")) {
-    const params = new URLSearchParams(hash.slice(1));
-    hashKey = params.get("api_key")?.trim() || undefined;
-    hashBase = params.get("base_url")?.trim().replace(/\/+$/, "") || undefined;
-    const hashRoute = params.get("route")?.trim() || undefined;
-    if (hashKey !== undefined || hashBase !== undefined || hashRoute !== undefined) {
-      if (hashKey) writeStorage(STORAGE_API_KEY, hashKey);
-      if (hashBase) writeStorage(STORAGE_BASE_URL, hashBase);
-      params.delete("api_key");
-      params.delete("base_url");
-      params.delete("route");
-      const routeFragment =
-        hashRoute && hashRoute.startsWith("/") ? `#${hashRoute}` : "";
-      const rest = params.toString();
-      window.history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.search + (routeFragment || (rest ? `#${rest}` : "")),
-      );
-    }
+  const { pathname, search, hash } = window.location;
+  const launch = dashboardLaunch(hash);
+  if (launch) {
+    window.history.replaceState(null, "", pathname + search + launch.hash);
+    if (launch.connection) return remember(launch.connection);
   }
-  const savedBase = readStorage(STORAGE_BASE_URL)?.trim().replace(/\/+$/, "") ?? "";
-  bootstrapped = {
-    // An empty base URL means "same origin", which is also what the Vite dev proxy expects.
-    baseUrl: hashBase ?? savedBase,
-    apiKey: hashKey ?? readStorage(STORAGE_API_KEY) ?? "",
-  };
-  return bootstrapped;
+  try {
+    const raw = localStorage.getItem(STORAGE_CONNECTION);
+    const saved = raw === null
+      ? { baseUrl: localStorage.getItem("agy_gateway_base_url") ?? "", apiKey: localStorage.getItem("agy_gateway_api_key") ?? "" }
+      : JSON.parse(raw);
+    if (typeof saved?.baseUrl === "string" && typeof saved?.apiKey === "string") {
+      bootstrapped = { baseUrl: saved.baseUrl.trim().replace(/\/+$/, ""), apiKey: saved.apiKey };
+    }
+  } catch {
+    // Ignore an inaccessible or malformed record as a whole.
+  }
+  return bootstrapped ??= { baseUrl: "", apiKey: "" };
 }
 
 /** The providers as the dashboard shows them: a heartbeat that changes any of it is never skipped. */
@@ -323,10 +304,7 @@ export function GatewayProvider({
   const updateConnection = useCallback((baseUrl: string, apiKey: string): void => {
     if (remote) return;
     const next = { baseUrl: baseUrl.trim().replace(/\/+$/, ""), apiKey: apiKey.trim() };
-    writeStorage(STORAGE_BASE_URL, next.baseUrl);
-    writeStorage(STORAGE_API_KEY, next.apiKey);
-    bootstrapped = next;
-    setConfig(next);
+    setConfig(remember(next));
   }, [remote]);
 
   const value = useMemo<GatewayState>(
