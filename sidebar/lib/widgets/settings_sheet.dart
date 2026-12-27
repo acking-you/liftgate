@@ -256,12 +256,16 @@ class SettingsSheet extends StatelessWidget {
           ),
         ),
         SizedBox(
-          height: 24,
-          child: Switch(
-            value: value,
-            onChanged: onChanged,
-            activeThumbColor: ObsidianColors.quotaHealthyStart,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          height: 26,
+          child: Transform.scale(
+            scale: 0.72,
+            alignment: Alignment.centerRight,
+            child: Switch(
+              value: value,
+              onChanged: onChanged,
+              activeThumbColor: ObsidianColors.quotaHealthyStart,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
           ),
         ),
       ],
