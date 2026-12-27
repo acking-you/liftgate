@@ -40,6 +40,7 @@ def windows_frame(pid):
     style = user.GetWindowLongW(hwnd, -20)
     if style & 0x88 != 0x88:  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         raise RuntimeError("Expected a topmost tool window")
+
     class MonitorInfo(c.Structure):
         _fields_ = [("size", w.DWORD), ("monitor", w.RECT), ("work", w.RECT), ("flags", w.DWORD)]
 
@@ -105,6 +106,7 @@ def verify(archive, cli, tag=None):
     tag = tag or "sidebar-v0.1.0"
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     read = threading.Event()
+    release_read = threading.Event()
 
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -125,6 +127,7 @@ def verify(archive, cli, tag=None):
             if self.path.endswith("/SHA256SUMS"):
                 body = f"{digest}  {archive.name}\n".encode()
             elif self.path.startswith("/repos/acking-you/liftgate/releases"):
+                release_read.set()
                 release = {"tag_name": tag, "assets": [
                     {"name": name, "browser_download_url": f"http://{address}/{name}"}
                     for name in ("SHA256SUMS", archive.name)
@@ -138,7 +141,9 @@ def verify(archive, cli, tag=None):
             self.end_headers()
             self.wfile.write(body)
 
-    with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+    # Keep the installed Mac app out of the system temporary directory.
+    parent = archive.parent if sys.platform == "darwin" else None
+    with tempfile.TemporaryDirectory(dir=parent) as root, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         address = f"127.0.0.1:{server.server_port}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         state = Path(root) / "Sidebar 测试"
@@ -175,10 +180,17 @@ def verify(archive, cli, tag=None):
                         raise RuntimeError("A running installation was removable")
                     if lg("sidebar", "update", "--check", "--version", tag)["update_available"]:
                         raise RuntimeError("An identical release was marked as an update")
+                    # No presentation flags. Reopening should reveal the original panel.
+                    release_read.clear()
+                    subprocess.run([cli, "sidebar", "--foreground", "--listen", address],
+                                   check=True, timeout=25, env=env)
+                    check_window(child, True, edge)
                     opposite = "bottom-right" if edge == "top" else "top"
                     subprocess.run([cli, "sidebar", "--install", "--foreground", "--expanded",
                                     "--edge", opposite, *args], check=True, timeout=25, env=env)
                     check_window(child, True, opposite)
+                    if release_read.is_set():
+                        raise RuntimeError("Opening an installed sidebar contacted the release server")
                     if child.poll() is not None:
                         raise RuntimeError("Original sidebar did not survive reactivation")
                 finally:

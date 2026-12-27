@@ -297,7 +297,7 @@ pub struct UpgradeArgs {
     #[arg(
         long,
         env = "LIFTGATE_UPDATE_REPO",
-        default_value = "acking-you/liftgate"
+        default_value = DEFAULT_RELEASE_REPO
     )]
     pub repo: String,
 
@@ -406,12 +406,17 @@ pub struct AutoUpdateRunArgs {
     pub json: bool,
 }
 
+pub(super) const DEFAULT_RELEASE_REPO: &str = "acking-you/liftgate";
+
+pub(super) fn default_release_repo() -> String {
+    std::env::var("LIFTGATE_UPDATE_REPO")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_RELEASE_REPO.to_owned())
+}
+
 impl Default for UpgradeArgs {
     fn default() -> Self {
-        let repo = std::env::var("LIFTGATE_UPDATE_REPO")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "acking-you/liftgate".to_owned());
         let base_url = std::env::var("LIFTGATE_UPDATE_BASE_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
@@ -420,7 +425,7 @@ impl Default for UpgradeArgs {
             version: None,
             force: false,
             target: None,
-            repo,
+            repo: default_release_repo(),
             proxy: None,
             no_restart: false,
             json: false,

@@ -50,16 +50,7 @@ pub async fn run_sidebar(paths: &StatePaths, args: SidebarArgs) -> Result<(), Cl
         SidebarCommand::Launch(args) => {
             let launched = match launch_sidebar(paths, &args) {
                 Err(SidebarInstallError::NotInstalled) if args.install => {
-                    run_sidebar_install(
-                        paths,
-                        SidebarInstallArgs {
-                            repo: std::env::var("LIFTGATE_UPDATE_REPO")
-                                .unwrap_or_else(|_| "acking-you/liftgate".into()),
-                            base_url: std::env::var("LIFTGATE_SIDEBAR_RELEASE_BASE_URL").ok(),
-                            ..SidebarInstallArgs::default()
-                        },
-                    )
-                    .await?;
+                    run_sidebar_install(paths, SidebarInstallArgs::for_launch()).await?;
                     launch_sidebar(paths, &args)
                 }
                 result => result,

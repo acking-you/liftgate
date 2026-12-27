@@ -162,7 +162,7 @@ pub struct SidebarInstallArgs {
     #[arg(
         long,
         env = "LIFTGATE_UPDATE_REPO",
-        default_value = "acking-you/liftgate"
+        default_value = management::DEFAULT_RELEASE_REPO
     )]
     pub repo: String,
 
@@ -181,6 +181,18 @@ pub struct SidebarInstallArgs {
     /// Internal/mirror base URL override (used for self-hosted mirrors and tests).
     #[arg(long, hide = true, env = "LIFTGATE_SIDEBAR_RELEASE_BASE_URL")]
     pub base_url: Option<String>,
+}
+
+impl SidebarInstallArgs {
+    /// Apply the same release source to the implicit install in `lg sidebar --install`.
+    #[must_use]
+    pub fn for_launch() -> Self {
+        Self {
+            repo: management::default_release_repo(),
+            base_url: std::env::var("LIFTGATE_SIDEBAR_RELEASE_BASE_URL").ok(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Args)]

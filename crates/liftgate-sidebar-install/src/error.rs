@@ -49,7 +49,7 @@ pub enum SidebarInstallError {
     ExtractFailed { asset: String, source: io::Error },
     #[error("sidebar installer stopped unexpectedly: {0}")]
     Worker(#[from] tokio::task::JoinError),
-    #[error("Liftgate Sidebar is not installed yet (run `lg install sidebar`)")]
+    #[error("Liftgate Sidebar is not installed yet")]
     NotInstalled,
     #[error("failed to launch Liftgate Sidebar at `{path}`: {source}")]
     LaunchFailed { path: PathBuf, source: io::Error },
