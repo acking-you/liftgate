@@ -37,19 +37,10 @@ class SettingsSheet extends StatelessWidget {
                 warning: true,
               ),
           ],
-          PanelButton(
+          PanelRow(
+            title: zh ? '设备配对与剪贴板同步' : 'Pair devices & share clipboard',
             onTap: c.openDevices,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    zh ? '设备配对与剪贴板同步' : 'Pair devices & share clipboard',
-                    style: context.body,
-                  ),
-                ),
-                SymbolIcon.next.icon(context, size: 11),
-              ],
-            ),
+            trailing: SymbolIcon.next.icon(context, size: 11),
           ),
           const Divider(),
         ],
@@ -96,21 +87,12 @@ class SettingsSheet extends StatelessWidget {
           p.showOfflineInstances,
           c.setShowOfflineInstances,
         ),
-        PanelButton(
+        PanelRow(
+          title: context.mac
+              ? (zh ? '键鼠、唤醒与系统设置' : 'Input, wake & system settings')
+              : (zh ? '唤醒与系统设置' : 'Wake & system settings'),
           onTap: c.openSystem,
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  context.mac
-                      ? (zh ? '键鼠、唤醒与系统设置' : 'Input, wake & system settings')
-                      : (zh ? '唤醒与系统设置' : 'Wake & system settings'),
-                  style: context.body,
-                ),
-              ),
-              SymbolIcon.next.icon(context, size: 11),
-            ],
-          ),
+          trailing: SymbolIcon.next.icon(context, size: 11),
         ),
         if (c.shortcutHint case final hint?)
           ValueRow(zh ? '展开或收起' : 'Toggle sidebar', hint),

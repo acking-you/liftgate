@@ -52,14 +52,6 @@ class _TranslationViewState extends State<TranslationView> {
   Timer? _feedback;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) c.focus.requestFocus();
-    });
-  }
-
-  @override
   void dispose() {
     _feedback?.cancel();
     super.dispose();

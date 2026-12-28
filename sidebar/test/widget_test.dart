@@ -194,6 +194,12 @@ void main() {
       await tester.tap(find.byTooltip('Translate'));
       await tester.pumpAndSettle();
       final input = find.byType(TextField);
+      expect(c.translation.focus.hasFocus, isTrue);
+      c.translation.focus.unfocus();
+      await tester.pump();
+      c.openTranslation();
+      await tester.pumpAndSettle();
+      expect(c.translation.focus.hasFocus, isTrue);
       // A candidate-confirmation key or a line break must never reach the gateway.
       await tester.enterText(input, 'a');
       tester.testTextInput.updateEditingValue(
@@ -204,6 +210,8 @@ void main() {
         ),
       );
       await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      expect(c.page, PanelPage.translation);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.enterText(input, 'A');
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
@@ -233,6 +241,7 @@ void main() {
       await tester.pump();
       c.toggleExpanded();
       await tester.pumpAndSettle();
+      expect(c.translation.focus.hasFocus, isTrue);
       await tester.tap(find.text('Translate ↵'));
       await tester.pumpAndSettle();
       await tester.enterText(input, 'D');
@@ -259,6 +268,11 @@ void main() {
       backend.complete();
       await tester.pumpAndSettle();
       expect(backend.starts, hasLength(3));
+      expect(c.translation.editor.text, 'E');
+      c.importText('read-only selection', fromSelection: true);
+      expect(c.hasIncoming, isTrue);
+      c.toggleSelection(false);
+      expect(c.hasIncoming, isFalse);
       expect(c.translation.editor.text, 'E');
       await tester.pumpWidget(const SizedBox());
     },
@@ -345,6 +359,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(shell.hides, 2);
         expect(backend.writes, isEmpty);
+        // A delayed end from a canceled drag cannot hide the next drop.
+        c.setDrag(true);
+        c.setDrag(false);
+        c.setDrop(true);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(c.desktop.showDrop, isTrue);
+        c.setDrop(false);
+        expect(c.desktop.showDrop, isFalse);
       },
       variant: TargetPlatformVariant({
         edge == DockPlacement.top

@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../features/desktop/widgets.dart';
 import '../platform/translation_shortcut.dart';
 import '../theme/desktop_theme.dart';
-import '../ui/panel_button.dart';
+import '../ui/panel_row.dart';
 import '../ui/setting_rows.dart';
 import 'sidebar_controller.dart';
 
@@ -59,22 +59,17 @@ class ShortcutSetting extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        PanelButton(
+        PanelRow(
+          title: zh ? '翻译快捷键' : 'Translation shortcut',
           onTap: () => _record(context),
-          child: Row(
+          trailing: Row(
             spacing: 8,
             children: [
-              Expanded(
-                child: Text(
-                  zh ? '翻译快捷键' : 'Translation shortcut',
-                  style: context.body,
-                ),
-              ),
               Text(
                 key.enabled ? key.label : (zh ? '已停用' : 'Off'),
                 style: context.body.copyWith(color: context.colors.primary),
               ),
-              SymbolIcon.next.icon(context, size: 12),
+              SymbolIcon.next.icon(context, size: 11),
             ],
           ),
         ),

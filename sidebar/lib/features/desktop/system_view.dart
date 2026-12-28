@@ -123,7 +123,7 @@ class _SystemState extends State<SystemView> {
           ),
         ),
         Note(
-          'Sidebar · ${const String.fromEnvironment("SIDEBAR_VERSION", defaultValue: "0.2.1-dev")}   CLI · ${version ?? "—"}   Gateway · ${c.gateway.snapshot?.gateway.version ?? "—"}',
+          'Sidebar · ${const String.fromEnvironment("SIDEBAR_VERSION", defaultValue: "0.2.2-dev")}   CLI · ${version ?? "—"}   Gateway · ${c.gateway.snapshot?.gateway.version ?? "—"}',
         ),
         if (check != null) Note(check!),
         Note(

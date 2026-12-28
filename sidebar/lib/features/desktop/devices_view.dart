@@ -45,7 +45,12 @@ class DevicesView extends StatelessWidget {
       );
     }
     final me = s['me'];
-    final sharing = (d.link!['sharing'] as List).cast<List>();
+    final paired = d.trusted;
+    final sharing = {
+      for (final grant in d.link!['sharing'] as List)
+        if (grant case [String id, bool send, bool receive])
+          id: (send ? 1 : 0) | (receive ? 2 : 0),
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -54,7 +59,7 @@ class DevicesView extends StatelessWidget {
           if (p['stage'] != 'paired') PairingCard(d, p),
         if (d.peers.isEmpty)
           Note(zh ? '正在查找附近设备…' : 'Looking for nearby devices…'),
-        if (d.trusted.isEmpty)
+        if (paired.isEmpty)
           Note(
             zh ? '剪贴板同步未开启。请先配对，再选择同步方向。' : 'Clipboard sharing is off. Pair a device, then choose a direction.',
           ),
@@ -63,7 +68,7 @@ class DevicesView extends StatelessWidget {
           zh ? '配对后按设备开启收件或剪贴板，仅本次服务有效。请勿复制敏感资料，无法识别所有密码。' : 'Allow files and text separately for this run. Some secrets cannot be detected.',
         ),
         for (final p in [
-          ...d.trusted,
+          ...paired,
           ...d.peers.where((p) => p['paired'] != true),
         ]) ...[
           Row(
@@ -100,11 +105,7 @@ class DevicesView extends StatelessWidget {
           ),
           Note(peerLabel(p, zh)),
           if (p['paired'] == true) ...[
-            _direction(
-              context,
-              p,
-              sharing.where((v) => v[0] == p['id']).firstOrNull,
-            ),
+            _direction(context, p, sharing[p['id']] ?? 0),
             SettingToggle(
               zh ? '自动收取文件' : 'Receive files automatically',
               d.link?['inbox']?.contains(p['id']) == true,
@@ -206,9 +207,8 @@ class DevicesView extends StatelessWidget {
     );
   }
 
-  Widget _direction(BuildContext context, MapView p, List? grant) {
+  Widget _direction(BuildContext context, MapView p, int mode) {
     final zh = d.zh();
-    final mode = grant == null ? 0 : (grant[1] ? 1 : 0) + (grant[2] ? 2 : 0);
     return SettingChoice<int>(
       zh ? '剪贴板同步' : 'Clipboard sharing',
       mode,
@@ -234,8 +234,8 @@ class DevicesView extends StatelessWidget {
         await d.run({
           'sharing': {
             'peer': p['id'],
-            'send': next.isOdd,
-            'receive': next >= 2,
+            'send': next & 1 != 0,
+            'receive': next & 2 != 0,
             'excluded': d.excluded,
           },
         });

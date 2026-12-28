@@ -49,12 +49,12 @@ class ExpandedPanel extends StatelessWidget {
         zh ? '翻译' : 'Translate',
         Column(
           children: [
-            if (c.incoming != null)
+            if (c.hasIncoming)
               Row(
                 children: [
                   Expanded(
                     child: Note(
-                      zh ? '用新选区替换草稿？' : 'Replace draft with incoming text?',
+                      zh ? '用新文字替换草稿？' : 'Replace draft with incoming text?',
                     ),
                   ),
                   DeskButton(zh ? '保留' : 'Keep', () => c.resolveImport(false)),
@@ -151,12 +151,7 @@ class ExpandedPanel extends StatelessWidget {
             )
           : null,
       actions: [
-        if ([
-          PanelPage.files,
-          PanelPage.devices,
-          PanelPage.translation,
-          PanelPage.system,
-        ].contains(page))
+        if (page.supportsWide)
           Command(
             SymbolIcon.expand,
             zh ? '切换宽度' : 'Toggle width',

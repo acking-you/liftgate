@@ -16,7 +16,8 @@ class DropSurface extends StatelessWidget {
       onEnter: (_) => c.setDrop(true),
       onLeave: () => c.setDrop(false),
       onDrop: (event) async {
-        final paths = <String>[], texts = <String>[];
+        final paths = <String>{};
+        String? text;
         var unsupported = false;
         for (final item in event.items) {
           switch (item) {
@@ -31,20 +32,20 @@ class DropSurface extends StatelessWidget {
               if (mimeType.startsWith('text/plain') ||
                   mimeType == 'text/uri-list') {
                 if (!value.trimLeft().toLowerCase().startsWith('file:')) {
-                  texts.add(value);
+                  text ??= value;
                 }
               }
           }
         }
-        if (!unsupported && paths.isEmpty && texts.isNotEmpty) {
-          await c.importText(texts.first);
+        if (!unsupported && paths.isEmpty && text != null) {
+          c.importText(text);
           c.finishDrop();
           return;
         }
         c.openFiles();
         c.finishDrop();
         if (paths.isNotEmpty && !unsupported) {
-          await d.run({'add': paths});
+          await d.run({'add': paths.toList()});
         } else {
           c.showToast(c.zh ? '请先保存到本机' : 'Save locally before dropping');
         }

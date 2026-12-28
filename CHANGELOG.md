@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Sidebar 0.2.2
+
+- On macOS and Windows, press Ctrl + backtick to focus Translate. Change or disable the shortcut in Settings. Confirming an input method candidate no longer submits the draft.
+- Drag a file to reveal a temporary drop target even when the bar is hidden. Dropping adds files to a local draft. Choose a device and confirm before anything is sent.
+- Open clipboard sharing and system tools directly from the home panel or tray. Clipboard sharing remains off until you pair a device and choose a direction.
+
 ## [0.3.68] - 2026-12-28
 
 ### Added

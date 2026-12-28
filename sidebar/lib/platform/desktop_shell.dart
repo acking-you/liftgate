@@ -145,15 +145,6 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
   Future<void> watchDrags(bool enabled) async {
     if (!Platform.isWindows && !Platform.isMacOS) return;
     await _interaction.invokeMethod<void>('watch', enabled);
-    _interaction.setMethodCallHandler(
-      enabled
-          ? (call) async {
-              if (call.method == 'drag' && !moving) {
-                onDrag?.call(call.arguments == true);
-              }
-            }
-          : null,
-    );
   }
 
   bool get focused => _window?.isFocused == true;
@@ -289,6 +280,13 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
         }
       });
       _displayListener = _screens.addListener((_) => _scheduleLayout());
+      if (Platform.isMacOS || Platform.isWindows) {
+        _interaction.setMethodCallHandler((call) async {
+          if (call.method == 'drag' && (!moving || call.arguments != true)) {
+            onDrag?.call(call.arguments == true);
+          }
+        });
+      }
       if (Platform.isWindows) {
         _display.setMethodCallHandler((_) async => _scheduleLayout());
       }
@@ -564,6 +562,7 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
       action.item.removeListener(action.listener);
     }
     _actions.clear();
+    _interaction.setMethodCallHandler(null);
     if (ownsDesktop) unawaited(watchDrags(false));
     if (_shortcut case final shortcut?) {
       na.ShortcutManager.instance.unregisterWithId(shortcut.id);
