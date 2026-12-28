@@ -133,9 +133,38 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
 
   na.Window? _window;
   na.TrayIcon? _tray;
-  na.Shortcut? _shortcut, _selection;
-  bool ownsDesktop = false, selectionEnabled = false;
-  VoidCallback? onSelection, onLock;
+  na.Shortcut? _shortcut;
+  bool ownsDesktop = false;
+  VoidCallback? onLock;
+  ValueChanged<bool>? onDrag;
+  static const _interaction = MethodChannel('liftgate/sidebar/interaction');
+
+  Future<void> watchDrags(bool enabled) async {
+    if (!Platform.isWindows && !Platform.isMacOS) return;
+    _interaction.setMethodCallHandler(
+      enabled
+          ? (call) async {
+              if (call.method == 'drag' && !moving) {
+                onDrag?.call(call.arguments == true);
+              }
+            }
+          : null,
+    );
+    await _interaction.invokeMethod<void>('watch', enabled);
+  }
+
+  bool get focused => _window?.isFocused == true;
+
+  void activateEditor() {
+    final win = _window;
+    if (win == null || !_expanded || _hidden) return;
+    _blurTimer?.cancel();
+    if (!win.isFocused) win.focus();
+    if (Platform.isMacOS || Platform.isWindows) {
+      unawaited(_interaction.invokeMethod<void>('focus'));
+    }
+  }
+
   bool _wide = false, _drop = false;
   void setWide(bool v) {
     if (v != _wide) {
@@ -145,37 +174,19 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
   }
 
   void setDrop(bool v) {
-    if (v != _drop) {
-      _drop = v;
-      _scheduleLayout(Duration.zero);
+    if (v == _drop) return;
+    _drop = v;
+    if (_expanded) return;
+    if (_hidden && !v) {
+      _window?.hide();
+      return;
     }
-  }
-
-  String selectionKey = 'U';
-  bool configureSelection(bool value) {
-    if (_selection case final previous?) {
-      na.ShortcutManager.instance.unregisterWithId(previous.id);
-    }
-    _selection = null;
-    if (value && ownsDesktop && onSelection != null) {
-      try {
-        _selection = na.ShortcutManager.instance.registerWithOptions(
-          na.ShortcutOptions(
-            accelerator: Platform.isMacOS
-                ? 'Cmd+Shift+$selectionKey'
-                : 'Ctrl+Shift+$selectionKey',
-            callback: onSelection!,
-            description: 'Translate selected text',
-            scope: na.ShortcutScope.global,
-            enabled: true,
-          ),
-        );
-      } on Exception {
-        _selection = null;
-      }
-    }
-    selectionEnabled = _selection?.isEnabled == true;
-    return selectionEnabled == value;
+    // Do not activate the app, change the saved dock or reveal a hidden
+    // panel permanently while another application owns the drag.
+    if (v && _anchor == null) _displayId = null;
+    unawaited(
+      applyLayout(placement: _placement, expanded: false, updateFocus: false),
+    );
   }
 
   @override
@@ -306,7 +317,6 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     try {
       final shortcuts = na.ShortcutManager.instance;
       if (ownsDesktop && shortcuts.isSupported()) {
-        configureSelection(selectionEnabled);
         _shortcut = shortcuts.registerWithOptions(
           na.ShortcutOptions(
             accelerator: accelerator,
@@ -396,8 +406,9 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     bool updateFocus = true,
   }) async {
     if (updateFocus || !expanded) _blurTimer?.cancel();
-    if (_hidden && !expanded) return;
-    _hidden = false;
+    if (_hidden && !expanded && !_drop) return;
+    final revealing = _hidden && _window?.isVisible == false;
+    if (expanded) _hidden = false;
     _placement = placement;
     _expanded = expanded;
     final win = _window;
@@ -409,6 +420,12 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     if (_settingBounds) return;
     _settingBounds = true;
     try {
+      // A hidden macOS Flutter view may still have its old Metal drawable.
+      // Reattach it before resizing, without showing the previous page.
+      if (revealing) {
+        if (Platform.isMacOS) win.opacity = 0;
+        win.showInactive();
+      }
       while (_layoutPending) {
         _layoutPending = false;
         final area = _workArea();
@@ -424,10 +441,17 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
         final handle = _placement.resolvedForHost() == DockPlacement.top
             ? 34.0
             : 38.0;
-        win.bounds = (_anchor?.place(area, docked.size, handle) ?? docked)
-            .toNative();
+        final next = _anchor?.place(area, docked.size, handle) ?? docked;
+        final old = win.bounds;
+        if (old.x != next.left ||
+            old.y != next.top ||
+            old.width != next.width ||
+            old.height != next.height) {
+          win.bounds = next.toNative();
+        }
       }
     } finally {
+      if (revealing && Platform.isMacOS) win.opacity = 1;
       _settingBounds = false;
     }
     if (!_focusPending) return;
@@ -537,7 +561,7 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
       action.item.removeListener(action.listener);
     }
     _actions.clear();
-    configureSelection(false);
+    if (ownsDesktop) unawaited(watchDrags(false));
     if (_shortcut case final shortcut?) {
       na.ShortcutManager.instance.unregisterWithId(shortcut.id);
     }

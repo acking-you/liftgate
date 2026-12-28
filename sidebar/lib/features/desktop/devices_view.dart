@@ -12,7 +12,38 @@ class DevicesView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final zh = d.zh(), s = d.status;
-    if (s == null) return Note(zh ? '设备连接已关闭' : 'Connections disabled');
+    if (s == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Section(zh ? '剪贴板同步' : 'Clipboard sharing'),
+          Note(
+            zh ? '配对后，可为每台设备选择只发送、只接收或双向同步新复制的纯文本。' : 'Pair a device to send, receive or sync new plain text in both directions.',
+          ),
+          Section(zh ? '局域网与文件传输' : 'Local network & files'),
+          Note(
+            zh ? '两端启用后会自动发现附近设备，也可以输入地址。配对后仍需单独允许收件和剪贴板同步。' : 'Enable connections on both computers to discover nearby devices or pair by address. Allow files and clipboard separately after pairing.',
+          ),
+          Note(
+            zh
+                ? '正在使用独立版 Isthmus？请先退出，再在这里重新配对。'
+                : 'Using standalone Isthmus? Quit it first, then pair here.',
+          ),
+          if (d.error case final e?) Note(explain(e, zh), warning: true),
+          if (!d.owner)
+            DeskButton(
+              zh ? '接管本机服务' : 'Claim this desktop',
+              () => d.run('claim'),
+            )
+          else
+            DeskButton(
+              zh ? '启用设备连接' : 'Enable connections',
+              () => d.run('enable'),
+              primary: true,
+            ),
+        ],
+      );
+    }
     final me = s['me'];
     final sharing = (d.link!['sharing'] as List).cast<List>();
     return Column(
@@ -21,32 +52,20 @@ class DevicesView extends StatelessWidget {
         if (d.error case final e?) Note(explain(e, zh), warning: true),
         if (d.pair case final p?)
           if (p['stage'] != 'paired') PairingCard(d, p),
-        DeskField(
-          zh ? '本机名称' : 'Device name',
-          zh ? '改名' : 'Rename',
-          (s) => d.run({'rename': s}),
-          initial: me['name'],
-        ),
-        ExpansionTile(
-          title: Text(zh ? '地址与连接' : 'Addresses', style: context.body),
-          children: [
-            Note('ID · ${me["id"]}   TCP · ${me["port"]}'),
-            for (final path in rows(me['paths']))
-              SelectableText(
-                '${path["interface"]} · ${path["address"]}:${me["port"]}',
-              ),
-          ],
-        ),
-        Section(zh ? '配对设备' : 'Pair a device'),
-        DeskField(
-          '192.168.1.2:47821',
-          zh ? '按地址配对' : 'Pair by address',
-          (s) => d.run({'address': s}),
-        ),
+        if (d.peers.isEmpty)
+          Note(zh ? '正在查找附近设备…' : 'Looking for nearby devices…'),
+        if (d.trusted.isEmpty)
+          Note(
+            zh ? '剪贴板同步未开启。请先配对，再选择同步方向。' : 'Clipboard sharing is off. Pair a device, then choose a direction.',
+          ),
+        Section(zh ? '设备与权限' : 'Devices & permissions'),
         Note(
           zh ? '配对后按设备开启收件或剪贴板，仅本次服务有效。请勿复制敏感资料，无法识别所有密码。' : 'Allow files and text separately for this run. Some secrets cannot be detected.',
         ),
-        for (final p in d.peers) ...[
+        for (final p in [
+          ...d.trusted,
+          ...d.peers.where((p) => p['paired'] != true),
+        ]) ...[
           Row(
             children: [
               Expanded(
@@ -81,6 +100,11 @@ class DevicesView extends StatelessWidget {
           ),
           Note(peerLabel(p, zh)),
           if (p['paired'] == true) ...[
+            _direction(
+              context,
+              p,
+              sharing.where((v) => v[0] == p['id']).firstOrNull,
+            ),
             SettingToggle(
               zh ? '自动收取文件' : 'Receive files automatically',
               d.link?['inbox']?.contains(p['id']) == true,
@@ -100,11 +124,6 @@ class DevicesView extends StatelessWidget {
                   'inbox': {'peer': p['id'], 'allow': on},
                 });
               },
-            ),
-            _direction(
-              context,
-              p,
-              sharing.where((v) => v[0] == p['id']).firstOrNull,
             ),
           ],
           const Divider(),
@@ -138,6 +157,28 @@ class DevicesView extends StatelessWidget {
             () => d.run('pause_sharing'),
           ),
         ],
+        DeskField(
+          zh ? '本机名称' : 'Device name',
+          zh ? '改名' : 'Rename',
+          (s) => d.run({'rename': s}),
+          initial: me['name'],
+        ),
+        ExpansionTile(
+          title: Text(zh ? '地址与连接' : 'Addresses', style: context.body),
+          children: [
+            Note('ID · ${me["id"]}   TCP · ${me["port"]}'),
+            for (final path in rows(me['paths']))
+              SelectableText(
+                '${path["interface"]} · ${path["address"]}:${me["port"]}',
+              ),
+          ],
+        ),
+        Section(zh ? '手动配对' : 'Manual pairing'),
+        DeskField(
+          '192.168.1.2:47821',
+          zh ? '按地址配对' : 'Pair by address',
+          (s) => d.run({'address': s}),
+        ),
         Section(zh ? '接收位置' : 'Receive into'),
         Note(s['receiveDir']),
         Wrap(
@@ -169,7 +210,7 @@ class DevicesView extends StatelessWidget {
     final zh = d.zh();
     final mode = grant == null ? 0 : (grant[1] ? 1 : 0) + (grant[2] ? 2 : 0);
     return SettingChoice<int>(
-      zh ? '纯文本剪贴板' : 'Plain clipboard',
+      zh ? '剪贴板同步' : 'Clipboard sharing',
       mode,
       {
         0: zh ? '关闭' : 'Off',

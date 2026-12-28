@@ -70,30 +70,10 @@ class _SystemState extends State<SystemView> {
             () => d.run('claim'),
           ),
         if (d.owner && d.connectable) ...[
-          SettingToggle(
-            zh
-                ? '选区翻译 · ${Platform.isMacOS ? "⌘" : "Ctrl"} Shift ${c.selectionKey}'
-                : 'Selection · ${Platform.isMacOS ? "⌘" : "Ctrl"} Shift ${c.selectionKey}',
-            c.selectionEnabled,
-            c.toggleSelection,
-          ),
-          Note(
-            zh ? '只在按下快捷键时读取选区，确认后发送。无法读取时可手动粘贴。' : 'Read selection only on shortcut. Review before submitting. Paste manually when unavailable.',
-          ),
+          if (Platform.isMacOS) InputView(d),
           ExpansionTile(
-            title: Text(zh ? '快捷键与排除应用' : 'Shortcut and excluded apps'),
+            title: Text(zh ? '排除应用' : 'Excluded apps'),
             children: [
-              Note(
-                zh
-                    ? '输入快捷键最后一个字母，L 已用于悬浮条。'
-                    : 'Set the last letter. L is reserved for the panel.',
-              ),
-              DeskField(
-                'A–Z',
-                zh ? '绑定' : 'Bind',
-                (v) => c.bindSelection(v.toUpperCase()),
-                initial: c.selectionKey,
-              ),
               Note(
                 zh ? '选区与剪贴板发送会跳过这些前台应用。用逗号分隔，保存后需重新开启同步。' : 'Skip foreground apps for selection and outgoing copies. Separate with commas. Saving pauses sync.',
               ),
@@ -125,7 +105,6 @@ class _SystemState extends State<SystemView> {
                 'accessibility',
               ),
             ),
-            InputView(d),
           ],
           const Divider(),
           DeskButton(

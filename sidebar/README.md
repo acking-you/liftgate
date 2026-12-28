@@ -35,7 +35,12 @@ already be assigned. The tray menu lists the shortcut when available.
 
 - Drag the compact bar or the expanded title to move the window. Choose
   **Restore dock position** in Settings to return to the configured edge.
-- Open **Translate** from the title bar or tray. Check the gateway and model,
+- On macOS and Windows, press **Ctrl + \`** (backtick) to focus **Translate**
+  even with the bar hidden. Click **Settings → Translation shortcut** to record
+  another combination, disable it or restore the default. Filling from the
+  current selection is opt-in. If another app owns the shortcut, change it or
+  quit that app and retry. You can also open Translate from the home panel or tray.
+  Check the gateway and model,
   then press Enter to send or Shift+Enter for a newline. You can edit the
   draft while the translation streams. Confirm one more paragraph to queue
   it. Editing again withdraws that confirmation. The session menu offers a
@@ -43,17 +48,22 @@ already be assigned. The tray menu lists the shortcut when available.
   Official OpenAI Responses requests can reuse a cache key. Compatible
   endpoints receive a standalone document. Choose Polish, Rewrite,
   Summarize, Explain or Ask for a separate context per action.
-- Drop files and folders on the bar to stage them. Dropping text fills the
+- On macOS and Windows, a supported file drag reveals a temporary target
+  even when the bar is hidden. Release over the target to stage files and
+  folders. Cancel or release elsewhere to return to the previous state.
+  Turn this preview off in **Settings** to use only the visible panel.
+  Dropping text fills the
   editor. A local draft stays on this machine until you confirm a transfer
   or submit the text. UTF-8 extraction and saving a new file work offline.
-- On macOS and Windows, enable connections on both computers, compare the
+- Open **Clipboard** from the home panel or **Devices & clipboard** from
+  the tray. Quit standalone Isthmus, enable connections on both computers, compare the
   pairing digits, then enable automatic receipt on the receiving computer
   for that peer. Each run starts with incoming files and clipboard sharing
   off. Clipboard sharing is text only and can replace local clipboard data.
   Pause it before copying secrets. Application filters cannot catch every
   password.
-- **System and permissions** contains opt-in selection, wake and login
-  settings. The selection shortcut starts at Cmd Shift U or Ctrl Shift U.
+- **System** contains wake, login and application exclusion settings.
+  Enable selection import separately in **Settings**.
   Windows replacement requires a fully selected editable field. macOS
   also offers local region OCR and keyboard and mouse settings.
 - Click an account to see its quota windows together. The checkmark marks the

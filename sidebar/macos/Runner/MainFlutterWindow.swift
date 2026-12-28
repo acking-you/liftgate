@@ -6,6 +6,23 @@ final class MainFlutterWindow: NSWindow {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
+  // An accessory app can be visible without owning the input context.
+  // Activate on an explicit edit, never for a drag preview.
+  func activateForInput() {
+    if !NSApp.isActive {
+      if #available(macOS 14.0, *) {
+        NSApp.activate()
+      } else {
+        NSApp.activate(ignoringOtherApps: true)
+      }
+    }
+    if !isKeyWindow { makeKeyAndOrderFront(nil) }
+    // Preserve Flutter's NSTextInputClient and any marked range.
+    if firstResponder == nil || firstResponder === self {
+      makeFirstResponder(contentViewController?.view)
+    }
+  }
+
   // On macOS 27 this borderless host can hit FlutterView but skip its
   // controller's mouseDown/mouseUp. This window contains only a Flutter
   // canvas. Deliver each primary gesture once, including the activating tap.
@@ -21,7 +38,7 @@ final class MainFlutterWindow: NSWindow {
           return
         }
       case .leftMouseDown:
-        if !isKeyWindow { makeKeyAndOrderFront(nil) }
+        activateForInput()
         view.mouseDown(with: event)
         return
       case .leftMouseDragged:
@@ -37,6 +54,7 @@ final class MainFlutterWindow: NSWindow {
   }
 
   private var actions: DesktopActions?
+  private var interaction: SidebarInteraction?
 
   override func awakeFromNib() {
     let controller = FlutterViewController()
@@ -53,6 +71,7 @@ final class MainFlutterWindow: NSWindow {
     contentViewController = controller
     RegisterGeneratedPlugins(registry: controller)
     actions = DesktopActions(controller)
+    interaction = SidebarInteraction(controller, window: self)
     super.awakeFromNib()
     // Keep the Flutter view in place for hit testing. AppKit composites the
     // popover behind it and handles changes to appearance and transparency.

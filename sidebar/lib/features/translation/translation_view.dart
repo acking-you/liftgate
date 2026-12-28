@@ -66,11 +66,14 @@ class _TranslationViewState extends State<TranslationView> {
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    // Let the platform input context handle candidate keys, including
+    // Return, arrows and Space, before Flutter's editing shortcuts.
+    if (c.composing) return KeyEventResult.skipRemainingHandlers;
     if (event.logicalKey != LogicalKeyboardKey.enter &&
         event.logicalKey != LogicalKeyboardKey.numpadEnter) {
       return KeyEventResult.ignored;
     }
-    if (c.composing || HardwareKeyboard.instance.isShiftPressed) {
+    if (HardwareKeyboard.instance.isShiftPressed) {
       return KeyEventResult.ignored;
     }
     if (event is KeyDownEvent) c.submit();
@@ -254,6 +257,7 @@ class _TranslationViewState extends State<TranslationView> {
               child: TextField(
                 controller: c.editor,
                 focusNode: c.focus,
+                autofocus: true,
                 keyboardType: TextInputType.multiline,
                 textInputAction: TextInputAction.newline,
                 minLines: 3,

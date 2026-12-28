@@ -15,6 +15,7 @@
 #include "resource.h"
 #include "utils.h"
 #include "selection.h"
+#include "sidebar_interaction.h"
 
 namespace {
 
@@ -66,6 +67,8 @@ class SidebarWindow {
     selection_ = std::make_unique<SelectionActions>(controller_->engine()->messenger());
     view_ = controller_->view()->GetNativeWindow();
     SetParent(view_, window);
+    interaction_ = std::make_unique<SidebarInteraction>(
+        controller_->engine()->messenger(), window, view_);
     Resize(window);
     controller_->engine()->SetNextFrameCallback([window, expand]() {
       // nativeapi skips tool windows when discovering a hidden Flutter host.
@@ -103,6 +106,7 @@ class SidebarWindow {
   }
 
   LRESULT Handle(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && interaction_ && interaction_->OnTimer(wp)) return 0;
     if (controller_ && controller_->engine()) {
       if (msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED ||
           (msg == WM_SETTINGCHANGE && wp == SPI_SETWORKAREA)) {
@@ -124,10 +128,14 @@ class SidebarWindow {
       case WM_SIZE:
         Resize(hwnd);
         return 0;
+      case WM_SETFOCUS:
+        if (view_) SetFocus(view_);
+        return 0;
       case WM_ACTIVATE:
         if (view_ && LOWORD(wp) != WA_INACTIVE) SetFocus(view_);
         return 0;
       case WM_DESTROY:
+        interaction_.reset();
         view_ = nullptr;
         PostQuitMessage(0);
         return 0;
@@ -137,6 +145,7 @@ class SidebarWindow {
 
   std::unique_ptr<flutter::FlutterViewController> controller_;
   std::unique_ptr<SelectionActions> selection_;
+  std::unique_ptr<SidebarInteraction> interaction_;
   HWND view_ = nullptr;
 };
 

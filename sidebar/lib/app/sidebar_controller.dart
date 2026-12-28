@@ -11,6 +11,7 @@ import '../features/translation/translation_controller.dart';
 import '../features/usage/activity_mode.dart';
 import '../platform/desktop_shell.dart';
 import '../platform/window_move.dart';
+import '../platform/translation_shortcut.dart';
 
 enum PanelPage {
   accounts,
@@ -87,6 +88,11 @@ class SidebarController extends ChangeNotifier {
     setExpanded(true);
   }
 
+  void openDevices() {
+    showPage(PanelPage.devices);
+    setExpanded(true);
+  }
+
   void openSystem() {
     showPage(PanelPage.system);
     setExpanded(true);
@@ -94,10 +100,11 @@ class SidebarController extends ChangeNotifier {
 
   void _desktopChanged() {
     if (_disposed) return;
-    if (page == PanelPage.devices && desktop.link == null) {
-      _pages.remove(PanelPage.devices);
-    }
     if (_shell case final NativeDesktopShell shell) {
+      if (!shell.ownsDesktop && desktop.owner) {
+        shell.ownsDesktop = true;
+        _startInteractions(shell);
+      }
       shell.setWide(
         desktop.wide &&
             [
@@ -112,47 +119,77 @@ class SidebarController extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool get selectionEnabled =>
-      _shell is NativeDesktopShell && _shell.selectionEnabled;
-  String get selectionKey =>
-      _shell is NativeDesktopShell ? _shell.selectionKey : 'U';
-  void bindSelection(String next) {
-    if (_shell case final NativeDesktopShell shell) {
-      final previous = shell.selectionKey;
-      if (next == previous ||
-          next == 'L' ||
-          !RegExp(r'^[A-Z]$').hasMatch(next)) {
-        return;
-      }
-      shell.selectionKey = next;
-      if (shell.selectionEnabled && !shell.configureSelection(true)) {
-        shell.selectionKey = previous;
-        shell.configureSelection(true);
-        showToast(zh ? '快捷键不可用' : 'Shortcut unavailable');
-      } else {
-        try {
-          _store?.update((p) => p['selection_key'] = next);
-        } catch (_) {
-          showToast(zh ? '无法保存' : 'Could not save');
-        }
-      }
-      notifyListeners();
+  final shortcut = TranslationShortcut();
+  bool selectionEnabled = false;
+  bool recordingShortcut = false;
+  bool dragHints = true;
+
+  void _startInteractions(NativeDesktopShell shell) {
+    if (!desktop.connectable) return;
+    bindShortcut(shortcut.accelerator, persist: false);
+    if (dragHints) unawaited(shell.watchDrags(true));
+  }
+
+  void _translateShortcut() {
+    if (_disposed || recordingShortcut) return;
+    if (selectionEnabled && _shell is NativeDesktopShell && !_shell.focused) {
+      unawaited(selectText());
+    } else {
+      openTranslation();
     }
   }
 
-  void toggleSelection(bool enabled) {
-    if (_shell case final NativeDesktopShell shell) {
-      shell.ownsDesktop = desktop.owner;
-      if (!shell.configureSelection(enabled)) {
-        showToast(zh ? '快捷键不可用' : 'Shortcut unavailable');
-        return;
+  bool bindShortcut(String value, {bool persist = true}) {
+    try {
+      if (!shortcut.bind(
+        value,
+        _translateShortcut,
+        save: persist ? _store : null,
+      )) {
+        if (persist) {
+          showToast(
+            zh ? '快捷键已被占用，请换一个组合' : 'Shortcut unavailable. Try another.',
+          );
+        }
+        return false;
       }
-      try {
-        _store?.update((p) => p['selection_enabled'] = enabled);
-      } catch (_) {
-        showToast(zh ? '无法保存' : 'Could not save');
+    } catch (_) {
+      if (persist) showToast(zh ? '无法保存快捷键' : 'Could not save shortcut');
+      return false;
+    }
+    if (persist) notifyListeners();
+    return true;
+  }
+
+  void toggleSelection(bool enabled) {
+    try {
+      _store?.update((p) => p['selection_enabled'] = enabled);
+      selectionEnabled = enabled;
+      if (!enabled) {
+        _lockEpoch++;
+        selection = null;
+        translation.expireSelection();
       }
       notifyListeners();
+    } catch (_) {
+      showToast(zh ? '无法保存' : 'Could not save');
+    }
+  }
+
+  Future<void> toggleDragHints(bool enabled) async {
+    if (_shell case final NativeDesktopShell shell) {
+      try {
+        await shell.watchDrags(enabled);
+        if (_disposed) return;
+        _store?.update((p) => p['drag_hints'] = enabled);
+        dragHints = enabled;
+        if (!enabled) finishDrop();
+        notifyListeners();
+      } catch (_) {
+        if (!_disposed) {
+          showToast(zh ? '无法设置拖放提示' : 'Could not change drop hints');
+        }
+      }
     }
   }
 
@@ -175,10 +212,11 @@ class SidebarController extends ChangeNotifier {
   Future<void> selectText() async {
     final epoch = _lockEpoch;
     final check = await desktop.call({'selection_allowed': desktop.excluded});
-    if (_disposed ||
-        epoch != _lockEpoch ||
-        check?['allowed'] != true ||
-        !selectionEnabled) {
+    if (_disposed || epoch != _lockEpoch || !selectionEnabled) {
+      return;
+    }
+    if (check?['allowed'] != true) {
+      openTranslation();
       return;
     }
     try {
@@ -206,10 +244,43 @@ class SidebarController extends ChangeNotifier {
     showToast(zh ? '无法获取选区，请手动粘贴' : 'No selection. Paste manually.');
   }
 
+  Timer? _dropEnd;
+
+  void _dragChanged(bool active) {
+    _dropEnd?.cancel();
+    if (active) {
+      setDrag(true);
+    } else {
+      // desktop_drop dispatches leave before drop. Keep the host available
+      // across that frame and a possible asynchronous OLE/AppKit handoff.
+      _dropEnd = Timer(const Duration(milliseconds: 240), finishDrop);
+    }
+  }
+
+  void finishDrop() {
+    _dropEnd?.cancel();
+    if (_disposed || !desktop.showDrop) return;
+    desktop.dragging = desktop.hover = false;
+    _updateDrop();
+  }
+
+  void setDrag(bool active) {
+    if (_disposed || desktop.dragging == active) return;
+    desktop.dragging = active;
+    _updateDrop();
+  }
+
   void setDrop(bool hover) {
-    if (_disposed) return;
-    desktop.changeHover(hover);
-    if (_shell case final NativeDesktopShell shell) shell.setDrop(hover);
+    if (_disposed || desktop.hover == hover) return;
+    desktop.hover = hover;
+    _updateDrop();
+  }
+
+  void _updateDrop() {
+    if (_shell case final NativeDesktopShell shell) {
+      shell.setDrop(desktop.showDrop);
+    }
+    notifyListeners();
   }
 
   final _pages = [PanelPage.accounts];
@@ -248,9 +319,13 @@ class SidebarController extends ChangeNotifier {
       if (_disposed) return;
       desktop.addListener(_desktopChanged);
       shell.ownsDesktop = desktop.owner;
-      shell.onSelection = selectText;
+      shell.onDrag = _dragChanged;
+      dragHints = _store?.read('drag_hints') != false;
+      selectionEnabled = _store?.read('selection_enabled') == true;
+      shortcut.load(_store);
       shell.onLock = () {
         _lockEpoch++;
+        finishDrop();
         _expireSelection?.cancel();
         incoming = selection = null;
         translation.lock();
@@ -262,11 +337,6 @@ class SidebarController extends ChangeNotifier {
         setExpanded(false);
         unawaited(desktop.run('pause'));
       };
-      final key = _store?.read('selection_key');
-      if (key is String && key != 'L' && RegExp(r'^[A-Z]$').hasMatch(key)) {
-        shell.selectionKey = key;
-      }
-      shell.selectionEnabled = _store?.read('selection_enabled') == true;
     }
     await _shell.initialize(
       placement: _prefs.dockPlacement,
@@ -276,7 +346,11 @@ class SidebarController extends ChangeNotifier {
       onBlur: _handleWindowBlur,
       actions: [
         (zh: '翻译', en: 'Translate', run: openTranslation),
-        (zh: '文件与设备', en: 'Files and devices', run: openFiles),
+        (zh: '发送文件', en: 'Send files', run: openFiles),
+        if (desktop.connectable) ...[
+          (zh: '设备与剪贴板', en: 'Devices & clipboard', run: openDevices),
+          (zh: '系统与权限', en: 'System & permissions', run: openSystem),
+        ],
         (
           zh: '暂停剪贴板、键鼠与唤醒',
           en: 'Pause clipboard, input and wake',
@@ -307,6 +381,9 @@ class SidebarController extends ChangeNotifier {
     );
     if (_disposed) return;
 
+    if (_shell case final NativeDesktopShell shell when desktop.owner) {
+      _startInteractions(shell);
+    }
     await gateway.start(
       target: _prefs.targetOverride,
       interval: _prefs.refreshSeconds,
@@ -393,7 +470,7 @@ class SidebarController extends ChangeNotifier {
 
   void _handleWindowBlur() {
     if (desktop.picking ||
-        desktop.hover ||
+        desktop.showDrop ||
         desktop.confirming ||
         page == PanelPage.devices ||
         page == PanelPage.system) {
@@ -408,6 +485,8 @@ class SidebarController extends ChangeNotifier {
   void openTranslation() {
     showPage(PanelPage.translation);
     setExpanded(true);
+    if (_shell case final NativeDesktopShell shell) shell.activateEditor();
+    translation.focus.requestFocus();
     unawaited(translation.refresh());
   }
 
@@ -539,6 +618,8 @@ class SidebarController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _expireSelection?.cancel();
+    _dropEnd?.cancel();
+    shortcut.dispose();
     translation.dispose();
     desktop.dispose();
     gateway.dispose();

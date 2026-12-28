@@ -43,6 +43,7 @@ class DesktopController extends ChangeNotifier {
   bool get awake => _state['awake'] == true;
   List<MapView> get draft => rows(_state['draft']);
   MapView? get input => _state['input'];
+  bool get sharing => (link?['sharing'] as List?)?.isNotEmpty == true;
   MapView? get link => _state['link'];
   MapView? get status => link?['status'];
   MapView? get pair => status?['pairing'];
@@ -103,12 +104,8 @@ class DesktopController extends ChangeNotifier {
     return '';
   }
 
-  void changeHover(bool value) {
-    if (hover != value) {
-      hover = value;
-      notifyListeners();
-    }
-  }
+  bool dragging = false;
+  bool get showDrop => dragging || hover;
 
   void choose(String? id) {
     _chose = true;

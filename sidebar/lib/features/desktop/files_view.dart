@@ -100,22 +100,13 @@ class FilesView extends StatelessWidget {
                 ? '此系统支持本机草稿和文字提取，暂未开放设备连接。'
                 : 'Local drafts and extraction only on this platform.',
           )
-        else if (!d.owner)
-          DeskButton(zh ? '接管本机设备' : 'Claim devices', () => d.run('claim'))
-        else if (status == null) ...[
-          Section(zh ? '连接另一台电脑' : 'Connect another computer'),
-          Note(
-            zh ? '启用本地网络发现。Sidebar 使用独立身份，需重新配对。文件接收和剪贴板默认关闭。' : 'Discover nearby devices. Pair again with this new identity. Incoming files and clipboard are off by default.',
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: DeskButton(
-              zh ? '启用设备连接' : 'Enable connections',
-              () => d.run('enable'),
-              primary: true,
-            ),
-          ),
-        ] else ...[
+        else if (status == null)
+          DeskButton(
+            zh ? '连接设备与同步剪贴板' : 'Connect devices & share clipboard',
+            c.openDevices,
+            primary: true,
+          )
+        else ...[
           if (peers.isNotEmpty)
             SettingChoice<String>(zh ? '接收设备' : 'Send to', d.selectedId ?? '', {
               '': zh ? '选择设备' : 'Choose',
@@ -129,7 +120,7 @@ class FilesView extends StatelessWidget {
                 peers.isEmpty
                     ? (zh ? '配对设备' : 'Pair a device')
                     : (zh ? '管理设备' : 'Manage devices'),
-                () => c.showPage(PanelPage.devices),
+                c.openDevices,
               ),
               const Spacer(),
               DeskButton(

@@ -40,7 +40,10 @@ class ExpandedPanel extends StatelessWidget {
     void usage() => c.showPage(PanelPage.usage);
     final (title, content) = switch (page) {
       PanelPage.files => (zh ? '文件' : 'Files', FilesView(c)),
-      PanelPage.devices => (zh ? '设备' : 'Devices', DevicesView(c.desktop)),
+      PanelPage.devices => (
+        zh ? '设备与剪贴板' : 'Devices & clipboard',
+        DevicesView(c.desktop),
+      ),
       PanelPage.system => (zh ? '系统与权限' : 'System', SystemView(c)),
       PanelPage.translation => (
         zh ? '翻译' : 'Translate',
@@ -162,17 +165,6 @@ class ExpandedPanel extends StatelessWidget {
           ),
         if (home) ...[
           Command(
-            SymbolIcon.folder,
-            zh ? '文件与设备' : 'Files and devices',
-            c.openFiles,
-            active: c.desktop.summary.isNotEmpty,
-          ),
-          Command(
-            SymbolIcon.translate,
-            zh ? '翻译' : 'Translate',
-            c.openTranslation,
-          ),
-          Command(
             SymbolIcon.refresh,
             zh ? '刷新配额' : 'Refresh quota',
             () => g.refresh(forceQuota: true),
@@ -199,7 +191,91 @@ class ExpandedPanel extends StatelessWidget {
         accountPage ? snap?.gateway.baseUrl : null,
       ),
       footer: _Footer(controller: c),
-      child: content,
+      child: home && selected == null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [_Tools(c), content],
+            )
+          : content,
+    );
+  }
+}
+
+class _Tools extends StatelessWidget {
+  const _Tools(this.c);
+  final SidebarController c;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = c.zh, d = c.desktop;
+    Widget tool(
+      SymbolIcon icon,
+      String label,
+      VoidCallback open, {
+      bool active = false,
+      String? hint,
+    }) {
+      final color = active ? context.colors.primary : context.colors.onSurface;
+      return Expanded(
+        child: PanelButton(
+          tooltip: hint ?? label,
+          onTap: open,
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 3),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 4,
+            children: [
+              icon.icon(
+                context,
+                size: 19,
+                color: active ? color : context.colors.onSurfaceVariant,
+              ),
+              Text(
+                label,
+                style: context.caption.copyWith(color: color),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          tool(
+            SymbolIcon.translate,
+            zh ? '翻译' : 'Translate',
+            c.openTranslation,
+            hint: c.shortcut.active
+                ? '${zh ? "翻译" : "Translate"} · ${c.shortcut.label}'
+                : null,
+          ),
+          tool(
+            SymbolIcon.folder,
+            zh ? '发送文件' : 'Files',
+            c.openFiles,
+            active: d.draft.isNotEmpty || d.active != null,
+          ),
+          if (d.connectable) ...[
+            tool(
+              SymbolIcon.clipboard,
+              zh ? '剪贴板同步' : 'Clipboard',
+              c.openDevices,
+              active: d.sharing,
+            ),
+            tool(
+              SymbolIcon.system,
+              zh ? '系统工具' : 'System',
+              c.openSystem,
+              active: d.awake || d.input != null,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

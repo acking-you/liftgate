@@ -1067,6 +1067,12 @@ the same spot again to collapse. Click **×** to hide the bar. Use the tray
 icon, the shortcut or `lg sidebar` to open the panel. Settings remembers
 whether to show the compact bar when collapsed.
 
+On macOS and Windows, **Ctrl + \`** (backtick) opens the translation editor.
+Change it in **Settings → Translation shortcut**. A file drag can reveal a
+temporary drop target even in tray mode. Drop to stage files, then confirm
+before sending. Open **Clipboard** on the home panel to pair devices and
+grant clipboard and file permissions separately.
+
 By default, the idle scheduler checks an installed Sidebar for stable releases.
 It never installs or restarts Sidebar. Use `lg auto-update disable sidebar` to
 turn off these checks and `lg auto-update enable sidebar` to restore them.

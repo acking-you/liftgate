@@ -94,7 +94,7 @@ class _LiftgateSidebarAppState extends State<LiftgateSidebarApp>
     }
     if (controller.page == PanelPage.translation &&
         controller.translation.composing) {
-      return KeyEventResult.ignored;
+      return KeyEventResult.skipRemainingHandlers;
     }
     Tooltip.dismissAllToolTips();
     if (_navigator.currentState?.canPop() == true) {
