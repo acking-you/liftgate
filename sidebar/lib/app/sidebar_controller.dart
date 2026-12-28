@@ -63,6 +63,7 @@ class SidebarController extends ChangeNotifier {
     () => zh,
     showToast,
     launchConfig,
+    () => setExpanded(false, keepPage: true),
   );
   bool get native => _shell is NativeDesktopShell;
   late final translation = TranslationController(
@@ -541,14 +542,16 @@ class SidebarController extends ChangeNotifier {
     setExpanded(!_expanded);
   }
 
-  void setExpanded(bool next) {
+  void setExpanded(bool next, {bool keepPage = false}) {
     if (_disposed || _expanded == next) return;
     _expanded = next;
     if (!next) {
       if (page == PanelPage.translation) {
         translation.cancelSelectionSubmission();
         translation.focus.unfocus();
-      } else if (page != PanelPage.files && page != PanelPage.devices) {
+      } else if (!keepPage &&
+          page != PanelPage.files &&
+          page != PanelPage.devices) {
         _pages.length = 1;
         if (_shell case final NativeDesktopShell shell) shell.setWide(false);
       }

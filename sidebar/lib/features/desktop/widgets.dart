@@ -6,22 +6,21 @@ import 'controller.dart';
 
 class PermissionButton extends StatelessWidget {
   const PermissionButton(
-    this.zh, {
+    this.desktop, {
     super.key,
     this.screen = false,
     this.primary = false,
   });
-  final bool zh, screen, primary;
+  final DesktopController desktop;
+  bool get zh => desktop.zh();
+  final bool screen, primary;
 
   @override
   Widget build(BuildContext context) => DeskButton(
     screen
         ? (zh ? '屏幕录制 · 截图识别' : 'Screen recording for OCR')
         : (zh ? '辅助功能 · 键鼠与划词' : 'Accessibility for input and selection'),
-    () => DesktopController.platform.invokeMethod<bool>(
-      screen ? 'screenRecording' : 'accessibility',
-      zh,
-    ),
+    () => desktop.openPermission(screen: screen),
     primary: primary,
   );
 }

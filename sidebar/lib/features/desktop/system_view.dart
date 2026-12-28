@@ -123,8 +123,8 @@ class _SystemState extends State<SystemView> {
             Note(
               zh ? '按需打开系统设置，将应用卡片拖入列表并打开开关。' : 'Open only the setting you need. Drag the app card into the list and turn it on.',
             ),
-            PermissionButton(zh),
-            PermissionButton(zh, screen: true),
+            PermissionButton(d),
+            PermissionButton(d, screen: true),
           ],
           if (!d.paused)
             DeskButton(

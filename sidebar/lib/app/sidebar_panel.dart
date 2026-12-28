@@ -55,7 +55,7 @@ class ExpandedPanel extends StatelessWidget {
         Column(
           children: [
             if (c.needsAccessibility && c.selectionEnabled)
-              PermissionButton(zh, primary: true),
+              PermissionButton(c.desktop, primary: true),
             if (c.hasIncoming)
               Row(
                 children: [

@@ -171,7 +171,7 @@ class _RecordingDesktopShell implements DesktopShell {
 
 class _InputSettings extends DesktopController {
   _InputSettings()
-    : super(null, () => false, (_) {}, const SidebarLaunchConfig());
+    : super(null, () => false, (_) {}, const SidebarLaunchConfig(), () {});
 
   int serial = 0;
   JsonMap settings = {

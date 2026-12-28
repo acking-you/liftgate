@@ -91,7 +91,7 @@ class InputView extends StatelessWidget {
                   ? '点击下方按钮，将应用卡片拖入系统权限列表。'
                   : 'Open Settings and drag the app card into the list.',
             ),
-            PermissionButton(zh, primary: true),
+            PermissionButton(d, primary: true),
           ],
           if (input['secure'] == true || input['issues'] > 0)
             Note(
