@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../config/preferences_store.dart';
 import '../config/sidebar_config.dart';
@@ -21,10 +22,11 @@ enum PanelPage {
   translation,
   files,
   devices,
+  input,
   system;
 
   bool get supportsWide => switch (this) {
-    translation || files || devices || system => true,
+    translation || files || devices || input || system => true,
     _ => false,
   };
 }
@@ -76,7 +78,11 @@ class SidebarController extends ChangeNotifier {
     if (_disposed) return;
     openTranslation();
     _pending = (text: text, token: token, fromSelection: fromSelection);
-    if (translation.editor.text.isEmpty || translation.editor.text == text) {
+    if (translation.editor.text.isEmpty ||
+        translation.editor.text == text ||
+        (fromSelection &&
+            translation.selectionDraft &&
+            !translation.composing)) {
       resolveImport(true);
     } else {
       notifyListeners();
@@ -87,7 +93,7 @@ class SidebarController extends ChangeNotifier {
     final pending = _pending;
     _pending = null;
     if (replace && pending != null) {
-      translation.fill(pending.text, pending.token);
+      translation.fill(pending.text, pending.token, pending.fromSelection);
       if (pending.fromSelection && selectionEnabled && autoTranslate) {
         translation.translateSelection();
       }
@@ -97,6 +103,13 @@ class SidebarController extends ChangeNotifier {
 
   void openFiles() => showPage(PanelPage.files);
   void openDevices() => showPage(PanelPage.devices);
+  void openInput() {
+    showPage(PanelPage.input);
+    if (desktop.input == null && desktop.supportsInput) {
+      unawaited(desktop.inputAction('start'));
+    }
+  }
+
   void openSystem() => showPage(PanelPage.system);
 
   void _desktopChanged() {
@@ -113,8 +126,10 @@ class SidebarController extends ChangeNotifier {
   }
 
   final shortcut = TranslationShortcut();
-  bool selectionEnabled = false;
-  bool autoTranslate = false;
+  bool selectionEnabled = true;
+  bool autoTranslate = true;
+  bool needsAccessibility = false;
+  bool _selecting = false;
   void toggleAutoTranslate(bool enabled) {
     try {
       _store?.update((p) => p['auto_translate_selection'] = enabled);
@@ -137,7 +152,7 @@ class SidebarController extends ChangeNotifier {
 
   void _translateShortcut() {
     if (_disposed || recordingShortcut) return;
-    if (selectionEnabled && _shell is NativeDesktopShell && !_shell.focused) {
+    if (selectionEnabled && _shell is NativeDesktopShell) {
       unawaited(selectText());
     } else {
       openTranslation();
@@ -166,11 +181,10 @@ class SidebarController extends ChangeNotifier {
     try {
       _store?.update((p) {
         p['selection_enabled'] = enabled;
-        if (!enabled) p.remove('auto_translate_selection');
       });
       selectionEnabled = enabled;
       if (!enabled) {
-        autoTranslate = false;
+        needsAccessibility = false;
         _lockEpoch++;
         _discardSelection();
       }
@@ -260,34 +274,68 @@ class SidebarController extends ChangeNotifier {
   }
 
   Future<void> selectText() async {
+    if (_selecting || !selectionEnabled) return;
+    _selecting = true;
     final epoch = _lockEpoch;
-    final check = await desktop.call({'selection_allowed': desktop.excluded});
-    if (_disposed || epoch != _lockEpoch || !selectionEnabled) {
-      return;
+    final target = gateway.target;
+    bool current() =>
+        !_disposed &&
+        epoch == _lockEpoch &&
+        selectionEnabled &&
+        gateway.target == target;
+    Future<int?> source() async {
+      final check = await desktop.call({'selection_allowed': desktop.excluded});
+      return check?['pid'] as int?;
     }
-    if (check?['allowed'] != true) {
-      openTranslation();
-      return;
-    }
-    Map<String, dynamic>? data;
+
     try {
-      data = await DesktopController.platform.invokeMapMethod('selection');
-    } catch (_) {
-      // Missing or protected selections still allow manual translation.
+      final pid = await source();
+      if (!current()) return;
+      needsAccessibility = false;
+      if (pid == null) {
+        openTranslation();
+        return;
+      }
+      Map<String, dynamic>? data;
+      try {
+        data = await DesktopController.platform.invokeMapMethod(
+          'selection',
+          '$pid',
+        );
+      } on PlatformException {
+        // No verified selection. Never use whatever was already copied.
+      }
+      if (!current()) return;
+      needsAccessibility = data?['permission'] == true;
+      if (data?['copy'] == true) {
+        data = await desktop.call({
+          'copy_selection': {'pid': pid, 'excluded': desktop.excluded},
+        });
+      }
+      if (!current() || await source() != pid || !current()) return;
+      if (data?['text'] case final String text
+          when text.trim().isNotEmpty && text.runes.length <= 8000) {
+        _expireSelection?.cancel();
+        _expireSelection = Timer(const Duration(minutes: 2), () {
+          _discardSelection();
+          notifyListeners();
+        });
+        importText(text, token: data?['token'], fromSelection: true);
+      } else {
+        openTranslation();
+        if (!needsAccessibility) {
+          showToast(
+            zh ? '未获取到选中文字，可手动输入' : 'No selection. Type or paste text.',
+          );
+        }
+      }
+    } finally {
+      _selecting = false;
     }
-    if (_disposed || epoch != _lockEpoch || !selectionEnabled) return;
-    if (data?['text'] case final String text) {
-      _expireSelection?.cancel();
-      _expireSelection = Timer(const Duration(minutes: 2), () {
-        _discardSelection();
-        notifyListeners();
-      });
-      importText(text, token: data?['token'], fromSelection: true);
-      return;
-    }
-    openTranslation();
-    showToast(zh ? '无法获取选区，请手动粘贴' : 'No selection. Paste manually.');
   }
+
+  Future<void> openAccessibility() =>
+      DesktopController.platform.invokeMethod<void>('accessibility');
 
   Timer? _dropEnd;
 
@@ -365,9 +413,8 @@ class SidebarController extends ChangeNotifier {
     if (_shell case final NativeDesktopShell shell) {
       desktop.sessionActive = shell.sessionActive;
       shell.onDrag = setDrag;
-      selectionEnabled = _store?.read('selection_enabled') == true;
-      autoTranslate =
-          selectionEnabled && _store?.read('auto_translate_selection') == true;
+      selectionEnabled = _store?.read('selection_enabled') != false;
+      autoTranslate = _store?.read('auto_translate_selection') != false;
       shortcut.load(_store);
       shell.onSessionLock = (locked) {
         if (!locked) {
@@ -398,6 +445,8 @@ class SidebarController extends ChangeNotifier {
         (zh: '发送文件', en: 'Send files', run: openFiles),
         if (desktop.connectable) ...[
           (zh: '设备与剪贴板', en: 'Devices & clipboard', run: openDevices),
+          if (desktop.supportsInput)
+            (zh: '鼠标与键盘', en: 'Mouse & keyboard', run: openInput),
           (zh: '系统与权限', en: 'System & permissions', run: openSystem),
         ],
         (
@@ -524,6 +573,7 @@ class SidebarController extends ChangeNotifier {
         desktop.showDrop ||
         desktop.confirming ||
         page == PanelPage.devices ||
+        page == PanelPage.input ||
         page == PanelPage.system) {
       return;
     }

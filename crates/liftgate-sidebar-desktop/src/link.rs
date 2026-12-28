@@ -1,7 +1,10 @@
 //! The local user chooses when device connections are enabled. The old
 //! installation's lock is the only file shared with standalone Isthmus.
 use super::{Failure, Result, legacy};
-use isthmus_clipboard::{Access, Pasteboard, SystemPasteboard, Watcher};
+use isthmus_clipboard::{
+    Access, Contents, Pasteboard, SystemPasteboard, Watcher,
+    borrow::{Borrowed, COPY_PATIENCE},
+};
 use isthmus_core::instance::InstanceLock;
 use isthmus_link::{DeviceId, LinkOptions, LinkService};
 use serde_json::{Value, json};
@@ -31,6 +34,35 @@ pub struct Link {
     board: Arc<Mutex<Clipboard>>,
     _legacy: Option<InstanceLock>,
 }
+/// Only a fresh copy from the application checked by the shortcut may be
+/// imported. The watcher must not publish the temporary copy or its restore.
+pub(super) fn copy_selection(
+    link: Option<&Link>,
+    pid: u32,
+    excluded: Vec<String>,
+) -> Option<String> {
+    use super::privacy::{Filtered, selection_source};
+    use isthmus_keystroke::{Keystroke, press};
+
+    let filter = Filtered(excluded);
+    let same_app = || selection_source(&filter.0) == Some(pid);
+    let copy = |lent: &Borrowed<'_, Filtered>| {
+        lent.copy_selection(
+            || same_app() && press(Keystroke::Copy).is_ok(),
+            COPY_PATIENCE,
+        )
+    };
+    let board = link.map(|l| super::guard(&l.board));
+    let contents = match board.as_ref().and_then(|b| b.watcher.as_ref()) {
+        Some(watcher) => watcher.quietly(copy),
+        None => copy(&Borrowed::new(&filter)),
+    };
+    match contents {
+        Ok(Some(Contents::Text(text))) if same_app() && text.chars().count() <= 8000 => Some(text),
+        _ => None,
+    }
+}
+
 impl Link {
     pub fn start(dir: &Path, loopback: bool) -> Result<Self> {
         let guard = if loopback {

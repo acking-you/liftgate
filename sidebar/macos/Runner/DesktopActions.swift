@@ -27,7 +27,15 @@ final class DesktopActions {
       switch call.method {
       case "selection":
         self.previous = nil
-        guard let current = self.capture() else { reply(nil); return }
+        guard let pid = call.arguments as? String else { reply(nil); return }
+        let current: Selection
+        switch self.capture(pid) {
+        case .none: reply(nil); return
+        case .permission: reply(["permission": true]); return
+        case .copy: reply(["copy": true]); return
+        case .text(let text): reply(["text": text]); return
+        case .editable(let value): current = value
+        }
         var writable = DarwinBoolean(false)
         let canReplace = AXUIElementIsAttributeSettable(current.editor,
           kAXSelectedTextAttribute as CFString, &writable) == .success && writable.boolValue
@@ -48,7 +56,7 @@ final class DesktopActions {
               ProcessInfo.processInfo.systemUptime - old.time < 120,
               !old.app.isTerminated, old.app.activate(options: []) else { reply(false); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-          guard let now = self.capture(),
+          guard case let .editable(now) = self.capture(String(old.app.processIdentifier)),
                 old.app == now.app, CFEqual(old.window, now.window),
                 CFEqual(old.editor, now.editor), old.text == now.text,
                 old.range.location == now.range.location,
@@ -81,23 +89,38 @@ final class DesktopActions {
     return (value as! AXUIElement)
   }
 
-  private func capture() -> Selection? {
-    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+  private enum Reading {
+    case none, permission, copy, text(String), editable(Selection)
+  }
+
+  private func capture(_ pid: String) -> Reading {
+    guard !IsSecureEventInputEnabled(),
           let app = NSWorkspace.shared.frontmostApplication,
-          app.processIdentifier != getpid() else { return nil }
+          String(app.processIdentifier) == pid, app.processIdentifier != getpid() else { return .none }
+    guard AXIsProcessTrusted() else { return .permission }
     let process = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(process, 0.35)
-    guard let window = element(process, kAXFocusedWindowAttribute),
-          let editor = element(process, kAXFocusedUIElementAttribute),
-          (read(editor, kAXSubroleAttribute) as? String) != "AXSecureTextField",
-          let raw = read(editor, kAXSelectedTextRangeAttribute),
-          CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+    guard let editor = element(process, kAXFocusedUIElementAttribute) else { return .none }
+    AXUIElementSetMessagingTimeout(editor, 0.35)
+    guard (read(editor, kAXSubroleAttribute) as? String) != kAXSecureTextFieldSubrole else { return .none }
     var range = CFRange()
-    guard AXValueGetValue(raw as! AXValue, .cfRange, &range),
-          range.location >= 0, range.length > 0, range.length <= 16000,
-          let text = read(editor, kAXSelectedTextAttribute) as? String,
-          !text.isEmpty, text.unicodeScalars.count <= 8000 else { return nil }
-    return Selection(app: app, window: window, editor: editor, range: range, text: text)
+    let raw = read(editor, kAXSelectedTextRangeAttribute)
+    let hasRange = raw.map {
+      CFGetTypeID($0) == AXValueGetTypeID() &&
+        AXValueGetValue($0 as! AXValue, .cfRange, &range) && range.location >= 0
+    } ?? false
+    guard let text = read(editor, kAXSelectedTextAttribute) as? String, !text.isEmpty else {
+      let role = read(editor, kAXRoleAttribute) as? String ?? ""
+      if hasRange && range.length == 0 &&
+          [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) { return .none }
+      return IsSecureEventInputEnabled() ? .none : .copy
+    }
+    guard text.unicodeScalars.count <= 8000, !IsSecureEventInputEnabled() else { return .none }
+    // Browsers often expose the selection without an editable AX range.
+    // Its text is sufficient for translation, never for replacement.
+    guard hasRange, range.length > 0, range.length <= 16000,
+          let window = element(process, kAXFocusedWindowAttribute) else { return .text(text) }
+    return .editable(Selection(app: app, window: window, editor: editor, range: range, text: text))
   }
 
   // The system region picker is shown only on the explicit OCR command.

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -82,6 +83,42 @@ class DesktopController extends ChangeNotifier {
   bool canRetry(String id) => _state['retry']?.contains(id) == true;
   MapView? get selected =>
       trusted.where((p) => p['id'] == selectedId).firstOrNull;
+  bool get supportsInput => Platform.isMacOS;
+  bool get inputEnabled => input?['settings']?['enabled'] == true;
+
+  // The bridge saves a whole Settings value. Rebase each edit on the last
+  // acknowledged settings so rapid changes to different controls compose.
+  Future<void> _inputWrites = Future.value();
+  Future<void> _writeInput(Object? Function() command) {
+    final epoch = _sessionEpoch;
+    return _inputWrites = _inputWrites.then((_) async {
+      if (_closed || epoch != _sessionEpoch || !owner || paused) return;
+      final next = command();
+      if (next != null) await run(next);
+    });
+  }
+
+  Future<void> inputAction(String action, [String? id]) => _writeInput(
+    () => {
+      'input': {'action': action, 'id': id},
+    },
+  );
+
+  Future<void> inputPreset(String target, String preset) => _writeInput(
+    () => {
+      'input_preset': {'target': target, 'preset': preset},
+    },
+  );
+
+  Future<void> editInput(void Function(MapView settings) edit) =>
+      _writeInput(() {
+        final settings = input?['settings'];
+        if (settings == null) return null;
+        final next = jsonDecode(jsonEncode(settings)) as MapView;
+        edit(next);
+        return {'apply': next};
+      });
+
   bool get connectable => Platform.isMacOS || Platform.isWindows;
   bool _closed = false, _watching = false, _sending = false;
   bool get sending => _sending;

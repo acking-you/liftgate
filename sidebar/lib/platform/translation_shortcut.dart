@@ -5,7 +5,7 @@ import 'package:nativeapi/nativeapi.dart' as na;
 
 import '../config/preferences_store.dart';
 
-/// Opening the editor never implies consent to read another app's selection.
+/// Only the registered shortcut can import a selection from another app.
 class TranslationShortcut {
   static const standard = 'Ctrl+Grave';
   static final _valid = RegExp(

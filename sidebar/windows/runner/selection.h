@@ -36,13 +36,14 @@ class SelectionActions {
     return out;
   }
 
-  bool Capture(Snapshot& result) {
+  bool Capture(Snapshot& result, const std::string& expected = {}, bool* copy = nullptr) {
     if (!automation_ && FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr,
         CLSCTX_INPROC_SERVER, IID_PPV_ARGS(automation_.GetAddressOf())))) return false;
     result.window = GetForegroundWindow();
     DWORD pid = 0;
     GetWindowThreadProcessId(result.window, &pid);
-    if (!pid || pid == GetCurrentProcessId()) return false;
+    if (!pid || pid == GetCurrentProcessId() ||
+        (!expected.empty() && std::to_string(pid) != expected)) return false;
     BOOL password = TRUE;
     int owner = 0;
     Microsoft::WRL::ComPtr<IUIAutomationTextPattern> pattern;
@@ -50,11 +51,16 @@ class SelectionActions {
     int count = 0;
     if (FAILED(automation_->GetFocusedElement(&result.editor)) || !result.editor ||
         FAILED(result.editor->get_CurrentProcessId(&owner)) || static_cast<DWORD>(owner) != pid ||
-        FAILED(result.editor->get_CurrentIsPassword(&password)) || password ||
-        FAILED(result.editor->GetCurrentPatternAs(UIA_TextPatternId,
+        FAILED(result.editor->get_CurrentIsPassword(&password)) || password) return false;
+    // Only fall back for a verified non-password control without an accessible
+    // selection API. An empty range or a multi-selection is not a copy request.
+    if (FAILED(result.editor->GetCurrentPatternAs(UIA_TextPatternId,
             IID_PPV_ARGS(pattern.GetAddressOf()))) || !pattern ||
-        FAILED(pattern->GetSelection(&ranges)) || !ranges ||
-        FAILED(ranges->get_Length(&count)) || count != 1 ||
+        FAILED(pattern->GetSelection(&ranges)) || !ranges) {
+      if (copy) *copy = true;
+      return false;
+    }
+    if (FAILED(ranges->get_Length(&count)) || count != 1 ||
         FAILED(ranges->GetElement(0, &result.range)) || !result.range) return false;
     BSTR source = nullptr;
     if (FAILED(result.range->GetText(16001, &source)) || !source) return false;
@@ -115,7 +121,12 @@ class SelectionActions {
       if (call.method_name() == "selection") {
         saved_ = {};
         Snapshot current;
-        if (!Capture(current)) { result->Success(); return; }
+        const auto pid = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
+        bool copy = false;
+        if (!pid || pid->empty() || !Capture(current, *pid, &copy)) {
+          result->Success(Value(Map{{Value("copy"), Value(copy)}}));
+          return;
+        }
         Map reply{{Value("text"), Value(Utf8(current.text))}};
         if (Writable(current)) {
           saved_ = std::move(current);

@@ -64,13 +64,15 @@ class TranslationController extends ChangeNotifier {
   }
 
   Timer? _detect;
-  void fill(String text, [String? token]) {
+  bool selectionDraft = false;
+  void fill(String text, [String? token, bool fromSelection = false]) {
     editor.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
     changed(edit: true);
     selectionToken = token;
+    selectionDraft = fromSelection;
     focus.requestFocus();
   }
 
@@ -172,7 +174,8 @@ class TranslationController extends ChangeNotifier {
   void cancelSelectionSubmission() => _submitSelection = false;
 
   void translateSelection() {
-    if (purpose != 'translate' || busy || composing) return;
+    if (composing) return;
+    setPurpose('translate');
     if (loading) {
       _submitSelection = true;
     } else if (catalogError == null) {
@@ -269,6 +272,7 @@ class TranslationController extends ChangeNotifier {
   void changed({bool edit = false}) {
     _submitSelection = false;
     if (edit) {
+      selectionDraft = false;
       selectionToken = null;
       source = null;
       _detect?.cancel();

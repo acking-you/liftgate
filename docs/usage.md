@@ -1075,8 +1075,15 @@ grant clipboard and file permissions separately. They persist until revoked,
 unpaired or connections are disabled. Use **System → Start at login** to
 reopen Sidebar automatically. Locking suspends clipboard sharing, input mappings
 and wake until unlock. A manual pause survives both unlock and restart.
-Only new clipboard copies are shared. Optional automatic translation sends
-selected text to the current model when you invoke the translation shortcut.
+Only new clipboard copies are shared. On macOS, open **Input** on the home
+panel to adjust pointer speed and choose Windows or macOS habits separately
+for the mouse and keyboard. Turn on **Enable mappings** to apply them.
+
+The translation shortcut imports selected text and sends it to the current
+translation model by default. Disable either step in **Settings**. macOS
+requires Accessibility permission. Unsupported editors may require a temporary
+copy. Sidebar suppresses its own sync for that copy and attempts to restore
+the clipboard. Other clipboard tools may still record it.
 
 By default, the idle scheduler checks an installed Sidebar for stable releases.
 It never installs or restarts Sidebar. Use `lg auto-update disable sidebar` to

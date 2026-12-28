@@ -98,6 +98,36 @@ pub(super) fn allowed(_: &[String], _: bool) -> bool {
     false
 }
 
+#[cfg(target_os = "macos")]
+fn foreground_pid() -> Option<u32> {
+    objc2::rc::autoreleasepool(|_| {
+        let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        u32::try_from(app.processIdentifier()).ok()
+    })
+}
+
+#[cfg(windows)]
+fn foreground_pid() -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let mut pid = 0;
+    // SAFETY: the OS supplies the handle and writes to a stack-local PID.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    (pid != 0).then_some(pid)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn foreground_pid() -> Option<u32> {
+    None
+}
+
+pub(super) fn selection_source(excluded: &[String]) -> Option<u32> {
+    let pid = foreground_pid()?;
+    (pid != std::process::id() && allowed(excluded, false) && foreground_pid() == Some(pid))
+        .then_some(pid)
+}
+
 impl Pasteboard for Filtered {
     fn change_count(&self) -> Option<u64> {
         SystemPasteboard.change_count()

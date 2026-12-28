@@ -1476,6 +1476,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "isthmus-keystroke"
+version = "0.1.9"
+source = "git+https://github.com/acking-you/isthmus?rev=f1cf259f133ab3149c392bee223d8021456b4a6c#f1cf259f133ab3149c392bee223d8021456b4a6c"
+dependencies = [
+ "isthmus-core",
+ "objc2-core-graphics",
+ "snafu",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "isthmus-language"
 version = "0.1.9"
 source = "git+https://github.com/acking-you/isthmus?rev=f1cf259f133ab3149c392bee223d8021456b4a6c#f1cf259f133ab3149c392bee223d8021456b4a6c"
@@ -3147,6 +3158,7 @@ dependencies = [
  "isthmus-core",
  "isthmus-input",
  "isthmus-input-apps",
+ "isthmus-keystroke",
  "isthmus-language",
  "isthmus-link",
  "isthmus-link-protocol",

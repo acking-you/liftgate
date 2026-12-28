@@ -10,6 +10,7 @@ import '../features/usage/usage_view.dart';
 import '../features/translation/translation_view.dart';
 import '../features/desktop/devices_view.dart';
 import '../features/desktop/files_view.dart';
+import '../features/desktop/input_view.dart';
 import '../features/desktop/system_view.dart';
 import '../features/desktop/widgets.dart';
 import '../theme/brand_icons.dart';
@@ -44,11 +45,23 @@ class ExpandedPanel extends StatelessWidget {
         zh ? '设备与剪贴板' : 'Devices & clipboard',
         DevicesView(c.desktop),
       ),
+      PanelPage.input => (
+        zh ? '鼠标与键盘' : 'Mouse & keyboard',
+        InputView(c.desktop),
+      ),
       PanelPage.system => (zh ? '系统与权限' : 'System', SystemView(c)),
       PanelPage.translation => (
         zh ? '翻译' : 'Translate',
         Column(
           children: [
+            if (c.needsAccessibility && c.selectionEnabled)
+              DeskButton(
+                zh
+                    ? '允许辅助功能以开启划词翻译'
+                    : 'Allow Accessibility to translate selections',
+                c.openAccessibility,
+                primary: true,
+              ),
             if (c.hasIncoming)
               Row(
                 children: [
@@ -262,11 +275,19 @@ class _Tools extends StatelessWidget {
               c.openDevices,
               active: d.sharing,
             ),
+            if (d.supportsInput)
+              tool(
+                SymbolIcon.keyboard,
+                zh ? '键鼠' : 'Input',
+                c.openInput,
+                active: d.inputEnabled && !d.paused,
+                hint: zh ? '鼠标速度与键盘映射' : 'Pointer speed & keyboard mappings',
+              ),
             tool(
               SymbolIcon.system,
               zh ? '系统工具' : 'System',
               c.openSystem,
-              active: d.awake || d.input != null,
+              active: d.awake,
             ),
           ],
         ],

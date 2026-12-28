@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Sidebar 0.3.1
+
+- Fix the blank macOS input panel when a keyboard or mouse is connected. Open **Input** to adjust mouse speed and choose keyboard and mouse presets independently.
+- The translation shortcut now imports and translates selected text by default. Disable either step in Settings. Other clipboard managers may see temporary copies made for apps without selection support.
+
 ### Sidebar 0.3.0
 
 - Restore enabled desktop services and per-device file and clipboard permissions on launch. Manual pause survives a restart. Unlocking restores only services that were enabled.

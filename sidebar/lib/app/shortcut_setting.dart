@@ -90,14 +90,14 @@ class ShortcutSetting extends StatelessWidget {
           ),
         if (key.enabled)
           SettingToggle(
-            zh ? '按快捷键时填入选中文字' : 'Fill from selection on shortcut',
+            zh ? '划词翻译 · 快捷键自动取词' : 'Fill from selection on shortcut',
             c.selectionEnabled,
             c.toggleSelection,
           ),
         if (key.enabled && c.selectionEnabled)
           SettingToggle(
             zh
-                ? '将选中文字直接发送到当前翻译模型'
+                ? '取词后自动发送给翻译模型'
                 : 'Send selection directly to the translation model',
             c.autoTranslate,
             c.toggleAutoTranslate,

@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liftgate_sidebar/main.dart';
+import 'package:liftgate_sidebar/features/desktop/controller.dart'
+    show DesktopController;
+import 'package:liftgate_sidebar/features/desktop/input_device.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:liftgate_sidebar/features/gateway/backend.dart';
 import 'package:liftgate_sidebar/config/sidebar_config.dart';
@@ -166,7 +169,73 @@ class _RecordingDesktopShell implements DesktopShell {
   }) async {}
 }
 
+class _InputSettings extends DesktopController {
+  _InputSettings()
+    : super(null, () => false, (_) {}, const SidebarLaunchConfig());
+
+  int serial = 0;
+  JsonMap settings = {
+    'enabled': false,
+    'mouse': {
+      'devices': [],
+      'defaults': {'pointerSpeed': 10, 'linesPerNotch': 3},
+    },
+    'futureField': 42,
+  };
+
+  @override
+  Future<JsonMap?> call(Object command) async {
+    if (command is Map && command.containsKey('wait')) return null;
+    if (command case {'apply': final JsonMap next}) settings = next;
+    return {
+      'owner': true,
+      'seq': ++serial,
+      'input': {
+        'settings': settings,
+        'devices': [
+          {
+            'id': 'mouse-1',
+            'kind': 'mouse',
+            'name': 'Office',
+            'connected': true,
+          },
+          {
+            'id': 'pad-1',
+            'kind': 'trackpad',
+            'name': 'Touch',
+            'connected': true,
+          },
+        ],
+      },
+    };
+  }
+}
+
 void main() {
+  test('rapid device edits preserve the previous write, defaults and unknown settings', () async {
+    final d = _InputSettings();
+    addTearDown(d.dispose);
+    await d.run('status');
+    final device = InputDevice.read(d.input!).single;
+    await Future.wait([
+      d.editInput((s) => s['mouse']['defaults']['pointerSpeed'] = 15),
+      d.editInput((s) {
+        final JsonMap mouse = s['mouse'];
+        final entry = device.defaults(mouse);
+        entry['profile']['linesPerNotch'] = 7;
+        mouse['devices'].add(entry);
+      }),
+    ]);
+    expect(d.settings['enabled'], false);
+    expect(d.settings['futureField'], 42);
+    final JsonMap mouse = d.settings['mouse'];
+    expect(mouse['defaults'], {'pointerSpeed': 15, 'linesPerNotch': 3});
+    expect(device.record(mouse)!['profile'], {
+      'pointerSpeed': 15,
+      'linesPerNotch': 7,
+    });
+  });
+
   testWidgets(
     'an edited or retargeted translation never replays a queued submission',
     (tester) async {
@@ -294,6 +363,17 @@ void main() {
       expect(backend.starts.last['turn']['text'], 'selected');
       backend.complete();
       await tester.pumpAndSettle();
+      c.importText('second selection', fromSelection: true);
+      await tester.pumpAndSettle();
+      expect(c.hasIncoming, isFalse);
+      expect(backend.starts.last['turn']['text'], 'second selection');
+      backend.complete();
+      await tester.pumpAndSettle();
+      c.toggleAutoTranslate(false);
+      c.importText('only fill', fromSelection: true);
+      await tester.pumpAndSettle();
+      expect(c.translation.editor.text, 'only fill');
+      expect(backend.starts.last['turn']['text'], 'second selection');
       await tester.pumpWidget(const SizedBox());
     },
   );

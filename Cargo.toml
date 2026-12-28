@@ -146,6 +146,7 @@ isthmus-link = { path = "deps/isthmus-link" }
 isthmus-core = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
 isthmus-awake = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
 isthmus-clipboard = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
+isthmus-keystroke = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
 isthmus-input-apps = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
 isthmus-pasteboard = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
 isthmus-input = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }

@@ -112,6 +112,10 @@ enum Command {
     Wait(u64),
     Detect(String),
     SelectionAllowed(Vec<String>),
+    CopySelection {
+        pid: u32,
+        excluded: Vec<String>,
+    },
     Copy(String),
     Quit,
     Add(Vec<PathBuf>),
@@ -163,6 +167,11 @@ enum Command {
     Input {
         action: String,
         id: Option<String>,
+    },
+    #[cfg(target_os = "macos")]
+    InputPreset {
+        target: isthmus_input::PresetTarget,
+        preset: isthmus_input::Preset,
     },
     #[cfg(target_os = "macos")]
     Apply(Box<isthmus_input::Settings>),
@@ -369,6 +378,7 @@ impl Desktop {
             Status
             | Wait(_)
             | SelectionAllowed(_)
+            | CopySelection { .. }
             | Detect(_)
             | Copy(_)
             | Save { .. }
@@ -448,6 +458,12 @@ impl Desktop {
                         .action(&action, id.as_deref())?
                 }
             }
+            #[cfg(target_os = "macos")]
+            InputPreset { target, preset } => self
+                .input
+                .as_ref()
+                .ok_or(Failure::Stale)?
+                .preset(preset, target)?,
             #[cfg(target_os = "macos")]
             Apply(settings) => self
                 .input
@@ -606,7 +622,14 @@ fn dispatch(c: Command) -> Result<Value> {
     let mut failure = None;
     match c {
         Command::SelectionAllowed(excluded) => {
-            return Ok(json!({"allowed":privacy::allowed(&excluded, false)}));
+            return Ok(json!({"pid":privacy::selection_source(&excluded)}));
+        }
+        Command::CopySelection { pid, excluded } => {
+            let desktop = host();
+            if desktop.owner.is_none() || desktop.suspended || desktop.closed {
+                return Err(Failure::Owner);
+            }
+            return Ok(json!({"text":link::copy_selection(desktop.link.as_ref(), pid, excluded)}));
         }
         Command::Detect(text) => {
             return Ok(json!({"language":isthmus_language::detect(&text).language}));

@@ -37,8 +37,9 @@ already be assigned. The tray menu lists the shortcut when available.
   **Restore dock position** in Settings to return to the configured edge.
 - On macOS and Windows, press **Ctrl + \`** (backtick) to focus **Translate**
   even with the bar hidden. Click **Settings → Translation shortcut** to record
-  another combination, disable it or restore the default. Filling from the
-  current selection is opt-in. If another app owns the shortcut, change it or
+  another combination, disable it or restore the default. The shortcut sends
+  selected text to the current model by default. With no selection it opens
+  the editor. A manual draft is protected by a confirmation. If another app owns the shortcut, change it or
   quit that app and retry. You can also open Translate from the home panel or tray.
   Check the gateway and model,
   then press Enter to send or Shift+Enter for a newline. You can edit the
@@ -65,10 +66,15 @@ already be assigned. The tray menu lists the shortcut when available.
 - **System** contains wake, login and application exclusion settings.
   Enable **Start at login** to launch automatically. Unlocking restores
   clipboard sharing, input and wake unless you manually paused them.
-  Selection import and submitting the selection directly to the translation
-  model are separate opt-ins in **Settings**.
+  You can turn off selection import or automatic submission in **Settings**.
+  On macOS, grant Accessibility to read selections. If a control requires a
+  temporary copy, Sidebar suppresses its own clipboard sync for that copy.
+  Other clipboard tools may still see it.
   Windows replacement requires a fully selected editable field. macOS
   also offers local region OCR and keyboard and mouse settings.
+- On macOS, open **Input** from the home panel or tray to switch keyboard
+  and mouse presets independently, tune pointer speed and scrolling, or
+  configure individual devices. Enable mappings to apply your choices.
 - Click an account to see its quota windows together. The checkmark marks the
   default account. Scroll long lists with a mouse wheel or trackpad.
 - Click today's totals to see token and estimated cost history for the gateway
