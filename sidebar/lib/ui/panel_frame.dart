@@ -41,6 +41,9 @@ class PanelFrame extends StatefulWidget {
 class _PanelFrameState extends State<PanelFrame> {
   final _viewport = GlobalKey();
   final _body = GlobalKey();
+  // The outer PageStorageKey belongs only to the scroll offset. Without
+  // a boundary, an unkeyed ExpansionTile writes a bool under that same key.
+  final _contentStorage = PageStorageBucket();
 
   bool _queued = false;
   void _scheduleMeasure() {
@@ -124,7 +127,10 @@ class _PanelFrameState extends State<PanelFrame> {
                   child: Padding(
                     key: _body,
                     padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-                    child: widget.child,
+                    child: PageStorage(
+                      bucket: _contentStorage,
+                      child: widget.child,
+                    ),
                   ),
                 ),
               ),

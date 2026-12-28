@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liftgate_sidebar/main.dart';
+import 'package:liftgate_sidebar/ui/panel_frame.dart';
 import 'package:liftgate_sidebar/features/desktop/controller.dart'
     show DesktopController;
 import 'package:liftgate_sidebar/features/desktop/input_device.dart';
@@ -212,6 +213,60 @@ class _InputSettings extends DesktopController {
 }
 
 void main() {
+  testWidgets(
+    'returning to a panel keeps scroll offsets separate from expanded sections',
+    (tester) async {
+      Future<void> page(String name) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Material(
+              child: PanelFrame(
+                title: name,
+                zh: false,
+                top: true,
+                onCollapse: () {},
+                scrollKey: name,
+                footer: const SizedBox.shrink(),
+                child: name == 'system'
+                    ? const Column(
+                        children: [
+                          ExpansionTile(
+                            title: Text('Excluded apps'),
+                            children: [Text('App list')],
+                          ),
+                          SizedBox(height: 1100),
+                        ],
+                      )
+                    : const Text('Home'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await page('system');
+      await tester.tap(find.text('Excluded apps'));
+      await tester.pumpAndSettle();
+      expect(find.text('App list'), findsOneWidget);
+      await page('home');
+      await page('system');
+      final content = find.byType(SingleChildScrollView);
+      await tester.drag(content, const Offset(0, -145));
+      await tester.pumpAndSettle();
+      double offset() => tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position
+          .pixels;
+      final before = offset();
+      expect(before, greaterThan(0));
+      await page('home');
+      await page('system');
+      expect(offset(), before);
+      expect(find.text('Excluded apps'), findsOneWidget);
+    },
+  );
+
   test('rapid device edits preserve the previous write, defaults and unknown settings', () async {
     final d = _InputSettings();
     addTearDown(d.dispose);
