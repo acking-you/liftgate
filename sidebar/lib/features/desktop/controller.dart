@@ -44,10 +44,27 @@ class DesktopController extends ChangeNotifier {
 
   // Calls run in separate FFI isolates. Preserve the OS event order even
   // if the user unlocks before the clipboard watcher has stopped.
+  Future<bool> Function()? sessionActive;
   Future<void> _session = Future.value();
-  void session(bool locked) {
-    if (!owner) return;
-    _session = _session.then((_) => run(locked ? 'suspend' : 'unlock'));
+  int _sessionEpoch = 0;
+
+  Future<void> claim() async {
+    await run('claim');
+    if (owner) await session(false);
+  }
+
+  Future<void> session(bool locked) {
+    final epoch = ++_sessionEpoch;
+    if (!owner) return Future.value();
+    return _session = _session.then((_) async {
+      if (locked) {
+        await run('suspend');
+      } else if (!_closed &&
+          await sessionActive?.call() == true &&
+          epoch == _sessionEpoch) {
+        await run('unlock');
+      }
+    });
   }
 
   bool get awake => _state['awake'] == true;

@@ -363,10 +363,7 @@ class SidebarController extends ChangeNotifier {
           launchConfig.listen != null || launchConfig.remote != null,
     );
     if (_shell case final NativeDesktopShell shell) {
-      await desktop.run('claim');
-      if (_disposed) return;
-      desktop.addListener(_desktopChanged);
-      shell.ownsDesktop = desktop.owner;
+      desktop.sessionActive = shell.sessionActive;
       shell.onDrag = setDrag;
       selectionEnabled = _store?.read('selection_enabled') == true;
       autoTranslate =
@@ -385,6 +382,10 @@ class SidebarController extends ChangeNotifier {
         setExpanded(false);
         desktop.session(true);
       };
+      await desktop.claim();
+      if (_disposed) return;
+      desktop.addListener(_desktopChanged);
+      shell.ownsDesktop = desktop.owner;
     }
     await _shell.initialize(
       placement: _prefs.dockPlacement,

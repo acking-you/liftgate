@@ -38,6 +38,13 @@ impl Services {
         Ok(())
     }
 
+    /// A failed write must still prevent an unlock from resuming services.
+    /// Always retry the write, even if already paused in this process.
+    pub fn pause(&mut self, root: &Path) -> Result<(), isthmus_state_file::Error> {
+        self.paused = true;
+        isthmus_state_file::write(&root.join(FILE), self)
+    }
+
     pub fn reset(&mut self, root: &Path) -> Result<(), isthmus_state_file::Error> {
         self.update(root, |s| {
             s.network = false;

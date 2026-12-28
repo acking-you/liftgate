@@ -31,10 +31,7 @@ class DevicesView extends StatelessWidget {
           ),
           if (d.error case final e?) Note(explain(e, zh), warning: true),
           if (!d.owner)
-            DeskButton(
-              zh ? '接管本机服务' : 'Claim this desktop',
-              () => d.run('claim'),
-            )
+            DeskButton(zh ? '接管本机服务' : 'Claim this desktop', d.claim)
           else
             DeskButton(
               zh ? '启用设备连接' : 'Enable connections',

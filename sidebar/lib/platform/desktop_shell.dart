@@ -140,7 +140,6 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
   ValueChanged<bool>? onSessionLock;
   bool _locked = false, _disconnected = false;
   void _session(na.SystemSessionChangeReason reason) {
-    final inactive = _locked || _disconnected;
     switch (reason) {
       case na.SystemSessionChangeReason.sessionLock:
       case na.SystemSessionChangeReason.sessionLogoff:
@@ -157,8 +156,20 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
       default:
         return;
     }
-    if (inactive != (_locked || _disconnected)) {
-      onSessionLock?.call(!inactive);
+    onSessionLock?.call(_locked || _disconnected);
+  }
+
+  // Session notifications report changes only. Query the initial state
+  // after claiming, even when no lock event reached this process.
+  Future<bool> sessionActive() async {
+    if (_locked || _disconnected) return false;
+    if (!Platform.isWindows && !Platform.isMacOS) return true;
+    try {
+      return await _interaction.invokeMethod<bool>('sessionActive') == true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 

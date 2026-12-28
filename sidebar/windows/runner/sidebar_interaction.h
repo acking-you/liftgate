@@ -3,6 +3,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
+#include <wtsapi32.h>
 
 #include <cwchar>
 #include <memory>
@@ -16,6 +17,10 @@ class SidebarInteraction {
                  &flutter::StandardMethodCodec::GetInstance()),
         window_(window) {
     channel_.SetMethodCallHandler([this, view](const auto& call, auto reply) {
+      if (call.method_name() == "sessionActive") {
+        reply->Success(flutter::EncodableValue(SessionActive()));
+        return;
+      }
       if (call.method_name() == "focus") {
         SetForegroundWindow(window_);
         if (GetForegroundWindow() == window_) SetFocus(view);
@@ -56,6 +61,21 @@ class SidebarInteraction {
   }
 
  private:
+  static bool SessionActive() {
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+                                     WTSSessionInfoEx, &buffer, &bytes)) {
+      return false;
+    }
+    const auto* info = reinterpret_cast<const WTSINFOEXW*>(buffer);
+    const bool active = bytes >= sizeof(WTSINFOEXW) && info->Level == 1 &&
+        info->Data.WTSInfoExLevel1.SessionState == WTSActive &&
+        info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK;
+    WTSFreeMemory(buffer);
+    return active;
+  }
+
   static constexpr UINT_PTR kTimer = 0x4c47;
   static inline SidebarInteraction* current_ = nullptr;
 

@@ -29,6 +29,7 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
     let mut desktop = Desktop::default();
     desktop.change(Command::Claim, root, true).unwrap();
     assert!(desktop.link.is_none());
+    desktop.change(Command::Unlock, root, true).unwrap();
     desktop.change(Command::Enable, root, true).unwrap();
     let a = desktop.linked().unwrap().service.as_ref();
     // Use a synthetic receiver so the test can never replace a user's copy.
@@ -201,10 +202,20 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
         desktop.linked().unwrap().service.sharing(),
         [(id.clone(), false, true)]
     );
+    // A regular file as parent fails writes even when running as root.
+    assert!(matches!(
+        desktop.change(Command::Pause, &root.join("desktop.lock"), true),
+        Err(Failure::PauseWrite)
+    ));
+    desktop.change(Command::Suspend, root, true).unwrap();
+    desktop.change(Command::Unlock, root, true).unwrap();
+    assert_eq!(desktop.state()["paused"], true);
+    assert!(desktop.linked().unwrap().service.sharing().is_empty());
     desktop.change(Command::Pause, root, true).unwrap();
     desktop.change(Command::Quit, root, true).unwrap();
     let mut desktop = Desktop::default();
     desktop.change(Command::Claim, root, true).unwrap();
+    assert!(desktop.suspended && desktop.link.is_none());
     desktop.change(Command::Suspend, root, true).unwrap();
     desktop.change(Command::Unlock, root, true).unwrap();
     let link = &desktop.linked().unwrap().service;

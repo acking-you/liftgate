@@ -45,6 +45,7 @@ enum Failure {
     #[cfg(target_os = "macos")]
     Restore,
     Unsupported,
+    PauseWrite,
     Write,
     Closed,
 }
@@ -194,7 +195,7 @@ fn host() -> MutexGuard<'static, Desktop> {
     guard(HOST.get_or_init(Mutex::default))
 }
 impl Desktop {
-    fn claim(&mut self, root: &Path, loopback: bool) -> Result<()> {
+    fn claim(&mut self, root: &Path) -> Result<()> {
         if self.owner.is_some() {
             return Ok(());
         }
@@ -206,7 +207,10 @@ impl Desktop {
         {
             self.recovery = input::recover(root).is_err();
         }
-        self.restore(root, loopback)
+        // A login item can start on a locked or disconnected desktop. The
+        // shell confirms the current session after acquiring ownership.
+        self.suspended = true;
+        Ok(())
     }
 
     fn paused(&self) -> bool {
@@ -343,7 +347,7 @@ impl Desktop {
             return Err(Failure::Closed);
         }
         match c {
-            Claim => return self.claim(root, loopback),
+            Claim => return self.claim(root),
             Remove(id) => {
                 self.draft.retain(|i| i.id != id);
                 self.revision += 1;
@@ -400,9 +404,7 @@ impl Desktop {
             }
             Pause => {
                 self.pause();
-                self.services
-                    .update(root, |s| s.paused = true)
-                    .map_err(|_| Failure::Write)?;
+                self.services.pause(root).map_err(|_| Failure::PauseWrite)?;
             }
             Resume => {
                 self.services

@@ -117,6 +117,7 @@ String explain(String code, bool zh) => switch (code) {
     zh
         ? '请检查辅助功能权限并重试还原。'
         : 'Check Accessibility permission and retry recovery.',
+  'pause_write' => zh ? '已暂停，但未能保存。重启后可能恢复，请重试。' : 'Paused for now. Could not save the pause for the next launch. Retry.',
   'write' =>
     zh ? '无法写入或同名文件已存在。' : 'Cannot write or destination already exists.',
   _ => zh ? '当前平台或组件不支持，请检查版本。' : 'Unavailable. Check component versions.',

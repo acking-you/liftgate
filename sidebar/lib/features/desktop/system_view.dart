@@ -70,11 +70,7 @@ class _SystemState extends State<SystemView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (d.error case final e?) Note(explain(e, zh), warning: true),
-        if (!d.owner)
-          DeskButton(
-            zh ? '接管本机服务' : 'Claim this desktop',
-            () => d.run('claim'),
-          ),
+        if (!d.owner) DeskButton(zh ? '接管本机服务' : 'Claim this desktop', d.claim),
         if (d.owner && d.connectable) ...[
           SettingToggle(zh ? '登录时启动' : 'Start at login', login, _login),
           Note(
