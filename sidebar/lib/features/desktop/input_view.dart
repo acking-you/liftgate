@@ -85,27 +85,14 @@ class InputView extends StatelessWidget {
                   ? '可先调整设置，开启映射后生效。'
                   : 'Adjust preferences now. Enable mappings to apply them.',
             ),
-          if (input['permission'] != 'granted')
-            Row(
-              children: [
-                Expanded(
-                  child: Note(
-                    zh
-                        ? '键盘映射与滚轮需要辅助功能权限。'
-                        : 'Allow Accessibility for keys and scrolling.',
-                  ),
-                ),
-                DeskButton(
-                  zh ? '授权' : 'Allow',
-                  () => d.inputAction('permission'),
-                  primary: true,
-                ),
-                DeskButton(
-                  zh ? '系统设置' : 'Settings',
-                  () => d.inputAction('settings'),
-                ),
-              ],
+          if (input['permission'] != 'granted') ...[
+            Note(
+              zh
+                  ? '点击下方按钮，将应用卡片拖入系统权限列表。'
+                  : 'Open Settings and drag the app card into the list.',
             ),
+            PermissionButton(zh, primary: true),
+          ],
           if (input['secure'] == true || input['issues'] > 0)
             Note(
               zh

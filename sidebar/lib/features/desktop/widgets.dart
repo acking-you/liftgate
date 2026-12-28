@@ -2,6 +2,29 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/desktop_theme.dart';
 import '../../ui/panel_button.dart';
+import 'controller.dart';
+
+class PermissionButton extends StatelessWidget {
+  const PermissionButton(
+    this.zh, {
+    super.key,
+    this.screen = false,
+    this.primary = false,
+  });
+  final bool zh, screen, primary;
+
+  @override
+  Widget build(BuildContext context) => DeskButton(
+    screen
+        ? (zh ? '屏幕录制 · 截图识别' : 'Screen recording for OCR')
+        : (zh ? '辅助功能 · 键鼠与划词' : 'Accessibility for input and selection'),
+    () => DesktopController.platform.invokeMethod<bool>(
+      screen ? 'screenRecording' : 'accessibility',
+      zh,
+    ),
+    primary: primary,
+  );
+}
 
 class DeskButton extends StatelessWidget {
   const DeskButton(

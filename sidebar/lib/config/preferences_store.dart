@@ -43,6 +43,30 @@ class PreferencesStore {
     });
   }
 
+  /// Record defaults once, before the first preference write. An existing
+  /// profile without an explicit grant keeps its previous preview-only mode.
+  ({bool enabled, bool automatic}) selectionPreferences() {
+    try {
+      try {
+        file.lengthSync();
+      } on PathNotFoundException {
+        update((saved) {
+          if (saved.isEmpty) {
+            saved['selection_enabled'] = true;
+            saved['auto_translate_selection'] = true;
+          }
+        });
+      }
+      final prefs = _read();
+      return (
+        enabled: prefs['selection_enabled'] == true,
+        automatic: prefs['auto_translate_selection'] == true,
+      );
+    } catch (_) {
+      return (enabled: false, automatic: false);
+    }
+  }
+
   Object? read(String key) {
     try {
       return _read()[key];

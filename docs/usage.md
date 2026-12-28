@@ -1079,9 +1079,13 @@ Only new clipboard copies are shared. On macOS, open **Input** on the home
 panel to adjust pointer speed and choose Windows or macOS habits separately
 for the mouse and keyboard. Turn on **Enable mappings** to apply them.
 
-The translation shortcut imports selected text and sends it to the current
-translation model by default. Disable either step in **Settings**. macOS
-requires Accessibility permission. Unsupported editors may require a temporary
+On new installations the translation shortcut imports selected text and sends
+it to the current translation model. Upgrades preserve both settings. Change
+either step in **Settings**. On macOS use lg 0.3.69 or later and allow
+Accessibility for Liftgate Sidebar only. Drag the app card into the list in
+System Settings and turn on its switch. If OCR needs screen recording, open
+its separate entry in **System & permissions** and drag the same card. If the warning persists, quit and
+reopen Sidebar. Unsupported editors may require a temporary
 copy. Sidebar suppresses its own sync for that copy and attempts to restore
 the clipboard. Other clipboard tools may still record it.
 

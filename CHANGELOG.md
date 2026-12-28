@@ -4,10 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.69] - 2026-12-29
+
+### Fixed
+
+- On macOS, `lg sidebar` and login startup now open the signed app through Launch Services so the Accessibility grant belongs to Liftgate Sidebar. Grant access only to Sidebar.
+
 ### Sidebar 0.3.1
 
 - Fix the blank macOS input panel when a keyboard or mouse is connected. Open **Input** to adjust mouse speed and choose keyboard and mouse presets independently.
-- The translation shortcut now imports and translates selected text by default. Disable either step in Settings. Other clipboard managers may see temporary copies made for apps without selection support.
+- Drag the running Sidebar app from a floating card into the macOS permission list for Accessibility or screen recording.
+- On new installations, the translation shortcut imports and translates selected text. Existing installations retain their settings. Disable either step in Settings. Other clipboard managers may see temporary copies made for apps without selection support.
 
 ### Sidebar 0.3.0
 

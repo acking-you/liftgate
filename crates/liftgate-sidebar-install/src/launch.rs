@@ -1,6 +1,6 @@
 //! Cross-platform process launcher for the installed Liftgate Sidebar desktop bundle.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use liftgate_cli_args::SidebarLaunchArgs;
@@ -17,12 +17,12 @@ pub fn launch_sidebar(
     args: &SidebarLaunchArgs,
 ) -> Result<PathBuf, SidebarInstallError> {
     let executable = resolve_launch_executable(state_paths)?;
-    let mut cmd = Command::new(&executable);
     let cli = own_program().map_err(|source| SidebarInstallError::LaunchFailed {
         path: executable.clone(),
         source,
     })?;
-    cmd.env("LIFTGATE_SIDEBAR_CLI", canonicalize_clean(&cli));
+    let cli = canonicalize_clean(&cli);
+    let (mut cmd, wait) = launch_command(&executable, &cli, args.foreground);
     cmd.arg("--state-dir")
         .arg(canonicalize_clean(state_paths.root()));
     if let Some(listen) = args.listen {
@@ -49,7 +49,7 @@ pub fn launch_sidebar(
         cmd.arg("--expanded");
     }
 
-    if args.foreground {
+    if wait {
         let status = cmd
             .status()
             .map_err(|source| SidebarInstallError::LaunchFailed {
@@ -86,6 +86,30 @@ pub fn launch_sidebar(
             source,
         })?;
     Ok(executable)
+}
+
+fn launch_command(executable: &Path, cli: &Path, foreground: bool) -> (Command, bool) {
+    // A raw child of lg inherits its macOS privacy identity, including at
+    // login. LaunchServices gives the signed app its own Accessibility grant.
+    // Start a separate process so Sidebar can forward arguments to its owner.
+    #[cfg(target_os = "macos")]
+    if executable.ends_with("Liftgate Sidebar.app/Contents/MacOS/liftgate_sidebar")
+        && let Some(app) = executable.ancestors().nth(3)
+    {
+        let mut open = Command::new("/usr/bin/open");
+        open.args(["-n", "-g"]);
+        if foreground {
+            open.arg("-W");
+        }
+        let mut env = std::ffi::OsString::from("LIFTGATE_SIDEBAR_CLI=");
+        env.push(cli);
+        open.arg("--env").arg(env).arg(app).arg("--args");
+        // Without -W, open returns as soon as the launch is accepted.
+        return (open, true);
+    }
+    let mut cmd = Command::new(executable);
+    cmd.env("LIFTGATE_SIDEBAR_CLI", cli);
+    (cmd, foreground)
 }
 
 fn resolve_launch_executable(state_paths: &StatePaths) -> Result<PathBuf, SidebarInstallError> {

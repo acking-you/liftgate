@@ -119,12 +119,12 @@ class _SystemState extends State<SystemView> {
             d.mute,
           ),
           if (Platform.isMacOS) ...[
-            DeskButton(
-              zh ? '打开辅助功能设置' : 'Accessibility settings',
-              () => DesktopController.platform.invokeMethod<void>(
-                'accessibility',
-              ),
+            Section(zh ? 'macOS 权限' : 'macOS permissions'),
+            Note(
+              zh ? '按需打开系统设置，将应用卡片拖入列表并打开开关。' : 'Open only the setting you need. Drag the app card into the list and turn it on.',
             ),
+            PermissionButton(zh),
+            PermissionButton(zh, screen: true),
           ],
           if (!d.paused)
             DeskButton(

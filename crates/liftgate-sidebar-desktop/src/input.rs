@@ -1,10 +1,7 @@
 //! macOS input ownership. Never initialize a tap on a passive status read.
 use super::{Failure, Result, legacy};
 use isthmus_core::instance::InstanceLock;
-use isthmus_input::{
-    InputService, Preset, PresetTarget, ServiceOptions, Settings,
-    status::{PermissionKind, SettingsPane},
-};
+use isthmus_input::{InputService, Preset, PresetTarget, ServiceOptions, Settings};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -69,14 +66,6 @@ impl Input {
 
     pub fn action(&self, action: &str, id: Option<&str>) -> Result<()> {
         match action {
-            "permission" => {
-                self.service
-                    .request_permission(PermissionKind::Accessibility);
-            }
-            "settings" => self
-                .service
-                .open_settings_pane(SettingsPane::Accessibility)
-                .map_err(|_| Failure::Unsupported)?,
             "probe" => self
                 .service
                 .begin_layout_probe(id.ok_or(Failure::Source)?)

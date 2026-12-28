@@ -17,6 +17,7 @@ final class DesktopActions {
     let time = ProcessInfo.processInfo.systemUptime
   }
   private var previous: Selection?
+  private lazy var permissions = PermissionPanel()
   private let channel: FlutterMethodChannel
 
   init(_ controller: FlutterViewController) {
@@ -69,10 +70,9 @@ final class DesktopActions {
         reply(nil)
       case "ocr":
         self.recognize(reply)
-      case "accessibility":
-        NSWorkspace.shared.open(URL(string:
-          "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-        reply(nil)
+      case "accessibility", "screenRecording":
+        let kind: PermissionPanel.Permission = call.method == "accessibility" ? .accessibility : .screen
+        reply(self.permissions.present(kind, zh: call.arguments as? Bool == true))
       default: reply(FlutterMethodNotImplemented)
       }
     }

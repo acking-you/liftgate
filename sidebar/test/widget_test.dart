@@ -367,9 +367,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(c.hasIncoming, isFalse);
       expect(backend.starts.last['turn']['text'], 'second selection');
+      c.importText('withdraw before send', fromSelection: true);
+      await tester.pumpAndSettle();
+      expect(c.translation.queued, isTrue);
+      c.toggleAutoTranslate(false);
+      expect(c.translation.queued, isFalse);
       backend.complete();
       await tester.pumpAndSettle();
-      c.toggleAutoTranslate(false);
       c.importText('only fill', fromSelection: true);
       await tester.pumpAndSettle();
       expect(c.translation.editor.text, 'only fill');
@@ -570,6 +574,14 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       final file = File('${dir.path}/sidebar/prefs.json')
         ..createSync(recursive: true);
+      final store = PreferencesStore(file.parent);
+      file.deleteSync();
+      expect(store.selectionPreferences(), (enabled: true, automatic: true));
+      file.writeAsStringSync('{"selection_enabled":true}');
+      expect(store.selectionPreferences(), (enabled: true, automatic: false));
+      file.writeAsStringSync('{bad');
+      expect(store.selectionPreferences(), (enabled: false, automatic: false));
+      expect(file.readAsStringSync(), '{bad');
       const data = {
         'locale_zh': true,
         'target_override': 'office',
@@ -625,7 +637,6 @@ void main() {
       );
       // A readable preferences file whose lock cannot be opened must not
       // resurrect the session retired by a successful gateway reset.
-      final store = PreferencesStore(file.parent);
       const target = (selected: null, origin: 'https://example.test');
       const old = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
       store.update((p) => p['translation_session:${target.origin}'] = old);

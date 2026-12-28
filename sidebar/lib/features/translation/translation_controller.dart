@@ -17,6 +17,7 @@ typedef _Draft = ({
   String language,
   String purpose,
   bool independent,
+  bool automaticSelection,
   DateTime expires,
 });
 
@@ -171,7 +172,10 @@ class TranslationController extends ChangeNotifier {
   // Only a fresh shortcut selection can opt in. The normal draft,
   // clipboard, drops and OCR never arm an automatic submission.
   bool _submitSelection = false;
-  void cancelSelectionSubmission() => _submitSelection = false;
+  void cancelSelectionSubmission() {
+    _submitSelection = false;
+    if (_queued?.automaticSelection == true) withdraw();
+  }
 
   void translateSelection() {
     if (composing) return;
@@ -179,7 +183,7 @@ class TranslationController extends ChangeNotifier {
     if (loading) {
       _submitSelection = true;
     } else if (catalogError == null) {
-      submit();
+      submit(automaticSelection: true);
     }
   }
 
@@ -236,7 +240,7 @@ class TranslationController extends ChangeNotifier {
     } else {
       notifyListeners();
     }
-    if (submitPending) submit();
+    if (submitPending) submit(automaticSelection: true);
   }
 
   void choose(Model next) {
@@ -372,7 +376,7 @@ class TranslationController extends ChangeNotifier {
     }
   }
 
-  void submit() {
+  void submit({bool automaticSelection = false}) {
     _submitSelection = false;
     if (!canSubmit || composing) return;
     final draft = (
@@ -383,6 +387,7 @@ class TranslationController extends ChangeNotifier {
       language: language,
       purpose: purpose,
       independent: independent,
+      automaticSelection: automaticSelection,
       expires: DateTime.now().add(const Duration(minutes: 2)),
     );
     withdrawn = false;

@@ -334,9 +334,6 @@ class SidebarController extends ChangeNotifier {
     }
   }
 
-  Future<void> openAccessibility() =>
-      DesktopController.platform.invokeMethod<void>('accessibility');
-
   Timer? _dropEnd;
 
   void setDrag(bool active) {
@@ -413,8 +410,9 @@ class SidebarController extends ChangeNotifier {
     if (_shell case final NativeDesktopShell shell) {
       desktop.sessionActive = shell.sessionActive;
       shell.onDrag = setDrag;
-      selectionEnabled = _store?.read('selection_enabled') != false;
-      autoTranslate = _store?.read('auto_translate_selection') != false;
+      final selection = _store?.selectionPreferences();
+      selectionEnabled = selection?.enabled ?? false;
+      autoTranslate = selection?.automatic ?? false;
       shortcut.load(_store);
       shell.onSessionLock = (locked) {
         if (!locked) {

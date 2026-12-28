@@ -37,8 +37,10 @@ already be assigned. The tray menu lists the shortcut when available.
   **Restore dock position** in Settings to return to the configured edge.
 - On macOS and Windows, press **Ctrl + \`** (backtick) to focus **Translate**
   even with the bar hidden. Click **Settings → Translation shortcut** to record
-  another combination, disable it or restore the default. The shortcut sends
-  selected text to the current model by default. With no selection it opens
+  another combination, disable it or restore the default. New installs send
+  selected text to the current model. Upgrades preserve existing preferences.
+  On macOS, launch with lg 0.3.69 or later and grant Accessibility to Liftgate
+  Sidebar. With no selection the shortcut opens
   the editor. A manual draft is protected by a confirmation. If another app owns the shortcut, change it or
   quit that app and retry. You can also open Translate from the home panel or tray.
   Check the gateway and model,

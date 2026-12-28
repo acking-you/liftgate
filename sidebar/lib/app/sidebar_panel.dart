@@ -55,13 +55,7 @@ class ExpandedPanel extends StatelessWidget {
         Column(
           children: [
             if (c.needsAccessibility && c.selectionEnabled)
-              DeskButton(
-                zh
-                    ? '允许辅助功能以开启划词翻译'
-                    : 'Allow Accessibility to translate selections',
-                c.openAccessibility,
-                primary: true,
-              ),
+              PermissionButton(zh, primary: true),
             if (c.hasIncoming)
               Row(
                 children: [

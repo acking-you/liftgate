@@ -58,7 +58,7 @@ final class SidebarInteraction {
       guard NSEvent.pressedMouseButtons & 1 != 0 else { self.stop(); return }
       guard self.drag.changeCount != self.generation else { return }
       self.generation = self.drag.changeCount
-      self.show(self.drag.availableType(from: [.fileURL]) != nil)
+      self.show(self.drag.availableType(from: [PermissionPanel.dragType, .fileURL]) == .fileURL)
     }
     tracking = timer
     RunLoop.main.add(timer, forMode: .common)
