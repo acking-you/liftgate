@@ -122,6 +122,15 @@ class _TranslatingGateway extends _FakeBackend implements TranslationBackend {
 }
 
 class _RecordingDesktopShell implements DesktopShell {
+  final dragChanges = <bool>[];
+  @override
+  Future<void> watchDrags(bool enabled) async {
+    if (rejectDrags) throw StateError('monitor unavailable');
+    dragChanges.add(enabled);
+  }
+
+  bool rejectDrags = false;
+
   int hides = 0;
   @override
   void hide() => hides++;
@@ -446,6 +455,7 @@ void main() {
         'dock_placement': 'bottom-right',
       };
       file.writeAsStringSync(jsonEncode(data));
+      final shell = _RecordingDesktopShell();
       Future<SidebarController> launch(List<String> args) async {
         final c = SidebarController(
           launchConfig: SidebarLaunchConfig.fromArgs([
@@ -453,7 +463,7 @@ void main() {
             dir.path,
             ...args,
           ]),
-          shell: _RecordingDesktopShell(),
+          shell: shell,
           createBackend: () => _FakeBackend(),
           systemIsZhResolver: () => false,
         );
@@ -499,6 +509,24 @@ void main() {
       store.update((p) => p['translation_session:${target.origin}'] = old);
       final lock = File('${file.path}.lock')..deleteSync();
       Directory(lock.path).createSync();
+      // The same failed lock must leave both the setting and the native
+      // watch unchanged, for both enabling and disabling drag previews.
+      await reopened.toggleDragHints(false);
+      expect(reopened.dragHints, isTrue);
+      expect(shell.dragChanges, isEmpty);
+      expect(store.read('drag_hints'), isNull);
+      Directory(lock.path).deleteSync();
+      reopened.setDrag(true);
+      await reopened.toggleDragHints(false);
+      expect(reopened.desktop.showDrop, isFalse);
+      expect(shell.dragChanges, [false]);
+      lock.deleteSync();
+      Directory(lock.path).createSync();
+      await reopened.toggleDragHints(true);
+      expect(reopened.dragHints, isFalse);
+      expect(shell.dragChanges, [false]);
+      expect(store.read('drag_hints'), isFalse);
+
       final backend = _TranslatingGateway();
       final controller = TranslationController(store)..attach(backend, target);
       addTearDown(controller.dispose);
@@ -512,6 +540,18 @@ void main() {
       backend.complete();
       await Future<void>.value();
       Directory(lock.path).deleteSync();
+
+      shell.rejectDrags = true;
+      await reopened.toggleDragHints(true);
+      expect(reopened.dragHints, isFalse);
+      expect(reopened.dragUnavailable, isTrue);
+      expect(store.read('drag_hints'), isFalse);
+      shell.rejectDrags = false;
+      await reopened.toggleDragHints(true);
+      expect(reopened.dragHints, isTrue);
+      expect(reopened.dragUnavailable, isFalse);
+      expect(shell.dragChanges, [false, true]);
+      expect(store.read('drag_hints'), isTrue);
 
       file.writeAsStringSync('invalid user data');
       reopened.togglePinned();

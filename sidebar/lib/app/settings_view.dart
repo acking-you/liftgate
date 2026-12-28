@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../config/sidebar_config.dart';
+import '../features/desktop/widgets.dart' show Note;
 import '../theme/desktop_theme.dart';
 import '../ui/panel_button.dart';
 import '../ui/panel_row.dart';
@@ -30,6 +31,11 @@ class SettingsSheet extends StatelessWidget {
               c.dragHints,
               c.toggleDragHints,
             ),
+            if (c.dragUnavailable)
+              Note(
+                zh ? '系统拖放提示不可用，可重新开启或把文件拖到已显示的悬浮条。' : 'Drag preview unavailable. Retry or drop onto the visible bar.',
+                warning: true,
+              ),
           ],
           PanelButton(
             onTap: c.openDevices,

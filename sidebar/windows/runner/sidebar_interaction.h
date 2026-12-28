@@ -21,7 +21,10 @@ class SidebarInteraction {
         if (GetForegroundWindow() == window_) SetFocus(view);
       } else if (call.method_name() == "watch") {
         const auto enabled = std::get_if<bool>(call.arguments());
-        Watch(enabled && *enabled);
+        if (!Watch(enabled && *enabled)) {
+          reply->Error("drag_unavailable", "Windows could not monitor all drag sources.");
+          return;
+        }
       } else {
         reply->NotImplemented();
         return;
@@ -31,7 +34,7 @@ class SidebarInteraction {
   }
 
   ~SidebarInteraction() {
-    Watch(false);
+    StopWatching();
     channel_.SetMethodCallHandler(nullptr);
   }
 
@@ -80,7 +83,7 @@ class SidebarInteraction {
     }
   }
 
-  void Watch(bool enabled) {
+  void StopWatching() {
     if (drag_hook_) UnhookWinEvent(drag_hook_);
     if (capture_hook_) UnhookWinEvent(capture_hook_);
     drag_hook_ = capture_hook_ = nullptr;
@@ -88,13 +91,27 @@ class SidebarInteraction {
     KillTimer(window_, kTimer);
     visible_ = false;
     source_ = nullptr;
-    if (!enabled) return;
-    current_ = this;
+  }
+
+  bool Watch(bool enabled) {
+    if (!enabled) {
+      StopWatching();
+      return true;
+    }
+    if (drag_hook_ && capture_hook_) return true;
     constexpr DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     drag_hook_ = SetWinEventHook(EVENT_SYSTEM_DRAGDROPSTART, EVENT_SYSTEM_DRAGDROPEND,
                                  nullptr, OnDrag, 0, 0, flags);
     capture_hook_ = SetWinEventHook(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND,
                                     nullptr, OnDrag, 0, 0, flags);
+    // The two sources cover different applications. Do not report an
+    // enabled switch when only one of them could be registered.
+    if (!drag_hook_ || !capture_hook_) {
+      StopWatching();
+      return false;
+    }
+    current_ = this;
+    return true;
   }
 
   void Show(bool active) {

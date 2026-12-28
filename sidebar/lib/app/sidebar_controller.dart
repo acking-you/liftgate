@@ -103,7 +103,7 @@ class SidebarController extends ChangeNotifier {
     if (_shell case final NativeDesktopShell shell) {
       if (!shell.ownsDesktop && desktop.owner) {
         shell.ownsDesktop = true;
-        _startInteractions(shell);
+        _startInteractions();
       }
       shell.setWide(
         desktop.wide &&
@@ -124,10 +124,10 @@ class SidebarController extends ChangeNotifier {
   bool recordingShortcut = false;
   bool dragHints = true;
 
-  void _startInteractions(NativeDesktopShell shell) {
+  void _startInteractions() {
     if (!desktop.connectable) return;
     bindShortcut(shortcut.accelerator, persist: false);
-    if (dragHints) unawaited(shell.watchDrags(true));
+    if (dragHints) unawaited(_applyDragHints(true, startup: true));
   }
 
   void _translateShortcut() {
@@ -176,20 +176,54 @@ class SidebarController extends ChangeNotifier {
     }
   }
 
-  Future<void> toggleDragHints(bool enabled) async {
-    if (_shell case final NativeDesktopShell shell) {
+  bool _savingDragHints = false;
+
+  bool dragUnavailable = false;
+
+  Future<void> toggleDragHints(bool enabled) => _applyDragHints(enabled);
+
+  Future<void> _applyDragHints(bool enabled, {bool startup = false}) async {
+    if (_disposed || _savingDragHints || (!startup && enabled == dragHints)) {
+      return;
+    }
+    final prefs = startup ? null : _store;
+    _savingDragHints = true;
+    try {
+      // A failed lock or write must not change the live watcher. Remember
+      // the saved value separately as another instance can edit this file.
+      Object? previous;
+      prefs?.update((p) {
+        previous = p['drag_hints'];
+        p['drag_hints'] = enabled;
+      });
       try {
-        await shell.watchDrags(enabled);
-        if (_disposed) return;
-        _store?.update((p) => p['drag_hints'] = enabled);
-        dragHints = enabled;
-        if (!enabled) finishDrop();
-        notifyListeners();
+        await _shell.watchDrags(enabled);
       } catch (_) {
-        if (!_disposed) {
-          showToast(zh ? '无法设置拖放提示' : 'Could not change drop hints');
+        if (enabled) {
+          dragHints = false;
+          dragUnavailable = true;
         }
+        prefs?.update((p) {
+          if (p['drag_hints'] != enabled) return;
+          if (previous == null) {
+            p.remove('drag_hints');
+          } else {
+            p['drag_hints'] = previous;
+          }
+        });
+        rethrow;
       }
+      if (_disposed) return;
+      dragHints = enabled;
+      dragUnavailable = false;
+      if (!enabled) finishDrop();
+      notifyListeners();
+    } catch (_) {
+      if (!_disposed) {
+        showToast(zh ? '无法设置拖放提示' : 'Could not change drop hints');
+      }
+    } finally {
+      _savingDragHints = false;
     }
   }
 
@@ -306,6 +340,7 @@ class SidebarController extends ChangeNotifier {
 
   Future<void> initialize() async {
     _prefs = _store?.load() ?? const SidebarPrefs();
+    dragHints = _store?.read('drag_hints') != false;
     // An explicit launch must always reveal something, even in tray mode.
     if (!_prefs.showCompactBar) _expanded = true;
     _prefs = _prefs.copyWith(
@@ -320,7 +355,6 @@ class SidebarController extends ChangeNotifier {
       desktop.addListener(_desktopChanged);
       shell.ownsDesktop = desktop.owner;
       shell.onDrag = _dragChanged;
-      dragHints = _store?.read('drag_hints') != false;
       selectionEnabled = _store?.read('selection_enabled') == true;
       shortcut.load(_store);
       shell.onLock = () {
@@ -381,8 +415,8 @@ class SidebarController extends ChangeNotifier {
     );
     if (_disposed) return;
 
-    if (_shell case final NativeDesktopShell shell when desktop.owner) {
-      _startInteractions(shell);
+    if (native && desktop.owner) {
+      _startInteractions();
     }
     await gateway.start(
       target: _prefs.targetOverride,

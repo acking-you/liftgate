@@ -37,6 +37,8 @@ abstract interface class DesktopShell {
 
   Future<void> updateTraySummary(String? summaryText, {required bool zh});
 
+  Future<void> watchDrags(bool enabled);
+
   void hide();
 
   /// End the process after the app has disposed features and native handles.
@@ -139,8 +141,10 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
   ValueChanged<bool>? onDrag;
   static const _interaction = MethodChannel('liftgate/sidebar/interaction');
 
+  @override
   Future<void> watchDrags(bool enabled) async {
     if (!Platform.isWindows && !Platform.isMacOS) return;
+    await _interaction.invokeMethod<void>('watch', enabled);
     _interaction.setMethodCallHandler(
       enabled
           ? (call) async {
@@ -150,7 +154,6 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
             }
           : null,
     );
-    await _interaction.invokeMethod<void>('watch', enabled);
   }
 
   bool get focused => _window?.isFocused == true;

@@ -17,7 +17,10 @@ final class SidebarInteraction {
     channel.setMethodCallHandler { [weak self, weak window] call, reply in
       switch call.method {
       case "watch":
-        self?.watch(call.arguments as? Bool == true)
+        guard self?.watch(call.arguments as? Bool == true) == true else {
+          reply(FlutterError(code: "drag_unavailable", message: "Drag monitor unavailable", details: nil))
+          return
+        }
       case "focus":
         window?.activateForInput()
       default:
@@ -28,16 +31,18 @@ final class SidebarInteraction {
     }
   }
 
-  private func watch(_ enabled: Bool) {
+  private func watch(_ enabled: Bool) -> Bool {
+    if enabled && monitor != nil { return true }
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
     stop()
-    guard enabled else { return }
+    guard enabled else { return true }
     monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged]) {
       [weak self] event in
       guard let self else { return }
       if event.type == .leftMouseDown || self.tracking == nil { self.track() }
     }
+    return monitor != nil
   }
 
   private func track() {
