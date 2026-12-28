@@ -20,6 +20,7 @@ final class SidebarInteraction {
         let state = CGSessionCopyCurrentDictionary() as? [String: Any]
         reply(state?["kCGSSessionOnConsoleKey"] as? Bool == true &&
               state?["CGSSessionScreenIsLocked"] as? Bool != true)
+        return
       case "watch":
         guard self?.watch(call.arguments as? Bool == true) == true else {
           reply(FlutterError(code: "drag_unavailable", message: "Drag monitor unavailable", details: nil))
