@@ -94,6 +94,14 @@ class ShortcutSetting extends StatelessWidget {
             c.selectionEnabled,
             c.toggleSelection,
           ),
+        if (key.enabled && c.selectionEnabled)
+          SettingToggle(
+            zh
+                ? '将选中文字直接发送到当前翻译模型'
+                : 'Send selection directly to the translation model',
+            c.autoTranslate,
+            c.toggleAutoTranslate,
+          ),
       ],
     );
   }

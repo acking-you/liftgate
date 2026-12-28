@@ -57,6 +57,12 @@ class DevicesView extends StatelessWidget {
         if (d.error case final e?) Note(explain(e, zh), warning: true),
         if (d.pair case final p?)
           if (p['stage'] != 'paired') PairingCard(d, p),
+        if (d.paused)
+          DeskButton(
+            zh ? '已暂停 · 恢复剪贴板、键鼠与唤醒' : 'Resume clipboard, input and wake',
+            () => d.run('resume'),
+            primary: true,
+          ),
         if (d.peers.isEmpty)
           Note(zh ? '正在查找附近设备…' : 'Looking for nearby devices…'),
         if (paired.isEmpty)
@@ -65,7 +71,7 @@ class DevicesView extends StatelessWidget {
           ),
         Section(zh ? '设备与权限' : 'Devices & permissions'),
         Note(
-          zh ? '配对后按设备开启收件或剪贴板，仅本次服务有效。请勿复制敏感资料，无法识别所有密码。' : 'Allow files and text separately for this run. Some secrets cannot be detected.',
+          zh ? '收件与剪贴板权限按设备保存，重启后恢复。请勿复制敏感资料，无法识别所有密码。' : 'Permissions are saved per device and restored on restart. Some secrets cannot be detected.',
         ),
         for (final p in [
           ...paired,
@@ -105,7 +111,7 @@ class DevicesView extends StatelessWidget {
           ),
           Note(peerLabel(p, zh)),
           if (p['paired'] == true) ...[
-            _direction(context, p, sharing[p['id']] ?? 0),
+            if (!d.paused) _direction(context, p, sharing[p['id']] ?? 0),
             SettingToggle(
               zh ? '自动收取文件' : 'Receive files automatically',
               d.link?['inbox']?.contains(p['id']) == true,
@@ -116,8 +122,8 @@ class DevicesView extends StatelessWidget {
                       zh,
                       zh ? '允许自动收件' : 'Allow incoming files',
                       zh
-                          ? '允许 ${p["name"]} 将文件保存到 ${s["receiveDir"]}。关闭时会停止正在接收的任务。'
-                          : 'Allow ${p["name"]} to save files to ${s["receiveDir"]}. Turning this off stops incoming transfers.',
+                          ? '允许 ${p["name"]} 将文件保存到 ${s["receiveDir"]}。重启后仍有效，关闭时会停止正在接收的任务。'
+                          : 'Allow ${p["name"]} to save files to ${s["receiveDir"]}. Persists after restart. Turning this off stops incoming transfers.',
                     )) {
                   return;
                 }
@@ -154,7 +160,7 @@ class DevicesView extends StatelessWidget {
               warning: true,
             ),
           DeskButton(
-            zh ? '暂停全部同步' : 'Pause all clipboard sharing',
+            zh ? '关闭全部剪贴板同步' : 'Turn off all clipboard sharing',
             () => d.run('pause_sharing'),
           ),
         ],
@@ -198,7 +204,7 @@ class DevicesView extends StatelessWidget {
             context,
             zh,
             zh ? '关闭连接' : 'Stop connections',
-            zh ? '正在进行的传输将停止。配对关系和已收文件会保留。' : 'Active transfers will stop. Keep pairings and received files.',
+            zh ? '停止传输并撤销收件和剪贴板权限，保留配对与已收文件。' : 'Stop transfers and revoke file and clipboard permissions. Keep pairings and files.',
           )) {
             await d.run('disable');
           }
@@ -226,8 +232,8 @@ class DevicesView extends StatelessWidget {
               zh,
               zh ? '授权剪贴板' : 'Allow clipboard',
               zh
-                  ? '仅授权 ${p["name"]}。发送会读取新复制的文字，接收会替换本机剪贴板。请先暂停其他同步工具，避免重复覆盖或转发敏感内容。'
-                  : 'Only for ${p["name"]}. Sending reads new copies. Receiving replaces your clipboard. Pause other sync tools to avoid overwrites or forwarding sensitive text.',
+                  ? '仅授权 ${p["name"]}。重启和解锁后恢复。发送会读取新复制的文字，接收会替换本机剪贴板。请先暂停其他同步工具，避免重复覆盖或转发敏感内容。'
+                  : 'Only for ${p["name"]}. Resumes after restart and unlock. Sending reads new copies. Receiving replaces your clipboard. Pause other sync tools to avoid overwrites or forwarding sensitive text.',
             )) {
           return;
         }

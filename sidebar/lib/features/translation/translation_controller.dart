@@ -166,6 +166,20 @@ class TranslationController extends ChangeNotifier {
     changed();
   }
 
+  // Only a fresh shortcut selection can opt in. The normal draft,
+  // clipboard, drops and OCR never arm an automatic submission.
+  bool _submitSelection = false;
+  void cancelSelectionSubmission() => _submitSelection = false;
+
+  void translateSelection() {
+    if (purpose != 'translate' || busy || composing) return;
+    if (loading) {
+      _submitSelection = true;
+    } else if (catalogError == null) {
+      submit();
+    }
+  }
+
   Future<void> refresh({bool manual = false}) async {
     final client = _client;
     if (_disposed || loading || client == null || _target == null) return;
@@ -208,12 +222,18 @@ class TranslationController extends ChangeNotifier {
         choices.where((m) => m == model).firstOrNull ??
         choices.where((m) => '${m.provider}/${m.id}' == saved).firstOrNull ??
         choices.firstOrNull;
+    final submitPending =
+        _submitSelection &&
+        catalogError == null &&
+        (model == null || model == next);
+    _submitSelection = false;
     if (model != next) {
       model = next;
       changed();
     } else {
       notifyListeners();
     }
+    if (submitPending) submit();
   }
 
   void choose(Model next) {
@@ -247,6 +267,7 @@ class TranslationController extends ChangeNotifier {
   }
 
   void changed({bool edit = false}) {
+    _submitSelection = false;
     if (edit) {
       selectionToken = null;
       source = null;
@@ -348,6 +369,7 @@ class TranslationController extends ChangeNotifier {
   }
 
   void submit() {
+    _submitSelection = false;
     if (!canSubmit || composing) return;
     final draft = (
       version: _version,

@@ -17,7 +17,84 @@ use crate::store::{self, PEERS_FILE, PairedPeer, PeerOs, SETTINGS_FILE};
 /// How many seconds the news of a pairing may take to reach both sides.
 const PAIRING_SETTLES: u64 = 10;
 
+// Store consent with the pinned peer so both local and remote unpair
+// remove it in the very same peers.json write. Live grants stay ephemeral.
+const INBOX: &str = "sidebarInbox";
+const SEND: &str = "sidebarSend";
+const RECEIVE: &str = "sidebarReceive";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Permissions {
+    pub inbox: bool,
+    pub send: bool,
+    pub receive: bool,
+}
+impl Permissions {
+    fn read(peer: &PairedPeer) -> Self {
+        let allowed = |key: &str| peer.unknown.get(key).and_then(|v| v.as_bool()) == Some(true);
+        Self {
+            inbox: allowed(INBOX),
+            send: allowed(SEND),
+            receive: allowed(RECEIVE),
+        }
+    }
+    fn write(self, peer: &mut PairedPeer) {
+        for (key, enabled) in [
+            (INBOX, self.inbox),
+            (SEND, self.send),
+            (RECEIVE, self.receive),
+        ] {
+            if enabled {
+                peer.unknown.insert(key.to_owned(), true.into());
+            } else {
+                peer.unknown.remove(key);
+            }
+        }
+    }
+}
+
 impl LinkService {
+    pub fn permissions(&self) -> Vec<(DeviceId, Permissions)> {
+        self.core
+            .state
+            .lock()
+            .peers
+            .peers
+            .iter()
+            .filter_map(|peer| {
+                let consent = Permissions::read(peer);
+                (consent != Permissions::default()).then(|| (peer.id.clone(), consent))
+            })
+            .collect()
+    }
+
+    /// None targets all paired peers for a single atomic revocation.
+    pub fn remember(
+        &self,
+        id: Option<&DeviceId>,
+        edit: impl Fn(&mut Permissions),
+    ) -> Result<(), Error> {
+        let mut state = self.core.state.lock();
+        if let Some(id) = id
+            && state.paired(id).is_none()
+        {
+            return Err(Error::NotPaired { id: id.to_string() });
+        }
+        let mut next = state.peers.clone();
+        for peer in &mut next.peers {
+            if id.is_none_or(|id| id == &peer.id) {
+                let mut saved = Permissions::read(peer);
+                edit(&mut saved);
+                saved.write(peer);
+            }
+        }
+        if state.peers != next {
+            store::write(&self.core.data_dir.join(PEERS_FILE), &next)?;
+            state.peers = next;
+        }
+        Ok(())
+    }
+
     /// A pairing authenticates the peer. Auto-receive requires a separate,
     /// in-memory grant which ends with this service or the pairing.
     pub fn set_inbox(&self, peer: &DeviceId, allow: bool) -> Result<(), Error> {
@@ -157,6 +234,10 @@ impl Core {
             addresses,
             unknown,
         };
+        // A fresh handshake must not revive old access, even for the same key.
+        Permissions::default().write(&mut paired);
+        state.grants.remove(peer);
+        state.inbox.remove(peer);
         if let Some(addr) = addr {
             paired.remember(addr);
         }

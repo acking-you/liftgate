@@ -1,7 +1,7 @@
 name: liftgate_sidebar
 description: "Cross-platform Flutter+Rust floating sidebar HUD for Liftgate account instances, plan quotas, and usage analytics."
 publish_to: 'none'
-version: 0.2.2+4
+version: 0.3.0+5
 
 environment:
   sdk: ^3.14.0

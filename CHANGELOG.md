@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Sidebar 0.3.0
+
+- Restore enabled desktop services and per-device file and clipboard permissions on launch. Manual pause survives a restart. Unlocking restores only services that were enabled.
+- Follow a dragged file to the display under the pointer. Opt in to translate selected text directly from the shortcut. Standalone Isthmus settings and pairings stay separate.
+
 ### Sidebar 0.2.2
 
 - On macOS and Windows, press Ctrl + backtick to focus Translate. Change or disable the shortcut in Settings. Confirming an input method candidate no longer submits the draft.

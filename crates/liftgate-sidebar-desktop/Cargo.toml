@@ -17,6 +17,7 @@ isthmus-core.workspace = true
 isthmus-language.workspace = true
 isthmus-link-protocol.workspace = true
 isthmus-link.workspace = true
+liftgate-sidebar-resume.workspace = true
 isthmus-pasteboard.workspace = true
 serde.workspace = true
 serde_json.workspace = true

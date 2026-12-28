@@ -11,6 +11,7 @@ on:
       - "crates/liftgate-sidebar-core/**"
       - "crates/liftgate-sidebar-ffi/**"
       - "crates/liftgate-sidebar-desktop/**"
+      - "crates/liftgate-sidebar-resume/**"
       - "crates/liftgate-sidebar-startup/**"
       - "crates/liftgate-translation/**"
       - "deps/isthmus-link/**"

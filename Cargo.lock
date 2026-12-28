@@ -3152,6 +3152,7 @@ dependencies = [
  "isthmus-link-protocol",
  "isthmus-pasteboard",
  "isthmus-state-file",
+ "liftgate-sidebar-resume",
  "objc2",
  "objc2-app-kit",
  "serde",
@@ -3211,6 +3212,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "liftgate-sidebar-resume"
+version = "0.3.68"
+dependencies = [
+ "isthmus-state-file",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -274,6 +274,26 @@ void main() {
       c.toggleSelection(false);
       expect(c.hasIncoming, isFalse);
       expect(c.translation.editor.text, 'E');
+      // Automatic submission is scoped to an opted-in selection, never
+      // a stale import or a subsequent edit while the catalog is loading.
+      c.toggleSelection(true);
+      c.toggleAutoTranslate(true);
+      c.translation.clear();
+      c.importText('selection', fromSelection: true);
+      c.translation.editor.text = 'manual';
+      c.translation.changed(edit: true);
+      await tester.pumpAndSettle();
+      expect(backend.starts, hasLength(3));
+      c.translation.clear();
+      c.importText('file');
+      await tester.pumpAndSettle();
+      expect(backend.starts, hasLength(3));
+      c.translation.clear();
+      c.importText('selected', fromSelection: true);
+      await tester.pumpAndSettle();
+      expect(backend.starts.last['turn']['text'], 'selected');
+      backend.complete();
+      await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox());
     },
   );

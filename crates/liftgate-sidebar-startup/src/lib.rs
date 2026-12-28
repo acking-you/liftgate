@@ -48,7 +48,7 @@ mod platform {
         format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>Label</key><string>dev.liftgate.sidebar</string>
-<key>ProgramArguments</key><array><string>{}</string><string>--state-dir</string><string>{}</string><string>sidebar</string></array>
+<key>ProgramArguments</key><array><string>{}</string><string>--state-dir</string><string>{}</string><string>sidebar</string><string>--foreground</string></array>
 <key>RunAtLoad</key><true/></dict></plist>
 "#,
             escape(cli),
@@ -120,7 +120,17 @@ pub fn enabled(root: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     let cli = fs::read_to_string(marker)?;
-    Ok(platform::get()? == Some(command(root, Path::new(&cli))?))
+    let Some(registered) = platform::get()? else {
+        return Ok(false);
+    };
+    let expected = command(root, Path::new(&cli))?;
+    // Older LaunchAgents did not wait for the child. Keep recognizing only
+    // an exact owned registration so disabling or uninstalling still works.
+    #[cfg(target_os = "macos")]
+    if registered == expected.replace("<string>--foreground</string></array>", "</array>") {
+        return Ok(true);
+    }
+    Ok(registered == expected)
 }
 pub fn disable(root: &Path) -> io::Result<()> {
     if enabled(root)? {

@@ -24,7 +24,7 @@ pub fn recover(root: &Path) -> Result<()> {
     Ok(())
 }
 impl Input {
-    pub fn start(root: &Path) -> Result<Self> {
+    pub fn start(root: &Path, resume: bool) -> Result<Self> {
         recover(root)?;
         let guard = legacy("instance.lock")?;
         let path = root.join("settings.json");
@@ -34,8 +34,10 @@ impl Input {
         if saved.version != isthmus_input::settings::SETTINGS_VERSION {
             return Err(Failure::Restore);
         }
-        saved.enabled = false;
-        isthmus_state_file::write(&path, &saved).map_err(|_| Failure::Restore)?;
+        if !resume && saved.enabled {
+            saved.enabled = false;
+            isthmus_state_file::write(&path, &saved).map_err(|_| Failure::Restore)?;
+        }
         let service = InputService::start(ServiceOptions {
             data_dir: root.to_owned(),
             on_change: None,

@@ -40,6 +40,16 @@ class DesktopController extends ChangeNotifier {
   bool get owner => _state['owner'] == true;
   bool get preparing => _state['preparing'] == true;
   bool get recovery => _state['recovery'] == true;
+  bool get paused => _state['paused'] == true;
+
+  // Calls run in separate FFI isolates. Preserve the OS event order even
+  // if the user unlocks before the clipboard watcher has stopped.
+  Future<void> _session = Future.value();
+  void session(bool locked) {
+    if (!owner) return;
+    _session = _session.then((_) => run(locked ? 'suspend' : 'unlock'));
+  }
+
   bool get awake => _state['awake'] == true;
   List<MapView> get draft => rows(_state['draft']);
   MapView? get input => _state['input'];
@@ -74,7 +84,10 @@ class DesktopController extends ChangeNotifier {
         .where((v) => v.isNotEmpty)
         .toSet()
         .toList();
-    if (link != null) await run('pause_sharing');
+    if (link != null) {
+      await run('pause_sharing');
+      if (error != null) return;
+    }
     if (_closed) return;
     try {
       if (prefs == null || list.length > 2048) throw const FormatException();

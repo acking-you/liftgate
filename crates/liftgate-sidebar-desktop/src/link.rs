@@ -1,4 +1,4 @@
-//! A Link runtime is created only by an explicit local action. The old
+//! The local user chooses when device connections are enabled. The old
 //! installation's lock is the only file shared with standalone Isthmus.
 use super::{Failure, Result, legacy};
 use isthmus_clipboard::{Access, Pasteboard, SystemPasteboard, Watcher};
@@ -71,13 +71,20 @@ impl Link {
         excluded: Vec<String>,
     ) -> Result<()> {
         self.service.grant(peer, false, false)?;
+        let sending = send || self.service.sharing().iter().any(|(_, s, _)| *s);
+        self.watch(sending, excluded)?;
+        self.service.grant(peer, send, receive)?;
+        Ok(())
+    }
+
+    fn watch(&self, sending: bool, excluded: Vec<String>) -> Result<()> {
         let mut board = super::guard(&self.board);
         // Restart the counter baseline so a newly authorized peer never gets
         // a copy that predates its grant.
         if let Some(old) = board.watcher.take() {
             old.stop()
         }
-        if send || self.service.sharing().iter().any(|(_, s, _)| *s) {
+        if sending {
             let weak = Arc::downgrade(&self.service);
             let watcher =
                 Watcher::start(Arc::new(super::privacy::Filtered(excluded)), move |text| {
@@ -92,9 +99,29 @@ impl Link {
                 })?;
             board.watcher = Some(watcher);
         }
-        self.service.grant(peer, send, receive)?;
         Ok(())
     }
+
+    pub fn restore(&self, excluded: &[String], clipboard: bool) -> Result<()> {
+        let saved = self.service.permissions();
+        for (peer, grant) in &saved {
+            if grant.inbox {
+                self.service.set_inbox(peer, true)?;
+            }
+        }
+        if clipboard {
+            // A single fresh baseline for the whole device set. Do not read
+            // or forward the clipboard that was present while locked.
+            self.watch(saved.iter().any(|(_, grant)| grant.send), excluded.to_vec())?;
+            for (peer, grant) in saved {
+                if grant.send || grant.receive {
+                    self.service.grant(&peer, grant.send, grant.receive)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn request_access(&self) -> Result<()> {
         let board = super::guard(&self.board);
         board

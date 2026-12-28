@@ -55,6 +55,12 @@ class _SystemState extends State<SystemView> {
     final r = await d.call({'login': on});
     if (mounted && r?['login'] != null) {
       setState(() => login = r?['login'] == true);
+    } else if (mounted) {
+      c.showToast(
+        zh
+            ? '无法修改登录启动，请检查安装路径和权限'
+            : 'Could not change startup. Check installation and permissions.',
+      );
     }
   }
 
@@ -70,29 +76,40 @@ class _SystemState extends State<SystemView> {
             () => d.run('claim'),
           ),
         if (d.owner && d.connectable) ...[
-          if (Platform.isMacOS) InputView(d),
-          ExpansionTile(
-            title: Text(zh ? '排除应用' : 'Excluded apps'),
-            children: [
-              Note(
-                zh ? '选区与剪贴板发送会跳过这些前台应用。用逗号分隔，保存后需重新开启同步。' : 'Skip foreground apps for selection and outgoing copies. Separate with commas. Saving pauses sync.',
-              ),
-              DeskField(
-                Platform.isMacOS
-                    ? 'com.apple.Notes, com.apple.mail'
-                    : 'notepad.exe, outlook.exe',
-                zh ? '保存' : 'Save',
-                d.exclude,
-                initial: d.excluded.join(', '),
-              ),
-            ],
-          ),
-          SettingToggle(
-            zh ? '保持唤醒，允许熄屏' : 'Stay awake, allow display sleep',
-            d.awake,
-            (v) => d.run({'awake': v}),
-          ),
           SettingToggle(zh ? '登录时启动' : 'Start at login', login, _login),
+          Note(
+            zh ? '启动后恢复设备连接和已授权的服务。锁屏期间暂停剪贴板、键鼠与唤醒，解锁后恢复。' : 'Restore enabled services on launch. Locking suspends clipboard, input and wake until unlock.',
+          ),
+          if (d.paused)
+            DeskButton(
+              zh ? '恢复剪贴板、键鼠与唤醒' : 'Resume clipboard, input and wake',
+              () => d.run('resume'),
+              primary: true,
+            )
+          else ...[
+            if (Platform.isMacOS) InputView(d),
+            ExpansionTile(
+              title: Text(zh ? '排除应用' : 'Excluded apps'),
+              children: [
+                Note(
+                  zh ? '选区与剪贴板发送会跳过这些前台应用。用逗号分隔，保存后需重新开启同步。' : 'Skip foreground apps for selection and outgoing copies. Separate with commas. Saving pauses sync.',
+                ),
+                DeskField(
+                  Platform.isMacOS
+                      ? 'com.apple.Notes, com.apple.mail'
+                      : 'notepad.exe, outlook.exe',
+                  zh ? '保存' : 'Save',
+                  d.exclude,
+                  initial: d.excluded.join(', '),
+                ),
+              ],
+            ),
+            SettingToggle(
+              zh ? '保持唤醒，允许熄屏' : 'Stay awake, allow display sleep',
+              d.awake,
+              (v) => d.run({'awake': v}),
+            ),
+          ],
           SettingToggle(
             zh ? '静音文件和剪贴板提示' : 'Mute transfer and clipboard alerts',
             d.muted,
@@ -106,11 +123,11 @@ class _SystemState extends State<SystemView> {
               ),
             ),
           ],
-          const Divider(),
-          DeskButton(
-            zh ? '暂停剪贴板、键鼠与唤醒' : 'Pause clipboard, input and wake',
-            () => d.run('pause'),
-          ),
+          if (!d.paused)
+            DeskButton(
+              zh ? '暂停剪贴板、键鼠与唤醒' : 'Pause clipboard, input and wake',
+              () => d.run('pause'),
+            ),
         ],
         const Divider(),
         Section(
@@ -123,7 +140,7 @@ class _SystemState extends State<SystemView> {
           ),
         ),
         Note(
-          'Sidebar · ${const String.fromEnvironment("SIDEBAR_VERSION", defaultValue: "0.2.2-dev")}   CLI · ${version ?? "—"}   Gateway · ${c.gateway.snapshot?.gateway.version ?? "—"}',
+          'Sidebar · ${const String.fromEnvironment("SIDEBAR_VERSION", defaultValue: "0.3.0-dev")}   CLI · ${version ?? "—"}   Gateway · ${c.gateway.snapshot?.gateway.version ?? "—"}',
         ),
         if (check != null) Note(check!),
         Note(

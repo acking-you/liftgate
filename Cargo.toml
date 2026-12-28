@@ -120,6 +120,7 @@ members = [
     "crates/liftgate-sidebar-core",
     "crates/liftgate-sidebar-ffi",
     "crates/liftgate-sidebar-desktop",
+    "crates/liftgate-sidebar-resume",
     "crates/liftgate-sidebar-startup",
     "crates/liftgate-sidebar-release",
     "crates/liftgate-sidebar-install",
@@ -140,6 +141,7 @@ repository = "https://github.com/acking-you/liftgate"
 liftgate-sidebar-startup = { path = "crates/liftgate-sidebar-startup" }
 winreg = "0.56"
 liftgate-sidebar-desktop = { path = "crates/liftgate-sidebar-desktop" }
+liftgate-sidebar-resume = { path = "crates/liftgate-sidebar-resume" }
 isthmus-link = { path = "deps/isthmus-link" }
 isthmus-core = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }
 isthmus-awake = { git = "https://github.com/acking-you/isthmus", rev = "f1cf259f133ab3149c392bee223d8021456b4a6c" }

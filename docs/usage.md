@@ -1071,7 +1071,12 @@ On macOS and Windows, **Ctrl + \`** (backtick) opens the translation editor.
 Change it in **Settings → Translation shortcut**. A file drag can reveal a
 temporary drop target even in tray mode. Drop to stage files, then confirm
 before sending. Open **Clipboard** on the home panel to pair devices and
-grant clipboard and file permissions separately.
+grant clipboard and file permissions separately. They persist until revoked,
+unpaired or connections are disabled. Use **System → Start at login** to
+reopen Sidebar automatically. Locking suspends clipboard sharing, input mappings
+and wake until unlock. A manual pause survives both unlock and restart.
+Only new clipboard copies are shared. Optional automatic translation sends
+selected text to the current model when you invoke the translation shortcut.
 
 By default, the idle scheduler checks an installed Sidebar for stable releases.
 It never installs or restarts Sidebar. Use `lg auto-update disable sidebar` to

@@ -25,8 +25,12 @@ fn until(ready: impl Fn() -> bool) {
 fn only_confirmed_peer_can_receive_and_existing_files_survive() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
-    let a = Link::start(first.path(), true).unwrap();
-    let a = a.service.as_ref();
+    let root = first.path();
+    let mut desktop = Desktop::default();
+    desktop.change(Command::Claim, root, true).unwrap();
+    assert!(desktop.link.is_none());
+    desktop.change(Command::Enable, root, true).unwrap();
+    let a = desktop.linked().unwrap().service.as_ref();
     // Use a synthetic receiver so the test can never replace a user's copy.
     let inbox = second.path().join("inbox");
     fs::create_dir(&inbox).unwrap();
@@ -147,7 +151,7 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
             .any(|t| t.id == id && t.state == TransferState::Done)
     });
     assert_eq!(
-        fs::read(first.path().join("inbox/样例.txt")).unwrap(),
+        fs::read(first.path().join("link/inbox/样例.txt")).unwrap(),
         b"original"
     );
     b.grant(&source.id, false, true).unwrap();
@@ -165,7 +169,53 @@ fn only_confirmed_peer_can_receive_and_existing_files_survive() {
     until(|| guard(&copies).last().is_some_and(|last| last == "new 63"));
     assert!(!guard(&copies).iter().any(|s| s == "paused"));
     assert!(b.status().clipboard.last.unwrap().preview.is_empty());
+    // Restore only confirmed permissions. A locked session never resumes a
+    // manual pause, and a new process must not replay a transfer or a copy.
+    let id = target.id.clone();
+    desktop
+        .change(
+            Command::Inbox {
+                peer: id.clone(),
+                allow: true,
+            },
+            root,
+            true,
+        )
+        .unwrap();
+    desktop
+        .change(
+            Command::Sharing {
+                peer: id.clone(),
+                send: false,
+                receive: true,
+                excluded: vec![],
+            },
+            root,
+            true,
+        )
+        .unwrap();
+    desktop.change(Command::Suspend, root, true).unwrap();
+    assert!(desktop.linked().unwrap().service.sharing().is_empty());
+    desktop.change(Command::Unlock, root, true).unwrap();
+    assert_eq!(
+        desktop.linked().unwrap().service.sharing(),
+        [(id.clone(), false, true)]
+    );
+    desktop.change(Command::Pause, root, true).unwrap();
+    desktop.change(Command::Quit, root, true).unwrap();
+    let mut desktop = Desktop::default();
+    desktop.change(Command::Claim, root, true).unwrap();
+    desktop.change(Command::Suspend, root, true).unwrap();
+    desktop.change(Command::Unlock, root, true).unwrap();
+    let link = &desktop.linked().unwrap().service;
+    assert!(link.sharing().is_empty());
+    assert_eq!(link.inbox_peers(), std::slice::from_ref(&id));
+    assert!(link.status().transfers.is_empty());
+    desktop.change(Command::Resume, root, true).unwrap();
+    let a = &desktop.linked().unwrap().service;
+    assert_eq!(a.sharing(), [(id.clone(), false, true)]);
     a.unpair(&target.id).unwrap();
+    assert!(a.permissions().is_empty());
     assert!(a.sharing().is_empty() && a.inbox_peers().is_empty());
     assert!(a.send(&target.id, vec![file]).is_err());
 }

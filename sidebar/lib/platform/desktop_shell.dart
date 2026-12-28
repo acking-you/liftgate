@@ -137,7 +137,31 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
   na.TrayIcon? _tray;
   na.Shortcut? _shortcut;
   bool ownsDesktop = false;
-  VoidCallback? onLock;
+  ValueChanged<bool>? onSessionLock;
+  bool _locked = false, _disconnected = false;
+  void _session(na.SystemSessionChangeReason reason) {
+    final inactive = _locked || _disconnected;
+    switch (reason) {
+      case na.SystemSessionChangeReason.sessionLock:
+      case na.SystemSessionChangeReason.sessionLogoff:
+        _locked = true;
+      case na.SystemSessionChangeReason.sessionUnlock:
+      case na.SystemSessionChangeReason.sessionLogon:
+        _locked = false;
+      case na.SystemSessionChangeReason.consoleDisconnect:
+      case na.SystemSessionChangeReason.remoteDisconnect:
+        _disconnected = true;
+      case na.SystemSessionChangeReason.consoleConnect:
+      case na.SystemSessionChangeReason.remoteConnect:
+        _disconnected = false;
+      default:
+        return;
+    }
+    if (inactive != (_locked || _disconnected)) {
+      onSessionLock?.call(!inactive);
+    }
+  }
+
   ValueChanged<bool>? onDrag;
   static const _interaction = MethodChannel('liftgate/sidebar/interaction');
 
@@ -159,6 +183,8 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     }
   }
 
+  Timer? _followDrag;
+  na.DisplayId? _dragDisplay;
   bool _wide = false, _drop = false;
   void setWide(bool v) {
     if (v != _wide) {
@@ -170,18 +196,48 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
   void setDrop(bool v) {
     if (v == _drop) return;
     _drop = v;
-    if (_expanded) return;
-    if (_hidden && !v) {
+    _followDrag?.cancel();
+    _dragDisplay = null;
+    if (!v && _hidden) {
       _window?.hide();
       return;
     }
-    // Do not activate the app, change the saved dock or reveal a hidden
-    // panel permanently while another application owns the drag.
-    if (v && _anchor == null) _displayId = null;
+    // Only sample during a drag. Keep the original window anchor intact
+    // when the cursor crosses displays, including different DPI scales.
+    if (v && _screens.getAll().length > 1) {
+      _followDrag = Timer.periodic(const Duration(milliseconds: 80), (_) {
+        if (_cursorDisplay() != _dragDisplay) _placeDrop();
+      });
+    }
+    _placeDrop();
+  }
+
+  void _placeDrop() {
+    if (_drop) _dragDisplay = _cursorDisplay();
     unawaited(
-      applyLayout(placement: _placement, expanded: false, updateFocus: false),
+      applyLayout(
+        placement: _placement,
+        expanded: _expanded,
+        updateFocus: false,
+      ),
     );
   }
+
+  na.DisplayId? _cursorDisplay() {
+    final cursor = _screens.getCursorPosition();
+    return _screens
+        .getAll()
+        .where((d) => _contains(d, Offset(cursor.x, cursor.y)))
+        .firstOrNull
+        ?.id;
+  }
+
+  bool _contains(na.Display d, Offset p) => Rect.fromLTWH(
+    d.position.x,
+    d.position.y,
+    d.size.width,
+    d.size.height,
+  ).contains(p);
 
   @override
   String? get shortcutHint => _shortcut?.isEnabled == true
@@ -227,13 +283,8 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     ];
     if (!_app.requestSingleInstanceLock(id, options)) return false;
     _appListener = _app.addListener((event) {
-      if (event is na.ApplicationSystemSessionChangedEvent &&
-          [
-            na.SystemSessionChangeReason.consoleDisconnect,
-            na.SystemSessionChangeReason.sessionLock,
-            na.SystemSessionChangeReason.sessionLogoff,
-          ].contains(event.sessionChangeReason)) {
-        onLock?.call();
+      if (event is na.ApplicationSystemSessionChangedEvent) {
+        _session(event.sessionChangeReason);
       } else if (event is na.ApplicationSecondInstanceEvent) {
         reopen(SidebarLaunchConfig.fromArgs(event.arguments));
       } else if (event is na.ApplicationReopenedEvent) {
@@ -442,7 +493,10 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
         final handle = _placement.resolvedForHost() == DockPlacement.top
             ? 34.0
             : 38.0;
-        final next = _anchor?.place(area, docked.size, handle) ?? docked;
+        final atAnchor = !_drop || _dragDisplay == _anchor?.display;
+        final next = atAnchor
+            ? _anchor?.place(area, docked.size, handle) ?? docked
+            : docked;
         final old = win.bounds;
         if (old.x != next.left ||
             old.y != next.top ||
@@ -469,23 +523,14 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
     final displays = _screens.getAll();
     if (displays.isEmpty) return null;
     final cursor = _screens.getCursorPosition();
-    bool underCursor(na.Display display) {
-      final origin = display.position;
-      final size = display.size;
-      return Rect.fromLTWH(
-        origin.x,
-        origin.y,
-        size.width,
-        size.height,
-      ).contains(point ?? Offset(cursor.x, cursor.y));
-    }
-
+    final wanted = _dragDisplay ?? _displayId;
+    final position = point ?? Offset(cursor.x, cursor.y);
     final display =
-        displays.where((d) => d.id == _displayId).firstOrNull ??
-        displays.where(underCursor).firstOrNull ??
+        displays.where((d) => d.id == wanted).firstOrNull ??
+        displays.where((d) => _contains(d, position)).firstOrNull ??
         _screens.getPrimary() ??
         displays.first;
-    _displayId = display.id;
+    if (!_drop) _displayId = display.id;
     final area = display.workArea;
     if (area.width > 0 && area.height > 0) {
       return Rect.fromLTWH(area.x, area.y, area.width, area.height);
@@ -553,6 +598,7 @@ class NativeDesktopShell implements DesktopShell, WindowMover {
   @override
   void dispose() {
     _layoutTimer?.cancel();
+    _followDrag?.cancel();
     _blurTimer?.cancel();
     if (Platform.isWindows) _display.setMethodCallHandler(null);
     if (_windowListener case final id?) _window?.removeListener(id);

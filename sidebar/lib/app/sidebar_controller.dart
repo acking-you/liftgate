@@ -88,6 +88,9 @@ class SidebarController extends ChangeNotifier {
     _pending = null;
     if (replace && pending != null) {
       translation.fill(pending.text, pending.token);
+      if (pending.fromSelection && selectionEnabled && autoTranslate) {
+        translation.translateSelection();
+      }
     }
     notifyListeners();
   }
@@ -111,6 +114,18 @@ class SidebarController extends ChangeNotifier {
 
   final shortcut = TranslationShortcut();
   bool selectionEnabled = false;
+  bool autoTranslate = false;
+  void toggleAutoTranslate(bool enabled) {
+    try {
+      _store?.update((p) => p['auto_translate_selection'] = enabled);
+      autoTranslate = enabled;
+      if (!enabled) translation.cancelSelectionSubmission();
+      notifyListeners();
+    } catch (_) {
+      showToast(zh ? '无法保存' : 'Could not save');
+    }
+  }
+
   bool recordingShortcut = false;
   bool dragHints = true;
 
@@ -149,9 +164,13 @@ class SidebarController extends ChangeNotifier {
 
   void toggleSelection(bool enabled) {
     try {
-      _store?.update((p) => p['selection_enabled'] = enabled);
+      _store?.update((p) {
+        p['selection_enabled'] = enabled;
+        if (!enabled) p.remove('auto_translate_selection');
+      });
       selectionEnabled = enabled;
       if (!enabled) {
+        autoTranslate = false;
         _lockEpoch++;
         _discardSelection();
       }
@@ -215,6 +234,7 @@ class SidebarController extends ChangeNotifier {
   void _discardSelection() {
     _expireSelection?.cancel();
     if (_pending?.fromSelection == true) _pending = null;
+    translation.cancelSelectionSubmission();
     translation.expireSelection();
     unawaited(
       DesktopController.platform
@@ -349,15 +369,21 @@ class SidebarController extends ChangeNotifier {
       shell.ownsDesktop = desktop.owner;
       shell.onDrag = setDrag;
       selectionEnabled = _store?.read('selection_enabled') == true;
+      autoTranslate =
+          selectionEnabled && _store?.read('auto_translate_selection') == true;
       shortcut.load(_store);
-      shell.onLock = () {
+      shell.onSessionLock = (locked) {
+        if (!locked) {
+          desktop.session(false);
+          return;
+        }
         _lockEpoch++;
         finishDrop();
         _discardSelection();
         _pending = null;
         translation.lock();
         setExpanded(false);
-        unawaited(desktop.run('pause'));
+        desktop.session(true);
       };
     }
     await _shell.initialize(
@@ -472,6 +498,7 @@ class SidebarController extends ChangeNotifier {
     _expanded = next;
     if (!next) {
       if (page == PanelPage.translation) {
+        translation.cancelSelectionSubmission();
         translation.focus.unfocus();
       } else if (page != PanelPage.files && page != PanelPage.devices) {
         _pages.length = 1;
@@ -515,6 +542,9 @@ class SidebarController extends ChangeNotifier {
 
   void showPage(PanelPage next) {
     if (page != next) {
+      if (page == PanelPage.translation) {
+        translation.cancelSelectionSubmission();
+      }
       final index = _pages.indexOf(next);
       if (index >= 0) {
         _pages.length = index + 1;
@@ -532,6 +562,9 @@ class SidebarController extends ChangeNotifier {
 
   void back() {
     if (_pages.length > 1) {
+      if (page == PanelPage.translation) {
+        translation.cancelSelectionSubmission();
+      }
       _pages.removeLast();
       _desktopChanged();
     } else if (gateway.selectedInstance != null) {

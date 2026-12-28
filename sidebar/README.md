@@ -58,12 +58,15 @@ already be assigned. The tray menu lists the shortcut when available.
 - Open **Clipboard** from the home panel or **Devices & clipboard** from
   the tray. Quit standalone Isthmus, enable connections on both computers, compare the
   pairing digits, then enable automatic receipt on the receiving computer
-  for that peer. Each run starts with incoming files and clipboard sharing
-  off. Clipboard sharing is text only and can replace local clipboard data.
+  for that peer. Incoming files and clipboard sharing start off. Your choices
+  persist per pairing until revoked, unpaired or connections are disabled. Clipboard sharing is text only and can replace local clipboard data.
   Pause it before copying secrets. Application filters cannot catch every
   password.
 - **System** contains wake, login and application exclusion settings.
-  Enable selection import separately in **Settings**.
+  Enable **Start at login** to launch automatically. Unlocking restores
+  clipboard sharing, input and wake unless you manually paused them.
+  Selection import and submitting the selection directly to the translation
+  model are separate opt-ins in **Settings**.
   Windows replacement requires a fully selected editable field. macOS
   also offers local region OCR and keyboard and mouse settings.
 - Click an account to see its quota windows together. The checkmark marks the

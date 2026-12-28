@@ -13,6 +13,7 @@ use isthmus_awake::KeepAwake;
 use isthmus_clipboard::{Pasteboard, SystemPasteboard};
 use isthmus_core::instance::InstanceLock;
 use isthmus_link::{DeviceId, status::Direction};
+use liftgate_sidebar_resume::Services;
 use link::Link;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -153,6 +154,9 @@ enum Command {
     ClipboardAccess,
     PauseSharing,
     Pause,
+    Resume,
+    Suspend,
+    Unlock,
     Awake(bool),
     #[cfg(target_os = "macos")]
     Input {
@@ -172,6 +176,8 @@ struct Batch {
 #[derive(Default)]
 struct Desktop {
     owner: Option<InstanceLock>,
+    services: Services,
+    suspended: bool,
     link: Option<Link>,
     awake: Option<KeepAwake>,
     #[cfg(target_os = "macos")]
@@ -188,17 +194,74 @@ fn host() -> MutexGuard<'static, Desktop> {
     guard(HOST.get_or_init(Mutex::default))
 }
 impl Desktop {
-    fn claim(&mut self, root: &Path) -> Result<()> {
+    fn claim(&mut self, root: &Path, loopback: bool) -> Result<()> {
         if self.owner.is_some() {
             return Ok(());
         }
         ensure(root)?;
-        self.owner = Some(acquire(&root.join("desktop.lock")).map_err(|_| Failure::Owner)?);
+        let guard = acquire(&root.join("desktop.lock")).map_err(|_| Failure::Owner)?;
+        self.services = Services::load(root).map_err(|_| Failure::Write)?;
+        self.owner = Some(guard);
         #[cfg(target_os = "macos")]
         {
             self.recovery = input::recover(root).is_err();
         }
+        self.restore(root, loopback)
+    }
+
+    fn paused(&self) -> bool {
+        self.suspended || self.services.paused
+    }
+
+    fn connect(&mut self, root: &Path, loopback: bool) -> Result<()> {
+        if self.link.is_none() {
+            if !cfg!(any(target_os = "macos", windows)) && !loopback {
+                return Err(Failure::Unsupported);
+            }
+            let dir = root.join("link");
+            ensure(&dir)?;
+            self.link = Some(Link::start(&dir, loopback)?);
+        }
+        self.linked()?
+            .restore(&self.services.excluded, !self.paused())
+    }
+
+    fn awake(&mut self, root: &Path, enable: bool) -> Result<()> {
+        if enable && self.awake.is_none() {
+            self.awake = Some(KeepAwake::start(root).map_err(|_| Failure::Unsupported)?)
+        }
+        if let Some(a) = &self.awake {
+            let state = a.set(enable).map_err(|_| Failure::Unsupported)?;
+            if state.active != enable {
+                return Err(Failure::Unsupported);
+            }
+        }
         Ok(())
+    }
+
+    fn restore(&mut self, root: &Path, loopback: bool) -> Result<()> {
+        // Service failures are independent. A busy port must not prevent
+        // restoring a keyboard or the user's keep-awake setting.
+        let mut result = Ok(());
+        if self.services.network {
+            result = self.connect(root, loopback);
+        }
+        if !self.paused() {
+            if self.services.awake {
+                result = result.and(self.awake(root, true));
+            }
+            #[cfg(target_os = "macos")]
+            if self.services.input && self.input.is_none() {
+                match input::Input::start(root, true) {
+                    Ok(input) => {
+                        self.input = Some(input);
+                        self.recovery = false;
+                    }
+                    Err(e) => result = result.and(Err(e)),
+                }
+            }
+        }
+        result
     }
     fn linked(&self) -> Result<&Link> {
         self.link.as_ref().ok_or(Failure::Offline)
@@ -270,7 +333,7 @@ impl Desktop {
         #[cfg(not(target_os = "macos"))]
         let input: Option<Value> = None;
         json!({"seq":seq,"revision":self.revision,"draft":self.draft,"link":link,
-        "owner":self.owner.is_some(),"preparing":self.preparing.is_some(),
+        "owner":self.owner.is_some(),"paused":self.services.paused,"preparing":self.preparing.is_some(),
         "awake":self.awake.as_ref().map(|a|a.status().active).unwrap_or(false),
         "input":input,"recovery":self.recovery,"retry":self.sent.keys().collect::<Vec<_>>()})
     }
@@ -280,7 +343,7 @@ impl Desktop {
             return Err(Failure::Closed);
         }
         match c {
-            Claim => return self.claim(root),
+            Claim => return self.claim(root, loopback),
             Remove(id) => {
                 self.draft.retain(|i| i.id != id);
                 self.revision += 1;
@@ -310,36 +373,71 @@ impl Desktop {
             | Send { .. } => return Err(Failure::Unsupported),
             _ if self.owner.is_none() => return Err(Failure::Owner),
             Enable => {
-                if self.link.is_none() {
-                    if !cfg!(any(target_os = "macos", windows)) && !loopback {
-                        return Err(Failure::Unsupported);
-                    }
-                    let dir = root.join("link");
-                    ensure(&dir)?;
-                    self.link = Some(Link::start(&dir, loopback)?);
+                self.connect(root, loopback)?;
+                if self.services.update(root, |s| s.network = true).is_err() {
+                    self.stop();
+                    return Err(Failure::Write);
                 }
             }
-            Disable => self.stop(),
-            Pause => self.pause(),
-            Awake(enable) => {
-                if enable && self.awake.is_none() {
-                    self.awake = Some(KeepAwake::start(root).map_err(|_| Failure::Unsupported)?)
+            Disable => {
+                if let Some(link) = &self.link {
+                    link.service.remember(None, |p| *p = Default::default())?;
                 }
-                if let Some(a) = &self.awake {
-                    let state = a.set(enable).map_err(|_| Failure::Unsupported)?;
-                    if state.active != enable {
-                        return Err(Failure::Unsupported);
-                    }
+                self.services
+                    .update(root, |s| s.network = false)
+                    .map_err(|_| Failure::Write)?;
+                self.stop();
+            }
+            Suspend => {
+                self.suspended = true;
+                self.pause();
+            }
+            Unlock => {
+                if self.suspended {
+                    self.suspended = false;
+                    self.restore(root, loopback)?;
+                }
+            }
+            Pause => {
+                self.pause();
+                self.services
+                    .update(root, |s| s.paused = true)
+                    .map_err(|_| Failure::Write)?;
+            }
+            Resume => {
+                self.services
+                    .update(root, |s| s.paused = false)
+                    .map_err(|_| Failure::Write)?;
+                self.restore(root, loopback)?;
+            }
+            Awake(enable) => {
+                if enable && self.paused() {
+                    return Err(Failure::Busy);
+                }
+                self.awake(root, enable)?;
+                if self.services.update(root, |s| s.awake = enable).is_err() {
+                    self.awake(root, !enable)?;
+                    return Err(Failure::Write);
                 }
             }
             #[cfg(target_os = "macos")]
             Input { action, id } => {
                 if action == "start" {
+                    if self.paused() {
+                        return Err(Failure::Busy);
+                    }
                     if self.input.is_none() {
-                        self.input = Some(input::Input::start(root)?);
+                        let input = input::Input::start(root, false)?;
+                        self.services
+                            .update(root, |s| s.input = true)
+                            .map_err(|_| Failure::Write)?;
+                        self.input = Some(input);
                         self.recovery = false
                     }
                 } else if action == "stop" {
+                    self.services
+                        .update(root, |s| s.input = false)
+                        .map_err(|_| Failure::Write)?;
                     self.input = None
                 } else {
                     self.input
@@ -397,11 +495,44 @@ impl Desktop {
                 send,
                 receive,
                 excluded,
-            } => self.linked()?.policy(&peer, send, receive, excluded)?,
-            Inbox { peer, allow } => self.linked()?.service.set_inbox(&peer, allow)?,
-            PauseSharing => self.linked()?.pause(),
+            } => {
+                if self.paused() && (send || receive) {
+                    return Err(Failure::Busy);
+                }
+                self.linked()?;
+                self.services
+                    .update(root, |s| s.excluded = excluded)
+                    .map_err(|_| Failure::Write)?;
+                let link = self.linked()?;
+                link.policy(&peer, send, receive, self.services.excluded.clone())?;
+                if link
+                    .service
+                    .remember(Some(&peer), |p| {
+                        p.send = send;
+                        p.receive = receive;
+                    })
+                    .is_err()
+                {
+                    link.pause();
+                    return Err(Failure::Write);
+                }
+            }
+            Inbox { peer, allow } => {
+                let service = &self.linked()?.service;
+                service.remember(Some(&peer), |p| p.inbox = allow)?;
+                service.set_inbox(&peer, allow)?;
+            }
+            PauseSharing => {
+                let link = self.linked()?;
+                link.pause();
+                link.service.remember(None, |p| {
+                    p.send = false;
+                    p.receive = false;
+                })?;
+            }
             ClipboardAccess => self.linked()?.request_access()?,
             ResetDevices => {
+                self.services.reset(root).map_err(|_| Failure::Write)?;
                 self.pause();
                 self.stop();
                 #[cfg(target_os = "macos")]

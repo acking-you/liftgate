@@ -35,6 +35,7 @@ mod dial;
 mod listen;
 mod pair;
 mod peers;
+pub use peers::Permissions;
 mod receive;
 mod send;
 mod session;
