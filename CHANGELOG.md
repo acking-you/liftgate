@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.68] - 2026-12-28
+
+### Added
+
+- When Liftgate is idle, it now checks for stable updates to Sidebar installations managed by `lg`. Checks are on by default and never download, quit or restart the app. If Sidebar is absent, Liftgate skips the request.
+- Control Sidebar checks independently in the dashboard, in `lg auto-update`, or with `lg auto-update disable sidebar` and `lg auto-update enable sidebar`. Run `lg auto-update run sidebar --check` for a one-time check even when automatic checks are off.
+
 ## [0.3.67] - 2026-12-28
 
 ### Added
