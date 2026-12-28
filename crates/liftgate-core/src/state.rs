@@ -500,6 +500,9 @@ pub struct LiftgateSettings {
     /// Automatically check and update `agy` CLI when the gateway is idle (`true` by default).
     #[serde(default = "default_true")]
     pub agy_auto_update: bool,
+    /// Check for new stable releases of an installed Sidebar without replacing it.
+    #[serde(default = "default_true")]
+    pub sidebar_update_check: bool,
     /// Optional idle auto-update toggles for supported third-party coding harnesses (`false` by default).
     #[serde(default)]
     pub harness_auto_update: HarnessAutoUpdateSettings,
@@ -573,6 +576,7 @@ impl Default for LiftgateSettings {
             agy_proxy: None,
             lg_auto_update: true,
             agy_auto_update: true,
+            sidebar_update_check: true,
             harness_auto_update: HarnessAutoUpdateSettings::default(),
             auto_update_interval_mins: AutoUpdateIntervalMins::default(),
             default_model: None,
@@ -609,6 +613,7 @@ impl LiftgateSettings {
         match target {
             AutoUpdateTarget::Liftgate => self.lg_auto_update,
             AutoUpdateTarget::Agy => self.agy_auto_update,
+            AutoUpdateTarget::Sidebar => self.sidebar_update_check,
             AutoUpdateTarget::Codex => self.harness_auto_update.codex,
             AutoUpdateTarget::Claude => self.harness_auto_update.claude,
             AutoUpdateTarget::Opencode => self.harness_auto_update.opencode,
@@ -623,6 +628,7 @@ impl LiftgateSettings {
         match target {
             AutoUpdateTarget::Liftgate => self.lg_auto_update = enabled,
             AutoUpdateTarget::Agy => self.agy_auto_update = enabled,
+            AutoUpdateTarget::Sidebar => self.sidebar_update_check = enabled,
             AutoUpdateTarget::Codex => self.harness_auto_update.codex = enabled,
             AutoUpdateTarget::Claude => self.harness_auto_update.claude = enabled,
             AutoUpdateTarget::Opencode => self.harness_auto_update.opencode = enabled,
@@ -637,6 +643,7 @@ impl LiftgateSettings {
     pub const fn reset_auto_update_defaults(&mut self) {
         self.lg_auto_update = true;
         self.agy_auto_update = true;
+        self.sidebar_update_check = true;
         self.harness_auto_update = HarnessAutoUpdateSettings {
             codex: false,
             claude: false,
@@ -653,6 +660,7 @@ impl LiftgateSettings {
         FleetSwitchSnapshot {
             lg_auto_update: self.lg_auto_update,
             agy_auto_update: self.agy_auto_update,
+            sidebar_update_check: self.sidebar_update_check,
             harness_auto_update: self.harness_auto_update,
             interval_mins: self.auto_update_interval_mins,
         }

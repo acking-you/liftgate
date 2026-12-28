@@ -50,11 +50,12 @@ pub struct HarnessAutoUpdateSettings {
     pub dsh: bool,
 }
 
-/// Snapshot of all 8 auto-update switches plus the check interval.
+/// Snapshot of the auto-update switches plus the check interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FleetSwitchSnapshot {
     pub lg_auto_update: bool,
     pub agy_auto_update: bool,
+    pub sidebar_update_check: bool,
     pub harness_auto_update: HarnessAutoUpdateSettings,
     pub interval_mins: AutoUpdateIntervalMins,
 }
@@ -64,6 +65,7 @@ impl Default for FleetSwitchSnapshot {
         Self {
             lg_auto_update: true,
             agy_auto_update: true,
+            sidebar_update_check: true,
             harness_auto_update: HarnessAutoUpdateSettings::default(),
             interval_mins: AutoUpdateIntervalMins::default(),
         }
@@ -76,6 +78,7 @@ impl FleetSwitchSnapshot {
         match target {
             AutoUpdateTarget::Liftgate => self.lg_auto_update,
             AutoUpdateTarget::Agy => self.agy_auto_update,
+            AutoUpdateTarget::Sidebar => self.sidebar_update_check,
             AutoUpdateTarget::Codex => self.harness_auto_update.codex,
             AutoUpdateTarget::Claude => self.harness_auto_update.claude,
             AutoUpdateTarget::Opencode => self.harness_auto_update.opencode,
@@ -110,8 +113,22 @@ pub struct TargetAutoUpdateRecord {
 pub struct AutoUpdateLedger {
     #[serde(default)]
     pub targets: BTreeMap<AutoUpdateTarget, TargetAutoUpdateRecord>,
+    /// Older CLIs preserve unknown top-level fields but reject new keys in targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<TargetAutoUpdateRecord>,
     #[serde(default, flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl AutoUpdateLedger {
+    #[must_use]
+    pub fn record(&self, target: AutoUpdateTarget) -> Option<&TargetAutoUpdateRecord> {
+        if target == AutoUpdateTarget::Sidebar {
+            self.sidebar.as_ref()
+        } else {
+            self.targets.get(&target)
+        }
+    }
 }
 
 /// Reads `auto-update-state.json` from `path`, returning an empty ledger when missing.
@@ -151,7 +168,7 @@ pub fn persist_target_result_file(
     now_ms: u64,
 ) -> Result<AutoUpdateLedger, LedgerError> {
     let mut ledger = read_ledger_file(ledger_path).unwrap_or_default();
-    let prev_rec = ledger.targets.get(&res.target).cloned().unwrap_or_default();
+    let prev_rec = ledger.record(res.target).cloned().unwrap_or_default();
 
     let (last_update_unix_ms, last_updated_from, last_updated_to) =
         if res.status == AutoUpdateLastOutcome::Updated {
@@ -177,7 +194,11 @@ pub fn persist_target_result_file(
         last_status: res.status,
         note: Some(res.note.clone()),
     };
-    ledger.targets.insert(res.target, record);
+    if res.target == AutoUpdateTarget::Sidebar {
+        ledger.sidebar = Some(record);
+    } else {
+        ledger.targets.insert(res.target, record);
+    }
     write_ledger_file_atomic(ledger_path, &ledger)?;
     Ok(ledger)
 }
@@ -197,7 +218,7 @@ pub fn build_target_telemetry_rows(
                 .and_then(|probed| probed.get(target_slot_index(target)))
                 .cloned()
                 .unwrap_or_default();
-            let rec = ledger.targets.get(&target).cloned().unwrap_or_default();
+            let rec = ledger.record(target).cloned().unwrap_or_default();
             // Before the first probe nothing is known to be missing.
             let status = if probed.is_some()
                 && info.binary_path.is_none()

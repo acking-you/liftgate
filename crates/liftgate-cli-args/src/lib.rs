@@ -259,7 +259,7 @@ pub enum Commands {
     #[command(visible_aliases = ["update", "self-update", "upg"])]
     Upgrade(UpgradeArgs),
 
-    /// Manage periodic idle auto-updates for `lg`, `agy`, `codex`, `claude`, `opencode`, and `omp` (opens TUI by default).
+    /// Manage idle updates for the gateway and coding clients, and update checks for Sidebar.
     #[command(visible_aliases = ["autoupdate", "au"])]
     AutoUpdate(AutoUpdateArgs),
 

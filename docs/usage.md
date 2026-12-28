@@ -1067,6 +1067,11 @@ the same spot again to collapse. Click **×** to hide the bar. Use the tray
 icon, the shortcut or `lg sidebar` to open the panel. Settings remembers
 whether to show the compact bar when collapsed.
 
+By default, the idle scheduler checks an installed Sidebar for stable releases.
+It never installs or restarts Sidebar. Use `lg auto-update disable sidebar` to
+turn off these checks and `lg auto-update enable sidebar` to restore them.
+Use `lg auto-update run sidebar --check` for a one-time check, even when disabled.
+
 Select an account to inspect quota windows
 or today's totals to see usage history. Right-click the tray icon to quit
 before updating with `lg sidebar update`. Check the installed version and paths

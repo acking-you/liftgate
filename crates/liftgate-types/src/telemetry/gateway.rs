@@ -141,6 +141,12 @@ pub struct AutoUpdateTelemetrySummary {
     pub active_target: Option<AutoUpdateTarget>,
     #[serde(default)]
     pub targets: Vec<AutoUpdateTargetTelemetry>,
+    // Sidebar 0.2.1 and older CLIs decode both fields above as closed enums.
+    // Keep new checks additive so those clients can still read the snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<AutoUpdateTargetTelemetry>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checking_sidebar: bool,
 }
 
 /// Last accepted turn of this instance. Never persisted with account data.

@@ -64,10 +64,10 @@ pub trait AutoUpdateTuiController: Clone + Send + Sync + 'static {
     /// Steps the periodic check interval backward (`forward = false`) or forward (`forward = true`).
     fn step_interval(&self, forward: bool) -> Result<FleetSwitchSnapshot, String>;
 
-    /// Enables idle auto-update for all 8 components (`lg`, `agy`, and all 6 coding harnesses).
+    /// Enable updates for all components, including Sidebar checks.
     fn enable_all(&self) -> Result<FleetSwitchSnapshot, String>;
 
-    /// Resets auto-update switches to defaults (`lg` & `agy` ON; coding harnesses OFF).
+    /// Resets auto-update switches to defaults (lg, agy and Sidebar checks on).
     fn reset_defaults(&self) -> Result<FleetSwitchSnapshot, String>;
 
     /// Inspects live daemon telemetry + cached binary version probes.
@@ -120,12 +120,7 @@ impl AutoUpdateManagerApp {
         let rows = AutoUpdateTarget::ALL
             .into_iter()
             .map(|target| {
-                let rec = init
-                    .ledger
-                    .targets
-                    .get(&target)
-                    .cloned()
-                    .unwrap_or_default();
+                let rec = init.ledger.record(target).cloned().unwrap_or_default();
                 let initial_ver = if target == AutoUpdateTarget::Liftgate {
                     Some(init.lg_version.clone())
                 } else {
@@ -364,7 +359,7 @@ fn handle_auto_update_events<C: AutoUpdateTuiController>(
                     app.selected = (app.selected + 1) % app.rows.len();
                 }
             }
-            KeyCode::Char(d @ '1'..='8') => {
+            KeyCode::Char(d @ '1'..='9') => {
                 let idx = (d as usize).saturating_sub('1' as usize);
                 if idx < app.rows.len() {
                     app.selected = idx;
@@ -377,8 +372,13 @@ fn handle_auto_update_events<C: AutoUpdateTuiController>(
                         app.sync_switches(switches);
                         app.set_toast(
                             format!(
-                                "{} idle auto-update for {}",
+                                "{} {} for {}",
                                 if next_val { "Enabled" } else { "Disabled" },
+                                if target == AutoUpdateTarget::Sidebar {
+                                    "update checks"
+                                } else {
+                                    "idle auto-update"
+                                },
                                 target.display_name()
                             ),
                             true,
@@ -421,7 +421,7 @@ fn handle_auto_update_events<C: AutoUpdateTuiController>(
             KeyCode::Char('a') => match controller.enable_all() {
                 Ok(switches) => {
                     app.sync_switches(switches);
-                    app.set_toast("Enabled idle auto-update for all 8 components", true);
+                    app.set_toast("Enabled all updates and Sidebar checks", true);
                     trigger_refresh(refresh_tx, false);
                 }
                 Err(err) => app.set_toast(err, false),
@@ -429,31 +429,20 @@ fn handle_auto_update_events<C: AutoUpdateTuiController>(
             KeyCode::Char('d') => match controller.reset_defaults() {
                 Ok(switches) => {
                     app.sync_switches(switches);
-                    app.set_toast("Reset to defaults: lg & agy ON, coding harnesses OFF", true);
+                    app.set_toast("Restored lg and agy updates and Sidebar checks", true);
                     trigger_refresh(refresh_tx, false);
                 }
                 Err(err) => app.set_toast(err, false),
             },
-            KeyCode::Char('c') => {
+            KeyCode::Char(key @ ('c' | 'u')) => {
                 if app.running_target.is_none() && !app.running_batch {
                     let target = app.selected_target();
-                    app.running_target = Some((target, true));
-                    app.set_toast(format!("Checking {}…", target.display_name()), true);
-                    let _ = worker_tx.try_send(AutoUpdateWorkerCmd::RunSingle {
-                        target,
-                        check_only: true,
-                    });
-                }
-            }
-            KeyCode::Char('u') => {
-                if app.running_target.is_none() && !app.running_batch {
-                    let target = app.selected_target();
-                    app.running_target = Some((target, false));
-                    app.set_toast(format!("Updating {}…", target.display_name()), true);
-                    let _ = worker_tx.try_send(AutoUpdateWorkerCmd::RunSingle {
-                        target,
-                        check_only: false,
-                    });
+                    let check_only = key == 'c' || target == AutoUpdateTarget::Sidebar;
+                    app.running_target = Some((target, check_only));
+                    let action = if check_only { "Checking" } else { "Updating" };
+                    app.set_toast(format!("{action} {}…", target.display_name()), true);
+                    let _ =
+                        worker_tx.try_send(AutoUpdateWorkerCmd::RunSingle { target, check_only });
                 }
             }
             KeyCode::Char('U') => {

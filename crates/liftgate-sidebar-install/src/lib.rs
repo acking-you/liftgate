@@ -5,7 +5,8 @@
 mod archive;
 pub mod error;
 mod launch;
-mod release;
+pub use liftgate_sidebar_release::InstalledSidebarManifest;
+use liftgate_sidebar_release::{self as release, APP_DIR, MANIFEST_FILE, receipt};
 
 use std::fs;
 use std::path::Path;
@@ -19,7 +20,7 @@ use liftgate_upgrade::{
     download_url_with_policy_and_progress, emit_progress, fetch_bytes_with_policy,
     lookup_sha256_in_sums,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::watch;
 
 pub use crate::error::SidebarInstallError;
@@ -31,26 +32,8 @@ const MAX_CHECKSUMS_BYTES: u64 = 1024 * 1024;
 const MAX_BUNDLE_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const CHECKSUMS_TIMEOUT: Duration = Duration::from_secs(25);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
-const MANIFEST_FILE: &str = "installed.json";
-const APP_DIR: &str = "app";
 const PREVIOUS: &str = "app.previous";
 const PREFS_FILE: &str = "prefs.json";
-
-/// Persisted installation receipt stored at `<state_dir>/sidebar/app/installed.json`.
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct InstalledSidebarManifest {
-    pub tag: String,
-    pub version: String,
-    pub repo: String,
-    pub target_triple: String,
-    pub archive_name: String,
-    pub sha256: String,
-    pub installed_at_unix_ms: u64,
-    pub bundle_dir: String,
-    pub executable_path: String,
-    #[serde(default)]
-    pub release_url: String,
-}
 
 /// Structured installation outcome returned by [`install_sidebar_with_progress`].
 #[derive(Debug, Serialize)]
@@ -112,14 +95,6 @@ fn rename(from: &Path, to: &Path) -> Result<(), Error> {
     fs::rename(from, to).map_err(|source| io(to, source))
 }
 
-fn receipt(dir: &Path) -> Result<Option<InstalledSidebarManifest>, Error> {
-    let file = dir.join(MANIFEST_FILE);
-    if dir.is_symlink() || file.is_symlink() {
-        return Err(Error::Unmanaged(dir.into()));
-    }
-    Ok(liftgate_state_file::read_json_bounded(&file, 64 * 1024)?)
-}
-
 fn managed(dir: &Path) -> Result<InstalledSidebarManifest, Error> {
     receipt(dir)?.ok_or_else(|| Error::Unmanaged(dir.into()))
 }
@@ -153,9 +128,9 @@ pub fn inspect_sidebar_status(paths: &StatePaths) -> Result<SidebarStatusReport,
     let mut installed = false;
     if let Some(m) = &mut manifest {
         let target = release::desktop_target(&m.target_triple)?;
-        let exe = archive::executable(&app, target);
+        let exe = release::executable(&app, target);
         executable_exists = exe.is_file();
-        installed = archive::complete(&app, target);
+        installed = release::complete(&app, target);
         m.bundle_dir = app.display().to_string();
         m.executable_path = exe.display().to_string();
     }
@@ -290,7 +265,7 @@ async fn download(
             asset: asset.clone(),
             source,
         })?;
-        if !archive::complete(&app, &target) {
+        if !release::complete(&app, &target) {
             return Err(Error::MissingExecutable { asset, target });
         }
         Ok((stage, actual))
@@ -346,12 +321,7 @@ pub async fn install_sidebar_with_progress(
         tx,
         TransferProgress::checking(format!("Checking sidebar releases in {}…", args.repo)),
     );
-    let r = tokio::time::timeout(
-        Duration::from_secs(90),
-        release::resolve_sidebar_release(args, proxy.as_deref()),
-    )
-    .await
-    .map_err(|_| Error::Timeout)??;
+    let r = release::resolve_sidebar_release(args, proxy.as_deref()).await?;
     let current = existing.manifest.as_ref().filter(|_| existing.installed);
     let source = current.filter(|m| m.repo == args.repo && m.target_triple == r.target_triple);
     let exact = source.filter(|m| m.tag == r.tag);
@@ -382,7 +352,7 @@ pub async fn install_sidebar_with_progress(
             sha256,
             installed_at_unix_ms: now_unix_ms(),
             bundle_dir: app.display().to_string(),
-            executable_path: archive::executable(&app, &r.target_triple)
+            executable_path: release::executable(&app, &r.target_triple)
                 .display()
                 .to_string(),
             release_url: r.release_url.clone(),

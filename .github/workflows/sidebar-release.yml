@@ -15,6 +15,7 @@ on:
       - "crates/liftgate-translation/**"
       - "deps/isthmus-link/**"
       - "crates/liftgate-sidebar-install/**"
+      - "crates/liftgate-sidebar-release/**"
       - "scripts/release/*_sidebar.py"
       - "crates/liftgate-cli-args/src/sidebar.rs"
       - "crates/liftgate-tui/src/render/sidebar.rs"

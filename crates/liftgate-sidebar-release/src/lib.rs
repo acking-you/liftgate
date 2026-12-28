@@ -1,12 +1,132 @@
-//! Only stable sidebar tags participate in automatic updates by default.
+//! Read-only Sidebar inspection shared by the installer and the idle scheduler.
+#![forbid(unsafe_code)]
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use liftgate_executable_path::is_executable_file;
 use liftgate_upgrade::{SemVer, fetch_bytes_with_policy};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
-use crate::SidebarInstallError as Error;
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid sidebar release URL or unexpected download host")]
+    InvalidUrl,
+    #[error("invalid sidebar release metadata: {0}")]
+    Metadata(serde_json::Error),
+    #[error("release server returned the same page twice")]
+    RepeatedPage,
+    #[error("timed out looking up sidebar releases")]
+    Timeout,
+    #[error("invalid GitHub repository slug `{raw}` (expected `owner/repo`)")]
+    InvalidRepo { raw: String },
+    #[error("invalid release target triple `{raw}`")]
+    InvalidTarget { raw: String },
+    #[error("invalid release tag `{raw}`")]
+    InvalidTag { raw: String },
+    #[error(
+        "no GitHub release in `{repo}` publishes a Liftgate Sidebar bundle for target `{target}`"
+    )]
+    NoMatchingRelease { repo: String, target: String },
+    #[error("release `{tag}` has no checksums file (`SHA256SUMS`)")]
+    MissingChecksumsAsset { tag: String },
+    #[error("unexpected files in the sidebar install directory at {0}")]
+    Unmanaged(PathBuf),
+    #[error(transparent)]
+    State(#[from] liftgate_state_file::StateFileError),
+    #[error("network or transfer error: {0}")]
+    Transfer(#[from] liftgate_upgrade::Error),
+}
+
+pub const MANIFEST_FILE: &str = "installed.json";
+pub const APP_DIR: &str = "app";
+
+/// Persisted installation receipt stored at `<state_dir>/sidebar/app/installed.json`.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct InstalledSidebarManifest {
+    pub tag: String,
+    pub version: String,
+    pub repo: String,
+    pub target_triple: String,
+    pub archive_name: String,
+    pub sha256: String,
+    pub installed_at_unix_ms: u64,
+    pub bundle_dir: String,
+    pub executable_path: String,
+    #[serde(default)]
+    pub release_url: String,
+}
+
+pub fn receipt(dir: &Path) -> Result<Option<InstalledSidebarManifest>, Error> {
+    let file = dir.join(MANIFEST_FILE);
+    if dir.is_symlink() || file.is_symlink() {
+        return Err(Error::Unmanaged(dir.into()));
+    }
+    Ok(liftgate_state_file::read_json_bounded(&file, 64 * 1024)?)
+}
+
+/// Inspect a complete installation without taking the install lock or recovering
+/// a partially committed upgrade. Recovery belongs to the installer.
+pub fn installed(root: &Path) -> Result<Option<InstalledSidebarManifest>, Error> {
+    let app = root.join(APP_DIR);
+    let Some(mut manifest) = receipt(&app)? else {
+        return Ok(None);
+    };
+    let target = desktop_target(&manifest.target_triple)?;
+    if !complete(&app, target) {
+        return Ok(None);
+    }
+    manifest.bundle_dir = app.display().to_string();
+    manifest.executable_path = executable(&app, target).display().to_string();
+    Ok(Some(manifest))
+}
+
+/// The installer and launcher agree on a fixed entry point. A receipt never
+/// supplies an arbitrary executable, even after moving the state directory.
+pub fn executable(root: &Path, target: &str) -> PathBuf {
+    root.join(if target.ends_with("-apple-darwin") {
+        "Liftgate Sidebar.app/Contents/MacOS/liftgate_sidebar"
+    } else if target.ends_with("-windows-msvc") {
+        "liftgate-sidebar/liftgate_sidebar.exe"
+    } else {
+        "liftgate-sidebar/liftgate_sidebar"
+    })
+}
+
+pub fn complete(root: &Path, target: &str) -> bool {
+    let exe = executable(root, target);
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let required: &[&str] = if target.ends_with("-apple-darwin") {
+        &[
+            "../Frameworks/libliftgate_sidebar_ffi.dylib",
+            "../Frameworks/App.framework/App",
+            "../Frameworks/FlutterMacOS.framework/FlutterMacOS",
+            "../Frameworks/cnativeapi.framework/cnativeapi",
+        ]
+    } else if target.ends_with("-windows-msvc") {
+        &[
+            "liftgate_sidebar_ffi.dll",
+            "flutter_windows.dll",
+            "data/app.so",
+            "data/icudtl.dat",
+        ]
+    } else {
+        &[
+            "lib/libliftgate_sidebar_ffi.so",
+            "lib/libflutter_linux_gtk.so",
+            "lib/libapp.so",
+            "data/icudtl.dat",
+        ]
+    };
+    let regular = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+    is_executable_file(&exe)
+        && !exe.is_symlink()
+        && regular(&exe)
+        && required.iter().all(|name| regular(&dir.join(name)))
+}
 
 const PAGE_SIZE: usize = 30;
 const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
@@ -31,7 +151,7 @@ struct Asset {
     size: Option<u64>,
 }
 
-pub(crate) struct ResolvedSidebarRelease {
+pub struct ResolvedSidebarRelease {
     pub tag: String,
     pub version: String,
     pub release_url: String,
@@ -45,7 +165,7 @@ pub(crate) struct ResolvedSidebarRelease {
 }
 
 /// The static CLI also runs on glibc. Never substitute a different CPU on Linux.
-pub(crate) fn desktop_target(triple: &str) -> Result<&str, Error> {
+pub fn desktop_target(triple: &str) -> Result<&str, Error> {
     match triple {
         "x86_64-unknown-linux-musl" => Ok("x86_64-unknown-linux-gnu"),
         "aarch64-unknown-linux-musl" => Ok("aarch64-unknown-linux-gnu"),
@@ -106,7 +226,16 @@ async fn metadata<T: DeserializeOwned>(url: &str, proxy: Option<&str>) -> Result
     serde_json::from_slice(&bytes).map_err(Error::Metadata)
 }
 
-pub(crate) async fn resolve_sidebar_release(
+pub async fn resolve_sidebar_release(
+    args: &liftgate_cli_args::SidebarInstallArgs,
+    proxy: Option<&str>,
+) -> Result<ResolvedSidebarRelease, Error> {
+    tokio::time::timeout(Duration::from_secs(90), resolve(args, proxy))
+        .await
+        .map_err(|_| Error::Timeout)?
+}
+
+async fn resolve(
     args: &liftgate_cli_args::SidebarInstallArgs,
     proxy: Option<&str>,
 ) -> Result<ResolvedSidebarRelease, Error> {

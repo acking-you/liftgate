@@ -237,7 +237,11 @@ pub async fn inspect_auto_update_status_cached(
                 .clone()
                 .or_else(|| local_idle.busy_reason().map(str::to_owned)),
             s.sweep_in_progress,
-            s.active_target,
+            if s.checking_sidebar {
+                Some(AutoUpdateTarget::Sidebar)
+            } else {
+                s.active_target
+            },
         ),
         None => (
             local_idle.is_idle(),
@@ -311,6 +315,7 @@ pub async fn run_manual_single_target(
         .flatten();
     let res = match target {
         AutoUpdateTarget::Liftgate => run_manual_lg_target(state_paths, check_only).await,
+        AutoUpdateTarget::Sidebar => check_sidebar(state_paths, default_proxy.as_ref()).await,
         AutoUpdateTarget::Agy => run_manual_agy_target(state_paths, check_only).await,
         AutoUpdateTarget::Codex
         | AutoUpdateTarget::Claude
@@ -552,6 +557,14 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
         )
     }
 
+    fn sidebar_info(&self) -> ProbedTargetInfo {
+        sidebar_info(&self.state_paths)
+    }
+
+    async fn check_sidebar(&self) -> SingleTargetRunResult {
+        check_sidebar(&self.state_paths, self.default_proxy().as_ref()).await
+    }
+
     async fn run_idle_lg_pass(
         &self,
         opts: &FleetAutoUpdateOptions,
@@ -630,26 +643,104 @@ async fn probe_host_targets(
         .ok()
         .flatten();
     let agy_bin = resolve_effective_agy_bin(None, settings);
-    if !liftgate_resource_budget::limits().version_probes {
+    let mut targets = if !liftgate_resource_budget::limits().version_probes {
         let agy_info = ProbedTargetInfo {
             binary_path: agy_bin.map(|bin| bin.display().to_string()),
             installed_version: None,
         };
-        return liftgate_auto_update::targets_without_probes(lg_info, agy_info);
-    }
-    let agy_fut = async move {
-        match agy_bin {
-            Some(bin) => {
-                let ver = probe_agy_version(&bin, proxy.as_ref()).await;
-                ProbedTargetInfo {
-                    binary_path: Some(bin.display().to_string()),
-                    installed_version: ver,
+        liftgate_auto_update::targets_without_probes(lg_info, agy_info)
+    } else {
+        let agy_fut = async move {
+            match agy_bin {
+                Some(bin) => {
+                    let ver = probe_agy_version(&bin, proxy.as_ref()).await;
+                    ProbedTargetInfo {
+                        binary_path: Some(bin.display().to_string()),
+                        installed_version: ver,
+                    }
                 }
+                None => ProbedTargetInfo::default(),
             }
-            None => ProbedTargetInfo::default(),
+        };
+        probe_all_targets_concurrently(lg_info, agy_fut, &ServerProcessGroupSupervisor).await
+    };
+    targets[liftgate_auto_update::target_slot_index(AutoUpdateTarget::Sidebar)] =
+        sidebar_info(state_paths);
+    targets
+}
+
+fn sidebar_info(paths: &StatePaths) -> ProbedTargetInfo {
+    liftgate_sidebar_release::installed(&paths.sidebar_dir())
+        .ok()
+        .flatten()
+        .map(|m| ProbedTargetInfo {
+            binary_path: Some(m.executable_path),
+            installed_version: Some(m.version),
+        })
+        .unwrap_or_default()
+}
+
+/// Even an "apply all" sweep only checks Sidebar. It may be transferring
+/// files independently of the gateway's idle gate.
+async fn check_sidebar(
+    paths: &StatePaths,
+    proxy: Option<&liftgate_types::config::ProxyUrl>,
+) -> SingleTargetRunResult {
+    use liftgate_sidebar_release::{installed, resolve_sidebar_release};
+    use liftgate_upgrade::SemVer;
+    let mut result = SingleTargetRunResult {
+        target: AutoUpdateTarget::Sidebar,
+        status: AutoUpdateLastOutcome::Failed,
+        previous_version: None,
+        current_version: None,
+        latest_version: None,
+        note: String::new(),
+    };
+    let local = match installed(&paths.sidebar_dir()) {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            result.status = AutoUpdateLastOutcome::NotInstalled;
+            result.note = "Sidebar is not installed".into();
+            return result;
+        }
+        Err(e) => {
+            result.note = e.to_string();
+            return result;
         }
     };
-    probe_all_targets_concurrently(lg_info, agy_fut, &ServerProcessGroupSupervisor).await
+    let args = liftgate_cli_args::SidebarInstallArgs::for_launch();
+    result.previous_version = Some(local.version.clone());
+    result.current_version = Some(local.version.clone());
+    if local.repo != args.repo
+        || local.target_triple
+            != liftgate_sidebar_release::desktop_target(liftgate_upgrade::COMPILE_TARGET)
+                .unwrap_or_default()
+    {
+        result.status = AutoUpdateLastOutcome::Skipped;
+        result.note = "Sidebar uses another release source or platform".into();
+        return result;
+    }
+    let Some(current) = SemVer::parse(&local.version) else {
+        result.note = "Invalid installed Sidebar version".into();
+        return result;
+    };
+    match resolve_sidebar_release(&args, proxy.map(|p| p.as_str())).await {
+        Ok(release) => {
+            if SemVer::parse(&release.version).is_some_and(|v| v > current) {
+                result.status = AutoUpdateLastOutcome::UpdateAvailable;
+                result.note = format!(
+                    "Sidebar v{} available. Quit Sidebar and run lg sidebar update --launch",
+                    release.version
+                );
+            } else {
+                result.status = AutoUpdateLastOutcome::UpToDate;
+                result.note = "up to date".into();
+            }
+            result.latest_version = Some(release.version);
+        }
+        Err(e) => result.note = e.to_string(),
+    }
+    result
 }
 
 async fn run_manual_lg_target(state_paths: &StatePaths, check_only: bool) -> SingleTargetRunResult {

@@ -140,11 +140,24 @@ async fn verified_install_preserves_the_last_good_bundle_and_user_files() {
 
     // Simulate interruption after moving the old app and before committing the next one.
     fs::rename(root.join(APP_DIR), root.join(PREVIOUS)).unwrap();
+    // An idle update check cannot move user files or recover a transaction.
+    assert!(release::installed(&root).unwrap().is_none());
+    assert!(root.join(PREVIOUS).is_dir());
+    assert!(!root.join(APP_DIR).exists());
     let restored = inspect_sidebar_status(&paths).unwrap();
     assert!(restored.installed);
-    assert_eq!(restored.manifest.unwrap().sha256, receipt.sha256.unwrap());
+    assert_eq!(
+        restored.manifest.as_ref().unwrap().sha256,
+        receipt.sha256.unwrap()
+    );
     let running = paths.open_sidebar_lock().unwrap();
     running.try_lock_shared().unwrap();
+    let live = release::installed(&root).unwrap().unwrap();
+    assert_eq!(live.tag, receipt.tag);
+    assert_eq!(
+        live.installed_at_unix_ms,
+        restored.manifest.as_ref().unwrap().installed_at_unix_ms
+    );
     assert!(matches!(uninstall_sidebar(&paths, true), Err(Error::InUse)));
     drop(running);
     assert_eq!(

@@ -7,6 +7,7 @@ pub async fn run_auto_update(
     use liftgate_types::telemetry::AutoUpdateLastOutcome;
     use std::io::{IsTerminal as _, stdin, stdout};
 
+    let enabling = matches!(args.action, Some(AutoUpdateCommand::Enable(_)));
     match args.action {
         None if !args.json && stdin().is_terminal() && stdout().is_terminal() => {
             crate::tui::run_auto_update_manager(state_paths).await
@@ -16,42 +17,24 @@ pub async fn run_auto_update(
         Some(AutoUpdateCommand::Status(st)) => {
             render_auto_update_status(state_paths, st.json || args.json).await
         }
-        Some(AutoUpdateCommand::Enable(t_args)) => {
-            let updated = apply_targets_toggle(state_paths, &t_args, true)?;
+        Some(AutoUpdateCommand::Enable(t_args) | AutoUpdateCommand::Disable(t_args)) => {
+            let updated = apply_targets_toggle(state_paths, &t_args, enabling)?;
             if t_args.json || args.json {
-                let report = inspect_auto_update_status(state_paths).await?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
-                );
-                return Ok(());
+                return render_auto_update_status(state_paths, true).await;
             }
-            let names: Vec<&str> = updated.iter().map(|t| t.display_name()).collect();
-            ui::headline(
-                Tone::Ok,
-                &format!("Enabled idle auto-update for {}", names.join(", ")),
-            );
-            ui::kv(
-                "Settings File",
-                &state_paths.settings_file().display().to_string(),
-            );
-            Ok(())
-        }
-        Some(AutoUpdateCommand::Disable(t_args)) => {
-            let updated = apply_targets_toggle(state_paths, &t_args, false)?;
-            if t_args.json || args.json {
-                let report = inspect_auto_update_status(state_paths).await?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
-                );
-                return Ok(());
-            }
-            let names: Vec<&str> = updated.iter().map(|t| t.display_name()).collect();
-            ui::headline(
-                Tone::Info,
-                &format!("Disabled idle auto-update for {}", names.join(", ")),
-            );
+            let names: Vec<_> = updated.iter().map(|t| t.display_name()).collect();
+            let (tone, action) = if enabling {
+                (Tone::Ok, "Enabled")
+            } else {
+                (Tone::Info, "Disabled")
+            };
+            let policy =
+                if updated.as_slice() == [liftgate_types::config::AutoUpdateTarget::Sidebar] {
+                    "update checks"
+                } else {
+                    "idle auto-update"
+                };
+            ui::headline(tone, &format!("{action} {policy} for {}", names.join(", ")));
             ui::kv(
                 "Settings File",
                 &state_paths.settings_file().display().to_string(),
@@ -92,7 +75,7 @@ pub async fn run_auto_update(
             }
             ui::headline(
                 Tone::Ok,
-                "Reset auto-update switches to defaults (lg & agy ON; harnesses OFF)",
+                "Restored automatic lg and agy updates and Sidebar checks",
             );
             Ok(())
         }

@@ -746,6 +746,9 @@ lg sidebar snapshot --json                  # 无需桌面组件，适合脚本�
 
 ```sh
 lg sidebar status                           # 查看版本、路径与安装状态
+lg auto-update disable sidebar             # 关闭空闲时的 Sidebar 检查
+lg auto-update enable sidebar              # 恢复默认，仅检查已安装的 Sidebar，不自动安装或重启
+lg auto-update run sidebar --check         # 即使关闭定时检查，也能手动查询
 lg sidebar update --check                   # 仅检查更新
 lg sidebar update                           # 先从托盘退出，再更新
 lg uninstall sidebar                        # 保留侧边栏偏好

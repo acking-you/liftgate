@@ -2333,6 +2333,7 @@ dependencies = [
  "liftgate-resource-budget",
  "liftgate-resumable-sessions",
  "liftgate-server",
+ "liftgate-sidebar-release",
  "liftgate-state-file",
  "liftgate-transfer-progress",
  "liftgate-types",
@@ -3181,6 +3182,7 @@ dependencies = [
  "liftgate-cli-args",
  "liftgate-core",
  "liftgate-executable-path",
+ "liftgate-sidebar-release",
  "liftgate-sidebar-startup",
  "liftgate-state-file",
  "liftgate-transfer-progress",
@@ -3192,9 +3194,23 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "url",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "liftgate-sidebar-release"
+version = "0.3.67"
+dependencies = [
+ "liftgate-cli-args",
+ "liftgate-executable-path",
+ "liftgate-state-file",
+ "liftgate-upgrade",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]

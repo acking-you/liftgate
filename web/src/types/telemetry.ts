@@ -979,6 +979,7 @@ export interface AvailableModel {
 
 export type AutoUpdateTarget =
   | "liftgate"
+  | "sidebar"
   | "agy"
   | "codex"
   | "claude"
@@ -1033,6 +1034,8 @@ export interface AutoUpdateTelemetrySummary {
   sweep_in_progress?: boolean;
   active_target?: AutoUpdateTarget | null;
   targets: AutoUpdateTargetTelemetry[];
+  sidebar?: AutoUpdateTargetTelemetry | null;
+  checking_sidebar?: boolean;
 }
 
 export interface GatewayTelemetrySnapshot {

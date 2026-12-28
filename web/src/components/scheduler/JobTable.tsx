@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, LoaderCircle, Play } from "lucide-react";
 import { Button, Card, Dot, EmptyState, Segmented, Switch, Tag } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
+import { updateTargets } from "@/lib/autoUpdate";
 import { errorMessage } from "@/lib/api";
 import { formatDurationMs } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -188,7 +189,7 @@ function FleetDetails({ report }: { report: SchedulerReport }): React.JSX.Elemen
   const { m, locale } = useI18n();
   const t = m.scheduler;
   const stats = report.updates;
-  const targets = snapshot?.auto_update?.targets ?? [];
+  const targets = updateTargets(snapshot?.auto_update);
   return (
     <>
       {stats && (

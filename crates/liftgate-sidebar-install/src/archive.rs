@@ -7,58 +7,11 @@ use std::{
 };
 
 use flate2::read::GzDecoder;
-use liftgate_executable_path::is_executable_file;
 use tar::{Archive, EntryType};
 use zip::ZipArchive;
 
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 32_768;
-
-/// The installer and launcher agree on a fixed entry point. A receipt never
-/// supplies an arbitrary executable, even after moving the state directory.
-pub(crate) fn executable(root: &Path, target: &str) -> PathBuf {
-    root.join(if target.ends_with("-apple-darwin") {
-        "Liftgate Sidebar.app/Contents/MacOS/liftgate_sidebar"
-    } else if target.ends_with("-windows-msvc") {
-        "liftgate-sidebar/liftgate_sidebar.exe"
-    } else {
-        "liftgate-sidebar/liftgate_sidebar"
-    })
-}
-
-pub(crate) fn complete(root: &Path, target: &str) -> bool {
-    let exe = executable(root, target);
-    let Some(dir) = exe.parent() else {
-        return false;
-    };
-    let required: &[&str] = if target.ends_with("-apple-darwin") {
-        &[
-            "../Frameworks/libliftgate_sidebar_ffi.dylib",
-            "../Frameworks/App.framework/App",
-            "../Frameworks/FlutterMacOS.framework/FlutterMacOS",
-            "../Frameworks/cnativeapi.framework/cnativeapi",
-        ]
-    } else if target.ends_with("-windows-msvc") {
-        &[
-            "liftgate_sidebar_ffi.dll",
-            "flutter_windows.dll",
-            "data/app.so",
-            "data/icudtl.dat",
-        ]
-    } else {
-        &[
-            "lib/libliftgate_sidebar_ffi.so",
-            "lib/libflutter_linux_gtk.so",
-            "lib/libapp.so",
-            "data/icudtl.dat",
-        ]
-    };
-    let regular = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
-    is_executable_file(&exe)
-        && !exe.is_symlink()
-        && regular(&exe)
-        && required.iter().all(|name| regular(&dir.join(name)))
-}
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)

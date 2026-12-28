@@ -46,7 +46,8 @@ impl TargetOutcome {
             AutoUpdateLastOutcome::Skipped => match target {
                 AutoUpdateTarget::Liftgate => Self::InstallerRequired,
                 AutoUpdateTarget::Agy => Self::UnsupportedPlatform,
-                AutoUpdateTarget::Codex
+                AutoUpdateTarget::Sidebar
+                | AutoUpdateTarget::Codex
                 | AutoUpdateTarget::Claude
                 | AutoUpdateTarget::Opencode
                 | AutoUpdateTarget::Omp

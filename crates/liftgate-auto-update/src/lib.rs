@@ -74,7 +74,8 @@ impl AutoUpdateCliOverrides {
             | AutoUpdateTarget::Opencode
             | AutoUpdateTarget::Omp
             | AutoUpdateTarget::Pi
-            | AutoUpdateTarget::Dsh => switches.is_enabled(target),
+            | AutoUpdateTarget::Dsh
+            | AutoUpdateTarget::Sidebar => switches.is_enabled(target),
         }
     }
 }
@@ -225,40 +226,13 @@ impl AutoUpdateProbeCache {
 }
 
 fn unreachable_empty_probe_ref() -> &'static [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] {
-    static EMPTY: [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] = [
+    static EMPTY: [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] = [const {
         ProbedTargetInfo {
             binary_path: None,
             installed_version: None,
-        },
-        ProbedTargetInfo {
-            binary_path: None,
-            installed_version: None,
-        },
-        ProbedTargetInfo {
-            binary_path: None,
-            installed_version: None,
-        },
-        ProbedTargetInfo {
-            binary_path: None,
-            installed_version: None,
-        },
-        ProbedTargetInfo {
-            binary_path: None,
-            installed_version: None,
-        },
-        ProbedTargetInfo {
-            binary_path: None,
-            installed_version: None,
-        },
-        ProbedTargetInfo {
-            binary_path: None,
-            installed_version: None,
-        },
-        ProbedTargetInfo {
-            binary_path: None,
-            installed_version: None,
-        },
-    ];
+        }
+    };
+        AutoUpdateTarget::ALL.len()];
     &EMPTY
 }
 
@@ -266,12 +240,12 @@ fn unreachable_empty_probe_ref() -> &'static [ProbedTargetInfo; AutoUpdateTarget
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum TargetSelectionError {
     #[error(
-        "specify at least one target (lg, agy, codex, claude, opencode, omp, pi, dsh) or pass `--all`"
+        "specify at least one target (lg, agy, codex, claude, opencode, omp, pi, dsh, sidebar) or pass `--all`"
     )]
     EmptySelection,
 
     #[error(
-        "unknown auto-update target `{name}` (expected: lg, agy, codex, claude, opencode, omp, pi, dsh, or --all)"
+        "unknown auto-update target `{name}` (expected: lg, agy, codex, claude, opencode, omp, pi, dsh, sidebar, or --all)"
     )]
     UnknownTarget { name: String },
 }
@@ -321,6 +295,7 @@ pub const fn target_slot_index(target: AutoUpdateTarget) -> usize {
         AutoUpdateTarget::Omp => 5,
         AutoUpdateTarget::Pi => 6,
         AutoUpdateTarget::Dsh => 7,
+        AutoUpdateTarget::Sidebar => 8,
     }
 }
 
@@ -394,7 +369,15 @@ async fn probe_targets(
         probe(AutoUpdateTarget::Dsh)
     );
     [
-        lg_info, agy_i, codex_i, claude_i, opencode_i, omp_i, pi_i, dsh_i,
+        lg_info,
+        agy_i,
+        codex_i,
+        claude_i,
+        opencode_i,
+        omp_i,
+        pi_i,
+        dsh_i,
+        ProbedTargetInfo::default(),
     ]
 }
 
@@ -439,6 +422,12 @@ pub trait FleetUpdateBackend: Send + Sync {
         &self,
         switches: FleetSwitchSnapshot,
     ) -> impl Future<Output = (ProbedTargetInfo, ProbedTargetInfo)> + Send;
+
+    /// Read only the local managed bundle. Never launch it to probe its version.
+    fn sidebar_info(&self) -> ProbedTargetInfo;
+
+    /// Resolve a stable release without taking the installation lock.
+    fn check_sidebar(&self) -> impl Future<Output = SingleTargetRunResult> + Send;
 
     /// Runs an idle check-and-install pass for `lg` (`liftgate`), returning an optional path to
     /// the newly installed `liftgate` executable when a managed daemon respawn is required.
@@ -529,7 +518,8 @@ impl Fleet {
             report.status = SweepStatus::Cancelled;
             return report;
         }
-        if !self.initialized {
+        let initial = !self.initialized;
+        if initial {
             // Installing a CLI does not opt it into background execution. Keep
             // its path visible without running --version for disabled targets.
             let (lg, agy) = backend.probe_lg_and_agy(switches).await;
@@ -542,6 +532,13 @@ impl Fleet {
                 targets_without_probes(lg, agy)
             };
             self.initialized = true;
+        }
+        // The desktop bundle can change while the daemon stays up, even when
+        // the scheduler is disabled or waiting for an idle window.
+        let sidebar = &mut self.probed[target_slot_index(AutoUpdateTarget::Sidebar)];
+        let current = backend.sidebar_info();
+        if initial || *sidebar != current {
+            *sidebar = current;
             publish_backend_summary(
                 backend,
                 switches,
@@ -615,6 +612,13 @@ impl Fleet {
                     )
                 }
                 AutoUpdateTarget::Agy => (backend.run_idle_agy_pass(opts).await, None),
+                AutoUpdateTarget::Sidebar => {
+                    let mut stopped = stop_rx.clone();
+                    tokio::select! {
+                        _ = stopped.changed() => { report.status = SweepStatus::Cancelled; break; }
+                        result = backend.check_sidebar() => (result, None),
+                    }
+                }
                 AutoUpdateTarget::Codex
                 | AutoUpdateTarget::Claude
                 | AutoUpdateTarget::Opencode
@@ -711,13 +715,20 @@ fn publish_backend_summary<B: FleetUpdateBackend>(
     active_target: Option<AutoUpdateTarget>,
 ) {
     let gate = backend.evaluate_idle_gate(opts);
+    let mut targets = build_target_telemetry_rows(switches, ledger, probed, cli_overrides);
+    let sidebar = targets
+        .iter()
+        .position(|row| row.target == AutoUpdateTarget::Sidebar)
+        .map(|index| targets.remove(index));
     let summary = AutoUpdateTelemetrySummary {
         interval_mins: switches.interval_mins.get(),
         idle_ready: gate.is_idle(),
         busy_reason: gate.busy_reason().map(str::to_owned),
         sweep_in_progress,
-        active_target,
-        targets: build_target_telemetry_rows(switches, ledger, probed, cli_overrides),
+        active_target: active_target.filter(|&t| t != AutoUpdateTarget::Sidebar),
+        checking_sidebar: active_target == Some(AutoUpdateTarget::Sidebar),
+        targets,
+        sidebar,
     };
     backend.publish_summary(summary);
 }

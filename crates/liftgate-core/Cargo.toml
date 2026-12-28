@@ -36,6 +36,7 @@ liftgate-grok-bot-auth = { workspace = true }
 liftgate-proxy-registry = { workspace = true }
 liftgate-transfer-progress.workspace = true
 liftgate-upgrade.workspace = true
+liftgate-sidebar-release.workspace = true
 liftgate-proxy-env.workspace = true
 liftgate-display-format.workspace = true
 liftgate-executable-path.workspace = true

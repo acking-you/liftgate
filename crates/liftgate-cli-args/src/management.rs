@@ -338,21 +338,21 @@ pub enum AutoUpdateCommand {
     #[command(visible_alias = "st")]
     Status(AutoUpdateStatusArgs),
 
-    /// Enable idle auto-update for one or more targets (`lg`, `agy`, `codex`, `claude`, `opencode`, `omp`, or `--all`).
+    /// Enable idle updates for one or more targets (`lg`, `agy`, `sidebar`, `codex`, `claude`, `opencode`, `omp`, `pi`, `dsh`, or `--all`).
     #[command(visible_alias = "on")]
     Enable(AutoUpdateTargetsArgs),
 
-    /// Disable idle auto-update for one or more targets (`lg`, `agy`, `codex`, `claude`, `opencode`, `omp`, or `--all`).
+    /// Disable idle updates for one or more targets (`lg`, `agy`, `sidebar`, `codex`, `claude`, `opencode`, `omp`, `pi`, `dsh`, or `--all`).
     #[command(visible_alias = "off")]
     Disable(AutoUpdateTargetsArgs),
 
     /// Configure the periodic idle check interval in minutes (`5..=1440`, `30` by default).
     Interval(AutoUpdateIntervalArgs),
 
-    /// Reset all auto-update switches to defaults (`lg` & `agy` enabled; harnesses disabled).
+    /// Restore default updates for lg and agy and checks for Sidebar. Coding clients default to off.
     Reset(AutoUpdateStatusArgs),
 
-    /// Check (or check & install) updates right now for specified or enabled targets.
+    /// Check or install updates for specified or enabled targets. Sidebar is check-only.
     #[command(visible_aliases = ["now", "check-now"])]
     Run(AutoUpdateRunArgs),
 }
@@ -366,10 +366,10 @@ pub struct AutoUpdateStatusArgs {
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct AutoUpdateTargetsArgs {
-    /// Target names (`lg`, `agy`, `codex`, `claude`, `opencode`, `omp`, or `all`).
+    /// Target names (`lg`, `agy`, `sidebar`, `codex`, `claude`, `opencode`, `omp`, `pi`, `dsh`, or `all`).
     pub targets: Vec<String>,
 
-    /// Apply to all 6 managed targets (`lg`, `agy`, `codex`, `claude`, `opencode`, `omp`).
+    /// Apply to all managed targets (`lg`, `agy`, `sidebar`, `codex`, `claude`, `opencode`, `omp`, `pi`, `dsh`).
     #[arg(long)]
     pub all: bool,
 
@@ -390,7 +390,7 @@ pub struct AutoUpdateIntervalArgs {
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct AutoUpdateRunArgs {
-    /// Optional target names (`lg`, `agy`, `codex`, `claude`, `opencode`, `omp`). Defaults to all enabled targets.
+    /// Optional target names (`lg`, `agy`, `sidebar`, `codex`, `claude`, `opencode`, `omp`, `pi`, `dsh`). Defaults to all enabled targets.
     pub targets: Vec<String>,
 
     /// Check/update every supported target regardless of its saved toggle.

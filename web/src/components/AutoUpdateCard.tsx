@@ -6,7 +6,7 @@ import { Button, Card, ConfirmButton, Dot, Loading, Note, Pill, Select, Switch, 
 import { useGateway } from "@/hooks/gateway";
 import { useRevisionResource } from "@/hooks/useResource";
 import { errorMessage } from "@/lib/api";
-import { TARGET_HARNESS, intervalChoices } from "@/lib/autoUpdate";
+import { TARGET_HARNESS, intervalChoices, updateTargets } from "@/lib/autoUpdate";
 import { formatSmartTime } from "@/lib/format";
 import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
@@ -30,13 +30,17 @@ const OUTCOME_TONE: Record<AutoUpdateLastOutcome, Tone> = {
 };
 
 function TargetMark({ target }: { target: AutoUpdateTarget }): React.JSX.Element {
-  if (target === "liftgate") return <LiftgateMark size={20} />;
+  if (target === "liftgate" || target === "sidebar") return <LiftgateMark size={20} />;
   if (target === "agy") return <ProviderLogo provider={{ id: "agy", driver: "agy_acp" }} size={20} />;
   return <HarnessLogo id={TARGET_HARNESS[target] ?? target} size={20} />;
 }
 
-const targetName = (target: AutoUpdateTarget): string =>
-  target === "liftgate" || target === "agy" ? (target === "liftgate" ? "Liftgate" : "Antigravity") : harnessMeta(TARGET_HARNESS[target] ?? target).label;
+function targetName(target: AutoUpdateTarget): string {
+  if (target === "sidebar") return "Sidebar";
+  if (target === "liftgate") return "Liftgate";
+  if (target === "agy") return "Antigravity";
+  return harnessMeta(TARGET_HARNESS[target] ?? target).label;
+}
 
 type Flash = { tone: "ok" | "warn" | "err"; text: string };
 
@@ -137,9 +141,11 @@ export function AutoUpdateCard({
     );
   }
 
-  const enabled = summary.targets.filter((item) => item.enabled).length;
+  const targets = updateTargets(summary);
+  const active = summary.checking_sidebar ? "sidebar" : summary.active_target;
+  const enabled = targets.filter((item) => item.enabled).length;
   const state = sweeping
-    ? t.sweeping(summary.active_target ? targetName(summary.active_target) : "")
+    ? t.sweeping(active ? targetName(active) : "")
     : job?.paused ? t.paused
     : !enabled ? t.noTargets
     : job?.pending ? t.pending
@@ -151,6 +157,9 @@ export function AutoUpdateCard({
       return t.updated(item.last_updated_from, item.last_updated_to);
     }
     if (["failed", "skipped", "deferred_busy"].includes(item.last_status)) return item.note ?? undefined;
+    if (item.target === "sidebar" && item.last_status === "update_available") {
+      return t.sidebarAvailable(item.latest_seen_version ?? "");
+    }
     if (item.latest_seen_version && item.latest_seen_version !== item.installed_version) {
       return t.latest(item.latest_seen_version);
     }
@@ -185,7 +194,7 @@ export function AutoUpdateCard({
       }
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-3 text-[12px] text-fg-2" role="status">
-        <Pill tone={enabled ? "accent" : "neutral"}>{t.enabled(enabled, summary.targets.length)}</Pill>
+        <Pill tone={enabled ? "accent" : "neutral"}>{t.enabled(enabled, targets.length)}</Pill>
         <span className="inline-flex items-center gap-1.5">
           <Dot tone={sweeping ? "accent" : job?.paused || !enabled ? "neutral" : summary.idle_ready ? "ok" : "warn"} live={sweeping} />
           {state}
@@ -213,8 +222,8 @@ export function AutoUpdateCard({
         <span className="text-right">{t.toggleLabel}</span>
       </div>
       <ul className="m-0 list-none divide-y divide-line border-t border-line p-0">
-        {summary.targets.map((item) => {
-          const checking = sweeping && summary.active_target === item.target;
+        {targets.map((item) => {
+          const checking = sweeping && active === item.target;
           const note = noteFor(item);
           return (
             <li key={item.target} className={columns + " py-3 text-[12px] text-fg-2"}>
@@ -244,7 +253,7 @@ export function AutoUpdateCard({
                 <Switch
                   checked={item.enabled}
                   disabled={locked || item.pinned === true}
-                  label={t.toggle(targetName(item.target))}
+                  label={item.target === "sidebar" ? t.sidebarCheck : t.toggle(targetName(item.target))}
                   onChange={(value) => void save(item.target, { targets: { [item.target]: value } })}
                 />
               </div>

@@ -260,7 +260,7 @@ const COCKPIT_ITEMS: &[CockpitItem] = &[
     CockpitItem {
         hotkey: 'v',
         label: "Auto-Update Manager",
-        desc: "Toggle idle auto-updates for lg (on), agy (on), codex, claude, opencode, omp, pi & dsh",
+        desc: "Manage idle updates for lg, agy and coding clients, plus Sidebar checks",
         action: CockpitAction::AutoUpdateManage,
     },
     CockpitItem {
@@ -293,6 +293,7 @@ struct CockpitSummary {
     agy_version: Option<String>,
     agy_proxy: Option<String>,
     lg_auto_update: bool,
+    sidebar_update_check: bool,
     agy_auto_update: bool,
     enabled_harness_updates: usize,
     cwd_display: String,
@@ -408,6 +409,7 @@ async fn probe_cockpit_summary(state_paths: &StatePaths) -> CockpitSummary {
         agy_version,
         agy_proxy,
         lg_auto_update,
+        sidebar_update_check: settings.sidebar_update_check,
         agy_auto_update,
         enabled_harness_updates,
         cwd_display,

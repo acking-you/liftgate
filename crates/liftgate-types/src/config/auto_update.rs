@@ -27,11 +27,13 @@ pub enum AutoUpdateTarget {
     Pi,
     /// DeepSeek Harness CLI (`dsh`); disabled by default.
     Dsh,
+    /// Optional desktop app. Idle sweeps only check the installed bundle.
+    Sidebar,
 }
 
 impl AutoUpdateTarget {
     /// Canonical display order shown in TUI tables, status reports, and JSON payloads.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Liftgate,
         Self::Agy,
         Self::Codex,
@@ -40,11 +42,12 @@ impl AutoUpdateTarget {
         Self::Omp,
         Self::Pi,
         Self::Dsh,
+        Self::Sidebar,
     ];
 
     /// Safe execution order for an idle update sweep (`Liftgate` runs last because a
     /// self-upgrade hands off to a freshly spawned daemon process).
-    pub const SWEEP_ORDER: [Self; 8] = [
+    pub const SWEEP_ORDER: [Self; 9] = [
         Self::Agy,
         Self::Codex,
         Self::Claude,
@@ -52,10 +55,11 @@ impl AutoUpdateTarget {
         Self::Omp,
         Self::Pi,
         Self::Dsh,
+        Self::Sidebar,
         Self::Liftgate,
     ];
 
-    /// Canonical CLI/wire identifier (`lg`, `agy`, `codex`, `claude`, `opencode`, `omp`, `pi`, `dsh`).
+    /// Canonical CLI/wire identifier (`lg`, `agy`, `codex`, `claude`, `opencode`, `omp`, `pi`, `dsh`, `sidebar`).
     #[must_use]
     pub const fn slug(self) -> &'static str {
         match self {
@@ -67,6 +71,7 @@ impl AutoUpdateTarget {
             Self::Omp => "omp",
             Self::Pi => "pi",
             Self::Dsh => "dsh",
+            Self::Sidebar => "sidebar",
         }
     }
 
@@ -82,6 +87,7 @@ impl AutoUpdateTarget {
             Self::Omp => "Oh My Pi (omp)",
             Self::Pi => "Pi (pi)",
             Self::Dsh => "DeepSeek Harness (dsh)",
+            Self::Sidebar => "Liftgate Sidebar",
         }
     }
 
@@ -96,25 +102,29 @@ impl AutoUpdateTarget {
             Self::Opencode => "opencode upgrade (curl / brew / npm / bun / pnpm aware)",
             Self::Omp => "omp update (built-in release updater)",
             Self::Pi => "pi update (with npm / bun / pnpm package-manager fallback)",
+            Self::Sidebar => {
+                "Check only when installed. Quit the panel and run lg sidebar update to install."
+            }
             Self::Dsh => "package-manager upgrade (@deepseek-ai/dsh via npm / pnpm / bun)",
         }
     }
 
-    /// Whether idle auto-update is enabled out of the box (`true` for `lg` and `agy`,
+    /// Whether idle auto-update is enabled out of the box (`true` for `lg`, `agy`, and Sidebar,
     /// `false` for third-party coding harnesses).
     #[must_use]
     pub const fn default_enabled(self) -> bool {
         match self {
-            Self::Liftgate | Self::Agy => true,
+            Self::Liftgate | Self::Agy | Self::Sidebar => true,
             Self::Codex | Self::Claude | Self::Opencode | Self::Omp | Self::Pi | Self::Dsh => false,
         }
     }
 
-    /// Parses a CLI target name or common shorthand alias (`lg`, `liftgate`, `cx`, `cc`, `oc`, `omp`, `pi`, `dsh`).
+    /// Parses a CLI target name or common shorthand alias (`lg`, `liftgate`, `cx`, `cc`, `oc`, `omp`, `pi`, `dsh`, `sidebar`).
     #[must_use]
     pub fn from_slug(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "lg" | "liftgate" | "self" => Some(Self::Liftgate),
+            "sidebar" => Some(Self::Sidebar),
             "agy" | "antigravity" => Some(Self::Agy),
             "codex" | "cx" | "codex-cli" => Some(Self::Codex),
             "claude" | "cc" | "claude-code" => Some(Self::Claude),

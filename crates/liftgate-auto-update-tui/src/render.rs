@@ -396,7 +396,7 @@ fn draw_auto_update_help_modal(frame: &mut Frame<'_>) {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Select component (or press 1..8)"),
+            Span::raw("Select component (or press 1..9)"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -432,7 +432,7 @@ fn draw_auto_update_help_modal(frame: &mut Frame<'_>) {
                     .fg(Color::Green)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Check & update selected component now"),
+            Span::raw("Check and update selected component (Sidebar checks only)"),
         ]),
         Line::from(vec![
             Span::styled(
@@ -450,7 +450,7 @@ fn draw_auto_update_help_modal(frame: &mut Frame<'_>) {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Enable all / Reset defaults (lg & agy ON)"),
+            Span::raw("Enable all / Reset (lg, agy, Sidebar checks)"),
         ]),
         Line::from(vec![
             Span::styled(

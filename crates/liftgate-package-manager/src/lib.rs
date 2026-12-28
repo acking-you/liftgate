@@ -330,7 +330,7 @@ const fn harness_spec(target: AutoUpdateTarget) -> Option<HarnessSpec> {
             brew_casks: &[],
             node_packages: &[("@deepseek-ai/dsh", "@deepseek-ai/dsh")],
         }),
-        AutoUpdateTarget::Liftgate | AutoUpdateTarget::Agy => None,
+        AutoUpdateTarget::Liftgate | AutoUpdateTarget::Agy | AutoUpdateTarget::Sidebar => None,
     }
 }
 

@@ -133,9 +133,14 @@ pub(super) fn draw_cockpit(
         ),
         Span::styled(
             format!(
-                "lg:{} · agy:{}{}",
+                "lg:{} · agy:{} · sidebar check:{}{}",
                 if summary.lg_auto_update { "on" } else { "off" },
                 if summary.agy_auto_update { "on" } else { "off" },
+                if summary.sidebar_update_check {
+                    "on"
+                } else {
+                    "off"
+                },
                 if summary.enabled_harness_updates > 0 {
                     format!(" · +{} harness", summary.enabled_harness_updates)
                 } else {

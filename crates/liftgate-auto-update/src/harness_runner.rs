@@ -65,7 +65,7 @@ pub fn resolve_harness_for_target(target: AutoUpdateTarget) -> Option<ResolvedCo
         AutoUpdateTarget::Omp => resolve_omp_command(None).ok(),
         AutoUpdateTarget::Pi => resolve_pi_command(None).ok(),
         AutoUpdateTarget::Dsh => resolve_dsh_command(None).ok(),
-        AutoUpdateTarget::Liftgate | AutoUpdateTarget::Agy => None,
+        AutoUpdateTarget::Liftgate | AutoUpdateTarget::Agy | AutoUpdateTarget::Sidebar => None,
     }
 }
 
@@ -195,7 +195,7 @@ pub(crate) async fn execute_resolved_target_pass(
         }
         AutoUpdateTarget::Pi => Some(&["update", "--self"]),
         AutoUpdateTarget::Dsh => None,
-        AutoUpdateTarget::Liftgate | AutoUpdateTarget::Agy => Some(&[]),
+        AutoUpdateTarget::Liftgate | AutoUpdateTarget::Agy | AutoUpdateTarget::Sidebar => Some(&[]),
     };
 
     let fallback_plan = plan_fallback(
