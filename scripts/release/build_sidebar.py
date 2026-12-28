@@ -13,6 +13,8 @@ import sys
 import tarfile
 import tempfile
 
+from macos_sidebar import FFI, sidebar_frameworks
+
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "sidebar"
 TARGETS = {
@@ -51,7 +53,7 @@ def macos(stage, output, arch):
     shutil.copytree(source, app, symlinks=True)
     include_link_license(app / "Contents/Resources")
     frameworks = app / "Contents/Frameworks"
-    ffi = frameworks / "libliftgate_sidebar_ffi.dylib"
+    ffi = frameworks / FFI
     shutil.copy2(require(output / ffi.name), ffi)
 
     # A universal host with a single-arch FFI can start in the wrong
@@ -68,10 +70,8 @@ def macos(stage, output, arch):
     run("install_name_tool", "-id", f"@rpath/{ffi.name}", ffi)
     run("codesign", "--force", "--sign", "-", ffi)
     thin(app / "Contents/MacOS/liftgate_sidebar")
-    for name in ("App", "FlutterMacOS", "cnativeapi"):
-        require(frameworks / f"{name}.framework" / name)
-    for framework in frameworks.glob("*.framework"):
-        thin(framework / framework.stem)
+    for framework, binary in sidebar_frameworks(frameworks):
+        thin(binary)
         run("codesign", "--force", "--sign", "-", framework)
     run("codesign", "--force", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)

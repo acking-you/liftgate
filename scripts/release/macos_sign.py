@@ -18,6 +18,7 @@ import tempfile
 import time
 from uuid import UUID
 
+from macos_sidebar import FFI, sidebar_frameworks
 from verify_archive import verify as verify_cli
 
 ARCH = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
@@ -130,11 +131,10 @@ def audit(binary, arch, minimum=None):
 
 def components(app):
     frameworks = app / "Contents/Frameworks"
-    ffi = frameworks / "libliftgate_sidebar_ffi.dylib"
+    ffi = frameworks / FFI
     yield ffi, ffi, ["--identifier", BUNDLE + ".ffi"]
-    for name in ("App", "FlutterMacOS", "cnativeapi"):
-        framework = frameworks / f"{name}.framework"
-        yield framework, framework / name, []
+    for framework, binary in sidebar_frameworks(frameworks):
+        yield framework, binary, []
     yield app, app / "Contents/MacOS/liftgate_sidebar", ["--entitlements", ENTITLEMENTS]
 
 

@@ -9,7 +9,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Liftgate now streams translations to Sidebar. Reuse a dedicated translation session for consecutive passages or choose independent mode. Results show cache reads when reported by the provider.
-- Sidebar 0.2.0 adds a movable panel, editable translation drafts and text extraction. Run `lg install sidebar --launch` or update an existing installation with `lg sidebar update --launch`.
+- Sidebar 0.2.1 adds a movable panel, editable translation drafts and text extraction. Run `lg install sidebar --launch` or update an existing installation with `lg sidebar update --launch`.
 - On macOS and Windows, drag files and folders onto Sidebar and send them to a paired computer over the local network. Grant incoming files and plain-text clipboard directions separately for each device. These permissions start off and expire when the device service stops.
 - Quit standalone Isthmus before enabling Sidebar device connections. Pause any other clipboard synchronization between the same devices to avoid duplicate writes. See [the desktop guide](https://github.com/acking-you/liftgate/blob/v0.3.67/docs/usage.zh-CN.md#文件与设备) for setup and troubleshooting.
 
