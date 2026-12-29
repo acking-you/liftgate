@@ -593,8 +593,9 @@ Gemini sessions; advertising `500,000 / 425,000` leaves safe output headroom so
 client `/compact` runs on the warm session before upstream compaction fires.
 Codex reads the policy per model from its catalog. Claude Code uses
 `modelSettings.autoCompactWindow` (requires v2.1.288 or later); when several
-gateway models share a canonical Claude name, the smaller threshold wins.
-That can compact sooner than the table. See the official
+Claude models share a canonical Claude name, the smaller threshold wins.
+That can compact sooner than the table. Other vendors' models keep their own
+threshold, whether you start with them or switch with `/model`. See the official
 [Claude context settings](https://code.claude.com/docs/en/model-config#context-window-and-auto-compaction).
 
 Every ACP `session/prompt` has a `176,000`-byte text budget (safely below

@@ -456,7 +456,7 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 | Claude | 200,000 | 170,000 |
 | GPT-OSS | 128,000 | 110,000 |
 
-实测上游 `agy acp` 在 Gemini 会话达到 `524,288` token（`1,048,576` `usage_update` 窗口的 `50%`）时会立即在轮末触发内部自动摘要压缩；将客户端窗口设为 `500,000 / 425,000` 可在上游清栈前稳妥在热会话上完成客户端 `/compact`。Codex 按模型目录读取配置；Claude Code 使用逐模型 `modelSettings.autoCompactWindow`（需 v2.1.288 或更新版本）。多个网关模型映射到同一个 Claude canonical 名称时取较小阈值，因此可能早于表中数值压缩。参考[Claude 官方上下文配置](https://code.claude.com/docs/en/model-config#context-window-and-auto-compaction)。
+实测上游 `agy acp` 在 Gemini 会话达到 `524,288` token（`1,048,576` `usage_update` 窗口的 `50%`）时会立即在轮末触发内部自动摘要压缩；将客户端窗口设为 `500,000 / 425,000` 可在上游清栈前稳妥在热会话上完成客户端 `/compact`。Codex 按模型目录读取配置；Claude Code 使用逐模型 `modelSettings.autoCompactWindow`（需 v2.1.288 或更新版本）。多个 Claude 模型映射到同一个 Claude canonical 名称时取较小阈值，因此可能早于表中数值压缩。其他厂商的模型始终使用自己的阈值，启动时选用或中途用 `/model` 切换都一样。参考[Claude 官方上下文配置](https://code.claude.com/docs/en/model-config#context-window-and-auto-compaction)。
 
 每次 ACP `session/prompt` 有 `176,000` 字节的单轮文本预算（留有安全余量，低于上游单轮 `191,579` 字节的截断边界）。当任何工具调用输出、单轮输入、系统指令、工具 Schema、冷历史归档或 `web_fetch` 网页内容发生截断或省略时，Liftgate 都会先将 100% 原始无损内容原子落盘到 `~/.liftgate/spills/`，再按水位线分配算法仅对超长块做按行对齐的首尾保留中间截断（保留约 55% 开头与 45% 结尾），并在省略提示中精确附带本地文件路径与省略行号范围以便客户端工具按需读取，同时保持同轮其它小工具输出完整无损、不影响后续轮次的 `SessionPool` 热会话前缀命中。真正发生上下文窗口溢出时，网关会返回客户端标准可自动触发压缩的错误格式（Codex 为 `context_length_exceeded`，Claude Code 为 `prompt is too long: N tokens > M maximum`）。客户端 `/compact` 会优先复用匹配的热会话完成总结，再释放旧会话。
 

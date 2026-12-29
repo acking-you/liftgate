@@ -1,11 +1,12 @@
 //! Claude Code (`claude`) persistent settings schema, context configuration, and binary resolver.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use liftgate_types::{
     config::ModelId,
-    model::{context_limits, resolve_model_id},
+    model::{CLAUDE_DEFAULT_WINDOW, context_limits, resolve_model_id},
 };
 use serde_json::{Map, Value, json};
 
@@ -37,6 +38,14 @@ const MANAGED_CLAUDE_ENV_KEYS: &[&str] = &[
     "NO_PROXY",
     "HTTP_PROXY",
     "HTTPS_PROXY",
+];
+
+/// Claude profiles that Claude Code holds at a 200K window. It caps `autoCompactWindow` at the
+/// profile's window, so a model that compacts later needs any other Claude profile.
+const CLAUDE_200K_PROFILES: &[&str] = &[
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5-20251001",
 ];
 
 /// Global Claude Code `autoCompactWindow` written for models absent from `modelSettings`.
@@ -169,6 +178,12 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
     // `modelOverrides` and `modelPicker` so retired models or old aliases never linger as orphans.
     strip_managed_claude_context(existing);
 
+    let compacts_past_200k = |id: &str| {
+        picker_models
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(id))
+            .is_some_and(|m| m.context_limits().1 > CLAUDE_DEFAULT_WINDOW)
+    };
     let mut model_overrides = Map::new();
     for (canonical, target) in [
         ("claude-fable-5-2", &params.primary_model),
@@ -182,7 +197,13 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
         let collides_with_distinct_picker_model = picker_models
             .iter()
             .any(|m| m.id.eq_ignore_ascii_case(canonical) && !m.id.eq_ignore_ascii_case(target));
-        if !collides_with_distinct_picker_model {
+        // Claude Code gives a model the first profile mapped to it, ahead of `behavesAs`.
+        let would_hold_at_200k = CLAUDE_200K_PROFILES.contains(&canonical)
+            && !model_overrides
+                .values()
+                .any(|mapped| mapped.as_str() == Some(target.as_str()))
+            && compacts_past_200k(target);
+        if !collides_with_distinct_picker_model && !would_hold_at_200k {
             model_overrides.insert(canonical.to_owned(), Value::String(target.clone()));
         }
     }
@@ -201,6 +222,12 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
                 {
                     "claude-haiku-5-5"
                 } else if lower.ends_with("-medium") {
+                    "claude-sonnet-5-5"
+                } else {
+                    "claude-opus-5-5"
+                }
+            } else if !lower.contains("claude") && compacts_past_200k(&m.id) {
+                if lower.ends_with("-medium") {
                     "claude-sonnet-5-5"
                 } else {
                     "claude-opus-5-5"
@@ -237,8 +264,9 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
 
 /// Claude resolves modelSettings through canonical model names. Cover both exact gateway IDs
 /// and every canonical alias, taking the smallest window when several IDs share a capability map.
+/// Models of other vendors are read by their own ID, so they only fill an alias nothing else set.
 fn merge_claude_context_settings(existing: &mut Map<String, Value>, params: &HarnessSyncParams) {
-    let mut windows = std::collections::BTreeMap::<String, u64>::new();
+    let mut windows = BTreeMap::<String, u64>::new();
     let available: Vec<_> = params
         .discovered_models
         .iter()
@@ -266,23 +294,29 @@ fn merge_claude_context_settings(existing: &mut Map<String, Value>, params: &Har
         }
         context_limits(id).1
     };
-    let mut add = |id: &str, limit: u64| {
+    let add = |windows: &mut BTreeMap<String, u64>, id: &str, limit: u64| {
         windows
             .entry(id.to_owned())
             .and_modify(|old| *old = (*old).min(limit))
             .or_insert(limit);
     };
+    let mut borrowed = BTreeMap::<String, u64>::new();
     for id in [&params.primary_model, &params.fast_model] {
-        add(id, resolve(id));
+        add(&mut windows, id, resolve(id));
     }
     if let Some(Value::Array(options)) = existing.get("modelPicker").and_then(|v| v.get("options"))
     {
         for option in options {
             if let Some(id) = option.get("model").and_then(Value::as_str) {
                 let limit = resolve(id);
-                add(id, limit);
+                add(&mut windows, id, limit);
                 if let Some(canonical) = option.get("behavesAs").and_then(Value::as_str) {
-                    add(canonical, limit);
+                    let shared = if id.to_ascii_lowercase().contains("claude") {
+                        &mut windows
+                    } else {
+                        &mut borrowed
+                    };
+                    add(shared, canonical, limit);
                 }
             }
         }
@@ -290,9 +324,12 @@ fn merge_claude_context_settings(existing: &mut Map<String, Value>, params: &Har
     if let Some(Value::Object(overrides)) = existing.get("modelOverrides") {
         for (canonical, id) in overrides {
             if let Some(id) = id.as_str() {
-                add(canonical, resolve(id));
+                add(&mut windows, canonical, resolve(id));
             }
         }
+    }
+    for (canonical, limit) in borrowed {
+        windows.entry(canonical).or_insert(limit);
     }
     // Applies to unlisted models; known models override it in the same settings scope.
     // Never overwrite a user-chosen global value: it only acts as a fallback anyway.
