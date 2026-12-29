@@ -17,6 +17,7 @@ pub struct Usage {
     pub input_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    pub cache_creation: liftgate_types::acp::CacheCreation,
     pub output_tokens: u64,
 }
 
@@ -165,6 +166,11 @@ impl Batch {
             total.cache_read_input_tokens = total
                 .cache_read_input_tokens
                 .saturating_add(usage.cache_read_input_tokens);
+            total.cache_creation = total.cache_creation.saturating_add(
+                usage
+                    .cache_creation
+                    .bounded(usage.cache_creation_input_tokens),
+            );
             total.cache_creation_input_tokens = total
                 .cache_creation_input_tokens
                 .saturating_add(usage.cache_creation_input_tokens);

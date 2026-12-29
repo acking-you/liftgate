@@ -287,6 +287,12 @@ impl Fixture {
         assert_eq!(status, StatusCode::OK, "{restored} {}", self.failure());
         assert_eq!(restored["output"][0]["content"][0]["text"], "restored");
         assert_eq!(restored["usage"]["output_tokens"], 11, "{restored}");
+        let details = &restored["usage"]["input_tokens_details"];
+        assert_eq!(details["cache_write_tokens"], 4);
+        assert_eq!(
+            details["cache_creation"],
+            json!({"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":3})
+        );
         // A CLI that ignored --resume must never receive just the new prompt.
         assert_eq!(registry.stateful_pool().retire_idle(None), 1);
         // The completed answer could have been lost in transit.
@@ -868,6 +874,10 @@ impl Fixture {
         assert_eq!(last["usage"]["output_tokens"], 5, "{last}");
         assert_eq!(last["usage"]["cache_read_input_tokens"], 20);
         assert_eq!(last["usage"]["cache_creation_input_tokens"], 8);
+        assert_eq!(
+            last["usage"]["cache_creation"],
+            json!({"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":6})
+        );
         registry.stateful_pool().evict_all();
 
         // Even a complete set of replies cannot outlive the original MCP calls.

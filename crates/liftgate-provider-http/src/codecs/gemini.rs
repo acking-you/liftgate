@@ -889,6 +889,7 @@ pub(super) async fn decode_gemini_sse(
                 thought_tokens: thoughts,
                 cached_read_tokens: cached,
                 cached_write_tokens: 0,
+                cache_creation: Default::default(),
             });
         }
     }

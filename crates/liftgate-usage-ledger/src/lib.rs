@@ -44,10 +44,12 @@ const PRICE_BOOK_SCHEMA_VERSION: u32 = 1;
 type TokenField = fn(&mut UsageTokens) -> &mut u64;
 
 /// Every billed token class, for corrections applied class by class.
-const TOKEN_FIELDS: [TokenField; 5] = [
+const TOKEN_FIELDS: [TokenField; 7] = [
     |t| &mut t.input,
     |t| &mut t.cached_input,
     |t| &mut t.cache_write,
+    |t| &mut t.cache_write_5m,
+    |t| &mut t.cache_write_1h,
     |t| &mut t.output,
     |t| &mut t.thought,
 ];
@@ -94,10 +96,10 @@ pub struct LedgerRow {
 }
 
 /// One quarter hour of one model's usage, persisted as `[slot, calls, auxiliary_calls, input,
-/// cached_input, cache_write, output, thought, credits_milli]` to keep the ledger file compact.
+/// cached_input, cache_write, output, thought, credits_milli, cache_write_5m, cache_write_1h]` to keep the ledger file compact.
 /// Missing trailing fields read as zero and extra ones are ignored, so the layout can grow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(from = "Vec<u64>", into = "[u64; 9]")]
+#[serde(from = "Vec<u64>", into = "[u64; 11]")]
 struct Bucket {
     /// `start_unix_ms / HISTORY_BUCKET_MS`.
     slot: u64,
@@ -122,12 +124,14 @@ impl From<Vec<u64>> for Bucket {
                 output: next(),
                 thought: next(),
                 credits_milli: next(),
+                cache_write_5m: next(),
+                cache_write_1h: next(),
             },
         }
     }
 }
 
-impl From<Bucket> for [u64; 9] {
+impl From<Bucket> for [u64; 11] {
     fn from(b: Bucket) -> Self {
         [
             b.slot,
@@ -139,6 +143,8 @@ impl From<Bucket> for [u64; 9] {
             b.tokens.output,
             b.tokens.thought,
             b.tokens.credits_milli,
+            b.tokens.cache_write_5m,
+            b.tokens.cache_write_1h,
         ]
     }
 }
@@ -241,8 +247,11 @@ fn buckets_within(
 }
 
 /// Growth and shrinkage per token class taking `accounted` to `authoritative`.
-fn corrections(accounted: UsageTokens, authoritative: UsageTokens) -> [(u64, u64); 5] {
-    let mut deltas = [(0, 0); 5];
+fn corrections(
+    accounted: UsageTokens,
+    authoritative: UsageTokens,
+) -> [(u64, u64); TOKEN_FIELDS.len()] {
+    let mut deltas = [(0, 0); TOKEN_FIELDS.len()];
     for (delta, field) in deltas.iter_mut().zip(TOKEN_FIELDS) {
         let (mut acc, mut auth) = (accounted, authoritative);
         let (acc, auth) = (*field(&mut acc), *field(&mut auth));
@@ -256,7 +265,7 @@ fn corrections(accounted: UsageTokens, authoritative: UsageTokens) -> [(u64, u64
 /// saturation.
 fn apply_correction<'a>(
     slots: impl Iterator<Item = &'a mut UsageTokens>,
-    mut deltas: [(u64, u64); 5],
+    mut deltas: [(u64, u64); TOKEN_FIELDS.len()],
 ) {
     for (index, tokens) in slots.enumerate() {
         for ((growth, shrink), field) in deltas.iter_mut().zip(TOKEN_FIELDS) {

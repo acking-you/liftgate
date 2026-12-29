@@ -1,12 +1,11 @@
+import { TokenBreakdown } from "@/components/TokenBreakdown";
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   formatBpsPct,
   formatClock,
-  formatCompact,
   formatDurationMs,
   taskHitBps,
-  taskPromptTokens,
 } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -426,7 +425,7 @@ export const CacheTrendChart = React.memo(function CacheTrendChart({
   const baseY = yAt(0);
   const area = `M${xAt(0).toFixed(1)},${baseY} L${line.replace(/ /g, " L")} L${xAt(points.length - 1).toFixed(1)},${baseY} Z`;
   const thresholdY = yAt(thresholdBps);
-  const tipLeft = hover !== null ? Math.min(Math.max(xAt(hover) - 90, 0), Math.max(0, width - 200)) : 0;
+  const tipLeft = hover !== null ? Math.min(Math.max(xAt(hover) - 132, 0), Math.max(0, width - 264)) : 0;
 
   return (
     <div ref={ref} className="relative">
@@ -564,15 +563,15 @@ export const CacheTrendChart = React.memo(function CacheTrendChart({
       )}
 
       {hovered && (
-        <div className="lg-chart-tip" style={{ left: tipLeft, top: 0 }}>
+        <div className="lg-chart-tip" style={{ left: tipLeft, top: 0, width: "min(264px, 100%)" }}>
           <div className="flex items-center justify-between gap-3">
             <span className="text-[15px] font-semibold text-fg">{formatBpsPct(hovered.hitBps)}</span>
             <span className="lg-num text-fg-3">{formatClock(hovered.task.started_at_unix_ms)}</span>
           </div>
           <div className="lg-num mt-1 truncate text-fg-2">{hovered.task.resolved_model}</div>
           <div className="lg-num mt-0.5 text-fg-3">
-            {m.common.trend.cacheRead} {formatCompact(hovered.task.usage?.cachedReadTokens ?? 0)} /{" "}
-            {formatCompact(taskPromptTokens(hovered.task))} · TTFT {formatDurationMs(hovered.task.ttft_ms)}
+            {hovered.task.usage && <TokenBreakdown usage={hovered.task.usage} />}
+            TTFT {formatDurationMs(hovered.task.ttft_ms)}
           </div>
         </div>
       )}

@@ -396,6 +396,7 @@ fn parse_codex_token_usage(usage_obj: &Value) -> Option<AcpUsage> {
         thought_tokens: field("reasoningOutputTokens"),
         cached_read_tokens: cached_read,
         cached_write_tokens: 0,
+        cache_creation: Default::default(),
     })
 }
 
@@ -412,6 +413,7 @@ fn codex_usage_delta(total: AcpUsage, baseline: AcpUsage) -> Option<AcpUsage> {
         cached_write_tokens: total
             .cached_write_tokens
             .saturating_sub(baseline.cached_write_tokens),
+        cache_creation: total.cache_creation.saturating_sub(baseline.cache_creation),
     };
     (delta.total_tokens > 0 || delta.output_tokens > 0).then_some(delta)
 }
@@ -437,6 +439,13 @@ fn parse_response_usage(usage_val: &Value) -> Option<AcpUsage> {
         thought_tokens,
         cached_read_tokens: cached_read,
         cached_write_tokens: cached_write,
+        cache_creation: usage_val
+            .get("cache_creation")
+            .and_then(|v| {
+                serde_json::from_value::<liftgate_types::acp::CacheCreation>(v.clone()).ok()
+            })
+            .unwrap_or_default()
+            .bounded(cached_write),
     })
 }
 
@@ -510,6 +519,13 @@ fn parse_acp_usage(usage_val: &Value) -> Option<AcpUsage> {
         thought_tokens,
         cached_read_tokens: cached_read,
         cached_write_tokens: cached_write,
+        cache_creation: usage_val
+            .get("cache_creation")
+            .and_then(|v| {
+                serde_json::from_value::<liftgate_types::acp::CacheCreation>(v.clone()).ok()
+            })
+            .unwrap_or_default()
+            .bounded(cached_write),
     })
 }
 

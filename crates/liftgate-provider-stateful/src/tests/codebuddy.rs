@@ -284,6 +284,7 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
             thought_tokens: 4,
             cached_read_tokens: 20,
             cached_write_tokens: 0,
+            cache_creation: Default::default(),
         }
     );
     assert!(

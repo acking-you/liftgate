@@ -567,6 +567,16 @@ pub(super) async fn decode_openai_sse(
                             thought_tokens,
                             cached_read_tokens,
                             cached_write_tokens,
+                            cache_creation: u
+                                .pointer("/input_tokens_details/cache_creation")
+                                .and_then(|v| {
+                                    serde_json::from_value::<liftgate_types::acp::CacheCreation>(
+                                        v.clone(),
+                                    )
+                                    .ok()
+                                })
+                                .unwrap_or_default()
+                                .bounded(cached_write_tokens),
                         })))
                         .await;
                 }

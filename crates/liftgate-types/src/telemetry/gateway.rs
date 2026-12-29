@@ -19,6 +19,8 @@ pub struct GatewayMetricsSummary {
     #[serde(default)]
     pub total_cached_write_tokens: u64,
     #[serde(default)]
+    pub total_cache_creation: crate::acp::CacheCreation,
+    #[serde(default)]
     pub cache_hit_rate_bps: Option<u16>,
 }
 

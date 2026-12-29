@@ -225,7 +225,7 @@ if resuming:
         sys.exit()
     with transcript.open("a") as stream:
         print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
-        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="restored",usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="restored",usage=dict(output_tokens=11,cache_creation_input_tokens=4,cache_creation=dict(ephemeral_5m_input_tokens=1,ephemeral_1h_input_tokens=3)),stop_reason="end_turn"))),file=stream)
     display("restored",0,"restored",True)
     stop("restored")
     read()
@@ -267,7 +267,7 @@ with transcript.open('w') as stream:
     print(json.dumps(dict(sessionId=sid,type="user",promptId="first")),file=stream)
     for m, n, s in [("a",1,sid),("a",2,sid),("b",3,sid),("c",100,"other")]:
         print(json.dumps(dict(sessionId=s,type="assistant",message=dict(id=m,stop_reason="end_turn" if m=="b" else "tool_use",usage=dict(
-            input_tokens=n,output_tokens=n,cache_read_input_tokens=10,cache_creation_input_tokens=4)))),file=stream)
+            input_tokens=n,output_tokens=n,cache_read_input_tokens=10,cache_creation_input_tokens=4,cache_creation=dict(ephemeral_5m_input_tokens=1,ephemeral_1h_input_tokens=3))))),file=stream)
 display("answer",0,"7",False)
 stop("78")
 display("answer",1,"8",True)

@@ -564,6 +564,7 @@ pub(super) fn estimate_step_mcp_usage(
         output_tokens: est_out,
         cached_read_tokens: cached_read,
         cached_write_tokens: 0,
+        cache_creation: Default::default(),
         thought_tokens: est_thought,
         total_tokens: u_k,
     }
@@ -609,6 +610,7 @@ pub(super) fn compute_final_mcp_step_usage(
         input_tokens: uncached - cached_write_tokens,
         cached_read_tokens,
         cached_write_tokens,
+        cache_creation: rem.cache_creation.bounded(cached_write_tokens),
         output_tokens,
         thought_tokens: rem.thought_tokens.min(output_tokens),
         total_tokens,

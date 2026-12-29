@@ -2136,6 +2136,7 @@ dependencies = [
  "liftgate-headless-pty",
  "liftgate-process-group",
  "liftgate-state-file",
+ "liftgate-types",
  "serde",
  "serde_json",
  "sha2 0.11.1",

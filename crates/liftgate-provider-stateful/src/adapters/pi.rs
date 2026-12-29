@@ -820,5 +820,6 @@ fn parse_pi_usage(usage: &Value) -> Option<AcpUsage> {
         thought_tokens: field("reasoning"),
         cached_read_tokens: cache_read,
         cached_write_tokens: cache_write,
+        cache_creation: Default::default(),
     })
 }

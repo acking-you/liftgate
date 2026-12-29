@@ -445,6 +445,8 @@ pub struct LowCacheHitRecord {
     pub cached_read_tokens: u64,
     #[serde(default)]
     pub cached_write_tokens: u64,
+    #[serde(default)]
+    pub cache_creation: crate::acp::CacheCreation,
     pub total_prompt_tokens: u64,
     pub output_tokens: u64,
     pub elapsed_ms: u64,
@@ -490,6 +492,8 @@ pub struct CacheTelemetrySummary {
     #[serde(default)]
     pub total_cached_write_tokens: u64,
     #[serde(default)]
+    pub total_cache_creation: crate::acp::CacheCreation,
+    #[serde(default)]
     pub total_cache_hit_rate_bps: Option<u16>,
     #[serde(default)]
     pub warm_prompt_tokens: u64,
@@ -524,6 +528,7 @@ impl Default for CacheTelemetrySummary {
             total_uncached_input_tokens: 0,
             total_cached_read_tokens: 0,
             total_cached_write_tokens: 0,
+            total_cache_creation: Default::default(),
             total_cache_hit_rate_bps: None,
             warm_prompt_tokens: 0,
             warm_cached_read_tokens: 0,

@@ -1,3 +1,4 @@
+import { WriteDuration } from "@/components/TokenBreakdown";
 import * as React from "react";
 import { useMemo, useState } from "react";
 import {
@@ -570,6 +571,11 @@ export function CacheView({ arg, navigate }: ViewProps): React.JSX.Element {
                   { key: "input", label: t.uncached, value: stats.uncachedInput, color: "var(--lg-s-neutral)" },
                 ]}
               />
+              <WriteDuration usage={{
+                cache_write: stats.cachedWrite,
+                cache_write_5m: summary?.total_cache_creation?.ephemeral_5m_input_tokens,
+                cache_write_1h: summary?.total_cache_creation?.ephemeral_1h_input_tokens,
+              }} />
             </div>
           </div>
         </Card>

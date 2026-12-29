@@ -468,6 +468,7 @@ pub(super) async fn decode_anthropic_sse(
     let mut prompt_tokens: u64 = 0;
     let mut cached_read: u64 = 0;
     let mut cached_write: u64 = 0;
+    let mut cache_creation = liftgate_types::acp::CacheCreation::default();
     let mut output_tokens: u64 = 0;
     let mut stop_reason = "end_turn".to_owned();
     let mut completed = false;
@@ -502,6 +503,9 @@ pub(super) async fn decode_anthropic_sse(
                     prompt_tokens = uncached;
                     cached_read = cr;
                     cached_write = cw;
+                    if let Some(split) = u.get("cache_creation") {
+                        cache_creation = serde_json::from_value(split.clone()).unwrap_or_default();
+                    }
                     output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
                 }
             }
@@ -803,6 +807,10 @@ pub(super) async fn decode_anthropic_sse(
                     }
                     if let Some(cw) = u.get("cache_creation_input_tokens").and_then(Value::as_u64) {
                         cached_write = cw;
+                        if let Some(split) = u.get("cache_creation") {
+                            cache_creation =
+                                serde_json::from_value(split.clone()).unwrap_or_default();
+                        }
                     }
                 }
             }
@@ -824,6 +832,7 @@ pub(super) async fn decode_anthropic_sse(
                         thought_tokens: 0,
                         cached_read_tokens: cached_read,
                         cached_write_tokens: cached_write,
+                        cache_creation: cache_creation.bounded(cached_write),
                     })))
                     .await;
                 let _ = tx

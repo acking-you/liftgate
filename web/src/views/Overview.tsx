@@ -1,3 +1,4 @@
+import { TokenBreakdown } from "@/components/TokenBreakdown";
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -56,7 +57,6 @@ import {
   protocolPath,
   shortId,
   taskHitBps,
-  taskPromptTokens,
 } from "@/lib/format";
 import { harnessMeta, sortHarnessIds } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
@@ -502,6 +502,12 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
           sub={filterActive ? t.filters.trendFiltered : undefined}
         >
           <CacheTrendChart tasks={filteredTasks} thresholdBps={thresholdBps} onSelect={openTask} />
+          {usage && (
+            <div className="mt-3 border-t border-[var(--lg-line)] pt-2">
+              <span className="text-xs text-fg-3">{t.sheet.allTime}</span>
+              <TokenBreakdown usage={usage.tokens} horizontal />
+            </div>
+          )}
         </Card>
 
         <div className="flex min-w-0 flex-col gap-4">
@@ -792,13 +798,9 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                       <td className="num" data-label={t.col.hitRate}>
                         <HitRate bps={taskHitBps(task)} thresholdBps={thresholdBps} />
                       </td>
-                      <td className="num" data-label={t.col.io}>
+                      <td className="num lg-req-tokens" data-label={t.col.io}>
                         {task.usage ? (
-                          <>
-                            {formatNumber(taskPromptTokens(task))}
-                            <span className="text-fg-4"> / </span>
-                            {formatNumber(task.usage.outputTokens)}
-                          </>
+                          <TokenBreakdown usage={task.usage} />
                         ) : (
                           <span className="text-fg-4">—</span>
                         )}

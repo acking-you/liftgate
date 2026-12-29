@@ -987,6 +987,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         output_tokens: 600,
         cached_read_tokens: 19_200,
         cached_write_tokens: 0,
+        cache_creation: Default::default(),
         thought_tokens: 180,
         total_tokens: 30_200,
     };
@@ -995,6 +996,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         output_tokens: 300,
         cached_read_tokens: 7_900,
         cached_write_tokens: 0,
+        cache_creation: Default::default(),
         thought_tokens: 80,
         total_tokens: 16_700,
     };

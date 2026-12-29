@@ -269,6 +269,7 @@ impl From<AcpUsage> for ResponsesUsage {
             input_tokens_details: InputTokensDetails {
                 cached_tokens: u.cached_read_tokens,
                 cache_write_tokens: u.cached_write_tokens,
+                cache_creation: u.cache_creation,
             },
             output_tokens: u.output_tokens,
             output_tokens_details: OutputTokensDetails {
@@ -284,6 +285,8 @@ pub struct InputTokensDetails {
     pub cached_tokens: u64,
     #[serde(default, skip_serializing_if = "is_zero_tokens")]
     pub cache_write_tokens: u64,
+    #[serde(default, skip_serializing_if = "crate::acp::CacheCreation::is_empty")]
+    pub cache_creation: crate::acp::CacheCreation,
 }
 
 fn is_zero_tokens(count: &u64) -> bool {

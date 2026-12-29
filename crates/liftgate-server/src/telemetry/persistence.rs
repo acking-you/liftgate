@@ -28,6 +28,8 @@ pub(super) struct PersistedCacheTelemetryFile {
     #[serde(default)]
     pub(super) total_cached_write_tokens: u64,
     #[serde(default)]
+    pub(super) total_cache_creation: liftgate_types::acp::CacheCreation,
+    #[serde(default)]
     pub(super) warm_prompt_tokens: u64,
     #[serde(default)]
     pub(super) warm_cached_read_tokens: u64,
@@ -117,6 +119,7 @@ impl CacheTelemetryStore {
             total_uncached_input_tokens: f.total_uncached_input_tokens,
             total_cached_read_tokens: f.total_cached_read_tokens,
             total_cached_write_tokens: f.total_cached_write_tokens,
+            total_cache_creation: f.total_cache_creation,
             total_cache_hit_rate_bps: compute_cache_hit_bps(
                 f.total_cached_read_tokens,
                 f.total_prompt_tokens,

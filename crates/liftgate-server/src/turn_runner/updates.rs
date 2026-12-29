@@ -85,6 +85,7 @@ pub(super) fn reconcile_turn_context_usage(
 }
 
 pub(super) fn accumulate_usage(acc: &mut AcpUsage, step: AcpUsage) {
+    acc.cache_creation = acc.cache_creation.saturating_add(step.cache_creation);
     acc.input_tokens = acc.input_tokens.saturating_add(step.input_tokens);
     acc.output_tokens = acc.output_tokens.saturating_add(step.output_tokens);
     acc.cached_read_tokens = acc

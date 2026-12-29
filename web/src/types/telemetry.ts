@@ -600,6 +600,7 @@ export type TaskPhase =
   | "cancelled";
 
 export interface AcpUsage {
+  cacheCreation?: { ephemeral_5m_input_tokens: number; ephemeral_1h_input_tokens: number };
   inputTokens: number;
   outputTokens: number;
   cachedReadTokens: number;
@@ -918,6 +919,7 @@ export interface CacheTelemetrySummary {
   total_uncached_input_tokens: number;
   total_cached_read_tokens: number;
   total_cached_write_tokens: number;
+  total_cache_creation?: AcpUsage["cacheCreation"];
   total_cache_hit_rate_bps: number | null;
   warm_prompt_tokens: number;
   warm_cached_read_tokens: number;
@@ -1493,6 +1495,8 @@ export interface ContextCaptureConfigUpdate {
 
 /** Tokens split the way providers bill them; `thought` is a share of `output`. */
 export interface UsageTokens {
+  cache_write_5m?: number;
+  cache_write_1h?: number;
   input: number;
   cached_input: number;
   cache_write: number;
@@ -1580,6 +1584,7 @@ export interface UsageResponse {
 
 /** USD per 1M tokens. */
 export interface ModelPrice {
+  cache_write_1h?: number;
   input: number;
   cached_input: number;
   cache_write: number;

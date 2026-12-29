@@ -1,3 +1,4 @@
+import { WriteDuration } from "@/components/TokenBreakdown";
 import * as React from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -88,7 +89,7 @@ function FetchError({ error, onRetry }: { error: string | null; onRetry: () => v
   );
 }
 
-const PRICE_FIELDS = ["input", "cached_input", "cache_write", "output"] as const;
+const PRICE_FIELDS = ["input", "cached_input", "cache_write", "cache_write_1h", "output"] as const;
 type PriceField = (typeof PRICE_FIELDS)[number];
 
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
@@ -148,6 +149,7 @@ function PriceEditor({
     input: "",
     cached_input: "",
     cache_write: "",
+    cache_write_1h: "",
     output: "",
   });
   const [error, setError] = useState<string | null>(null);
@@ -160,6 +162,7 @@ function PriceEditor({
       input: base ? String(base.input) : "",
       cached_input: base ? String(base.cached_input) : "",
       cache_write: base ? String(base.cache_write) : "",
+      cache_write_1h: base?.cache_write_1h?.toString() ?? "",
       output: base ? String(base.output) : "",
     });
     setError(null);
@@ -169,6 +172,7 @@ function PriceEditor({
     input: t.input,
     cached_input: t.cached,
     cache_write: t.write,
+    cache_write_1h: t.write + " (1h)",
     output: t.output,
   };
 
@@ -191,6 +195,7 @@ function PriceEditor({
     ev.preventDefault();
     const parsed: Partial<ModelPrice> = {};
     for (const field of PRICE_FIELDS) {
+      if (field === "cache_write_1h" && !draft[field].trim()) continue;
       const value = Number(draft[field].trim());
       if (draft[field].trim() === "" || !Number.isFinite(value) || value < 0 || value > 10_000) {
         setError(t.invalid);
@@ -219,7 +224,7 @@ function PriceEditor({
                 key={field}
                 label={labels[field]}
                 htmlFor={`price-${field}`}
-                hint={entry.default_price ? t.defaultHint(formatPrice(entry.default_price[field])) : undefined}
+                hint={entry.default_price ? t.defaultHint(formatPrice(entry.default_price[field] ?? entry.default_price.cache_write)) : undefined}
               >
                 <input
                   id={`price-${field}`}
@@ -277,7 +282,7 @@ function PricingTable({
             <th className="hide-sm">{t.pcol.models}</th>
             <th className="num">{t.pcol.input}</th>
             <th className="num">{t.pcol.cached}</th>
-            <th className="num hide-sm">{t.pcol.write}</th>
+            <th className="num">{t.pcol.write}</th>
             <th className="num">{t.pcol.output}</th>
             <th />
           </tr>
@@ -313,7 +318,9 @@ function PricingTable({
                 </td>
                 <td className="num">{price ? formatPrice(price.input) : "—"}</td>
                 <td className="num">{price ? formatPrice(price.cached_input) : "—"}</td>
-                <td className="num hide-sm">{price ? formatPrice(price.cache_write) : "—"}</td>
+                <td className="num">{price ? formatPrice(price.cache_write) : "—"}
+                  {price?.cache_write_1h != null && <div className="text-xs text-fg-3">1h {formatPrice(price.cache_write_1h)}</div>}
+                </td>
                 <td className="num">{price ? formatPrice(price.output) : "—"}</td>
                 <td className="num whitespace-nowrap">
                   {entry.source_url && (
@@ -862,6 +869,7 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
               { key: "output", label: t.part.output, value: totals.tokens.output, color: "var(--lg-s2)" },
             ]}
           />
+          <WriteDuration usage={totals.tokens} />
           {totals.tokens.thought > 0 && (
             <p className="lg-hint m-0 mt-2">
               {t.thinkingShare(<span className="lg-num text-fg-2">{formatNumber(totals.tokens.thought)}</span>)}

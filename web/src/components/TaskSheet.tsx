@@ -1,3 +1,4 @@
+import { WriteDuration } from "@/components/TokenBreakdown";
 import { TransportBadge } from "@/components/TransportBadge";
 import * as React from "react";
 import {
@@ -373,6 +374,7 @@ export function TaskSheet({
                   { key: "input", label: t.uncached, value: usage.inputTokens, color: "var(--lg-s-neutral)" },
                 ]}
               />
+              <WriteDuration usage={usage} />
               {usage.thoughtTokens > 0 && (
                 <p className="lg-hint m-0 mt-2">
                   {t.thinking(<span className="lg-num text-fg-2">{formatNumber(usage.thoughtTokens)}</span>)}

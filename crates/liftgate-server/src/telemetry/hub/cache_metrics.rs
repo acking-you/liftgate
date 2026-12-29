@@ -108,6 +108,7 @@ impl TelemetryHub {
                 guard.cache_store.file_state.total_uncached_input_tokens = 0;
                 guard.cache_store.file_state.total_cached_read_tokens = 0;
                 guard.cache_store.file_state.total_cached_write_tokens = 0;
+                guard.cache_store.file_state.total_cache_creation = Default::default();
                 guard.cache_store.file_state.warm_prompt_tokens = 0;
                 guard.cache_store.file_state.warm_cached_read_tokens = 0;
                 guard.cache_store.file_state.evaluated_turns = 0;
@@ -183,6 +184,11 @@ impl TelemetryHub {
                 accounted_sum.cached_read_tokens,
                 authoritative.cached_read_tokens,
             );
+            guard.metrics.total_cache_creation = guard
+                .metrics
+                .total_cache_creation
+                .saturating_sub(accounted_sum.cache_creation)
+                .saturating_add(authoritative.cache_creation);
             guard.metrics.total_cached_write_tokens = adjust_u64(
                 guard.metrics.total_cached_write_tokens,
                 accounted_sum.cached_write_tokens,
@@ -202,6 +208,11 @@ impl TelemetryHub {
                 accounted_sum.cached_read_tokens,
                 authoritative.cached_read_tokens,
             );
+            cs.file_state.total_cache_creation = cs
+                .file_state
+                .total_cache_creation
+                .saturating_sub(accounted_sum.cache_creation)
+                .saturating_add(authoritative.cache_creation);
             cs.file_state.total_cached_write_tokens = adjust_u64(
                 cs.file_state.total_cached_write_tokens,
                 accounted_sum.cached_write_tokens,

@@ -298,6 +298,58 @@ pub struct PromptTurnResult {
     pub error: Option<Box<RawValue>>,
 }
 
+/// Known subsets of the aggregate write count. Older clients report only the total.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CacheCreation {
+    pub ephemeral_5m_input_tokens: u64,
+    pub ephemeral_1h_input_tokens: u64,
+}
+
+impl CacheCreation {
+    pub const fn is_empty(&self) -> bool {
+        self.ephemeral_5m_input_tokens == 0 && self.ephemeral_1h_input_tokens == 0
+    }
+
+    #[must_use]
+    pub const fn bounded(self, total: u64) -> Self {
+        if self.ephemeral_1h_input_tokens > total
+            || self.ephemeral_5m_input_tokens > total - self.ephemeral_1h_input_tokens
+        {
+            Self {
+                ephemeral_5m_input_tokens: 0,
+                ephemeral_1h_input_tokens: 0,
+            }
+        } else {
+            self
+        }
+    }
+
+    #[must_use]
+    pub const fn saturating_add(self, rhs: Self) -> Self {
+        Self {
+            ephemeral_5m_input_tokens: self
+                .ephemeral_5m_input_tokens
+                .saturating_add(rhs.ephemeral_5m_input_tokens),
+            ephemeral_1h_input_tokens: self
+                .ephemeral_1h_input_tokens
+                .saturating_add(rhs.ephemeral_1h_input_tokens),
+        }
+    }
+
+    #[must_use]
+    pub const fn saturating_sub(self, rhs: Self) -> Self {
+        Self {
+            ephemeral_5m_input_tokens: self
+                .ephemeral_5m_input_tokens
+                .saturating_sub(rhs.ephemeral_5m_input_tokens),
+            ephemeral_1h_input_tokens: self
+                .ephemeral_1h_input_tokens
+                .saturating_sub(rhs.ephemeral_1h_input_tokens),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpUsage {
@@ -309,6 +361,8 @@ pub struct AcpUsage {
     pub cached_read_tokens: u64,
     #[serde(default)]
     pub cached_write_tokens: u64,
+    #[serde(default, skip_serializing_if = "CacheCreation::is_empty")]
+    pub cache_creation: CacheCreation,
     #[serde(default)]
     pub thought_tokens: u64,
     #[serde(default)]
@@ -357,6 +411,7 @@ impl AcpUsage {
             cached_write_tokens: self
                 .cached_write_tokens
                 .saturating_add(rhs.cached_write_tokens),
+            cache_creation: self.cache_creation.saturating_add(rhs.cache_creation),
             thought_tokens: self.thought_tokens.saturating_add(rhs.thought_tokens),
             total_tokens: self.total_tokens.saturating_add(rhs.total_tokens),
         }
@@ -374,6 +429,7 @@ impl AcpUsage {
             cached_write_tokens: self
                 .cached_write_tokens
                 .saturating_sub(rhs.cached_write_tokens),
+            cache_creation: self.cache_creation.saturating_sub(rhs.cache_creation),
             thought_tokens: self.thought_tokens.saturating_sub(rhs.thought_tokens),
             total_tokens: self.total_tokens.saturating_sub(rhs.total_tokens),
         }

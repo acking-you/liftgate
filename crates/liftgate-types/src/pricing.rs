@@ -33,6 +33,9 @@ pub struct ModelPrice {
     /// Input written to the prompt cache; equal to `input` for providers that bill implicit
     /// caching as plain input.
     pub cache_write: f64,
+    /// Optional hourly rate. Existing custom prices retain their flat rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h: Option<f64>,
     /// Output, including thinking tokens.
     pub output: f64,
 }
@@ -55,6 +58,10 @@ impl ModelPrice {
             ("input", self.input),
             ("cached_input", self.cached_input),
             ("cache_write", self.cache_write),
+            (
+                "cache_write_1h",
+                self.cache_write_1h.unwrap_or(self.cache_write),
+            ),
             ("output", self.output),
         ] {
             if !value.is_finite() || !(0.0..=MAX_PRICE_PER_MTOK).contains(&value) {
@@ -74,9 +81,11 @@ impl ModelPrice {
     /// Cost of `tokens` in USD.
     #[must_use]
     pub fn cost_usd(&self, tokens: &UsageTokens) -> f64 {
+        let hourly = tokens.cache_write_1h.min(tokens.cache_write);
         let micro_usd = tokens_f64(tokens.input) * self.input
             + tokens_f64(tokens.cached_input) * self.cached_input
-            + tokens_f64(tokens.cache_write) * self.cache_write
+            + tokens_f64(tokens.cache_write - hourly) * self.cache_write
+            + tokens_f64(hourly) * self.cache_write_1h.unwrap_or(self.cache_write)
             + tokens_f64(tokens.output) * self.output;
         micro_usd / 1_000_000.0
     }
@@ -99,6 +108,11 @@ pub struct UsageTokens {
     /// Input written to the prompt cache.
     #[serde(default)]
     pub cache_write: u64,
+    /// Subsets of cache_write, never additional billable tokens.
+    #[serde(default)]
+    pub cache_write_5m: u64,
+    #[serde(default)]
+    pub cache_write_1h: u64,
     /// Output, including thinking.
     #[serde(default)]
     pub output: u64,
@@ -124,6 +138,8 @@ impl UsageTokens {
             input: usage.input_tokens,
             cached_input: usage.cached_read_tokens,
             cache_write: usage.cached_write_tokens,
+            cache_write_5m: usage.cache_creation.ephemeral_5m_input_tokens,
+            cache_write_1h: usage.cache_creation.ephemeral_1h_input_tokens,
             output: usage.output_tokens,
             thought: if usage.thought_tokens < usage.output_tokens {
                 usage.thought_tokens
@@ -149,6 +165,8 @@ impl UsageTokens {
             input: self.input.saturating_add(rhs.input),
             cached_input: self.cached_input.saturating_add(rhs.cached_input),
             cache_write: self.cache_write.saturating_add(rhs.cache_write),
+            cache_write_5m: self.cache_write_5m.saturating_add(rhs.cache_write_5m),
+            cache_write_1h: self.cache_write_1h.saturating_add(rhs.cache_write_1h),
             output: self.output.saturating_add(rhs.output),
             thought: self.thought.saturating_add(rhs.thought),
             credits_milli: self.credits_milli.saturating_add(rhs.credits_milli),
@@ -228,7 +246,15 @@ const fn price(input: f64, cached_input: f64, cache_write: f64, output: f64) -> 
         input,
         cached_input,
         cache_write,
+        cache_write_1h: None,
         output,
+    }
+}
+
+const fn claude_price(input: f64, cached_input: f64, cache_write: f64, output: f64) -> ModelPrice {
+    ModelPrice {
+        cache_write_1h: Some(input * 2.0),
+        ..price(input, cached_input, cache_write, output)
     }
 }
 
@@ -314,28 +340,28 @@ pub const DEFAULT_PRICING: &[PricingFamily] = &[
         key: "claude-opus-5-5",
         label: "Claude Opus 5.5",
         aliases: &["claude-opus-5.5", "claude-opus-5"],
-        schedule: &[from_start(price(4.00, 0.20, 5.00, 20.00))],
+        schedule: &[from_start(claude_price(4.00, 0.20, 5.00, 20.00))],
         source_url: CLAUDE_PRICING_URL,
     },
     PricingFamily {
         key: "claude-sonnet-5-5",
         label: "Claude Sonnet 5.5",
         aliases: &["claude-sonnet-5.5", "claude-sonnet-5"],
-        schedule: &[from_start(price(2.00, 0.10, 2.50, 10.00))],
+        schedule: &[from_start(claude_price(2.00, 0.10, 2.50, 10.00))],
         source_url: CLAUDE_PRICING_URL,
     },
     PricingFamily {
         key: "claude-haiku-5-5",
         label: "Claude Haiku 5.5",
         aliases: &["claude-haiku-5.5", "claude-haiku-5"],
-        schedule: &[from_start(price(0.10, 0.01, 0.125, 0.50))],
+        schedule: &[from_start(claude_price(0.10, 0.01, 0.125, 0.50))],
         source_url: CLAUDE_PRICING_URL,
     },
     PricingFamily {
         key: "claude-fable-5-2",
         label: "Claude Fable 5.2",
         aliases: &["claude-fable-5"],
-        schedule: &[from_start(price(8.00, 0.20, 10.00, 40.00))],
+        schedule: &[from_start(claude_price(8.00, 0.20, 10.00, 40.00))],
         source_url: CLAUDE_PRICING_URL,
     },
     PricingFamily {
@@ -426,21 +452,21 @@ pub const DEFAULT_PRICING: &[PricingFamily] = &[
         key: "claude-opus-4-6",
         label: "Claude Opus 4.6",
         aliases: &["claude-opus-4-5", "claude-opus-4-5-20251101"],
-        schedule: &[from_start(price(5.00, 0.50, 6.25, 25.00))],
+        schedule: &[from_start(claude_price(5.00, 0.50, 6.25, 25.00))],
         source_url: CLAUDE_PRICING_URL,
     },
     PricingFamily {
         key: "claude-sonnet-4-6",
         label: "Claude Sonnet 4.6",
         aliases: &["claude-sonnet-4-5", "claude-sonnet-4-5-20250929"],
-        schedule: &[from_start(price(3.00, 0.30, 3.75, 15.00))],
+        schedule: &[from_start(claude_price(3.00, 0.30, 3.75, 15.00))],
         source_url: CLAUDE_PRICING_URL,
     },
     PricingFamily {
         key: "claude-haiku-4-5",
         label: "Claude Haiku 4.5",
         aliases: &["claude-haiku-4-5-20251001"],
-        schedule: &[from_start(price(1.00, 0.10, 1.25, 5.00))],
+        schedule: &[from_start(claude_price(1.00, 0.10, 1.25, 5.00))],
         source_url: CLAUDE_PRICING_URL,
     },
     PricingFamily {

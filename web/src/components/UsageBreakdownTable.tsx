@@ -1,3 +1,4 @@
+import { WriteDuration } from "@/components/TokenBreakdown";
 import * as React from "react";
 import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
@@ -48,6 +49,8 @@ function addTokens(a: UsageTokens, b: UsageTokens): UsageTokens {
     input: a.input + b.input,
     cached_input: a.cached_input + b.cached_input,
     cache_write: a.cache_write + b.cache_write,
+    cache_write_5m: (a.cache_write_5m ?? 0) + (b.cache_write_5m ?? 0),
+    cache_write_1h: (a.cache_write_1h ?? 0) + (b.cache_write_1h ?? 0),
     output: a.output + b.output,
     thought: a.thought + b.thought,
   };
@@ -262,7 +265,7 @@ export function UsageBreakdownTable({
             <SortHeader {...head} label={t.col.calls} sortKey="calls" numeric />
             <SortHeader {...head} label={t.col.input} sortKey="input" numeric className="hide-sm" />
             <SortHeader {...head} label={t.col.cached} sortKey="cached" numeric className="hide-sm" />
-            {showWrite && <SortHeader {...head} label={t.col.write} sortKey="write" numeric className="hide-sm" />}
+            {showWrite && <SortHeader {...head} label={t.col.write} sortKey="write" numeric />}
             <SortHeader {...head} label={t.col.output} sortKey="output" numeric className="hide-sm" />
             <SortHeader {...head} label={t.col.total} sortKey="total" numeric />
             <SortHeader {...head} label={t.hitRate} sortKey="hit" numeric className="hide-sm" />
@@ -301,7 +304,7 @@ export function UsageBreakdownTable({
                 </td>
                 <td className="num hide-sm">{formatCompact(row.tokens.input)}</td>
                 <td className="num hide-sm">{formatCompact(row.tokens.cached_input)}</td>
-                {showWrite && <td className="num hide-sm">{formatCompact(row.tokens.cache_write)}</td>}
+                {showWrite && <td className="num">{formatCompact(row.tokens.cache_write)}<WriteDuration usage={row.tokens} /></td>}
                 <td className="num hide-sm">{formatCompact(row.tokens.output)}</td>
                 <td className="num">{formatCompact(totalTokens(row.tokens))}</td>
                 <td className="num hide-sm">{hit === null ? "—" : formatPct(hit, 1)}</td>
@@ -338,7 +341,7 @@ export function UsageBreakdownTable({
             <td className="num font-medium">{formatNumber(calls)}</td>
             <td className="num hide-sm">{formatCompact(sum.input)}</td>
             <td className="num hide-sm">{formatCompact(sum.cached_input)}</td>
-            {showWrite && <td className="num hide-sm">{formatCompact(sum.cache_write)}</td>}
+            {showWrite && <td className="num">{formatCompact(sum.cache_write)}<WriteDuration usage={sum} /></td>}
             <td className="num hide-sm">{formatCompact(sum.output)}</td>
             <td className="num font-medium">{formatCompact(totalTokens(sum))}</td>
             <td className="num hide-sm">{sumHit === null ? "—" : formatPct(sumHit, 1)}</td>

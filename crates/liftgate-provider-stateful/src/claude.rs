@@ -264,6 +264,7 @@ pub(crate) async fn pump(
                     output_tokens: u.output_tokens,
                     cached_read_tokens: u.cache_read_input_tokens,
                     cached_write_tokens: u.cache_creation_input_tokens,
+                    cache_creation: u.cache_creation,
                     ..Default::default()
                 };
                 usage.total_tokens = usage

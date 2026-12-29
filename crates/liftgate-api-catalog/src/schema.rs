@@ -655,6 +655,7 @@ pub(crate) fn price_body() -> Value {
                     "input": rate,
                     "cached_input": rate,
                     "cache_write": rate,
+                    "cache_write_1h": rate,
                     "output": rate
                 }
             }

@@ -405,6 +405,8 @@ pub struct AnthropicServerToolUsage {
 pub struct AnthropicUsage {
     pub input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "crate::acp::CacheCreation::is_empty")]
+    pub cache_creation: crate::acp::CacheCreation,
     pub cache_read_input_tokens: u64,
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -416,6 +418,7 @@ impl From<AcpUsage> for AnthropicUsage {
         Self {
             input_tokens: u.input_tokens,
             cache_creation_input_tokens: u.cached_write_tokens,
+            cache_creation: u.cache_creation,
             cache_read_input_tokens: u.cached_read_tokens,
             output_tokens: u.output_tokens,
             server_tool_use: None,

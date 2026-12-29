@@ -183,6 +183,10 @@ impl ActiveTaskGuard {
                             .file_state
                             .total_cached_read_tokens
                             .saturating_add(usage.cached_read_tokens);
+                        cs.file_state.total_cache_creation = cs
+                            .file_state
+                            .total_cache_creation
+                            .saturating_add(usage.cache_creation);
                         cs.file_state.total_cached_write_tokens = cs
                             .file_state
                             .total_cached_write_tokens
@@ -254,6 +258,7 @@ impl ActiveTaskGuard {
                                         input_uncached_tokens: usage.input_tokens,
                                         cached_read_tokens: usage.cached_read_tokens,
                                         cached_write_tokens: usage.cached_write_tokens,
+                                        cache_creation: usage.cache_creation,
                                         total_prompt_tokens: turn_prompt_tokens,
                                         output_tokens: usage.output_tokens,
                                         elapsed_ms,
@@ -290,6 +295,10 @@ impl ActiveTaskGuard {
                 .metrics
                 .total_cached_tokens
                 .saturating_add(usage.cached_read_tokens);
+            guard.metrics.total_cache_creation = guard
+                .metrics
+                .total_cache_creation
+                .saturating_add(usage.cache_creation);
             guard.metrics.total_cached_write_tokens = guard
                 .metrics
                 .total_cached_write_tokens
