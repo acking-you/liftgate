@@ -23,7 +23,7 @@ fn invalid() -> io::Error {
 
 fn directory(path: &Path, create: bool) -> io::Result<()> {
     if create {
-        let mut options = fs::DirBuilder::new();
+        let options = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
