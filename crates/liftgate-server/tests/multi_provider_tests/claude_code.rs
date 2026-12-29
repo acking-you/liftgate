@@ -1222,10 +1222,16 @@ impl Fixture {
             (false, "visible"),
             (true, "delayed"),
             (false, "delayed"),
+            (true, "batch"),
+            (false, "batch"),
+            (true, "wrong-id"),
+            (false, "wrong-answer"),
             (false, "empty"),
             (false, "backup"),
         ] {
             registry.stateful_pool().evict_all();
+            let late = matches!(mode, "batch" | "wrong-id" | "wrong-answer");
+            let expected = !matches!(mode, "empty" | "wrong-id" | "wrong-answer");
             let text = format!("summary check {mode}");
             let (url, mut req) = if responses {
                 let mut req = body(json!(text), &Value::Null);
@@ -1255,6 +1261,11 @@ impl Fixture {
             while let Some(part) = parts.next().await {
                 bytes.extend_from_slice(&part.unwrap());
                 assert!(bytes.len() < 1024 * 1024);
+                if late && !confirmed && String::from_utf8_lossy(&bytes).contains("Final text.") {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("Public summary."));
+                    std::fs::write(self.tmp.path().join("body-seen"), b"ok").unwrap();
+                    confirmed = true;
+                }
                 if mode == "visible"
                     && !confirmed
                     && String::from_utf8_lossy(&bytes).contains("Public summary.")
@@ -1307,15 +1318,45 @@ impl Fixture {
             }
             assert_eq!(
                 rendered,
-                if mode == "empty" {
+                if !expected {
                     "Final text."
+                } else if late {
+                    "Final text.Public summary."
                 } else {
                     "Public summary.Final text."
                 },
                 "responses={responses} mode={mode}: {raw} {}",
                 self.failure()
             );
-            assert_eq!(summary_count, usize::from(mode != "empty"));
+            assert_eq!(summary_count, usize::from(expected));
+            if late && expected {
+                if responses {
+                    assert!(
+                        values
+                            .iter()
+                            .any(|e| e["type"] == "response.output_item.done"
+                                && e["item"]["type"] == "message"
+                                && e["item"]["phase"] == "final_answer")
+                    );
+                } else {
+                    let parts: Vec<_> = values
+                        .iter()
+                        .filter(|e| {
+                            e["type"] == "content_block_start" || e["type"] == "content_block_stop"
+                        })
+                        .map(|e| (e["type"].as_str().unwrap(), e["index"].as_u64().unwrap()))
+                        .collect();
+                    assert_eq!(
+                        parts,
+                        [
+                            ("content_block_start", 0),
+                            ("content_block_stop", 0),
+                            ("content_block_start", 1),
+                            ("content_block_stop", 1)
+                        ]
+                    );
+                }
+            }
             let row = registry.recovery().page("", 0, 1).records.remove(0);
             let transfer = row.transfer;
             assert!(
@@ -1325,10 +1366,10 @@ impl Fixture {
             );
             assert!(transfer.first_text_ms.is_some());
             assert_eq!(transfer.text_source, Some(BodySource::Display));
-            assert_eq!(transfer.first_summary_ms.is_some(), mode != "empty");
+            assert_eq!(transfer.first_summary_ms.is_some(), expected);
             if let Some(first) = transfer.first_summary_ms {
                 assert_eq!(transfer.summary_source, Some(SummarySource::Transcript));
-                assert!(first <= transfer.first_text_ms.unwrap());
+                assert_eq!(first > transfer.first_text_ms.unwrap(), late);
             }
         }
         registry.stateful_pool().evict_all();

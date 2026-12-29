@@ -18,6 +18,7 @@ use crate::stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, UpstreamFailu
 enum Notice {
     Submitted,
     Summary(String),
+    FinalSummary(String),
     Text(String, liftgate_claude_tui::BodySource),
     Usage(liftgate_claude_tui::Usage),
     Complete,
@@ -156,6 +157,7 @@ async fn bridge_session(session: Session, stream: DuplexStream) {
                 Some(Event::Submitted) => Notice::Submitted,
                 Some(Event::Text(s,source)) => Notice::Text(s,source),
                 Some(Event::Summary(s)) => Notice::Summary(s),
+                Some(Event::FinalSummary(s)) => Notice::FinalSummary(s),
                 Some(Event::Usage(u)) => Notice::Usage(u),
                 Some(Event::Complete) => Notice::Complete,
                 None => return,
@@ -278,6 +280,7 @@ pub(crate) async fn pump(
             Notice::Submitted => StatefulStreamEvent::ClaudeSubmitted,
             Notice::Text(text, source) => StatefulStreamEvent::ClaudeText(text, source),
             Notice::Summary(summary) => StatefulStreamEvent::ReasoningDelta(summary),
+            Notice::FinalSummary(summary) => StatefulStreamEvent::ClaudeFinalSummary(summary),
             Notice::Usage(u) => {
                 let mut usage = liftgate_types::acp::AcpUsage {
                     input_tokens: u.input_tokens,

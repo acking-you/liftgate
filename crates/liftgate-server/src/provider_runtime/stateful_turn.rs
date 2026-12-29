@@ -1322,15 +1322,25 @@ pub(super) async fn execute_stateful_dialect_turn(
                             StatefulStreamEvent::ClaudeSubmitted => {
                                 if let Some(trace)=&recovery {trace.accepted().await;}
                             }
-                            StatefulStreamEvent::ReasoningDelta(_) | StatefulStreamEvent::TextDelta(_) | StatefulStreamEvent::ClaudeText(..)
+                            StatefulStreamEvent::ReasoningDelta(_) | StatefulStreamEvent::ClaudeFinalSummary(_) | StatefulStreamEvent::TextDelta(_) | StatefulStreamEvent::ClaudeText(..)
                                 if recovery.as_ref().is_some_and(|r|r.pending_read()) => {},
-                            StatefulStreamEvent::ReasoningDelta(d) => {
+                            ev @ (StatefulStreamEvent::ReasoningDelta(_) | StatefulStreamEvent::ClaudeFinalSummary(_)) => {
+                                let (d,after_answer) = match ev {
+                                    StatefulStreamEvent::ReasoningDelta(d) => (d,false),
+                                    StatefulStreamEvent::ClaudeFinalSummary(d) => (d,true),
+                                    _ => unreachable!("matched reasoning event"),
+                                };
+                                if after_answer {
+                                    // Keep the visible answer final, not commentary. A late
+                                    // summary has its own block and never splits body text.
+                                    let _ = events_tx.send(TurnEvent::AnswerComplete).await;
+                                }
                                 if !d.is_empty() && assistant_reasoning.is_empty() && let Some(trace)=&recovery {trace.first_output(None);}
                                 any_client_event_emitted.store(true, Ordering::Release);
                                 // Responses closes the current commentary item on a
                                 // thought. Codex replays each item as a separate text
                                 // part. Keep those boundaries in the committed prefix.
-                                if req.stream && matches!(protocol, TaskProtocol::OpenaiResponses)
+                                if !after_answer && req.stream && matches!(protocol, TaskProtocol::OpenaiResponses)
                                     && !d.is_empty() && !assistant_text.trim().is_empty()
                                 {
                                     final_parts.push(CanonicalPart::Text(std::mem::take(&mut assistant_text)));

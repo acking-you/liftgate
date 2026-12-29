@@ -492,6 +492,10 @@ pub(super) fn stream_anthropic_messages(
                     }
                     open_tool_blocks.insert(call_id, idx);
                 }
+                TurnEvent::AnswerComplete if !opts.placeholder_signature => {
+                    // Claude Code can flush its public summary with the final answer.
+                    close_anthropic_text(&sse_tx, &mut active_text_idx).await;
+                }
                 TurnEvent::CommentaryBoundary
                 | TurnEvent::AnswerComplete
                 | TurnEvent::ClientToolCallDelta { .. } => {}

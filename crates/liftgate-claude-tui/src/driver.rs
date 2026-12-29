@@ -51,6 +51,7 @@ pub enum Command {
 pub enum Event {
     Submitted,
     Summary(String),
+    FinalSummary(String),
     Text(String, crate::BodySource),
     Usage(crate::Usage),
     Complete,
@@ -628,7 +629,8 @@ impl Session {
                         return Err(Error::AckTimeout);
                     }
                     if let Some(summary)=output.next().await && !cancel.is_cancelled(){send(&events,Event::Summary(summary))?;}
-                    let (turn, suffix, source) = std::mem::take(&mut display).finish(std::mem::take(&mut output).into_completion())?;
+                    let finished = std::mem::take(&mut display);
+                    let (turn, suffix, source) = finished.finish(output.completion())?;
                     self.last_turn = turn;
                     let prompt = self.registration.finish();
                     active = false;
@@ -637,6 +639,12 @@ impl Session {
                     if let Some(prompt) = prompt
                         && let Some(usage) = self.transcript.usage(&prompt).await {
                         send(&events,Event::Usage(usage))?;
+                    }
+                    if !cancel.is_cancelled()
+                        && let Some(summary) = std::mem::take(&mut output).final_summary(&finished).await
+                        && !cancel.is_cancelled() && commands.is_empty() && !commands.is_closed()
+                    {
+                        send(&events, Event::FinalSummary(summary))?;
                     }
                     if let Some(checkpoint) = &self.checkpoint {
                         checkpoint.completed(self.transcript.take_seal());

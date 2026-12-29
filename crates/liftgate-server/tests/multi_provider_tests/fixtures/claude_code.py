@@ -207,6 +207,26 @@ if first.startswith("summary check "):
     answer("older","forbidden-prompt",promptId="previous")
     answer("meta","forbidden-meta",isMeta=True)
     line(type="assistant",message=dict(id="msg",content=[dict(type="redacted_thinking",data="forbidden-hidden"),dict(type="thinking",thinking="",signature="secret-empty")],stop_reason="end_turn" if mode in ("empty","delayed") else None))
+    if mode in ("batch", "wrong-id", "wrong-answer"):
+        # The body is already visible. Do not delay it until the journal
+        # flushes. Some versions write the two terminal rows after Stop.
+        display("ui-uuid",0,"Final text.",True)
+        marker=root/"body-seen"
+        for _ in range(500):
+            if marker.is_file(): break
+            time.sleep(0.01)
+        check(marker.is_file(),"display text was buffered")
+        marker.unlink()
+        stop("Final text.")
+        time.sleep(0.07)
+        summary="Public summary." if mode=="batch" else "forbidden-batch"
+        for _ in range(2):
+            line(type="assistant",message=dict(id="msg_api",content=[dict(type="thinking",thinking=summary,signature="secret-signature")],stop_reason="end_turn"))
+        line(type="assistant",message=dict(id="mismatch" if mode=="wrong-id" else "msg_api",
+            content=[dict(type="text",text="other" if mode=="wrong-answer" else "Final text.")],
+            stop_reason="end_turn",usage=dict(output_tokens=4)))
+        read()
+        sys.exit()
     if mode=="delayed":
         # CC can batch multiple JSONL rows after the display callback.
         # Its UI UUID is distinct from the API message id. Both rows may

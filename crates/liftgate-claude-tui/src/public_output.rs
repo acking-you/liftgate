@@ -66,6 +66,10 @@ struct Cursor {
     // MessageDisplay uses a UI UUID. The API id in a transcript is a
     // different namespace, so it cannot fence late callbacks.
     displayed: bool,
+    published: bool,
+    // Some CLI builds commit the public block only with the final text.
+    // Never splice it into an already streaming message.
+    deferred: Option<(String, String)>,
     resolved: bool,
     terminal_id: Option<String>,
     tool_pending: bool,
@@ -127,6 +131,8 @@ impl Cursor {
                 // summary delivery. Parallel results form a single batch.
                 self.tool_pending = false;
                 self.displayed = false;
+                self.published = false;
+                self.deferred = None;
                 self.resolved = false;
                 self.terminal_id = None;
                 self.final_text = None;
@@ -182,7 +188,9 @@ impl Cursor {
                         self.resolved |= !thinking.trim().is_empty();
                         // A redacted/empty placeholder may precede a public
                         // block. Never use its signature to identify content.
-                        if !self.displayed
+                        let defer =
+                            self.displayed && terminal && !self.published && !self.tool_pending;
+                        if (!self.displayed || defer)
                             && !thinking.trim().is_empty()
                             && self.seen.len() < MAX_BLOCKS
                             && self.seen.insert((message.id.to_owned(), index))
@@ -191,7 +199,17 @@ impl Cursor {
                             if self.bytes > MAX_SUMMARY {
                                 return None;
                             }
-                            out.push_str(&thinking);
+                            if defer {
+                                let (id, buf) = self
+                                    .deferred
+                                    .get_or_insert_with(|| (message.id.to_owned(), String::new()));
+                                if id == message.id {
+                                    buf.push_str(&thinking);
+                                }
+                            } else {
+                                self.published = true;
+                                out.push_str(&thinking);
+                            }
                         }
                     }
                     Ok(Block::Text { text }) => {
@@ -241,6 +259,8 @@ impl Transcript {
             done: false,
             seen: HashSet::new(),
             displayed: false,
+            published: false,
+            deferred: None,
             resolved: false,
             terminal_id: None,
             tool_pending: false,
@@ -280,6 +300,7 @@ impl PublicOutput {
     pub fn tool(&mut self) {
         if let Some(c) = &mut self.0 {
             c.tool_pending = true;
+            c.deferred = None;
         }
     }
     pub fn displayed(&mut self) {
@@ -323,7 +344,22 @@ impl PublicOutput {
         }
         result.filter(|s| !s.is_empty())
     }
-    pub fn into_completion(self) -> Option<(String, String)> {
-        self.0?.final_text
+    pub fn completion(&self) -> Option<(&str, &str)> {
+        let (id, text) = self.0.as_ref()?.final_text.as_ref()?;
+        Some((id, text))
+    }
+
+    /// Reuse the accounting wait at Stop. Only a terminal public block
+    /// paired with the exact text that the hook delivered can be released.
+    pub async fn final_summary(mut self, display: &crate::display::Display) -> Option<String> {
+        let prior = self.0.as_ref()?;
+        if !prior.displayed || prior.published || prior.tool_pending {
+            return None;
+        }
+        self.next().await;
+        let state = self.0?;
+        let (message, summary) = state.deferred?;
+        let (id, body) = state.final_text?;
+        (id == message && display.confirms(&body)).then_some(summary)
     }
 }

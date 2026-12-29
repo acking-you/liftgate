@@ -109,12 +109,21 @@ impl Display {
         }
     }
 
+    pub fn confirms(&self, text: &str) -> bool {
+        match &self.stop {
+            Some((_, Some(full))) => full == text,
+            Some((_, None)) => self.current.complete && self.current.text == text,
+            None => false,
+        }
+    }
+
     /// Only a verified suffix may be added to text that already left the gateway.
     pub fn finish(
-        self,
-        backup: Option<(String, String)>,
+        &self,
+        backup: Option<(&str, &str)>,
     ) -> Result<(Option<String>, String, BodySource), Error> {
-        let (_, mut text) = self.stop.ok_or(Error::Incomplete)?;
+        let (_, stop) = self.stop.as_ref().ok_or(Error::Incomplete)?;
+        let mut text = stop.as_deref();
         let mut source = BodySource::Stop;
         if text.is_none()
             && !self.current.complete
@@ -133,6 +142,6 @@ impl Display {
             None if self.current.complete => String::new(),
             None => return Err(Error::Incomplete),
         };
-        Ok((self.turn, suffix, source))
+        Ok((self.turn.clone(), suffix, source))
     }
 }
