@@ -9,6 +9,12 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{Error, Launch, Mode, guard, hooks::Registration, input, launch::Version};
 
+pub(crate) enum Source<'a> {
+    New,
+    Resume,
+    Fork(&'a Path),
+}
+
 pub(crate) struct Files {
     private: TempDir,
     image_root: Option<PathBuf>,
@@ -71,7 +77,7 @@ impl Files {
         version: Version,
         mode: Mode,
         registration: &Registration,
-        resuming: bool,
+        source: Source<'_>,
     ) -> Result<HeadlessPtyConfig, Error> {
         let dir = self.private.path();
         let (guard, helper) = guard::install(dir)?;
@@ -101,6 +107,7 @@ impl Files {
         }
         let settings = json!({
             "hooks":hooks,
+            "showThinkingSummaries":true,
             "statusLine":{"type":"command","command":format!("{helper} status")}
         });
         let settings_file = dir.join("settings.json");
@@ -121,9 +128,22 @@ impl Files {
         cfg.rows = input::ROWS;
         cfg.cols = input::COLS;
         cfg.max_output_bytes = 256 * 1024;
+        cfg.args.push("--disable-slash-commands".into());
+        if let Source::Fork(path) = source {
+            let name = path
+                .to_str()
+                .filter(|s| !s.chars().any(char::is_control) && path.is_absolute())
+                .ok_or(Error::Isolation)?;
+            cfg.args
+                .extend(["--resume".into(), name.to_owned(), "--fork-session".into()]);
+        }
         cfg.args.extend([
-            "--disable-slash-commands".into(),
-            if resuming { "--resume" } else { "--session-id" }.into(),
+            if matches!(source, Source::Resume) {
+                "--resume"
+            } else {
+                "--session-id"
+            }
+            .into(),
             id.into(),
             "--settings".into(),
             settings_file.display().to_string(),

@@ -31,6 +31,8 @@ const source = (key: string, l: L) => ({grok: "Grok", kiro: "Kiro", liftgate: "L
 const tone = (r: Recovery): Tone => r.failure ? "err" : r.status === "completed" ? "ok" : r.status === "waiting" ? "warn" : "accent";
 function failure(code: string, l: L) {
   const labels: Record<string, string> = {
+    instance_busy: l("实例繁忙，未提交请求", "Instance busy, no submission"),
+    unverified_fork: l("CLI 未确认已从历史文件恢复，未提交增量", "CLI did not confirm the history fork. Delta withheld."),
     invalid_batch: l("调用与结果无法逐一配对，或等待中的调用已失效", "Mismatched results or expired native calls"),
     invalid_reference: l("历史引用已过期或不属于当前会话", "Expired or unrelated history reference"),
     scope_conflict: l("账号、密钥、会话或项目不匹配", "Account, key, conversation or project mismatch"),
@@ -70,8 +72,8 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
     external_tools: l("接收外部工具结果", "External tool results"),
     input_limit: l("终端输入超限", "Terminal input limit"),
     both: l("外部工具结果及大输入", "External results and large input"),
-    large_history: l("长历史分段读取", "Long history via reader"),
-    large_tool_history: l("外部工具历史分段读取", "Long tool history via reader"),
+    large_history: l("长对话", "Long conversation"),
+    large_tool_history: l("长对话含外部工具结果", "Long conversation with tool results"),
   }[t.trigger];
   const reasons = [t.count_exceeded && l("数量", "count"), t.bytes_exceeded && l("体积", "size")].filter(Boolean);
   const number = (count: number, size: number) => formatNumber(count) + " · " + formatBytes(size);
@@ -93,7 +95,44 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
     hook_size: l("回调超限", "Callback too large"),
     hook_queue: l("回调队列异常", "Hook queue error"),
   };
-  return <Card title={l("输入与交付", "Input & delivery")}>
+  const methods = {
+    direct: l("直接提交", "Direct"),
+    live_tool: l("原会话接收工具结果", "Live tool continuation"),
+    live_prefix: l("复用在线会话", "Live prefix match"),
+    native_resume: l("从原生检查点恢复", "Native checkpoint"),
+    transcript_fork: l("从历史副本启动新会话", "Native transcript fork"),
+    inline_history: l("短历史随请求提交", "Inline history"),
+    reader: l("分段只读导入", "Read-only fragments"),
+  };
+  const reasonsByKey = {
+    first_turn: l("首次请求", "First request"),
+    awaiting_tool: l("匹配等待中的工具调用", "Matched pending calls"),
+    exact_prefix: l("历史前缀一致", "Exact history prefix"),
+    verified_checkpoint: l("已核验检查点", "Verified checkpoint"),
+    no_checkpoint: l("无匹配检查点", "No matching checkpoint"),
+    ambiguous: l("分支不唯一", "Ambiguous branch"),
+    foreign_results: l("工具来自其他上游", "External tool results"),
+    no_text_boundary: l("没有已完成的文字回复", "No completed text reply"),
+    large_delta: l("新增内容超过直贴阈值", "Delta above paste threshold"),
+  };
+  const ms = (value?: number) => value == null ? "—" : formatNumber(value) + " ms";
+  const body = t.text_source && { display: "MessageDisplay", stop: "Stop", transcript: l("会话记录补全", "Transcript") }[t.text_source];
+  const summary = t.summary_source === "transcript" ? l("公开摘要", "Public summary") + " · " + ms(t.first_summary_ms)
+    : row.status === "completed" ? l("无公开摘要", "No public summary") : "—";
+  return <>
+    {t.method && <Card title={l("会话与增量", "Session & delta")}>
+      <Metadata rows={[
+        [l("恢复方式", "Method"), methods[t.method] ?? "—"],
+        [l("匹配依据", "Match reason"), t.reuse && reasonsByKey[t.reuse] || "—"],
+        [l("匿名会话", "Session reference"), <Identifier value={row.session_ref ?? null} />],
+        [l("前缀 / 新增消息", "Prefix / new messages"), formatNumber(t.matched_messages ?? 0) + " / " + formatNumber(t.delta_messages ?? 0)],
+        [l("历史图片", "Archived images"), formatNumber(t.archived_images ?? 0)],
+        [l("Reader 调用", "Reader calls"), formatNumber(t.reader_calls ?? 0)],
+        [l("首段摘要", "First summary"), summary],
+        [l("首段正文", "First text"), body ? body + " · " + ms(t.first_text_ms) : "—"],
+      ]} />
+    </Card>}
+  <Card title={l("输入与交付", "Input & delivery")}>
     <Metadata rows={[
       [l("处理原因", "Trigger"), trigger],
       [l("规范化 / 上限", "Normalized / cap"), text(t.normalized_bytes) + " / " + text(t.input_limit)],
@@ -114,7 +153,7 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
       [l("移除旧附件", "Omitted"), number(t.removed, t.removed_bytes) + (reasons.length ? " · " + reasons.join(" + ") : "")],
       [l("无损优化", "Repacked"), formatNumber(t.optimized)],
     ]} />
-  </Card>;
+  </Card></>;
 }
 
 function Inspector({ row, busy, onRelease, l }: { row: Recovery; busy: boolean; onRelease: () => void; l: L }) {

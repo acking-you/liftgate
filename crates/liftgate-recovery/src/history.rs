@@ -18,6 +18,7 @@ Do not repeat completed actions. Use the current client's available tools for ne
 const MAX_ITEMS: usize = 32768;
 const MAX_IMAGES: usize = 16;
 
+#[derive(Clone, Copy)]
 pub struct History<'a> {
     pub messages: &'a [CanonicalMessage],
     pub tools: &'a [CanonicalToolSpec],
@@ -164,7 +165,7 @@ fn scrub_json(json: &mut Value) -> bool {
     }
 }
 
-fn cleaned(text: &str) -> Cow<'_, str> {
+pub(crate) fn cleaned(text: &str) -> Cow<'_, str> {
     // A caller tool can itself return an HTTP envelope or JSON credentials.
     if text.trim_start().starts_with(['{', '['])
         && let Ok(mut value) = serde_json::from_str::<Value>(text)
@@ -322,6 +323,12 @@ impl History<'_> {
         };
         serde_json::to_writer(&mut out, &doc).map_err(|_| Failure::HistoryTooLarge)?;
         Ok(out.0)
+    }
+
+    /// A suffix may contain completed tool batches after the last reply.
+    /// Keep the same structured, untrusted data framing as an inline import.
+    pub fn inline(&self) -> Result<Delivery, Failure> {
+        self.restore(&self.encode(self.input_bytes as u64)?)
     }
 
     pub(crate) fn restore(&self, bytes: &[u8]) -> Result<Delivery, Failure> {

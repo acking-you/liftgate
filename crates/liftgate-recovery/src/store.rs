@@ -468,7 +468,7 @@ impl Store {
         clean
     }
 
-    fn stage(&self, id: &str, bytes: &[u8]) -> Result<Vec<u8>, Failure> {
+    fn stage(&self, id: &str, bytes: &[u8], fork: bool) -> Result<Vec<u8>, Failure> {
         let _io = lock(&self.0.writer);
         let disk = self.0.disk.as_ref().ok_or(Failure::StorageUnavailable)?;
         let size = bytes.len() as u64;
@@ -496,7 +496,9 @@ impl Store {
             book.dirty.insert(id.to_owned());
         }
         self.flush();
-        let loaded = disk.roundtrip(id, bytes).map_err(|_| Failure::Integrity)?;
+        let loaded = disk
+            .roundtrip(id, bytes, fork)
+            .map_err(|_| Failure::Integrity)?;
         self.edit(id, |row| row.files = Files::Present);
         if !self
             .detail(id)
@@ -562,6 +564,10 @@ impl Reporter {
 }
 
 impl Session {
+    pub fn can_export(&self) -> bool {
+        self.store.0.disk.is_some()
+    }
+
     pub fn paste_limit(&self) -> usize {
         lock(&self.store.0.book).policy.paste_bytes
     }
@@ -591,6 +597,29 @@ impl Session {
         self.store.edit(&self.id, |r| r.model = model.to_owned());
     }
 
+    /// First forwarded event per kind. Never persist a summary or response.
+    pub fn first_output(&self, body: Option<crate::BodySource>) {
+        self.store.edit(&self.id, |r| {
+            let ms = now().saturating_sub(r.created_ms);
+            if let Some(source) = body {
+                r.transfer.first_text_ms.get_or_insert(ms);
+                r.transfer.text_source.get_or_insert(source);
+            } else {
+                r.transfer.first_summary_ms.get_or_insert(ms);
+                r.transfer
+                    .summary_source
+                    .get_or_insert(crate::SummarySource::Transcript);
+            }
+        });
+    }
+
+    pub fn bind(&self, reference: String) {
+        if reference.len() == 24 && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
+            self.store
+                .edit(&self.id, |r| r.session_ref = Some(reference));
+        }
+    }
+
     pub fn classify(&self, stage: Stage) {
         self.store.edit(&self.id, |r| {
             if r.status == Status::Loading {
@@ -599,13 +628,7 @@ impl Session {
         });
     }
 
-    pub async fn import(&self, history: History<'_>) -> Result<Delivery, Failure> {
-        let limit = lock(&self.store.0.book).policy.history_bytes;
-        let encoded = history.encode(limit)?;
-        let store = self.store.clone();
-        let id = self.id.clone();
-        let restored = blocking(move || store.stage(&id, &encoded)).await?;
-        let delivery = history.restore(&restored)?;
+    fn remember_tools(&self, history: &History<'_>) {
         let fingerprints = history
             .messages
             .iter()
@@ -618,6 +641,56 @@ impl Session {
             })
             .collect();
         *lock(&self.completed) = fingerprints;
+    }
+
+    pub async fn fork(
+        &self,
+        history: History<'_>,
+        model: &str,
+        cwd: &std::path::Path,
+    ) -> Result<crate::Replay, Failure> {
+        let limit = lock(&self.store.0.book).policy.history_bytes;
+        // Match the CLI's real work directory, including /var -> /private/var.
+        let workspace = tokio::fs::canonicalize(cwd)
+            .await
+            .map_err(|_| Failure::Integrity)?;
+        let crate::replay::Export {
+            bytes,
+            prefix,
+            images,
+            tokens,
+        } = history.export(model, &workspace, limit)?;
+        let store = self.store.clone();
+        let id = self.id.clone();
+        let file = blocking(move || {
+            store.stage(&id, &bytes, true)?;
+            store
+                .0
+                .disk
+                .as_ref()
+                .ok_or(Failure::StorageUnavailable)?
+                .export_path(&id)
+                .map_err(|_| Failure::Integrity)
+        })
+        .await?;
+        self.remember_tools(&history);
+        self.store
+            .edit(&self.id, |row| row.estimated_tokens = tokens);
+        Ok(crate::Replay {
+            file,
+            prefix,
+            images,
+        })
+    }
+
+    pub async fn import(&self, history: History<'_>) -> Result<Delivery, Failure> {
+        let limit = lock(&self.store.0.book).policy.history_bytes;
+        let encoded = history.encode(limit)?;
+        let store = self.store.clone();
+        let id = self.id.clone();
+        let restored = blocking(move || store.stage(&id, &encoded, false)).await?;
+        let delivery = history.restore(&restored)?;
+        self.remember_tools(&history);
         self.store
             .edit(&self.id, |r| r.estimated_tokens = delivery.estimated_tokens);
         Ok(delivery)
@@ -651,6 +724,7 @@ impl Session {
                 terminal: r.transfer.terminal,
                 reader_parts: r.transfer.reader_parts,
                 reader_bytes: r.transfer.reader_bytes,
+                reader_calls: r.transfer.reader_calls,
                 confirmed_parts: r.transfer.confirmed_parts,
                 submitted_ms: r.transfer.submitted_ms,
                 ..transfer

@@ -10,6 +10,8 @@ use std::io::{Read, Write};
 pub(super) fn plan(messages: &[CanonicalMessage], trigger: Trigger) -> Transfer {
     let mut stats = Transfer {
         trigger,
+        method: liftgate_recovery::Method::Direct,
+        delta_messages: messages.len(),
         input_limit: MAX_INPUT,
         image_count_limit: MAX_IMAGES,
         image_bytes_limit: MAX_IMAGE_BYTES,

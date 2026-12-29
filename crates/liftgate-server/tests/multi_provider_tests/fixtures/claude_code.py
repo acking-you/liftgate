@@ -41,9 +41,20 @@ check(("REPL" in args[args.index("--allowedTools")+1:]) == enabled, "repl")
 settings = pathlib.Path(opt("--settings"))
 check(settings.stat().st_mode & 0o777 == 0o600 and settings.parent.stat().st_mode & 0o777 == 0o700, "modes")
 cfg = json.loads(settings.read_text())
+check(cfg.get("showThinkingSummaries") is True, "summaries disabled")
 hook = cfg["hooks"]["PreToolUse"][0]["hooks"][0]
 check(hook["onFailure"] == "block" and ("Interrupt" in cfg["hooks"]) != sys.argv[0].endswith("older"), "gate")
-resuming = "--resume" in args
+forked = "--fork-session" in args
+resuming = "--resume" in args and not forked
+if forked:
+    path = pathlib.Path(opt("--resume"))
+    check(path.is_absolute() and path.name=="history.jsonl" and path.parents[1].name=="imports" and path.parents[2].name=="claude-recovery","foreign replay file")
+    check((path.stat().st_mode&0o777)==0o600 and (path.parent.stat().st_mode&0o777)==0o700,"private export")
+    old,answer = map(json.loads,path.read_text().splitlines())
+    check(old["type"]=="user" and answer["type"]=="assistant" and old["uuid"]==answer["parentUuid"],"invalid export pair")
+    check(old["sessionId"]==answer["sessionId"]!=opt("--session-id") and old["cwd"]==str(work),"invalid export scope")
+    archive=old["message"]["content"]
+    origin=json.loads(archive[0]["text"].split("\n",1)[1])
 sid = opt("--resume" if resuming else "--session-id")
 check(settings.parent.resolve() != work and work not in settings.resolve().parents, "private settings")
 check("sensitive instruction" not in " ".join(args) and "sensitive instruction" in pathlib.Path(opt("--system-prompt-file")).read_text(), "system")
@@ -142,9 +153,11 @@ post(hook["url"],dict(session_id="other",hook_event_name="SessionStart"),hook["h
 transcript = home / "projects" / "test" / (sid+".jsonl")
 transcript.parent.mkdir(parents=True,exist_ok=True)
 wrong_source = (root / "wrong-source").exists()
+wrong_fork=(root/"wrong-fork").exists()
+if wrong_fork: check(forked,"did not try verified fork")
 if wrong_source: check(resuming, "missing second resume")
-emit("SessionStart",source="resume" if resuming and not wrong_source else "startup",model=opt("--model"),transcript_path=str(transcript))
-if wrong_source:
+emit("SessionStart",source="fork" if forked and not wrong_fork else "resume" if resuming and not wrong_source else "startup",model=opt("--model"),transcript_path=str(transcript))
+if wrong_source or wrong_fork:
     ready()
     try:
         check(not os.read(0,1), "sent delta to fresh CLI")
@@ -158,18 +171,99 @@ post(url,{},expected=401)
 tools = post(url,dict(jsonrpc="2.0",id=1,method="tools/list"),mcp["headers"])["result"]["tools"]
 name = next((t["name"] for t in tools if t["name"] == "lookup" and t["_meta"]["anthropic/maxResultSizeChars"] == 500000),None)
 reader = next((t for t in tools if t["name"]=="read_lg_import"),None)
-check(name or reader,"no authorized tools")
+check(name or reader or (resuming and not tools),"no authorized tools")
+if resuming: check(not reader, "reader exposed on resume")
 stall("before")
 stall("relogin")
 if (root / "external-change").exists():
     (root / "switched").touch()
 ready()
 first = read()
+def harness_follow(text):
+    check(text=="new lookup only" and (root/"harness-sid").read_text()==sid, "full replay instead of pure delta")
+    emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="follow")
+    params=dict(name=name,arguments={"n":400},_meta={"claudecode/toolUseId":"follow"})
+    reply=post(url,dict(jsonrpc="2.0",id=402,method="tools/call",params=params),mcp["headers"])
+    check("result-400" in json.dumps(reply),"follow-up tool result not delivered")
+    with transcript.open("a") as stream:
+        print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="next",usage=dict(output_tokens=2),stop_reason="end_turn"))),file=stream)
+    emit("MessageDisplay",turn_id="next",message_id="next",index=0,delta="followed",final=True)
+    stop("followed")
+    read()
+    sys.exit()
+if first.startswith("summary check "):
+    mode=first.split()[-1]
+    def line(**attrs):
+        with transcript.open("a") as stream:
+            print(json.dumps({"sessionId":sid,**attrs}),file=stream)
+    def answer(mid,thought,**attrs):
+        line(type="assistant",message=dict(id=mid,content=[{"type":"thinking","thinking":thought,"signature":"secret-signature"}]),**attrs)
+    line(type="user",promptId="other")
+    answer("earlier","forbidden-old")
+    line(type="user",promptId="second")
+    answer("foreign","forbidden-other",sessionId="wrong")
+    answer("subagent","forbidden-side",isSidechain=True)
+    answer("older","forbidden-prompt",promptId="previous")
+    answer("meta","forbidden-meta",isMeta=True)
+    line(type="assistant",message=dict(id="msg",content=[dict(type="redacted_thinking",data="forbidden-hidden"),dict(type="thinking",thinking="",signature="secret-empty")]))
+    if mode!="empty":
+        answer("msg","Public summary.")
+        answer("msg","Public summary.")
+        time.sleep(0.12)
+    if mode=="backup":
+        display("msg",0,"Final",False)
+    else:
+        display("msg",0,"Final text.",True)
+        display("msg",0,"Final text.",True)
+    time.sleep(0.02)
+    answer("msg","forbidden-late")
+    line(type="assistant",message=dict(id="msg",usage=dict(output_tokens=5),content=[dict(type="text",text="Final text.")],stop_reason="end_turn"))
+    if mode=="backup":
+        emit("Stop")
+        ready()
+    else: stop("Final text.")
+    read()
+    sys.exit()
+if first=="new lookup only": harness_follow(first)
 check(not (root / "external-change").exists(), "delivered to a replaced login")
 if first=="only send the delta":
     check(resuming and transcript.is_file(), "large input did not resume verified CLI")
     display("delta",0,"verified delta",True)
     stop("verified delta")
+    read()
+    sys.exit()
+if forked and "soft threshold" in origin["messages"][0]["content"][0]["text"]:
+    check(not reader and "read_lg_import" not in first and "long-delivery" not in first and "[Image" not in first,"repasted old inputs")
+    check(len(archive)==8 and all(b["type"]=="image" and b["source"]["data"]=="iVBORw0KGgo=" for b in archive[1:]),"lost images")
+    last=answer["message"]["content"]
+    check(len(last)==1 and last[0]["type"]=="text","fabricated reply")
+    data=origin["messages"]
+    if last[0]["text"]=="Earlier results received.":
+        check("new lookups" in first and "end169" in first and "end165" not in first,"bad tool delta")
+        data+=json.loads(first[first.index("{"):])["messages"]
+    else: check(last[0]["text"]=="All results received." and "Summarize those results." in first,"bad question delta")
+    items=[p for m in data for p in m["content"]]
+    calls=[p for p in items if p["type"]=="tool_call"]
+    replies=[p for p in items if p["type"]=="tool_result"]
+    check(len(calls)==len(replies)==169 and {p["id"] for p in calls}=={p["id"] for p in replies},"lost tool history")
+    emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="replay")
+    params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":"replay"})
+    replay=post(url,dict(jsonrpc="2.0",id=73,method="tools/call",params=params),mcp["headers"])
+    check(replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"executed imported lookup")
+    (root/"harness-sid").write_text(sid)
+    with transcript.open("w") as stream:
+        print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="large",usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
+    display("large",0,"archive loaded",True)
+    stop("archive loaded")
+    harness_follow(read())
+if first.endswith("delta after change"):
+    check(forked and not reader and first=="[Image #1] [Image #2] delta after change","incorrect branch or image suffix")
+    check(len(archive)==15 and "Earlier image omitted" in archive[0]["text"],"trim restored attachments")
+    check("branch copy" in archive[0]["text"] and "completed answer" in json.dumps(answer),"missing history boundary")
+    display("branch",0,"branch restored",True)
+    stop("branch restored")
     read()
     sys.exit()
 if "read_lg_import" in first:
@@ -215,12 +309,14 @@ if "read_lg_import" in first:
         params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":"replay"})
         replay=post(url,dict(jsonrpc="2.0",id=73,method="tools/call",params=params),mcp["headers"])
         check(replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"replayed completed tool")
-    if not name:
+    if not name or "soft threshold" in data["messages"][0]["content"][0]["text"]:
+        (root/"harness-sid").write_text(sid)
         with transcript.open("w") as stream:
             print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
             print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="large",usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
     display("large",0,"all fragments loaded",True)
     stop("all fragments loaded")
+    if "soft threshold" in data["messages"][0]["content"][0]["text"]: harness_follow(read())
     read()
     sys.exit()
 if "external lookups" in first or "after external tools" in first:
@@ -264,13 +360,14 @@ if first == "same branch" or first == "cold follow":
     read()
     sys.exit()
 if "item follow" in first:
-    check("same answer" in first, "missing referenced answer")
+    check("same answer" in (json.dumps(answer) if forked else first), "missing referenced answer")
     display("item",0,"restored item",True)
     stop("restored item")
     read()
     sys.exit()
 if "while occupied" in first or "full replay" in first:
-    check(not resuming and "again" in first and "done" in first, "invalid session reuse")
+    history=json.dumps([origin,answer]) if forked else first
+    check(not resuming and "again" in history and "done" in history, "invalid session reuse")
     if "mode changed" in first: check(not enabled, "expected changed mode")
     display("branch",0,"independent",True)
     stop("independent")

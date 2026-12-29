@@ -144,6 +144,7 @@ pub(super) fn stream_anthropic_messages(
                         &sse_tx,
                         &mut active_thinking_idx,
                         &mut active_thinking_has_sig,
+                        opts.placeholder_signature,
                     )
                     .await;
                 }
@@ -169,6 +170,7 @@ pub(super) fn stream_anthropic_messages(
                         &sse_tx,
                         &mut active_thinking_idx,
                         &mut active_thinking_has_sig,
+                        opts.placeholder_signature,
                     )
                     .await;
                     let idx = next_block_idx;
@@ -214,6 +216,7 @@ pub(super) fn stream_anthropic_messages(
                                 &sse_tx,
                                 &mut active_thinking_idx,
                                 &mut active_thinking_has_sig,
+                                opts.placeholder_signature,
                             )
                             .await;
                             close_anthropic_text(&sse_tx, &mut active_text_idx).await;
@@ -267,6 +270,7 @@ pub(super) fn stream_anthropic_messages(
                         &sse_tx,
                         &mut active_thinking_idx,
                         &mut active_thinking_has_sig,
+                        opts.placeholder_signature,
                     )
                     .await;
                     close_anthropic_text(&sse_tx, &mut active_text_idx).await;
@@ -322,6 +326,7 @@ pub(super) fn stream_anthropic_messages(
                             &sse_tx,
                             &mut active_thinking_idx,
                             &mut active_thinking_has_sig,
+                            opts.placeholder_signature,
                         )
                         .await;
                         close_anthropic_text(&sse_tx, &mut active_text_idx).await;
@@ -366,6 +371,7 @@ pub(super) fn stream_anthropic_messages(
                         &sse_tx,
                         &mut active_thinking_idx,
                         &mut active_thinking_has_sig,
+                        opts.placeholder_signature,
                     )
                     .await;
 
@@ -456,6 +462,7 @@ pub(super) fn stream_anthropic_messages(
                         &sse_tx,
                         &mut active_thinking_idx,
                         &mut active_thinking_has_sig,
+                        opts.placeholder_signature,
                     )
                     .await;
                     close_anthropic_text(&sse_tx, &mut active_text_idx).await;
@@ -517,6 +524,7 @@ pub(super) fn stream_anthropic_messages(
                         &sse_tx,
                         &mut active_thinking_idx,
                         &mut active_thinking_has_sig,
+                        opts.placeholder_signature,
                     )
                     .await;
                     close_anthropic_text(&sse_tx, &mut active_text_idx).await;
@@ -648,6 +656,7 @@ pub(super) fn stream_anthropic_messages(
                 &sse_tx,
                 &mut active_thinking_idx,
                 &mut active_thinking_has_sig,
+                opts.placeholder_signature,
             )
             .await;
             close_anthropic_text(&sse_tx, &mut active_text_idx).await;
@@ -685,6 +694,7 @@ pub(super) fn stream_anthropic_messages(
             &sse_tx,
             &mut active_thinking_idx,
             &mut active_thinking_has_sig,
+            opts.placeholder_signature,
         )
         .await;
         close_anthropic_text(&sse_tx, &mut active_text_idx).await;

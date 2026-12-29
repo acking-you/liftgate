@@ -484,7 +484,9 @@ pub(super) async fn create_response<B: AcpBackend>(
         emit_web_search_items: normalized.caller_web_search(),
         emit_web_fetch_items: normalized.caller_web_fetch(),
         emit_tool_search_items: tools.iter().any(|t| t.tool_type == "tool_search"),
-        include_encrypted_reasoning: normalized.include_encrypted_reasoning,
+        // An interactive CLI can supply public summaries, never opaque API reasoning state.
+        include_encrypted_reasoning: normalized.include_encrypted_reasoning
+            && turn.resolved.profile.driver != ProviderDriverKind::ClaudeCode,
         query_hint: extract_search_query_hint(&normalized.messages),
     };
     let resp_id = format!("resp_{}", generate_short_nonce());

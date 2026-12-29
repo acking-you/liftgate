@@ -184,6 +184,8 @@ pub enum Failure {
     Capacity,
     Integrity,
     NotAcknowledged,
+    InstanceBusy,
+    UnverifiedFork,
     Rejected,
     Interrupted,
     Cancelled,
@@ -248,8 +250,73 @@ pub struct Terminal {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodySource {
+    #[default]
+    Display,
+    Stop,
+    Transcript,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummarySource {
+    #[default]
+    Transcript,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    #[default]
+    Unrecorded,
+    Direct,
+    LiveTool,
+    LivePrefix,
+    NativeResume,
+    TranscriptFork,
+    InlineHistory,
+    Reader,
+}
+impl Method {
+    fn unrecorded(&self) -> bool {
+        *self == Self::Unrecorded
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reuse {
+    #[default]
+    FirstTurn,
+    AwaitingTool,
+    ExactPrefix,
+    VerifiedCheckpoint,
+    NoCheckpoint,
+    Ambiguous,
+    ForeignResults,
+    NoTextBoundary,
+    LargeDelta,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Transfer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_summary_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_text_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_source: Option<SummarySource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_source: Option<BodySource>,
+    #[serde(skip_serializing_if = "Method::unrecorded")]
+    pub method: Method,
+    pub reuse: Reuse,
+    pub matched_messages: usize,
+    pub delta_messages: usize,
+    pub archived_images: usize,
+    pub reader_calls: usize,
     pub trigger: Trigger,
     pub paste_limit: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,6 +343,8 @@ pub struct Transfer {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_ref: Option<String>,
     pub id: String,
     pub usage_id: Option<String>,
     pub source_usage_id: Option<String>,
@@ -370,6 +439,7 @@ impl Turn<'_> {
         let at = now();
         let link = self.link;
         let mut row = Record {
+            session_ref: None,
             id: link.map_or_else(
                 || uuid::Uuid::new_v4().simple().to_string(),
                 |l| l.id.clone(),

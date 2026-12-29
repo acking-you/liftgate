@@ -1137,6 +1137,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut stop_reason = "end_turn".to_owned();
         let mut rpc_err: Option<StatefulRpcError> = None;
         let mut assistant_reasoning = String::new();
+        let mut saw_claude_text = false;
         let mut assistant_text = String::new();
         let mut final_parts = Vec::new();
         let mut assistant_tool_calls: Vec<CanonicalPart> = Vec::new();
@@ -1321,9 +1322,10 @@ pub(super) async fn execute_stateful_dialect_turn(
                             StatefulStreamEvent::ClaudeSubmitted => {
                                 if let Some(trace)=&recovery {trace.accepted().await;}
                             }
-                            StatefulStreamEvent::ReasoningDelta(_) | StatefulStreamEvent::TextDelta(_)
+                            StatefulStreamEvent::ReasoningDelta(_) | StatefulStreamEvent::TextDelta(_) | StatefulStreamEvent::ClaudeText(..)
                                 if recovery.as_ref().is_some_and(|r|r.pending_read()) => {},
                             StatefulStreamEvent::ReasoningDelta(d) => {
+                                if !d.is_empty() && assistant_reasoning.is_empty() && let Some(trace)=&recovery {trace.first_output(None);}
                                 any_client_event_emitted.store(true, Ordering::Release);
                                 // Responses closes the current commentary item on a
                                 // thought. Codex replays each item as a separate text
@@ -1337,7 +1339,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 task_guard.record_thought(&d);
                                 let _ = events_tx.send(TurnEvent::ThoughtDelta(d)).await;
                             }
-                            StatefulStreamEvent::TextDelta(d) => {
+                            event @ (StatefulStreamEvent::TextDelta(_) | StatefulStreamEvent::ClaudeText(..)) => {
+                                let d=match event {
+                                    StatefulStreamEvent::ClaudeText(d,source)=>{
+                                        if !saw_claude_text && !d.is_empty() && let Some(trace)=&recovery {trace.first_output(Some(source));saw_claude_text=true;}
+                                        d
+                                    }
+                                    StatefulStreamEvent::TextDelta(d)=>d,
+                                    _=>unreachable!("matched text event"),
+                                };
                                 if let Some(limit) = batch_limit && !sealed {
                                     mcp_coalesce_deadline = Some((tokio::time::Instant::now() + Duration::from_millis(220)).min(limit));
                                 }

@@ -168,8 +168,8 @@ impl Disk {
     }
 
     /// Read back exactly the bytes that were staged through a fresh, read-only
-    /// descriptor. The CLI receives no file path or filesystem capability.
-    pub fn roundtrip(&self, id: &str, bytes: &[u8]) -> io::Result<Vec<u8>> {
+    /// descriptor. The only path accepted by --resume is a verified export.
+    pub fn roundtrip(&self, id: &str, bytes: &[u8], fork: bool) -> io::Result<Vec<u8>> {
         if !valid_id(id) {
             return Err(invalid());
         }
@@ -178,7 +178,11 @@ impl Disk {
             return Err(invalid());
         }
         directory(&dir, true)?;
-        let path = dir.join("history.json");
+        let path = dir.join(if fork {
+            "history.jsonl"
+        } else {
+            "history.json"
+        });
         let mut file = private_file(&path, true)?;
         file.write_all(bytes)?;
         file.flush()?;
@@ -193,6 +197,17 @@ impl Disk {
         Ok(loaded)
     }
 
+    pub fn export_path(&self, id: &str) -> io::Result<PathBuf> {
+        if !valid_id(id) {
+            return Err(invalid());
+        }
+        let dir = self.subdir("imports")?.join(id);
+        directory(&dir, false)?;
+        let path = dir.join("history.jsonl");
+        private_file(&path, false)?;
+        path.canonicalize()
+    }
+
     pub fn erase(&self, id: &str) -> io::Result<()> {
         if !valid_id(id) {
             return Err(invalid());
@@ -202,14 +217,16 @@ impl Disk {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             other => other?,
         }
-        let file = dir.join("history.json");
-        match private_file(&file, false) {
-            Ok(handle) => {
-                drop(handle);
-                fs::remove_file(&file)?;
+        for entry in ["history.json", "history.jsonl"] {
+            let file = dir.join(entry);
+            match private_file(&file, false) {
+                Ok(handle) => {
+                    drop(handle);
+                    fs::remove_file(&file)?;
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
         }
         // Never recursively remove an unknown directory entry.
         fs::remove_dir(dir)

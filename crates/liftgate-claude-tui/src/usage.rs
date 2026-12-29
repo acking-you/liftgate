@@ -41,9 +41,9 @@ struct Message<'a> {
 }
 
 pub(crate) struct Transcript {
-    root: PathBuf,
-    id: String,
-    path: Option<PathBuf>,
+    pub(crate) root: PathBuf,
+    pub(crate) id: String,
+    pub(crate) path: Option<PathBuf>,
     offset: u64,
     seal: Option<Seal>,
 }
@@ -110,6 +110,23 @@ impl Transcript {
 
     pub fn take_seal(&mut self) -> Option<Seal> {
         self.seal.take()
+    }
+
+    // The new native transcript can be created after SessionStart. Bind the
+    // callback to the claimed UUID and the provider-owned projects directory.
+    pub fn accepts(&self, path: &Path) -> bool {
+        path.file_name().and_then(|n| n.to_str()) == Some(&format!("{}.jsonl", self.id))
+            && path.parent().is_some_and(|dir| {
+                matches!(dir.components().next_back(), Some(Component::Normal(_)))
+                    && dir.parent().is_some_and(|parent| {
+                        parent == self.root
+                            || self
+                                .root
+                                .canonicalize()
+                                .as_deref()
+                                .is_ok_and(|p| p == parent)
+                    })
+            })
     }
 
     pub fn set_path(&mut self, path: Option<PathBuf>) {
@@ -179,7 +196,7 @@ impl Batch {
     }
 }
 
-fn open_owned(path: &Path, root: &Path, id: &str) -> io::Result<std::fs::File> {
+pub(crate) fn open_owned(path: &Path, root: &Path, id: &str) -> io::Result<std::fs::File> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let dir = path.parent().ok_or_else(invalid)?;
     if path.file_name().and_then(|name| name.to_str()) != Some(&format!("{id}.jsonl"))

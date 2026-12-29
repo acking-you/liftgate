@@ -22,6 +22,8 @@ async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_cal
     test.messages_with_tools().await;
     test.large_history().await;
     test.medium_history().await;
+    test.public_summaries().await;
+    test.fork_isolation().await;
 }
 
 fn body(input: Value, previous: &Value) -> Value {
@@ -1062,6 +1064,13 @@ impl Fixture {
                 .count()
         };
         let before = launches();
+        let imported = self
+            .telemetry
+            .provider_registry()
+            .recovery()
+            .page("P2", 0, 1)
+            .stats
+            .successful;
         let question = json!({"role":"user","content":"finish external lookups"});
         let call =
             |id: &str, n: i32| json!({"type":"tool_use","id":id,"name":"lookup","input":{"n":n}});
@@ -1142,7 +1151,7 @@ impl Fixture {
         assert_eq!(launches(), before + 3);
         let registry = self.telemetry.provider_registry();
         let page = registry.recovery().page("P2", 0, 10);
-        assert_eq!(page.stats.successful, 3);
+        assert_eq!(page.stats.successful, imported + 3);
         assert!(page.stats.stages.get("P0").copied().unwrap_or(0) >= 2);
         assert!(page.stats.stages.get("P1").copied().unwrap_or(0) >= 1);
         assert_eq!(page.stats.disk_bytes, 0);
@@ -1150,8 +1159,171 @@ impl Fixture {
         assert!(self.failure().is_empty(), "{}", self.failure());
     }
 
+    async fn fork_isolation(&self) {
+        use liftgate_recovery::{Failure, Files, Method, Stage};
+        let registry = self.telemetry.provider_registry();
+        let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}});
+        let mut original = vec![image.clone(); 15];
+        original.push(json!({"type":"text","text":"branch copy"}));
+        let mut request = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+                      "messages":[{"role":"user","content":original},{"role":"assistant","content":"completed answer"},
+                         {"role":"user","content":[image,image,{"type":"text","text":"delta after change"}]}],
+                      "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
+        let path = "/p/claude-code/v1/messages";
+        let wrong = self.tmp.path().join("wrong-fork");
+        std::fs::write(&wrong, "").unwrap();
+        let (status, _) = api(&self.router, "POST", path, None, Some(request.clone())).await;
+        assert!(!status.is_success());
+        std::fs::remove_file(wrong).unwrap();
+        let refused = registry.recovery().page("", 0, 1).records.remove(0);
+        assert_eq!(
+            refused.failure,
+            Some(Failure::UnverifiedFork),
+            "{} {refused:?}",
+            self.failure()
+        );
+        assert!(refused.transfer.submitted_ms.is_none() && refused.transfer.terminal.is_none());
+        let mut last = None;
+        for change in ["A", "B"] {
+            request["messages"][0]["content"][15]["text"] = json!(format!("branch copy {change}"));
+            let (status, answer) =
+                api(&self.router, "POST", path, None, Some(request.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{answer} {}", self.failure());
+            assert_eq!(answer["content"][0]["text"], "branch restored");
+            let row = registry.recovery().page("", 0, 1).records.remove(0);
+            assert_eq!((row.stage, row.files), (Stage::P2, Files::Reclaimed));
+            let t = row.transfer;
+            assert_eq!(t.method, Method::TranscriptFork);
+            assert_eq!(
+                (
+                    t.image_count,
+                    t.removed,
+                    t.prepared_count,
+                    t.archived_images
+                ),
+                (17, 1, 16, 14)
+            );
+            assert_eq!(
+                (t.reader_calls, t.matched_messages, t.delta_messages),
+                (0, 2, 1)
+            );
+            let id = row.session_ref.expect("branch has a reference");
+            assert_ne!(Some(&id), last.as_ref());
+            last = Some(id);
+        }
+        registry.stateful_pool().evict_all();
+    }
+
+    async fn public_summaries(&self) {
+        use liftgate_recovery::{BodySource, SummarySource};
+        let registry = self.telemetry.provider_registry();
+        for (responses, mode) in [
+            (true, "visible"),
+            (false, "visible"),
+            (false, "empty"),
+            (false, "backup"),
+        ] {
+            registry.stateful_pool().evict_all();
+            let text = format!("summary check {mode}");
+            let (url, mut req) = if responses {
+                let mut req = body(json!(text), &Value::Null);
+                req["include"] = json!(["reasoning.encrypted_content"]);
+                (RESPONSES, req)
+            } else {
+                (
+                    "/p/claude-code/v1/messages",
+                    json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+                      "messages":[{"role":"user","content":text}],"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]}),
+                )
+            };
+            req["stream"] = json!(true);
+            let request = Request::builder()
+                .method("POST")
+                .uri(url)
+                .header("host", "127.0.0.1:8787")
+                .header("content-type", "application/json")
+                .body(Body::from(req.to_string()))
+                .unwrap();
+            let response = self.router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let raw = String::from_utf8(
+                to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert_eq!(status, StatusCode::OK, "{raw} {}", self.failure());
+            for private in [
+                "forbidden-",
+                "secret-",
+                "signature_delta",
+                "agy_reasoning_v1",
+                "signature\"",
+                "summary check",
+            ] {
+                assert!(!raw.contains(private), "{raw}");
+            }
+            let values: Vec<Value> = raw
+                .lines()
+                .filter_map(|l| serde_json::from_str(l.strip_prefix("data:")?).ok())
+                .collect();
+            let mut rendered = String::new();
+            let mut summary_count = 0;
+            for e in &values {
+                match e["type"].as_str() {
+                    Some(
+                        "response.reasoning_summary_text.delta" | "response.output_text.delta",
+                    ) => {
+                        if e["type"] == "response.reasoning_summary_text.delta" {
+                            summary_count += 1;
+                        }
+                        rendered.push_str(e["delta"].as_str().unwrap());
+                    }
+                    Some("content_block_delta") => {
+                        let d = &e["delta"];
+                        if let Some(thought) = d["thinking"].as_str() {
+                            summary_count += 1;
+                            rendered.push_str(thought);
+                        }
+                        if let Some(text) = d["text"].as_str() {
+                            rendered.push_str(text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                rendered,
+                if mode == "empty" {
+                    "Final text."
+                } else {
+                    "Public summary.Final text."
+                },
+                "{raw} {}",
+                self.failure()
+            );
+            assert_eq!(summary_count, usize::from(mode != "empty"));
+            let row = registry.recovery().page("", 0, 1).records.remove(0);
+            let transfer = row.transfer;
+            assert!(
+                !serde_json::to_string(&row)
+                    .unwrap()
+                    .contains("Public summary.")
+            );
+            assert!(transfer.first_text_ms.is_some());
+            assert_eq!(transfer.text_source, Some(BodySource::Display));
+            assert_eq!(transfer.first_summary_ms.is_some(), mode != "empty");
+            if let Some(first) = transfer.first_summary_ms {
+                assert_eq!(transfer.summary_source, Some(SummarySource::Transcript));
+                assert!(first <= transfer.first_text_ms.unwrap());
+            }
+        }
+        registry.stateful_pool().evict_all();
+    }
+
     async fn medium_history(&self) {
-        use liftgate_recovery::{Stage, Trigger};
+        use liftgate_recovery::{Files, Method, Reuse, Stage, Trigger};
         let registry = self.telemetry.provider_registry();
         for external in [true, false] {
             registry.stateful_pool().evict_all();
@@ -1162,6 +1334,11 @@ impl Fixture {
             let mut messages = vec![json!({"role":"user","content":opening})];
             let mut id = 0;
             for turn in 0..145 {
+                if external && turn == 141 {
+                    messages
+                        .push(json!({"role":"assistant","content":"Earlier results received."}));
+                    messages.push(json!({"role":"user","content":"new lookups"}));
+                }
                 let mut calls = Vec::new();
                 let mut results = Vec::new();
                 for _ in 0..if turn < 24 { 2 } else { 1 } {
@@ -1169,7 +1346,7 @@ impl Fixture {
                     let tag = format!("call_soft_{external}_{id}");
                     calls
                         .push(json!({"type":"tool_use","name":"lookup","id":tag,"input":{"n":id}}));
-                    results.push(json!({"type":"tool_result","tool_use_id":tag,"content":format!("{}end{id}", "a\n".repeat(1150))}));
+                    results.push(json!({"type":"tool_result","tool_use_id":tag,"content":format!("{}end{id}", "a\n".repeat(1330))}));
                 }
                 results.reverse();
                 messages.push(json!({"role":"assistant","content":calls}));
@@ -1179,14 +1356,14 @@ impl Fixture {
                 messages.push(json!({"role":"assistant","content":"All results received."}));
                 messages.push(json!({"role":"user","content":"Summarize those results."}));
             }
-            let request = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+            let mut request = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
               "messages":messages,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
             let (status, answer) = api(
                 &self.router,
                 "POST",
                 "/p/claude-code/v1/messages",
                 None,
-                Some(request),
+                Some(request.clone()),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{answer} {}", self.failure());
@@ -1213,8 +1390,22 @@ impl Fixture {
                     t.confirmed_parts,
                     t.reader_parts
                 ),
-                (7, 0, 2, 2)
+                (7, 0, 0, 0)
             );
+            assert_eq!(
+                (t.method, t.archived_images, t.reader_calls),
+                (Method::TranscriptFork, 7, 0)
+            );
+            let size = request["messages"].as_array().unwrap().len();
+            let delta = if external { 9 } else { 1 };
+            assert_eq!(
+                (t.matched_messages, t.delta_messages),
+                (size - delta, delta)
+            );
+            let first_session = record.session_ref.expect("anonymous session");
+            assert_eq!(first_session.len(), 24);
+            assert!(record.acknowledged_ms.is_some());
+            assert_eq!(record.files, Files::Reclaimed);
             let proof = t.terminal.expect("delivery telemetry");
             assert!(
                 proof.enter_sent
@@ -1224,7 +1415,66 @@ impl Fixture {
                     && proof.issue.is_none()
             );
             assert_eq!(proof.pasted_bytes, t.prompt_bytes);
-            assert!(t.prompt_bytes < 2048 && t.submitted_ms.is_some());
+            assert!(t.prompt_bytes < 30 * 1024 && t.submitted_ms.is_some());
+            // The caller always resends all messages, with no previous_response_id.
+            if external {
+                registry.stateful_pool().evict_all();
+            }
+            let path = "/p/claude-code/v1/messages";
+            request["messages"].as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":answer["content"]}),
+                json!({"role":"user","content":"new lookup only"}),
+            ]);
+            let (status, reply) =
+                api(&self.router, "POST", path, None, Some(request.clone())).await;
+            let second = registry.recovery().page("", 0, 1).records.remove(0);
+            let t = second.transfer;
+            assert_eq!(status, StatusCode::OK, "{reply} {}", self.failure());
+            assert_eq!(
+                (t.reader_parts, t.prepared_count, t.prompt_bytes),
+                (0, 0, "new lookup only".len())
+            );
+            assert_eq!(second.session_ref.as_ref(), Some(&first_session));
+            assert_eq!(second.stage, Stage::P1);
+            assert_eq!(
+                (t.method, t.reuse),
+                if external {
+                    (Method::NativeResume, Reuse::VerifiedCheckpoint)
+                } else {
+                    (Method::LivePrefix, Reuse::ExactPrefix)
+                }
+            );
+            assert_eq!(
+                (t.matched_messages, t.delta_messages, t.reader_calls),
+                (size + 1, 1, 0)
+            );
+            assert_eq!(reply["stop_reason"], "tool_use");
+            let action = reply["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["type"] == "tool_use")
+                .unwrap();
+            assert_eq!(action["input"]["n"], 400);
+            request["messages"].as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":reply["content"]}),
+                json!({"role":"user","content":[{"type":"tool_result","tool_use_id":action["id"],"content":"result-400"}]}),
+            ]);
+            let (status, completed) = api(&self.router, "POST", path, None, Some(request)).await;
+            let third = registry.recovery().page("", 0, 1).records.remove(0);
+            let t = third.transfer;
+            assert_eq!(status, StatusCode::OK, "{completed} {}", self.failure());
+            assert_eq!(completed["content"][0]["text"], "followed");
+            assert_eq!(third.session_ref.as_ref(), Some(&first_session));
+            assert_eq!(
+                (t.method, t.reuse, t.reader_calls),
+                (Method::LiveTool, Reuse::AwaitingTool, 0)
+            );
+            assert_eq!((t.matched_messages, t.delta_messages), (size + 3, 1));
+            assert_eq!(
+                (third.stage, t.reader_parts, t.prepared_count),
+                (Stage::P0, 0, 0)
+            );
         }
         registry.stateful_pool().evict_all();
     }
@@ -1243,7 +1493,7 @@ impl Fixture {
                 json!({"role":if i%2==0 {"assistant"} else {"user"},"content":format!("step {i}")}),
             );
         }
-        input.push(json!({"role":"user","content":"Summarize the results, without re-running any lookup."}));
+        input.push(json!({"role":"user","content":format!("Summarize the results, without re-running any lookup. {}","x".repeat(140*1024))}));
         assert_eq!(input.len(), 184);
         let mut request = body(Value::Array(input), &Value::Null);
         request["model"] = json!("claude-opus-5-6");

@@ -65,6 +65,16 @@ impl ResumeKey {
         }
     }
 
+    /// Bind the durable candidate as strictly as the live PTY selector.
+    /// Unlinked direct callers retain their original scope.
+    #[must_use]
+    pub fn scoped(mut self, owner: Option<&str>) -> Self {
+        if let Some(owner) = owner {
+            self.scope = digest([&self.scope, owner.as_bytes()]);
+        }
+        self
+    }
+
     /// Check interrupted turns even when an ambiguous history disallows
     /// --resume. Starting over with the same prompt could repeat the tool.
     fn candidate(&self, home: &Path, scope: &Fingerprint) -> Result<Option<Candidate>, Error> {
@@ -300,6 +310,17 @@ impl Checkpoint {
 
     pub(crate) fn id(&self) -> Uuid {
         self.lease.id
+    }
+
+    /// A non-routable correlation value. Never expose the CLI UUID or owner.
+    pub fn reference(&self) -> String {
+        use std::fmt::Write as _;
+        let hash = digest([&self.scope, self.id().as_bytes()]);
+        let mut result = String::with_capacity(24);
+        for byte in &hash[..12] {
+            let _ = write!(result, "{byte:02x}");
+        }
+        result
     }
 
     pub fn prior_turns(&self) -> u64 {

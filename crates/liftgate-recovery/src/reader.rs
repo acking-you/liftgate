@@ -116,6 +116,7 @@ impl Reader {
         self.store.edit(&self.id, |r| {
             if r.status == Status::Loading {
                 valid = true;
+                r.transfer.reader_calls += 1;
                 r.transfer.confirmed_parts = *sent;
                 r.accessed_ms = now();
             }

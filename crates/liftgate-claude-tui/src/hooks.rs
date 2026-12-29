@@ -519,6 +519,20 @@ impl Registration {
         }
     }
 
+    pub fn output_prompt(&self) -> Option<String> {
+        // Never echo the private reader's intermediate conversation.
+        if self
+            .endpoint
+            .tools
+            .as_ref()
+            .and_then(ToolObservations::history)
+            .is_some_and(|r| r.required())
+        {
+            return None;
+        }
+        lock(&self.endpoint.gate).prompt_id.clone()
+    }
+
     pub fn finish(&self) -> Option<String> {
         let mut gate = lock(&self.endpoint.gate);
         gate.active = false;

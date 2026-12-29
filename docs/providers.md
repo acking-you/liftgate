@@ -331,19 +331,38 @@ those calls again. New calls still go through the client's normal tool channel.
 The last batch may contain up to 128 distinct calls. Missing, duplicate or
 ambiguous replies and stale Liftgate MCP IDs still fail.
 
-**Session recovery** shows live reuse (P0), verified native resume (P1), private
-history import (P2) and safe fallback (P3). Live and resumed sessions receive
-only the delta. Terminal input has a 1 MiB hard limit. A cold prompt or imported
-history above the direct paste threshold (128 KiB by default, configurable
-from 16 to 1024 KiB) uses a session-specific, read-only MCP reader.
-The delivery receipt shows paste bytes and timings, whether the end of the text
-was visible, whether Enter was sent, and whether the authenticated hook confirmed
-the exact input. Missing confirmation never triggers another Enter. It delivers typed JSON fragments with a
-one-use acknowledgement at the end of each, including the final fragment.
-Client tools stay locked until the complete read is confirmed. A missing
-acknowledgement, scope mismatch or insufficient model context stops the handoff.
-The import preserves the conversation, tool definitions, arguments, results and
-error flags. Authentication and opaque upstream reasoning are excluded.
+**Session recovery** distinguishes live tool results (P0), a matching live
+prefix or verified native checkpoint (P1), a new session with imported history
+(P2) and safe fallback (P3). The prefix belongs to the caller's normalized
+messages and returned answer. It includes tool identities and results. Neither
+an attachment placeholder nor a transport prompt becomes the caller's history.
+A live or resumed session receives only the change.
+
+On a cold start, Liftgate can split at a completed text answer followed by a
+user message. It saves the older conversation and images as an archive block
+and the actual last answer as the second record in a private JSONL export.
+The official CLI opens the export using [`--resume <file> --fork-session`](https://code.claude.com/docs/en/cli-reference).
+Liftgate checks the new session ID, project path and fork hook before submitting
+the remaining messages. It never edits the CLI's own transcripts. A tool call,
+a partial tool batch or reasoning without a final answer is not a boundary.
+
+The default direct paste threshold is 128 KiB (adjustable from 16 to 1024 KiB).
+The hard terminal limit is 1 MiB. If no safe boundary fits the threshold, a
+short external tool history can be sent inline. Large histories without such
+a boundary use a private read-only MCP reader with a one-use acknowledgement
+after every fragment. Client tools stay locked until the final acknowledgement.
+A scope mismatch, missing confirmation or insufficient model context stops
+delivery. Only typed tool definitions, arguments, results and errors accompany
+the messages. Authentication and opaque reasoning state are excluded.
+
+The receipt shows the session reference, prefix and delta sizes, input bytes,
+paste timings, Enter, visible suffix, exact hook acknowledgement and reader
+calls. Missing confirmation never triggers another Enter. For the current
+verified prompt, Liftgate enables public thinking summaries, forwards visible
+summaries when available and streams body text from MessageDisplay. Stop or a
+matching completed message can fill a missing suffix. Empty or opaque blocks
+do not produce summaries. A summary may arrive as one block. The dashboard
+retains sources and first-event timings, never the summary or answer.
 
 Claude Code accepts up to 16 images and 24 MiB of encoded image data per turn.
 Only its outgoing copy receives placeholders for older images, oldest first.
@@ -374,7 +393,7 @@ Closing a terminal or changing accounts does not delete conversation text. The g
 `continuations.json` keeps response history under its own size limit. Manage the CLI's
 [local transcript retention](https://code.claude.com/docs/en/data-usage) separately.
 The CLI manages sign-in and transcripts under the instance's `CLAUDE_CONFIG_DIR`
-(`config`). Liftgate reads usage only for matching sessions and prompts. It can use
+(`config`). Liftgate reads usage and public output only for matching sessions and prompts. It can use
 `--resume` for a completed conversation once the original terminal has closed. A
 session with an outstanding tool call must finish in its original terminal.
 Quota windows appear when the status line reports them. An absent or stale window

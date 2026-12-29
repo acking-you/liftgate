@@ -120,6 +120,7 @@ pub struct StatefulTurnInput {
 pub enum StatefulStreamEvent {
     /// The authenticated CLI hook matched the full prompt and attachments.
     ClaudeSubmitted,
+    ClaudeText(String, liftgate_claude_tui::BodySource),
     ReasoningDelta(String),
     TextDelta(String),
     ToolCall {

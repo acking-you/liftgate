@@ -1,6 +1,6 @@
 //! MessageDisplay and Stop travel on independent HTTP requests.
 
-use crate::Error;
+use crate::{BodySource, Error};
 use std::collections::{BTreeMap, HashSet};
 use tokio::time::{Duration, Instant};
 
@@ -110,8 +110,21 @@ impl Display {
     }
 
     /// Only a verified suffix may be added to text that already left the gateway.
-    pub fn finish(self) -> Result<(Option<String>, String), Error> {
-        let (_, text) = self.stop.ok_or(Error::Incomplete)?;
+    pub fn finish(
+        self,
+        backup: Option<(String, String)>,
+    ) -> Result<(Option<String>, String, BodySource), Error> {
+        let (_, mut text) = self.stop.ok_or(Error::Incomplete)?;
+        let mut source = BodySource::Stop;
+        if text.is_none()
+            && !self.current.complete
+            && let Some((id, complete)) = backup
+            && (self.current.id.is_empty() || self.current.id == id)
+            && complete.starts_with(&self.current.text)
+        {
+            source = BodySource::Transcript;
+            text = Some(complete);
+        }
         let suffix = match text {
             Some(full) => full
                 .strip_prefix(&self.current.text)
@@ -120,6 +133,6 @@ impl Display {
             None if self.current.complete => String::new(),
             None => return Err(Error::Incomplete),
         };
-        Ok((self.turn, suffix))
+        Ok((self.turn, suffix, source))
     }
 }

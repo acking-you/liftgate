@@ -12,6 +12,16 @@ export interface RecoveryPolicy {
 
 export type Stage = "P0" | "P1" | "P2" | "P3" | "fresh";
 export interface RecoveryTransfer {
+  method?: "direct" | "live_tool" | "live_prefix" | "native_resume" | "transcript_fork" | "inline_history" | "reader";
+  reuse?: "first_turn" | "awaiting_tool" | "exact_prefix" | "verified_checkpoint" | "no_checkpoint" | "ambiguous" | "foreign_results" | "no_text_boundary" | "large_delta";
+  matched_messages?: number;
+  delta_messages?: number;
+  archived_images?: number;
+  reader_calls?: number;
+  first_summary_ms?: number;
+  first_text_ms?: number;
+  summary_source?: "transcript";
+  text_source?: "transcript" | "display" | "stop";
   trigger: "ordinary" | "live" | "resume" | "external_tools" | "input_limit" | "both" | "large_history" | "large_tool_history";
   paste_limit?: number;
   terminal?: {
@@ -44,6 +54,7 @@ export interface RecoveryTransfer {
   confirmed_parts: number;
 }
 export interface Recovery {
+  session_ref?: string;
   transfer?: RecoveryTransfer;
   id: string;
   usage_id: string | null;

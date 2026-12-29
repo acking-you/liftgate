@@ -1,7 +1,7 @@
 //! In-process framing only. Claude itself sees a PTY and official callbacks,
 //! never JSONL. The peer owns the pump and the process admission lease.
 
-use liftgate_claude_tui::{Command, Error, Event, Image, Launch, Session};
+use liftgate_claude_tui::{Command, Error, Event, Image, Prepared, Session};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, watch};
@@ -17,7 +17,8 @@ use crate::stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, UpstreamFailu
 #[derive(Serialize, Deserialize)]
 enum Notice {
     Submitted,
-    Text(String),
+    Summary(String),
+    Text(String, liftgate_claude_tui::BodySource),
     Usage(liftgate_claude_tui::Usage),
     Complete,
     Failed(UpstreamFailure, String),
@@ -70,15 +71,16 @@ pub(crate) fn requires_pty() -> StatefulRpcError {
 }
 
 pub async fn open(
-    launch: Launch,
+    prepared: Prepared,
     max_line_bytes: usize,
     lease: impl Send + 'static,
     mut observe: impl FnMut(liftgate_claude_tui::Observation) + Send + 'static,
 ) -> Result<(StdioRpcPeer, DialectSessionHandle), Error> {
+    let launch = prepared.launch();
     let active_model = launch.model.clone();
     let stop = launch.stop.clone();
     let mut updates = launch.observation.subscribe();
-    let session = Session::start(launch).await?;
+    let session = Session::start(prepared).await?;
     let handle = DialectSessionHandle::ClaudeCode {
         session_id: session.id().to_owned(),
         mode: session.mode(),
@@ -152,7 +154,8 @@ async fn bridge_session(session: Session, stream: DuplexStream) {
             }
             event = events.recv() => match event {
                 Some(Event::Submitted) => Notice::Submitted,
-                Some(Event::Text(s)) => Notice::Text(s),
+                Some(Event::Text(s,source)) => Notice::Text(s,source),
+                Some(Event::Summary(s)) => Notice::Summary(s),
                 Some(Event::Usage(u)) => Notice::Usage(u),
                 Some(Event::Complete) => Notice::Complete,
                 None => return,
@@ -273,7 +276,8 @@ pub(crate) async fn pump(
                 });
             }
             Notice::Submitted => StatefulStreamEvent::ClaudeSubmitted,
-            Notice::Text(text) => StatefulStreamEvent::TextDelta(text),
+            Notice::Text(text, source) => StatefulStreamEvent::ClaudeText(text, source),
+            Notice::Summary(summary) => StatefulStreamEvent::ReasoningDelta(summary),
             Notice::Usage(u) => {
                 let mut usage = liftgate_types::acp::AcpUsage {
                     input_tokens: u.input_tokens,

@@ -4,7 +4,9 @@ mod disk;
 mod history;
 mod model;
 mod reader;
+mod replay;
 pub use reader::{READ_TOOL, Reader};
+pub use replay::{Replay, reply_boundary};
 mod store;
 
 pub use history::{Delivery, History, Image};

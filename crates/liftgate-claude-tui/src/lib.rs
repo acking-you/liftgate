@@ -1,5 +1,6 @@
 //! Drives unmodified interactive Claude Code sessions. No API keys or SDK transport.
-//! The terminal is for input and readiness only. Output comes from authenticated hooks.
+//! The terminal is for input and readiness only. Authenticated hooks identify
+//! the turn and its public output in the CLI's own session.
 
 mod display;
 mod driver;
@@ -13,10 +14,12 @@ mod monitor;
 pub use monitor::Monitor;
 mod resume;
 pub use resume::{Checkpoint, ResumeKey};
+mod public_output;
 mod usage;
+pub use liftgate_recovery::BodySource;
 pub use usage::Usage;
 
-pub use driver::{Command, Event, Image, Launch, Session};
+pub use driver::{Command, Event, Image, Launch, Prepared, Session};
 pub use guard::run_hook_helper;
 pub use hooks::{HookRegistry, Ingress, MAX_BODY, Observation, ToolObservations, Window};
 pub use launch::{CatalogSupport, Installation, Login, Mode, Setup, SignIn};

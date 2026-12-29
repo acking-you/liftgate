@@ -139,7 +139,7 @@ async fn private_import_requires_ack_and_cleans_on_failure_pressure_and_restart(
     row.stage = Stage::P2;
     row.failure = None;
     disk.record(&limited, Some(&row)).unwrap();
-    disk.roundtrip(&limited, b"{}").unwrap();
+    disk.roundtrip(&limited, b"{}", false).unwrap();
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(

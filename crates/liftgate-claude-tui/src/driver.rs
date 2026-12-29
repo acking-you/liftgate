@@ -50,12 +50,47 @@ pub enum Command {
 
 pub enum Event {
     Submitted,
-    Text(String),
+    Summary(String),
+    Text(String, crate::BodySource),
     Usage(crate::Usage),
     Complete,
 }
 
+/// The lease and login are checked before exporting any caller history.
+/// Only a fresh UUID can be paired with an external transcript.
+pub struct Prepared {
+    launch: Launch,
+    version: crate::launch::Version,
+    checkpoint: Option<crate::Checkpoint>,
+    replay: Option<liftgate_recovery::Replay>,
+}
+
+impl Prepared {
+    pub fn launch(&self) -> &Launch {
+        &self.launch
+    }
+
+    pub fn prior_turns(&self) -> u64 {
+        self.checkpoint
+            .as_ref()
+            .map_or(0, crate::Checkpoint::prior_turns)
+    }
+
+    pub fn workspace(&self) -> &std::path::Path {
+        self.launch.installation.work_root()
+    }
+
+    pub fn fork(&mut self, replay: liftgate_recovery::Replay) -> Result<(), Error> {
+        if self.checkpoint.is_none() || self.prior_turns() > 0 || self.replay.is_some() {
+            return Err(Error::Resume);
+        }
+        self.replay = Some(replay);
+        Ok(())
+    }
+}
+
 pub struct Session {
+    forked: bool,
     pty: HeadlessPtySession,
     // Release the native UUID only after the PTY has shut down.
     checkpoint: Option<crate::Checkpoint>,
@@ -77,16 +112,25 @@ pub struct Session {
 }
 
 impl Session {
-    pub async fn start(launch: Launch) -> Result<Self, Error> {
-        let stop = launch.stop.clone();
+    pub async fn start(prepared: Prepared) -> Result<Self, Error> {
+        let stop = prepared.launch.stop.clone();
         tokio::select! {
             biased;
             () = stop.cancelled() => Err(Error::Interrupted),
-            result = Self::open(launch) => result,
+            result = Self::open(prepared) => result,
         }
     }
 
-    async fn open(launch: Launch) -> Result<Self, Error> {
+    pub async fn prepare(launch: Launch) -> Result<Prepared, Error> {
+        let stop = launch.stop.clone();
+        tokio::select! {
+            biased;
+            () = stop.cancelled()=>Err(Error::Interrupted),
+            result=Self::claim(launch)=>result,
+        }
+    }
+
+    async fn claim(launch: Launch) -> Result<Prepared, Error> {
         if !launch.model.starts_with("claude-")
             || launch.model.len() > 128
             || !launch
@@ -112,6 +156,21 @@ impl Session {
         }
         let checkpoint =
             crate::Checkpoint::open(&launch, launch.sign_in.owner(), version.patch).await?;
+        Ok(Prepared {
+            launch,
+            version,
+            checkpoint,
+            replay: None,
+        })
+    }
+
+    async fn open(prepared: Prepared) -> Result<Self, Error> {
+        let Prepared {
+            launch,
+            version,
+            checkpoint,
+            replay,
+        } = prepared;
         let native = checkpoint
             .as_ref()
             .map_or_else(uuid::Uuid::new_v4, crate::Checkpoint::id);
@@ -126,7 +185,20 @@ impl Session {
         )?;
         let files = Files::create(mode, launch.installation.work_root()).await?;
         let config = files
-            .configure(&launch, &id, version, mode, &registration, resuming)
+            .configure(
+                &launch,
+                &id,
+                version,
+                mode,
+                &registration,
+                if resuming {
+                    files::Source::Resume
+                } else if let Some(seed) = &replay {
+                    files::Source::Fork(seed.file())
+                } else {
+                    files::Source::New
+                },
+            )
             .await?;
         // A cancelled launch cannot abort spawn_blocking. Keep the lease
         // with the PTY until the returned pair is adopted or dropped.
@@ -141,6 +213,7 @@ impl Session {
             .as_ref()
             .map_or(0, crate::Checkpoint::prior_offset);
         let mut session = Self {
+            forked: replay.is_some(),
             checkpoint,
             transcript: crate::usage::Transcript::new(&launch.installation.home, &id, offset),
             pty,
@@ -202,6 +275,14 @@ impl Session {
                     .as_ref()
                     .is_some_and(|c| c.prior_turns() > 0)
                     && source.as_deref() != Some("resume")
+                {
+                    return Err(Error::Resume);
+                }
+                if self.forked
+                    && (source.as_deref() != Some("fork")
+                        || !transcript_path
+                            .as_deref()
+                            .is_some_and(|p| self.transcript.accepts(p)))
                 {
                     return Err(Error::Resume);
                 }
@@ -440,6 +521,9 @@ impl Session {
         let mut active = false;
         let mut submitted = false;
         let mut display = Display::default();
+        let mut output = crate::public_output::PublicOutput::default();
+        let mut poll = tokio::time::interval(Duration::from_millis(90));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut deadline = Instant::now() + RESPONSE;
         let cancel = self.stop.clone();
         let monitor = self.monitor();
@@ -475,6 +559,8 @@ impl Session {
                         }
                         if self.screen.dialog() { return Err(Error::Unexpected); }
                         let guard = self.checkpoint.as_ref().and_then(crate::Checkpoint::tool_guard);
+                        output=self.transcript.output().await;
+                        if cancel.is_cancelled() || commands.is_closed() || !commands.is_empty() || events.is_closed(){return Err(Error::Closed);}
                         self.registration.expect(expected, guard);
                         // One attempt. Never send a second Enter on a missing acknowledgement.
                         self.sign_in.deliver(|| self.pty.write_bytes(b"\r"))??;
@@ -494,13 +580,36 @@ impl Session {
                         Hook::UserPromptSubmit { .. } if active && !submitted => {
                             monitor.acknowledged();
                             submitted = true;
+                            output.confirm(self.registration.output_prompt());
+                            poll.reset();
                             deadline = Instant::now()+RESPONSE;
                             send(&events, Event::Submitted)?;
                         }
                         Hook::MessageDisplay {turn_id, message_id,index,delta,done} if submitted => {
                             if self.last_turn.as_ref() == Some(&turn_id) { continue; }
+                            let id=message_id.clone();
                             let text = display.append(turn_id,message_id,index,delta,done)?;
-                            if !text.is_empty() { send(&events, Event::Text(text))?; }
+                            if !text.is_empty() {
+                                if output.before_text(&id) {
+                                    if let Some(summary)=output.next().await{
+                                        send(&events,Event::Summary(summary))?;
+                                    } else if output.first(){
+                                        // MessageDisplay can race the completed thinking block.
+                                        // Bound the extra first-text latency and never reorder
+                                        // the same message once any text was forwarded.
+                                        tokio::select!{
+                                            biased;
+                                            ()=cancel.cancelled()=>continue,
+                                            ()=tokio::time::sleep(Duration::from_millis(40))=>{}
+                                        }
+                                        if let Some(summary)=output.next().await{
+                                            send(&events,Event::Summary(summary))?;
+                                        }
+                                    }
+                                    output.displayed(&id);
+                                }
+                                if !cancel.is_cancelled(){send(&events, Event::Text(text,crate::BodySource::Display))?;}
+                            }
                         }
                         Hook::PreToolUse {..} if submitted => {}
                         Hook::Stop {last_assistant_message} if submitted => display.stop(last_assistant_message),
@@ -516,12 +625,13 @@ impl Session {
                         monitor.refused(liftgate_recovery::DeliveryIssue::AckTimeout);
                         return Err(Error::AckTimeout);
                     }
-                    let (turn, suffix) = std::mem::take(&mut display).finish()?;
+                    if let Some(summary)=output.next().await && !cancel.is_cancelled(){send(&events,Event::Summary(summary))?;}
+                    let (turn, suffix, source) = std::mem::take(&mut display).finish(std::mem::take(&mut output).into_completion())?;
                     self.last_turn = turn;
                     let prompt = self.registration.finish();
                     active = false;
                     submitted = false;
-                    if !suffix.is_empty() { send(&events, Event::Text(suffix))?; }
+                    if !suffix.is_empty() { send(&events, Event::Text(suffix,source))?; }
                     if let Some(prompt) = prompt
                         && let Some(usage) = self.transcript.usage(&prompt).await {
                         send(&events,Event::Usage(usage))?;
@@ -531,7 +641,10 @@ impl Session {
                     }
                     send(&events, Event::Complete)?;
                 }
-                output = self.pty.next_event() => self.output(output)?,
+                _ = poll.tick(), if submitted && output.active() => {
+                    if let Some(summary)=output.next().await && !cancel.is_cancelled(){send(&events,Event::Summary(summary))?;}
+                }
+                incoming = self.pty.next_event() => self.output(incoming)?,
             }
         }
     }
