@@ -1,4 +1,4 @@
-//! Private input to the CLI's documented --resume <file> --fork-session.
+//! Private input to the CLI's documented `--resume <file> --fork-session`.
 //! This is an external export. Never write to a provider's projects directory
 //! or treat an imported session ID as a checkpoint.
 use crate::{Delivery, Failure, History};
