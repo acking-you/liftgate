@@ -323,6 +323,36 @@ session is waiting. Finish within four minutes to leave time for delivery. A can
 or disconnected turn is discarded. Keep the conversation history for cold starts.
 A restart loses pending calls and REPL state.
 
+If another provider requested the tools, send the original user request, the
+assistant's tool calls and one result for each call. Omit `previous_response_id`.
+Messages and Responses can continue this completed batch in a fresh Claude Code
+session. Liftgate passes the results as conversation history. It never dispatches
+those calls again. New calls still go through the client's normal tool channel.
+The last batch may contain up to 128 distinct calls. Missing, duplicate or
+ambiguous replies and stale Liftgate MCP IDs still fail.
+
+**Session recovery** shows live reuse (P0), verified native resume (P1), private
+history import (P2) and safe fallback (P3). Live and resumed sessions receive
+only the delta. A cold prompt over 1 MiB after terminal normalization uses a
+session-specific, read-only MCP reader. It delivers typed JSON fragments with a
+one-use acknowledgement at the end of each, including the final fragment.
+Client tools stay locked until the complete read is confirmed. A missing
+acknowledgement, scope mismatch or insufficient model context stops the handoff.
+The import preserves the conversation, tool definitions, arguments, results and
+error flags. Authentication and opaque upstream reasoning are excluded.
+
+Claude Code accepts up to 16 images and 24 MiB of encoded image data per turn.
+Only its outgoing copy receives placeholders for older images, oldest first.
+Required current attachments are preserved or rejected explicitly if lossless
+repacking cannot bring them within budget. Later routes keep the original input.
+
+Import files are private and deleted after acknowledgement. The dashboard shows
+metadata and related Usage IDs. Operators can configure capacity and retention,
+run collection or retire an inactive session. Loading, running and waiting
+sessions remain protected during manual and automatic cleanup. By default,
+idle sessions retire after 30 minutes. Failed files remain for 5 minutes and
+retired metadata for 7 days.
+
 Liftgate checks the CLI's sign-in before each turn, including tool results. A stored
 response or item reference belongs to one instance, account and sign-in. After a
 new Liftgate login or an account change, start a new conversation. When the CLI

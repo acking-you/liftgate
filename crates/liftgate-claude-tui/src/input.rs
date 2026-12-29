@@ -7,7 +7,19 @@ use unicode_normalization::UnicodeNormalization;
 
 pub(crate) const ROWS: u16 = 50;
 pub(crate) const COLS: u16 = 200;
-const MAX_INPUT: usize = 1024 * 1024;
+/// Transport ceiling. A separate per-model budget includes the request's
+/// system instructions, images, tool schemas and reserved generation tokens.
+pub const MAX_INPUT: usize = 1024 * 1024;
+pub const MAX_IMAGES: usize = 16;
+pub const MAX_IMAGE_BYTES: usize = 24 * 1024 * 1024;
+
+fn too_large(actual: usize) -> Error {
+    Error::InputLimit {
+        field: "prompt bytes",
+        actual,
+        limit: MAX_INPUT,
+    }
+}
 
 /// Both supported CLIs represent pasted images in UserPromptSubmit. The
 /// observed attachment labels and our own private filenames are the only
@@ -25,44 +37,77 @@ impl Expected {
     }
 }
 
-pub(crate) fn normalize(text: &str) -> Result<String, Error> {
-    if text.len() > MAX_INPUT {
-        return Err(Error::Overflow);
-    }
-    let mut result = String::with_capacity(text.len());
+/// The counter and the terminal use the same conversion. After exceeding
+/// the ceiling only count bytes, never allocate an oversized paste buffer.
+fn measure(text: &str) -> (usize, String) {
+    let mut result = String::with_capacity(text.len().min(MAX_INPUT));
+    let mut size = 0usize;
+    let mut trimmed = 0usize;
+    let mut prefix = String::new();
+    let mut started = false;
     for ch in text.replace("\r\n", "\n").nfc() {
-        match ch {
-            '\t' => result.push_str("    "),
-            '\n' | '\r' => result.push('\n'),
+        let ch = match ch {
+            '\n' | '\r' => '\n',
+            '\t' => '\t',
             '\u{ad}'
             | '\u{61c}'
             | '\u{200b}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
-            | '\u{feff}' => {}
-            c if c.is_control() => {}
-            c => result.push(c),
+            | '\u{feff}' => continue,
+            c if c.is_control() => continue,
+            c => c,
+        };
+        size = size.saturating_add(if ch == '\t' { 4 } else { ch.len_utf8() });
+        if !ch.is_whitespace() {
+            trimmed = size;
+            started = true;
+        }
+        if started && prefix.len() < 12 {
+            prefix.push(ch);
+        }
+        if size <= MAX_INPUT {
+            if ch == '\t' {
+                result.push_str("    ");
+            } else {
+                result.push(ch);
+            }
         }
     }
-    result.truncate(result.trim_end().len());
-    let first = result.trim_start();
-    if first.is_empty() {
-        return Err(Error::Input);
-    }
-    if first.starts_with(['!', '/', '#', '~', '@'])
+    result.truncate(trimmed);
+    let first = prefix.trim_end();
+    let protect = first.starts_with(['!', '/', '#', '~', '@'])
         || first.starts_with("./")
         || first.starts_with("../")
         || first.starts_with("file:")
         || first.starts_with(['\'', '"'])
-        || matches!(
-            first.to_ascii_lowercase().as_str(),
-            "exit" | "quit" | ":q" | ":q!" | ":wq" | ":quit" | "logout"
-        )
-    {
-        result.insert_str(0, "[user message]\n");
+        || (result.trim_start().len() <= 7
+            && trimmed <= MAX_INPUT
+            && matches!(
+                result.trim_start().to_ascii_lowercase().as_str(),
+                "exit" | "quit" | ":q" | ":q!" | ":wq" | ":quit" | "logout"
+            ));
+    if protect {
+        const PREFIX: &str = "[user message]\n";
+        trimmed = trimmed.saturating_add(PREFIX.len());
+        if trimmed <= MAX_INPUT {
+            result.insert_str(0, PREFIX);
+        }
     }
-    if result.len() > MAX_INPUT {
-        return Err(Error::Overflow);
+    (trimmed, result)
+}
+
+pub fn normalized_bytes(text: &str) -> usize {
+    measure(text).0
+}
+
+pub(crate) fn normalize(text: &str) -> Result<String, Error> {
+    let (size, result) = measure(text);
+    if size > MAX_INPUT {
+        return Err(too_large(size));
+    }
+    if result.is_empty() {
+        return Err(Error::Input);
     }
     Ok(result)
 }
@@ -96,6 +141,24 @@ pub(crate) fn chunk(text: &str) -> (&str, &str) {
         }
     }
     (text, "")
+}
+
+/// One PTY write can carry multiple *separate* bracketed pastes. Keep the
+/// literal path, line and UTF-16 guards on each part. No user data is ever
+/// typed outside a bracket. Bound both the batch and outstanding PTY writes.
+pub(crate) fn paste_batch<'a>(mut text: &'a str, batch: &mut String, large: bool) -> &'a str {
+    batch.clear();
+    for _ in 0..if large { 32 } else { 1 } {
+        let (part, next) = chunk(text);
+        batch.push_str("\x1b[200~");
+        batch.push_str(part);
+        batch.push_str("\x1b[201~");
+        text = next;
+        if text.is_empty() || batch.len() >= 6 * 1024 {
+            break;
+        }
+    }
+    text
 }
 
 #[derive(Default)]
@@ -268,5 +331,61 @@ impl Screen {
             }
         }
         (count, last)
+    }
+}
+
+#[cfg(test)]
+mod limits {
+    use super::*;
+
+    #[test]
+    fn measures_the_actual_normalized_paste_including_tab_and_prefix_at_the_boundary() {
+        let text = format!("{}\tend\r\n", "x".repeat(MAX_INPUT - 7));
+        assert_eq!(normalized_bytes(&text), MAX_INPUT);
+        assert_eq!(normalize(&text).unwrap().len(), MAX_INPUT);
+        let over = format!("/{}", "x".repeat(MAX_INPUT - 15));
+        assert_eq!(normalized_bytes(&over), MAX_INPUT + 1);
+        assert!(
+            matches!(normalize(&over),Err(Error::InputLimit{actual,limit,..}) if actual==MAX_INPUT+1&&limit==MAX_INPUT)
+        );
+        let diacritics = "e\u{301}\r\n\u{200b}\tA";
+        assert_eq!(normalize(diacritics).unwrap(), "é\n    A");
+        assert_eq!(
+            normalized_bytes(diacritics),
+            normalize(diacritics).unwrap().len()
+        );
+        for original in [
+            "exit",
+            " ./safe",
+            "🦀\u{200f}",
+            "\u{1b}[200~u",
+            "  \n\tX",
+            "x\t  ",
+        ] {
+            assert_eq!(
+                normalized_bytes(original),
+                normalize(original).unwrap().len()
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_literal_batches_preserve_unicode_and_path_guards() {
+        let text = "看 /one.png\n../two\\name\nand end 🦀\n".repeat(7200);
+        let mut remaining = text.as_str();
+        let mut batch = String::new();
+        let mut recovered = String::new();
+        while !remaining.is_empty() {
+            remaining = paste_batch(remaining, &mut batch, true);
+            assert!(batch.len() < 10 * 1024);
+            for item in batch.split_terminator("\x1b[201~") {
+                let part = item.strip_prefix("\x1b[200~").unwrap();
+                assert!(part.encode_utf16().count() <= 780);
+                assert!(part.matches('\n').count() <= 2);
+                assert!(!part.contains("/one.png"));
+                recovered.push_str(part);
+            }
+        }
+        assert_eq!(recovered, text);
     }
 }

@@ -145,6 +145,7 @@ pub struct ProviderRuntimeRegistry {
     probes: Mutex<HashMap<(ProviderId, u64), Weak<ProbeCell>>>,
     responses: ResponseHistory,
     stateful_pool: StatefulSessionPool,
+    recovery: std::sync::OnceLock<liftgate_recovery::Store>,
     grok_bot_pool: GrokBotInstancePool,
     browser: Arc<BrowserBridge>,
     gemini_app: GeminiAppRuntime,
@@ -500,6 +501,7 @@ impl ProviderRuntimeRegistry {
             probes: Mutex::default(),
             responses,
             stateful_pool: StatefulSessionPool::default(),
+            recovery: Default::default(),
             grok_bot_pool,
             gemini_app: GeminiAppRuntime::new(Arc::clone(&browser)),
             browser,
@@ -623,6 +625,12 @@ impl ProviderRuntimeRegistry {
                     .any(|(profile, _)| profile.id.as_str() == id)
             });
         }
+    }
+
+    #[must_use]
+    pub fn recovery(&self) -> &liftgate_recovery::Store {
+        self.recovery
+            .get_or_init(|| liftgate_recovery::Store::open(self.core.state_root().as_deref()))
     }
 
     #[must_use]
@@ -1217,6 +1225,7 @@ use http_turn::*;
 mod stateful_turn;
 use stateful_turn::*;
 
+mod claude_input;
 mod stateful_steps;
 
 mod acp;

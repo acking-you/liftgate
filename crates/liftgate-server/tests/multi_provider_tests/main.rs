@@ -265,6 +265,16 @@ fn build_router_with_mcp(
     capture_dir: Option<std::path::PathBuf>,
     mcp_server: Option<Arc<liftgate_server::mcp_bridge::LoopbackMcpServer>>,
 ) -> (axum::Router, Arc<TelemetryHub>) {
+    let state = state_with_mcp(registry, capture_dir, mcp_server);
+    let telemetry = state.telemetry.clone();
+    (build_router(state), telemetry)
+}
+
+fn state_with_mcp(
+    registry: ProviderRuntimeRegistry,
+    capture_dir: Option<std::path::PathBuf>,
+    mcp_server: Option<Arc<liftgate_server::mcp_bridge::LoopbackMcpServer>>,
+) -> AppState<DummyAcpBackend> {
     let spill_dir = capture_dir.as_ref().map(|dir| dir.join("spills"));
     let mut ctx_cfg = ContextCaptureConfig::default();
     if let Some(dir) = capture_dir {
@@ -283,7 +293,7 @@ fn build_router_with_mcp(
     let limits = GatewayLimits::default();
     let pool = Arc::new(SessionPool::new(limits));
     let backend = Arc::new(DummyAcpBackend);
-    let state = AppState {
+    AppState {
         backend: Arc::clone(&backend),
         agy_backends: Arc::new(liftgate_server::agy_instances::AgyBackendPool::single(
             Arc::clone(&backend),
@@ -307,8 +317,7 @@ fn build_router_with_mcp(
         ui_dist_dir: None,
         embedded_ui: &[],
         admin_shutdown: None,
-    };
-    (build_router(state), telemetry)
+    }
 }
 
 mod native_http;

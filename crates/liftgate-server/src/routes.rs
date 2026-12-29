@@ -217,6 +217,7 @@ pub fn build_router_with_launchers<B: AcpBackend>(
 /// Anthropic `/v1/messages`, `/v1/models`, `/healthz`, real-time `/api/telemetry/*`,
 /// and optional companion web UI static hosting.
 pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
+    let _ = state.telemetry.provider_registry().recovery();
     let responses = post(handle_create_response::<B>).get(handle_responses_transport::<B>);
     let chat = post(chat_completions::handle_chat_completions::<B>);
     let mut turn_routes = Router::new()
@@ -630,6 +631,11 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/api/changesets/{changeset_id}/save-as",
             post(handle_changeset_save_as::<B>),
         )
+        .route("/api/recovery", get(recovery::list::<B>))
+        .route("/api/recovery/policy", put(recovery::policy::<B>))
+        .route("/api/recovery/gc", post(recovery::collect::<B>))
+        .route("/api/recovery/{id}", get(recovery::detail::<B>))
+        .route("/api/recovery/{id}/release", post(recovery::release::<B>))
         .route("/api/sessions", get(handle_list_sessions::<B>))
         .route("/api/sessions/self", get(handle_session_self::<B>))
         .route("/api/sessions/{session_id}", get(handle_get_session::<B>))
@@ -712,7 +718,12 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             bound_turn_requests,
         ));
     }
-    let turn_routes = turn_routes.layer(DefaultBodyLimit::disable());
+    let turn_routes = turn_routes
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            recovery::handoff::<B>,
+        ))
+        .layer(DefaultBodyLimit::disable());
 
     let assistant_key = state.config.api_key.clone();
     let assistant_telemetry = state.telemetry.clone();
@@ -898,6 +909,7 @@ mod chat_completions;
 mod responses_stream;
 use responses_stream::*;
 
+mod recovery;
 mod response_images;
 mod response_items;
 use response_items::*;

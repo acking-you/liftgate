@@ -158,13 +158,19 @@ pub enum StatefulCheckout {
     Rejected(&'static str),
     /// No matching warm session exists; caller should spawn and initialize a new session.
     ColdNew,
+    /// Complete caller-supplied tool history from another provider. Start
+    /// a fresh Claude session without delivering replies to an MCP waiter.
+    ExternalToolHistory,
     /// Multiple Claude UUIDs match. A new session must skip native resume.
     Ambiguous,
 }
 
 impl StatefulCheckout {
     pub fn is_cold(&self) -> bool {
-        matches!(self, Self::ColdNew | Self::Ambiguous)
+        matches!(
+            self,
+            Self::ColdNew | Self::ExternalToolHistory | Self::Ambiguous
+        )
     }
 
     /// The same stop signal stays with the PTY across pooled HTTP turns.
@@ -178,7 +184,7 @@ impl StatefulCheckout {
                     return stop.clone();
                 }
             }
-            Self::ColdNew | Self::Ambiguous | Self::Rejected(_) => {}
+            Self::ColdNew | Self::ExternalToolHistory | Self::Ambiguous | Self::Rejected(_) => {}
         }
         login.child()
     }
@@ -395,6 +401,25 @@ impl StatefulSessionPool {
                             .any(|id| supplied.contains(normalize_tool_call_stem(id)))
                 });
                 let Some((idx, _)) = candidates.next() else {
+                    // A mismatched model, instance or conversation must never turn a
+                    // live MCP reply into a new prompt, even across account changes.
+                    let waiting = guard.entries.iter().any(|entry| {
+                        entry.dialect == StatefulDialect::ClaudeCode
+                            && entry.is_suspended()
+                            && entry
+                                .pending_tool_call_ids
+                                .iter()
+                                .any(|id| supplied.contains(normalize_tool_call_stem(id)))
+                    });
+                    drop(guard);
+                    if !waiting
+                        && previous_response_id.is_none()
+                        && request.auxiliary_task.is_none()
+                        && request.referenced_scope.is_none()
+                        && completed_external_batch(conv_msgs, &supplied)
+                    {
+                        return StatefulCheckout::ExternalToolHistory;
+                    }
                     return StatefulCheckout::Rejected(
                         "Claude Code tool result has no matching live turn. Check the instance, conversation, model and call IDs",
                     );
@@ -668,6 +693,90 @@ impl StatefulSessionPool {
         guard.processes.clear();
         count
     }
+}
+
+/// A provider switch can land here after the client has already run every
+/// tool. Only import a self-contained transcript. Never infer a missing call
+/// from its result, or accept a stale gateway-issued MCP reply.
+fn completed_external_batch(messages: &[CanonicalMessage], results: &HashSet<&str>) -> bool {
+    if results.is_empty() || results.len() > 128 {
+        return false;
+    }
+    let Some(last) = messages
+        .iter()
+        .rposition(|m| m.role == CanonicalRole::Assistant)
+    else {
+        return false;
+    };
+    // Responses can encode parallel function calls as consecutive assistant
+    // items and their outputs as separate user messages.
+    let (prior, outputs) = messages.split_at(last + 1);
+    let Some(user) = prior.iter().rposition(|m| m.role == CanonicalRole::User) else {
+        return false;
+    };
+    let (history, calls) = prior.split_at(user + 1);
+    let mut has_task = false;
+    for message in history {
+        for part in &message.parts {
+            match part {
+                CanonicalPart::Text(text) if message.role == CanonicalRole::User => {
+                    has_task |= !text.trim().is_empty();
+                }
+                CanonicalPart::ImageBase64 {
+                    in_tool_result: false,
+                    ..
+                } if message.role == CanonicalRole::User => has_task = true,
+                CanonicalPart::ToolCall { call_id, .. }
+                | CanonicalPart::ToolResult { call_id, .. }
+                    if results.contains(normalize_tool_call_stem(call_id)) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !has_task
+        || outputs
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|part| matches!(part, CanonicalPart::ToolCall { .. }))
+    {
+        return false;
+    }
+    let mut paired = HashSet::with_capacity(results.len());
+    for part in calls.iter().flat_map(|m| &m.parts) {
+        match part {
+            CanonicalPart::ToolCall { call_id, name, .. } => {
+                let stem = normalize_tool_call_stem(call_id);
+                if name.trim().is_empty()
+                    || stem.is_empty()
+                    || stem.len() > 512
+                    || stem.chars().any(char::is_control)
+                    || gateway_mcp_id(stem)
+                    || !results.contains(stem)
+                    || !paired.insert(stem)
+                {
+                    return false;
+                }
+            }
+            CanonicalPart::ToolResult { .. } => return false,
+            _ => {}
+        }
+    }
+    paired.len() == results.len()
+}
+
+/// The loopback bridge issues call_<12 hex response nonce>_<sequence>.
+/// Messages spells the same ID with toolu_. Reserve that namespace even
+/// after the originating process has been evicted or restarted.
+fn gateway_mcp_id(stem: &str) -> bool {
+    stem.split_once('_').is_some_and(|(nonce, seq)| {
+        nonce.len() == 12
+            && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+            && !seq.is_empty()
+            && seq.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn matches_suspended_entry(

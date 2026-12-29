@@ -1,0 +1,15 @@
+//! Scoped Claude Code handoffs. Raw history belongs to one verified turn.
+//! Only bounded metadata crosses the local administration boundary.
+mod disk;
+mod history;
+mod model;
+mod reader;
+pub use reader::{READ_TOOL, Reader};
+mod store;
+
+pub use history::{Delivery, History, Image};
+pub use model::*;
+pub use store::{Admission, Session, Store, Waiting};
+
+#[cfg(test)]
+mod tests;

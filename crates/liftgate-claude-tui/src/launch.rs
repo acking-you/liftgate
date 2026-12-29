@@ -369,7 +369,10 @@ impl Installation {
         timeout(PROBE_TIMEOUT, async {
             let mut bytes = Vec::new();
             if stdout.read_to_end(&mut bytes).await? > MAX_PROBE_BYTES as usize {
-                return Err(Error::Overflow);
+                return Err(Error::BufferLimit {
+                    field: "probe bytes",
+                    limit: MAX_PROBE_BYTES as usize,
+                });
             }
             Ok(child.wait().await?.success().then_some(bytes))
         })

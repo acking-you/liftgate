@@ -64,8 +64,23 @@ impl Display {
         }
         self.bytes += delta.len();
         self.batches += 1;
-        if self.bytes > MAX_DISPLAY_BYTES || self.batches > MAX_BATCHES || msg.pending.len() >= 64 {
-            return Err(Error::Overflow);
+        if self.bytes > MAX_DISPLAY_BYTES {
+            return Err(Error::BufferLimit {
+                field: "display bytes",
+                limit: MAX_DISPLAY_BYTES,
+            });
+        }
+        if self.batches > MAX_BATCHES {
+            return Err(Error::BufferLimit {
+                field: "display batches",
+                limit: MAX_BATCHES,
+            });
+        }
+        if msg.pending.len() >= 64 && index != msg.next {
+            return Err(Error::BufferLimit {
+                field: "out-of-order display batches",
+                limit: 64,
+            });
         }
         msg.pending.insert(index, (delta, done));
         let mut emit = String::new();

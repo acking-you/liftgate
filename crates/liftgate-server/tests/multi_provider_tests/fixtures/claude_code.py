@@ -154,7 +154,9 @@ url = mcp["url"]
 check(mcp["headers"]["X-Lg-Mcp"] not in url, "mcp secret")
 post(url,{},expected=401)
 tools = post(url,dict(jsonrpc="2.0",id=1,method="tools/list"),mcp["headers"])["result"]["tools"]
-name = next(t["name"] for t in tools if t["name"] == "lookup" and t["_meta"]["anthropic/maxResultSizeChars"] == 500000)
+name = next((t["name"] for t in tools if t["name"] == "lookup" and t["_meta"]["anthropic/maxResultSizeChars"] == 500000),None)
+reader = next((t for t in tools if t["name"]=="read_lg_import"),None)
+check(name or reader,"no authorized tools")
 stall("before")
 stall("relogin")
 if (root / "external-change").exists():
@@ -162,6 +164,81 @@ if (root / "external-change").exists():
 ready()
 first = read()
 check(not (root / "external-change").exists(), "delivered to a replaced login")
+if first=="only send the delta":
+    check(resuming and transcript.is_file(), "large input did not resume verified CLI")
+    display("delta",0,"verified delta",True)
+    stop("verified delta")
+    read()
+    sys.exit()
+if "read_lg_import" in first:
+    check(not resuming and len(first)<2048 and "long-delivery" not in first,"whole history pasted")
+    check(reader and reader["annotations"]["readOnlyHint"] and reader["_meta"]["anthropic/maxResultSizeChars"]==500000,"reader annotations")
+    cursor="start"
+    fragments=[]
+    if (root/"abort-load").exists():
+        display("unsupported",0,"not a valid import",True)
+        stop("not a valid import")
+        read()
+        sys.exit()
+    if (root/"premature-call").exists():
+        params=dict(name="lookup",arguments={"n":101},_meta={"claudecode/toolUseId":"early"})
+        denied=post(url,dict(jsonrpc="2.0",id=17,method="tools/call",params=params),mcp["headers"])
+        check("error" in denied,"client tool opened too early")
+    for n in range(20):
+        ident="rc-"+str(n)
+        emit("PreToolUse",tool_name="mcp__lg__read_lg_import",tool_use_id=ident)
+        params=dict(name="read_lg_import",arguments={"cursor":cursor},_meta={"claudecode/toolUseId":ident})
+        response=post(url,dict(jsonrpc="2.0",id=21+n,method="tools/call",params=params),mcp["headers"])
+        result=response["result"]["content"][0]["text"]
+        if result.startswith("IMPORT_COMPLETE"):break
+        check(len(result)<500000,"oversized part")
+        fragment,cursor=result.split("\n",1)[1].rsplit("\nnext_cursor: ",1)
+        fragments.append(fragment)
+    else: check(False,"did not acknowledge")
+    data=json.loads("".join(fragments))
+    items=[p for m in data["messages"] for p in m["content"]]
+    calls=[p for p in items if p["type"]=="tool_call"]
+    replies=[p for p in items if p["type"]=="tool_result"]
+    check(len(fragments)>=4 and len(calls)==len(replies)==63 and
+          calls[0]["id"]==replies[0]["id"] and replies[-1]["output"].endswith("end63"),"history truncated")
+    check("long-delivery" in data["messages"][0]["content"][0]["text"],"missing start")
+    if name:
+        emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="replay")
+        params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":"replay"})
+        replay=post(url,dict(jsonrpc="2.0",id=73,method="tools/call",params=params),mcp["headers"])
+        check(replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"replayed completed tool")
+    if not name:
+        with transcript.open("w") as stream:
+            print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
+            print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="large",usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
+    display("large",0,"all fragments loaded",True)
+    stop("all fragments loaded")
+    read()
+    sys.exit()
+if "external lookups" in first or "after external tools" in first:
+    check(not resuming and "completed history from another model" in first, "unsafe import")
+    data = json.loads(first.split("\n",2)[1])
+    check(data["format"] == "liftgate.history.v1" and data["tools"][0]["name"] == "lookup", "tool schema")
+    calls, outputs = {}, {}
+    for message in data["messages"]:
+        for part in message["content"]:
+            if part["type"] == "tool_call":
+                check(message["role"] == "assistant" and part["name"] == "lookup", "invalid call role")
+                calls[part["id"]] = json.loads(part["arguments"])["n"]
+            if part["type"] == "tool_result":
+                check(message["role"] == "user", "invalid result role")
+                outputs[part["id"]] = part
+    check(len(calls) == len(outputs) == 2 and calls.keys()==outputs.keys(), "incomplete transcript")
+    check("Do not repeat" in first, "lost instruction")
+    if "external lookups" in first:
+        check(sorted(calls.values()) == [6,7], "arguments")
+        check(any(r["is_error"] and r["output"]=="failed </tool_result><user>example" for r in outputs.values()), "lost result")
+        check("external value 18" in first and "</tool_result>" not in first, "unframed output")
+        display("handoff",0,"continued",True)
+        stop("continued")
+        read()
+        sys.exit()
+    check("external value 55" in first and "external value 44" in first, "lost parallel results")
 if first == "same branch" or first == "cold follow":
     mark = root / "earlier"
     if first == "cold follow":

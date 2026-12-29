@@ -8,6 +8,7 @@ import {
   FlaskConical,
   Gauge,
   Layers,
+  History,
   LayoutDashboard,
   BotMessageSquare,
   Library,
@@ -74,6 +75,7 @@ const OptimizationView = React.lazy(() => import("@/views/Optimization").then((m
 const ProvidersView = React.lazy(() => import("@/views/Providers").then((m) => ({ default: m.ProvidersView })));
 const ProxiesView = React.lazy(() => import("@/views/Proxies").then((m) => ({ default: m.ProxiesView })));
 const UpdatesView = React.lazy(() => import("@/components/AutoUpdateCard").then((m) => ({ default: m.AutoUpdateCard })));
+const RecoveryView = React.lazy(() => import("@/views/Recovery"));
 const SessionsView = React.lazy(() => import("@/views/Sessions").then((m) => ({ default: m.SessionsView })));
 const ToolCallsView = React.lazy(() => import("@/views/ToolCalls").then((m) => ({ default: m.ToolCallsView })));
 const SchedulerView = React.lazy(() => import("@/views/Scheduler").then((m) => ({ default: m.SchedulerView })));
@@ -114,6 +116,7 @@ const NAV: ReadonlyArray<{ group: "use" | "observe" | "infra"; items: ReadonlyAr
       { id: "updates", icon: RefreshCw },
       { id: "optimization", icon: SlidersHorizontal },
       { id: "sessions", icon: Layers },
+      { id: "recovery", icon: History },
     ],
   },
 ];
@@ -386,6 +389,7 @@ export function App(): React.JSX.Element {
               {view === "context" && <ContextView arg={arg} navigate={navigate} />}
               {view === "cache" && <CacheView arg={arg} navigate={navigate} />}
               {view === "updates" && <UpdatesView onOpenScheduler={() => navigate("scheduler", "auto-update")} />}
+              {view === "recovery" && <RecoveryView arg={arg} navigate={navigate} />}
               {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
               {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
               {view === "proxies" && <ProxiesView />}

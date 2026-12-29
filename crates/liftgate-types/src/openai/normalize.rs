@@ -652,6 +652,7 @@ pub fn normalize_responses_request_with_options(
         .any(|i| i == "reasoning.encrypted_content");
 
     Ok(NormalizedTurnRequest {
+        recovery: None,
         hosted_image_tool,
         codex_thread: None,
         pi_replay: None,

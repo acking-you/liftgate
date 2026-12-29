@@ -7,6 +7,7 @@ mod files;
 mod guard;
 mod hooks;
 mod input;
+pub use input::{MAX_IMAGE_BYTES, MAX_IMAGES, MAX_INPUT, normalized_bytes};
 mod launch;
 mod resume;
 pub use resume::{Checkpoint, ResumeKey};
@@ -71,8 +72,16 @@ pub enum Error {
     Interrupted,
     #[error("timed out waiting for Claude Code")]
     Timeout,
-    #[error("Claude Code session exceeded a buffer limit")]
-    Overflow,
+    #[error(
+        "Claude Code {field} exceeds the pre-submit limit ({actual} > {limit}). The prompt was not submitted"
+    )]
+    InputLimit {
+        field: &'static str,
+        actual: usize,
+        limit: usize,
+    },
+    #[error("Claude Code reached the {field} limit ({limit})")]
+    BufferLimit { field: &'static str, limit: usize },
     #[error("could not generate the local callback capability")]
     Random,
     #[error("Claude Code local I/O failed")]

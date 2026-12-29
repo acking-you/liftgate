@@ -27,11 +27,10 @@ pub fn classify(error: &Error) -> UpstreamFailure {
     match error {
         Error::Auth => UpstreamFailure::AuthRequired,
         Error::RateLimit => UpstreamFailure::RateLimited,
-        Error::Context => UpstreamFailure::ContextOverflow,
+        Error::Context | Error::InputLimit { .. } => UpstreamFailure::ContextOverflow,
         Error::Model => UpstreamFailure::ModelUnavailable,
         Error::Invalid
         | Error::Input
-        | Error::Overflow
         | Error::Isolation
         | Error::Version
         | Error::Setup
@@ -39,7 +38,8 @@ pub fn classify(error: &Error) -> UpstreamFailure {
         | Error::ToolInterrupted
         | Error::SignInChanged => UpstreamFailure::InvalidRequest,
         Error::Service => UpstreamFailure::Unavailable,
-        Error::Closed
+        Error::BufferLimit { .. }
+        | Error::Closed
         | Error::Resume
         | Error::Delivery
         | Error::Image
@@ -208,10 +208,19 @@ impl std::fmt::Debug for FollowUp {
 impl FollowUp {
     pub fn push_image(&mut self, image: StatefulInputImage) -> Result<(), StatefulRpcError> {
         let bytes: usize = self.images.iter().map(|i| i.data.len()).sum();
-        if self.images.len() >= 16
-            || image.data.len() > (24 * 1024 * 1024usize).saturating_sub(bytes)
-        {
-            return Err(failure(Error::Overflow));
+        if self.images.len() >= liftgate_claude_tui::MAX_IMAGES {
+            return Err(failure(Error::InputLimit {
+                field: "follow-up image count",
+                actual: self.images.len() + 1,
+                limit: liftgate_claude_tui::MAX_IMAGES,
+            }));
+        }
+        if image.data.len() > liftgate_claude_tui::MAX_IMAGE_BYTES.saturating_sub(bytes) {
+            return Err(failure(Error::InputLimit {
+                field: "follow-up image bytes",
+                actual: bytes.saturating_add(image.data.len()),
+                limit: liftgate_claude_tui::MAX_IMAGE_BYTES,
+            }));
         }
         self.images.push(image);
         Ok(())
@@ -221,8 +230,12 @@ impl FollowUp {
         if !self.text.is_empty() {
             self.text.push('\n');
         }
-        if note.len() > (1024 * 1024usize).saturating_sub(self.text.len()) {
-            return Err(failure(Error::Overflow));
+        if note.len() > liftgate_claude_tui::MAX_INPUT.saturating_sub(self.text.len()) {
+            return Err(failure(Error::InputLimit {
+                field: "follow-up prompt bytes",
+                actual: self.text.len().saturating_add(note.len()),
+                limit: liftgate_claude_tui::MAX_INPUT,
+            }));
         }
         self.text.push_str(note);
         Ok(())
@@ -256,7 +269,7 @@ pub(crate) async fn pump(
                     refusal: None,
                 });
             }
-            Notice::Submitted => continue,
+            Notice::Submitted => StatefulStreamEvent::ClaudeSubmitted,
             Notice::Text(text) => StatefulStreamEvent::TextDelta(text),
             Notice::Usage(u) => {
                 let mut usage = liftgate_types::acp::AcpUsage {

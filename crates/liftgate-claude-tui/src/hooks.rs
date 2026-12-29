@@ -118,8 +118,14 @@ struct Correlation {
 impl Correlation {
     fn record(&mut self, id: Option<&str>, hook: bool) -> Result<(), Error> {
         let Some(id) = id else { return Ok(()) };
-        if id.is_empty() || id.len() > 256 || self.ids.len() >= MAX_TOOL_IDS {
-            return Err(Error::Overflow);
+        if id.is_empty() || id.len() > 256 {
+            return Err(Error::Unexpected);
+        }
+        if self.ids.len() >= MAX_TOOL_IDS && !self.ids.contains_key(id) {
+            return Err(Error::BufferLimit {
+                field: "tool call identifiers",
+                limit: MAX_TOOL_IDS,
+            });
         }
         let flags = self.ids.entry(id.to_owned()).or_default();
         let flag = if hook { &mut flags.0 } else { &mut flags.1 };
@@ -141,6 +147,7 @@ impl Correlation {
 
 #[derive(Clone)]
 pub struct ToolObservations {
+    history: Option<liftgate_recovery::Reader>,
     state: Arc<Mutex<Correlation>>,
     tools: Arc<HashSet<String>>,
     stop: CancellationToken,
@@ -150,9 +157,30 @@ impl ToolObservations {
     pub fn new(stop: CancellationToken, names: impl Iterator<Item = String>) -> Self {
         Self {
             tools: Arc::new(names.collect()),
+            history: None,
             state: Arc::default(),
             stop,
         }
+    }
+
+    pub fn with_history(mut self, reader: liftgate_recovery::Reader) -> Self {
+        self.history = Some(reader);
+        self
+    }
+    pub fn history(&self) -> Option<&liftgate_recovery::Reader> {
+        self.history.as_ref()
+    }
+
+    fn allows(&self, name: &str) -> bool {
+        if let Some(history) = &self.history {
+            if !history.allows(name) {
+                return false;
+            }
+            if name == liftgate_recovery::READ_TOOL {
+                return true;
+            }
+        }
+        self.tools.contains(name)
     }
 
     /// Leave headroom for the CLI's own five-minute MCP deadline. A client
@@ -173,8 +201,11 @@ impl ToolObservations {
     pub async fn received(&self, name: &str, id: Option<&str>) -> Result<(), Error> {
         let guard = {
             let mut state = lock(&self.state);
-            if self.closed() || !state.active || !self.tools.contains(name) {
+            if self.closed() || !state.active || !self.allows(name) {
                 return Err(Error::Closed);
+            }
+            if self.history.is_some() && name == liftgate_recovery::READ_TOOL {
+                return state.record(id, false);
             }
             let Some(guard) = &state.tool_guard else {
                 return state.record(id, false);
@@ -268,6 +299,20 @@ impl HookRegistry {
 pub struct Ingress(Arc<Endpoint>);
 
 impl Ingress {
+    /// Allow a large echo only for an authenticated session with an outstanding
+    /// prompt. JSON quoting can double the length of normalized input. Leave
+    /// the ordinary hook cap in place for status, tools and output events.
+    pub fn body_limit(&self, status: bool) -> usize {
+        if status {
+            return MAX_BODY;
+        }
+        lock(&self.0.gate)
+            .expected
+            .as_ref()
+            .map_or(MAX_BODY, |expected| {
+                MAX_BODY.max(expected.text.len().min(crate::MAX_INPUT) * 2 + 128 * 1024)
+            })
+    }
     pub async fn deliver(&self, body: &[u8], status: bool) -> Result<(), Error> {
         if let Some(guard) = self.admit(body, status)? {
             // The CLI blocks on this HTTP response. Do not acknowledge a
@@ -349,10 +394,16 @@ impl Ingress {
                 gate.active
                     && if tool_name == "REPL" {
                         self.0.mode
+                            && self
+                                .0
+                                .tools
+                                .as_ref()
+                                .and_then(ToolObservations::history)
+                                .is_none_or(|h| !h.required())
                     } else if let Some(tools) = &self.0.tools {
                         tool_name
                             .strip_prefix("mcp__lg__")
-                            .is_some_and(|name| tools.tools.contains(name))
+                            .is_some_and(|name| tools.allows(name))
                             && lock(&tools.state)
                                 .record(tool_use_id.as_deref(), true)
                                 .is_ok()
@@ -371,6 +422,17 @@ impl Ingress {
             }
         };
         let guard = match &event {
+            Callback::Hook(Hook::PreToolUse { tool_name, .. })
+                if tool_name.strip_prefix("mcp__lg__") == Some(liftgate_recovery::READ_TOOL)
+                    && self
+                        .0
+                        .tools
+                        .as_ref()
+                        .and_then(ToolObservations::history)
+                        .is_some() =>
+            {
+                None
+            }
             Callback::Hook(Hook::PreToolUse { .. }) => gate.tool_guard.clone(),
             _ => None,
         };

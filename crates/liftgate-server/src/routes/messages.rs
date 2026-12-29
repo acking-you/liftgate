@@ -182,6 +182,7 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         emit_web_fetch: normalized.caller_web_fetch(),
         query_hint: extract_search_query_hint(&normalized.messages),
     };
+    normalized.recovery = recovery::link(&req_headers);
     let msg_id = format!("msg_{}", generate_short_nonce());
     // The turn starts its instance (an `agy` instance's own backend) as part of its attempt.
     let turn_stream = match execute_provider_aware_turn_with_affinity(

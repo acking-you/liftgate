@@ -443,6 +443,7 @@ pub fn normalize_anthropic_request_with_policy(
     };
 
     Ok(NormalizedTurnRequest {
+        recovery: None,
         hosted_image_tool: false,
         codex_thread: None,
         pi_replay: None,

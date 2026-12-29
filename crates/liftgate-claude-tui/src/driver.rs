@@ -225,7 +225,10 @@ impl Session {
                 }
                 Ok(())
             }
-            Some(PtyEvent::OutputOverflow { .. }) => Err(Error::Overflow),
+            Some(PtyEvent::OutputOverflow { limit }) => Err(Error::BufferLimit {
+                field: "unread terminal bytes or frames",
+                limit,
+            }),
             None => Err(Error::Closed),
         }
     }
@@ -270,6 +273,10 @@ impl Session {
     /// enqueues the bytes; it is never evidence that the CLI submitted them.
     async fn paste(&mut self, text: &str) -> Result<(), Error> {
         let bytes = format!("\x1b[200~{text}\x1b[201~");
+        self.write_paste(&bytes).await
+    }
+
+    async fn write_paste(&mut self, bytes: &str) -> Result<(), Error> {
         loop {
             match self
                 .sign_in
@@ -302,17 +309,18 @@ impl Session {
         images: Vec<Image>,
     ) -> Result<input::Expected, Error> {
         self.ready().await?;
-        let (labels, paths) = self.paste_images(images).await?;
-        let normalized = if !paths.is_empty() && text.trim().is_empty() {
+        let normalized = if !images.is_empty() && text.trim().is_empty() {
             "[User attached images]".to_owned()
         } else {
             input::normalize(text)?
         };
+        let (labels, paths) = self.paste_images(images).await?;
         let mut remaining = normalized.as_str();
+        let large = normalized.len() > 64 * 1024;
+        let mut batch = String::new();
         while !remaining.is_empty() {
-            let (part, next) = input::chunk(remaining);
-            self.paste(part).await?;
-            remaining = next;
+            remaining = input::paste_batch(remaining, &mut batch, large);
+            self.write_paste(&batch).await?;
         }
         if normalized.ends_with('\\') {
             self.paste(" ").await?;
@@ -336,13 +344,26 @@ impl Session {
         if images.is_empty() {
             return Ok(Default::default());
         }
-        if images.len() > 16 {
-            return Err(Error::Overflow);
+        if images.len() > input::MAX_IMAGES {
+            return Err(Error::InputLimit {
+                field: "image count",
+                actual: images.len(),
+                limit: input::MAX_IMAGES,
+            });
+        }
+        let bytes = images
+            .iter()
+            .fold(0usize, |n, img| n.saturating_add(img.data.len()));
+        if bytes > input::MAX_IMAGE_BYTES {
+            return Err(Error::InputLimit {
+                field: "encoded image bytes",
+                actual: bytes,
+                limit: input::MAX_IMAGE_BYTES,
+            });
         }
         let mut labels = String::new();
         let mut paths = String::new();
         let scratch = self.files.images().await?;
-        let mut bytes = 0;
         for image in images {
             let ext = match image.media_type.as_str() {
                 "image/png" => "png",
@@ -351,10 +372,6 @@ impl Session {
                 "image/gif" => "gif",
                 _ => return Err(Error::Input),
             };
-            bytes += image.data.len();
-            if bytes > 24 * 1024 * 1024 {
-                return Err(Error::Overflow);
-            }
             let path = scratch
                 .path()
                 .join(format!("{}.{}", uuid::Uuid::new_v4(), ext));
@@ -501,7 +518,13 @@ impl Session {
 }
 
 fn send(events: &mpsc::Sender<Event>, event: Event) -> Result<(), Error> {
-    events.try_send(event).map_err(|_| Error::Overflow)
+    events.try_send(event).map_err(|err| match err {
+        mpsc::error::TrySendError::Full(_) => Error::BufferLimit {
+            field: "pending driver events",
+            limit: events.max_capacity(),
+        },
+        mpsc::error::TrySendError::Closed(_) => Error::Closed,
+    })
 }
 
 fn failure(kind: &str, details: Option<&str>) -> Error {

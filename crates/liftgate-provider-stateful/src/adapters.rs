@@ -118,6 +118,8 @@ pub struct StatefulTurnInput {
 /// Streaming event emitted by a stateful stdio session turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatefulStreamEvent {
+    /// The authenticated CLI hook matched the full prompt and attachments.
+    ClaudeSubmitted,
     ReasoningDelta(String),
     TextDelta(String),
     ToolCall {
