@@ -408,6 +408,12 @@ fn strip_managed_claude_context(existing: &mut Map<String, Value>) {
             }
         }
     }
+    // The launch and fast models may be absent from the menu and from every override.
+    if has_managed_picker && let Some(env) = existing.get("env") {
+        for key in ["ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"] {
+            ids.extend(env.get(key).and_then(Value::as_str).map(str::to_owned));
+        }
+    }
     if let Some(Value::Object(settings)) = existing.get_mut("modelSettings") {
         for id in ids {
             if let Some(Value::Object(model)) = settings.get_mut(&id) {
