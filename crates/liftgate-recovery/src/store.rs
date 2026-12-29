@@ -546,7 +546,33 @@ fn call_fingerprint(name: &str, arguments: &str) -> [u8; 32] {
     }
     h.finalize().into()
 }
+/// Write-only capability for one physical turn. The PTY takes it once at
+/// submission and cannot look up another owner or a later turn.
+pub struct Reporter {
+    store: Store,
+    id: String,
+}
+
+impl Reporter {
+    pub fn terminal(&self, sample: crate::Terminal) {
+        self.store.edit(&self.id, |r| {
+            r.transfer.terminal = Some(sample);
+        });
+    }
+}
+
 impl Session {
+    pub fn paste_limit(&self) -> usize {
+        lock(&self.store.0.book).policy.paste_bytes
+    }
+
+    pub fn reporter(&self) -> Reporter {
+        Reporter {
+            store: self.store.clone(),
+            id: self.id.clone(),
+        }
+    }
+
     /// Applies to this imported turn only, never an unrelated user request.
     /// The lookup happens after tool alias resolution and schema validation.
     pub fn already_completed(&self, name: &str, arguments: &str) -> bool {
@@ -622,6 +648,7 @@ impl Session {
     pub fn transfer(&self, transfer: Transfer) {
         self.store.edit(&self.id, |r| {
             r.transfer = Transfer {
+                terminal: r.transfer.terminal,
                 reader_parts: r.transfer.reader_parts,
                 reader_bytes: r.transfer.reader_bytes,
                 confirmed_parts: r.transfer.confirmed_parts,

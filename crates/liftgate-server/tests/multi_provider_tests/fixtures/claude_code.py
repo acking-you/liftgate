@@ -79,6 +79,7 @@ def stall(stage):
     sys.exit()
 def read():
     data = b""
+    labels = ""
     image = None
     while not data.endswith(b"\r"):
         x = os.read(0, 4096)
@@ -87,7 +88,7 @@ def read():
         if data.endswith(b"\033[201~"):
             pasted = data.replace(b"\033[200~",b"").replace(b"\033[201~",b"").decode()
             if pasted.endswith(".png"):
-                image = pathlib.Path(pasted)
+                image = pathlib.Path(pasted.removeprefix(labels))
                 check(image.is_absolute() and "--add-dir" not in args, "attachment scope")
                 if enabled:
                     check(work not in image.resolve().parents and not list(work.iterdir()), "shared attachment")
@@ -95,7 +96,8 @@ def read():
                     check(image.resolve().parent.parent == work, "restricted attachment outside workdir")
                 check(settings.parent.resolve() not in image.resolve().parents and image.parent.stat().st_mode & 0o777 == 0o700, "callback path exposed")
                 check(image.stat().st_mode & 0o777 == 0o600 and image.read_bytes().startswith(b"\x89PNG"), "private attachment")
-                pasted = "[Image #1] "
+                labels += f"[Image #{labels.count('#')+1}] "
+                pasted = labels
                 data = pasted.encode()
             if pasted == "exit during paste":
                 check(resuming, "lost session before paste")
@@ -199,8 +201,14 @@ if "read_lg_import" in first:
     items=[p for m in data["messages"] for p in m["content"]]
     calls=[p for p in items if p["type"]=="tool_call"]
     replies=[p for p in items if p["type"]=="tool_result"]
-    check(len(fragments)>=4 and len(calls)==len(replies)==63 and
-          calls[0]["id"]==replies[0]["id"] and replies[-1]["output"].endswith("end63"),"history truncated")
+    if "soft threshold" in data["messages"][0]["content"][0]["text"]:
+        check(len(fragments)==2 and len(calls)==len(replies)==169,"medium history truncated")
+        check(first.startswith("".join(f"[Image #{i}] " for i in range(1,8))),"attachment label lost")
+        check(len([p for p in items if p["type"]=="image"])==7,"attachment manifest")
+        check("end169" in replies[-2]["output"] or "end169" in replies[-1]["output"],"tail omitted")
+    else:
+        check(len(fragments)>=4 and len(calls)==len(replies)==63 and
+              calls[0]["id"]==replies[0]["id"] and replies[-1]["output"].endswith("end63"),"history truncated")
     check("long-delivery" in data["messages"][0]["content"][0]["text"],"missing start")
     if name:
         emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="replay")

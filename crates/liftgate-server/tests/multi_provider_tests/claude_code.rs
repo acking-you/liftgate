@@ -21,6 +21,7 @@ async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_cal
     test.external_tool_history().await;
     test.messages_with_tools().await;
     test.large_history().await;
+    test.medium_history().await;
 }
 
 fn body(input: Value, previous: &Value) -> Value {
@@ -822,6 +823,22 @@ impl Fixture {
                 assert!(status.is_server_error(), "{status} {error}");
             }
             assert!(!error.to_string().contains("sensitive"));
+            if prompt == "mismatch" {
+                let row = self
+                    .telemetry
+                    .provider_registry()
+                    .recovery()
+                    .page("", 0, 1)
+                    .records
+                    .remove(0);
+                let proof = row.transfer.terminal.expect("delivery telemetry");
+                assert!(proof.enter_sent && proof.suffix_visible && proof.hook_received);
+                assert_eq!(
+                    proof.issue,
+                    Some(liftgate_recovery::DeliveryIssue::TextMismatch)
+                );
+                assert!(proof.ack_ms.is_none() && row.transfer.submitted_ms.is_none());
+            }
         }
         assert_eq!(
             std::fs::read_to_string(self.tmp.path().join("attempts")).unwrap(),
@@ -1131,6 +1148,85 @@ impl Fixture {
         assert_eq!(page.stats.disk_bytes, 0);
         registry.stateful_pool().evict_all();
         assert!(self.failure().is_empty(), "{}", self.failure());
+    }
+
+    async fn medium_history(&self) {
+        use liftgate_recovery::{Stage, Trigger};
+        let registry = self.telemetry.provider_registry();
+        for external in [true, false] {
+            registry.stateful_pool().evict_all();
+            let mut opening = vec![
+                json!({"type":"text","text":format!("long-delivery soft threshold {external} 🦀\r\ncontinued")}),
+            ];
+            opening.extend((0..7).map(|_|json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}})));
+            let mut messages = vec![json!({"role":"user","content":opening})];
+            let mut id = 0;
+            for turn in 0..145 {
+                let mut calls = Vec::new();
+                let mut results = Vec::new();
+                for _ in 0..if turn < 24 { 2 } else { 1 } {
+                    id += 1;
+                    let tag = format!("call_soft_{external}_{id}");
+                    calls
+                        .push(json!({"type":"tool_use","name":"lookup","id":tag,"input":{"n":id}}));
+                    results.push(json!({"type":"tool_result","tool_use_id":tag,"content":format!("{}end{id}", "a\n".repeat(1150))}));
+                }
+                results.reverse();
+                messages.push(json!({"role":"assistant","content":calls}));
+                messages.push(json!({"role":"user","content":results}));
+            }
+            if !external {
+                messages.push(json!({"role":"assistant","content":"All results received."}));
+                messages.push(json!({"role":"user","content":"Summarize those results."}));
+            }
+            let request = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+              "messages":messages,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
+            let (status, answer) = api(
+                &self.router,
+                "POST",
+                "/p/claude-code/v1/messages",
+                None,
+                Some(request),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{answer} {}", self.failure());
+            let record = registry.recovery().page("", 0, 1).records.remove(0);
+            let t = record.transfer;
+            assert_eq!(record.stage, Stage::P2);
+            assert_eq!(
+                t.trigger,
+                if external {
+                    Trigger::LargeToolHistory
+                } else {
+                    Trigger::LargeHistory
+                }
+            );
+            assert!(
+                t.paste_limit == 128 * 1024
+                    && t.normalized_bytes > t.paste_limit
+                    && t.normalized_bytes < t.input_limit
+            );
+            assert_eq!(
+                (
+                    t.prepared_count,
+                    t.removed,
+                    t.confirmed_parts,
+                    t.reader_parts
+                ),
+                (7, 0, 2, 2)
+            );
+            let proof = t.terminal.expect("delivery telemetry");
+            assert!(
+                proof.enter_sent
+                    && proof.suffix_visible
+                    && proof.hook_received
+                    && proof.ack_ms.is_some()
+                    && proof.issue.is_none()
+            );
+            assert_eq!(proof.pasted_bytes, t.prompt_bytes);
+            assert!(t.prompt_bytes < 2048 && t.submitted_ms.is_some());
+        }
+        registry.stateful_pool().evict_all();
     }
 
     async fn large_history(&self) {

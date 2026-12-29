@@ -9,6 +9,8 @@ mod hooks;
 mod input;
 pub use input::{MAX_IMAGE_BYTES, MAX_IMAGES, MAX_INPUT, normalized_bytes};
 mod launch;
+mod monitor;
+pub use monitor::Monitor;
 mod resume;
 pub use resume::{Checkpoint, ResumeKey};
 mod usage;
@@ -64,6 +66,10 @@ pub enum Error {
     Incomplete,
     #[error("Claude Code did not confirm delivery of the exact input")]
     Delivery,
+    #[error("Claude Code input preparation timed out before Enter. The prompt was not submitted")]
+    PrepareTimeout,
+    #[error("Claude Code input confirmation timed out after Enter. Delivery is unknown")]
+    AckTimeout,
     #[error("Claude Code did not accept the pasted image. The prompt was not submitted")]
     Image,
     #[error("Claude Code input cannot be delivered safely")]

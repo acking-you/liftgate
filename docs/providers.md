@@ -333,8 +333,12 @@ ambiguous replies and stale Liftgate MCP IDs still fail.
 
 **Session recovery** shows live reuse (P0), verified native resume (P1), private
 history import (P2) and safe fallback (P3). Live and resumed sessions receive
-only the delta. A cold prompt over 1 MiB after terminal normalization uses a
-session-specific, read-only MCP reader. It delivers typed JSON fragments with a
+only the delta. Terminal input has a 1 MiB hard limit. A cold prompt or imported
+history above the direct paste threshold (128 KiB by default, configurable
+from 16 to 1024 KiB) uses a session-specific, read-only MCP reader.
+The delivery receipt shows paste bytes and timings, whether the end of the text
+was visible, whether Enter was sent, and whether the authenticated hook confirmed
+the exact input. Missing confirmation never triggers another Enter. It delivers typed JSON fragments with a
 one-use acknowledgement at the end of each, including the final fragment.
 Client tools stay locked until the complete read is confirmed. A missing
 acknowledgement, scope mismatch or insufficient model context stops the handoff.

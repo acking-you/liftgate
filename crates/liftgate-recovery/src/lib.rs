@@ -9,7 +9,7 @@ mod store;
 
 pub use history::{Delivery, History, Image};
 pub use model::*;
-pub use store::{Admission, Session, Store, Waiting};
+pub use store::{Admission, Reporter, Session, Store, Waiting};
 
 #[cfg(test)]
 mod tests;

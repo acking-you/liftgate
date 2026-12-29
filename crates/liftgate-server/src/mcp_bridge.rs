@@ -1083,8 +1083,16 @@ async fn handle_claude_hook(
     let status = req.headers().contains_key("x-lg-status");
     let body = match read_bounded_mcp_body(req, ingress.body_limit(status)).await {
         Ok(bytes) => bytes,
-        Err(BoundedReadError::TooLarge) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        Err(BoundedReadError::BadRequest) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(err) => {
+            let oversized = matches!(err, BoundedReadError::TooLarge);
+            ingress.reject_body(oversized);
+            return if oversized {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+            .into_response();
+        }
     };
     if ingress.deliver(&body, status).await.is_err() {
         return StatusCode::FORBIDDEN.into_response();

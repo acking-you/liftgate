@@ -931,6 +931,13 @@ where
                 dynamic_name,
             );
             if let Some(trace) = recovery {
+                if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    monitor,
+                    ..
+                } = &session.handle
+                {
+                    monitor.attach(trace);
+                }
                 transfer.prompt_bytes = liftgate_claude_tui::normalized_bytes(&delta_text);
                 transfer.normalized_bytes = transfer.prompt_bytes;
                 trace.transfer(transfer);
@@ -980,6 +987,10 @@ where
     // A completed foreign batch cannot match an outstanding native tool.
     // Validate it before launching a process. For ordinary cold starts, wait
     // for the verified native checkpoint before choosing delta or full import.
+    let paste_limit = recovery.map_or(
+        liftgate_claude_tui::MAX_INPUT,
+        liftgate_recovery::Session::paste_limit,
+    );
     let mut transfer = claude_input::plan(
         conv_msgs,
         if importing {
@@ -988,6 +999,7 @@ where
             Trigger::Ordinary
         },
     );
+    transfer.paste_limit = paste_limit;
     let (_, safe_window) = liftgate_types::provider::context_limits_for_driver(
         model_id.as_str(),
         ProviderDriverKind::ClaudeCode,
@@ -1067,7 +1079,8 @@ where
             let (preview, _, _) = render_stateful_prompt(conv_msgs, true, archive_cells);
             liftgate_claude_tui::normalized_bytes(&preview)
         };
-        possible >= liftgate_claude_tui::MAX_INPUT.saturating_sub(8192)
+        // Reserve room for the tool choice appended after the CLI starts.
+        possible >= paste_limit.saturating_sub(8192)
     } else {
         false
     };
@@ -1341,6 +1354,13 @@ where
                     }
                 }
                 let session = recovery.ok_or_else(|| reject_import(Failure::StorageUnavailable))?;
+                if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    monitor,
+                    ..
+                } = &handle
+                {
+                    monitor.attach(session);
+                }
                 let active = shared_mcp_handle
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1365,7 +1385,9 @@ where
                     step(&mut projected);
                     transfer.normalized_bytes = liftgate_claude_tui::normalized_bytes(&projected);
                     session.transfer(transfer);
-                    if transfer.normalized_bytes > transfer.input_limit {
+                    if transfer.normalized_bytes > transfer.input_limit
+                        || (prior_turns == 0 && transfer.normalized_bytes > paste_limit)
+                    {
                         if prior_turns > 0 {
                             return Err(reject_import(Failure::InputLimit));
                         }
@@ -1373,7 +1395,11 @@ where
                             return Err(reject_import(Failure::UnverifiedLogin));
                         }
                         session.classify(Stage::P2);
-                        transfer.trigger = Trigger::InputLimit;
+                        transfer.trigger = if transfer.normalized_bytes > transfer.input_limit {
+                            Trigger::InputLimit
+                        } else {
+                            Trigger::LargeHistory
+                        };
                         session.transfer(transfer);
                         imported = Some(
                             session
@@ -1389,14 +1415,19 @@ where
                 if let Some(import) = imported.take() {
                     let mut plain = import.text.clone();
                     step(&mut plain);
-                    if transfer.normalized_bytes > transfer.input_limit
-                        || liftgate_claude_tui::normalized_bytes(&plain) > transfer.input_limit
-                    {
+                    let longest = transfer
+                        .normalized_bytes
+                        .max(liftgate_claude_tui::normalized_bytes(&plain));
+                    if longest > paste_limit {
                         if !reader_candidate || active.is_none() {
                             return Err(reject_import(Failure::ReaderUnavailable));
                         }
                         if importing {
-                            transfer.trigger = Trigger::Both;
+                            transfer.trigger = if longest > transfer.input_limit {
+                                Trigger::Both
+                            } else {
+                                Trigger::LargeToolHistory
+                            };
                         }
                         let mut short = session
                             .activate_reader(import.text)

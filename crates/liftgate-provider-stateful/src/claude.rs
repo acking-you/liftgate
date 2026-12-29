@@ -42,6 +42,8 @@ pub fn classify(error: &Error) -> UpstreamFailure {
         | Error::Closed
         | Error::Resume
         | Error::Delivery
+        | Error::PrepareTimeout
+        | Error::AckTimeout
         | Error::Image
         | Error::Incomplete
         | Error::Timeout
@@ -85,6 +87,7 @@ pub async fn open(
         stop,
         queued: FollowUp::default(),
         checkpoint: session.checkpoint(),
+        monitor: session.monitor(),
     };
     let (rpc, bridge) = tokio::io::duplex(64 * 1024);
     let (reader, writer) = tokio::io::split(rpc);

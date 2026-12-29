@@ -89,6 +89,8 @@ pub struct Policy {
     pub scan_seconds: u64,
     pub idle_seconds: u64,
     pub failed_seconds: u64,
+    #[serde(default = "default_paste")]
+    pub paste_bytes: usize,
     pub history_bytes: u64,
     pub capacity_bytes: u64,
     pub high_percent: u64,
@@ -97,12 +99,17 @@ pub struct Policy {
 }
 
 const MIB: u64 = 1024 * 1024;
+const fn default_paste() -> usize {
+    128 * 1024
+}
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
             scan_seconds: 300,
             idle_seconds: 1800,
             failed_seconds: 300,
+            paste_bytes: default_paste(),
             history_bytes: 32 * MIB,
             capacity_bytes: 2048 * MIB,
             high_percent: 80,
@@ -117,6 +124,7 @@ impl Policy {
         (10..=86_400).contains(&self.scan_seconds)
             && (60..=604_800).contains(&self.idle_seconds)
             && self.failed_seconds <= 86_400
+            && (16 * 1024..=1024 * 1024).contains(&self.paste_bytes)
             && (MIB..=64 * MIB).contains(&self.history_bytes)
             && (self.history_bytes..=16_384 * MIB).contains(&self.capacity_bytes)
             && (1..=30).contains(&self.metadata_days)
@@ -203,12 +211,49 @@ pub enum Trigger {
     ExternalTools,
     InputLimit,
     Both,
+    LargeHistory,
+    LargeToolHistory,
+}
+
+/// No prompt, path, attachment label or callback payload may reach this receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryIssue {
+    PrepareTimeout,
+    PasteTimeout,
+    SuffixTimeout,
+    AckTimeout,
+    ImagePrefix,
+    TextMismatch,
+    MissingExpectation,
+    SessionMismatch,
+    PromptMismatch,
+    InvalidCallback,
+    UnexpectedCallback,
+    HookSize,
+    HookQueue,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Terminal {
+    pub prepare_ms: u64,
+    pub paste_ms: u64,
+    pub pasted_bytes: usize,
+    pub suffix_visible: bool,
+    pub enter_sent: bool,
+    pub hook_received: bool,
+    pub ack_ms: Option<u64>,
+    pub issue: Option<DeliveryIssue>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Transfer {
     pub trigger: Trigger,
+    pub paste_limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<Terminal>,
     pub normalized_bytes: usize,
     pub input_limit: usize,
     pub prompt_bytes: usize,

@@ -235,6 +235,7 @@ impl ToolObservations {
 }
 
 struct Endpoint {
+    monitor: crate::Monitor,
     session: String,
     secret: String,
     gate: Mutex<Gate>,
@@ -276,6 +277,7 @@ impl HookRegistry {
         let (tx, rx) = mpsc::channel(HOOK_QUEUE);
         let slot = uuid::Uuid::new_v4().simple().to_string();
         let endpoint = Arc::new(Endpoint {
+            monitor: crate::Monitor::default(),
             session,
             mode,
             stop,
@@ -299,6 +301,23 @@ impl HookRegistry {
 pub struct Ingress(Arc<Endpoint>);
 
 impl Ingress {
+    pub fn reject_body(&self, oversized: bool) {
+        let mut gate = lock(&self.0.gate);
+        self.reject(
+            &mut gate,
+            if oversized {
+                liftgate_recovery::DeliveryIssue::HookSize
+            } else {
+                liftgate_recovery::DeliveryIssue::InvalidCallback
+            },
+        );
+    }
+    fn reject(&self, gate: &mut Gate, reason: liftgate_recovery::DeliveryIssue) -> Error {
+        self.0.monitor.refused(reason);
+        gate.failed = true;
+        self.0.stop.cancel();
+        Error::Unexpected
+    }
     /// Allow a large echo only for an authenticated session with an outstanding
     /// prompt. JSON quoting can double the length of normalized input. Leave
     /// the ordinary hook cap in place for status, tools and output events.
@@ -348,11 +367,21 @@ impl Ingress {
             serde_json::from_slice::<Envelope>(body)
                 .map(|e| (e.session_id, e.prompt_id, Callback::Hook(e.hook)))
         };
-        let (sid, prompt_id, event) = parsed.map_err(|_| Error::Unexpected)?;
+        use liftgate_recovery::DeliveryIssue;
+        let mut gate = lock(&self.0.gate);
+        let (sid, prompt_id, event) =
+            parsed.map_err(|_| self.reject(&mut gate, DeliveryIssue::InvalidCallback))?;
+        let submitting = matches!(event, Callback::Hook(Hook::UserPromptSubmit { .. }));
         if sid != self.0.session {
+            // An unrelated callback cannot revoke a valid live turn.
+            if submitting && gate.expected.is_some() {
+                self.0.monitor.refused(DeliveryIssue::SessionMismatch);
+            }
             return Err(Error::Unexpected);
         }
-        let mut gate = lock(&self.0.gate);
+        if submitting {
+            self.0.monitor.received();
+        }
         if gate.failed
             || (self.0.stop.is_cancelled() && !matches!(event, Callback::Hook(Hook::Interrupt)))
         {
@@ -368,7 +397,7 @@ impl Ingress {
                     .zip(prompt_id.as_ref())
                     .is_some_and(|(a, b)| a != b))
         {
-            return Err(Error::Unexpected);
+            return Err(self.reject(&mut gate, DeliveryIssue::PromptMismatch));
         }
         let valid = match &event {
             Callback::Status { .. } => true,
@@ -376,16 +405,26 @@ impl Ingress {
                 !std::mem::replace(&mut gate.started, true)
             }
             Callback::Hook(Hook::UserPromptSubmit { prompt }) => {
-                let matches = gate
-                    .expected
-                    .take()
-                    .is_some_and(|expected| expected.matches(prompt));
-                gate.active = matches;
+                let Some(expected) = gate.expected.take() else {
+                    return Err(self.reject(&mut gate, DeliveryIssue::MissingExpectation));
+                };
+                if !expected.matches(prompt) {
+                    let issue = if !expected.labels.is_empty()
+                        && !prompt.starts_with(&expected.labels)
+                        && (expected.paths.is_empty() || !prompt.starts_with(&expected.paths))
+                    {
+                        DeliveryIssue::ImagePrefix
+                    } else {
+                        DeliveryIssue::TextMismatch
+                    };
+                    return Err(self.reject(&mut gate, issue));
+                }
+                gate.active = true;
                 gate.prompt_id = prompt_id;
                 if let Some(tools) = &self.0.tools {
-                    lock(&tools.state).active = matches;
+                    lock(&tools.state).active = true;
                 }
-                matches
+                true
             }
             Callback::Hook(Hook::PreToolUse {
                 tool_name,
@@ -436,10 +475,11 @@ impl Ingress {
             Callback::Hook(Hook::PreToolUse { .. }) => gate.tool_guard.clone(),
             _ => None,
         };
-        if !valid || self.0.tx.try_send(event).is_err() {
-            gate.failed = true;
-            self.0.stop.cancel();
-            return Err(Error::Unexpected);
+        if !valid {
+            return Err(self.reject(&mut gate, DeliveryIssue::UnexpectedCallback));
+        }
+        if self.0.tx.try_send(event).is_err() {
+            return Err(self.reject(&mut gate, DeliveryIssue::HookQueue));
         }
         Ok(guard)
     }
@@ -453,6 +493,9 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
+    pub fn monitor(&self) -> crate::Monitor {
+        self.endpoint.monitor.clone()
+    }
     pub fn url(&self) -> String {
         format!(
             "http://127.0.0.1:{}/claude/{}",

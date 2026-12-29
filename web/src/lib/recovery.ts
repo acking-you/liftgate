@@ -2,6 +2,7 @@ export interface RecoveryPolicy {
   scan_seconds: number;
   idle_seconds: number;
   failed_seconds: number;
+  paste_bytes: number;
   history_bytes: number;
   capacity_bytes: number;
   high_percent: number;
@@ -11,7 +12,18 @@ export interface RecoveryPolicy {
 
 export type Stage = "P0" | "P1" | "P2" | "P3" | "fresh";
 export interface RecoveryTransfer {
-  trigger: "ordinary" | "live" | "resume" | "external_tools" | "input_limit" | "both";
+  trigger: "ordinary" | "live" | "resume" | "external_tools" | "input_limit" | "both" | "large_history" | "large_tool_history";
+  paste_limit?: number;
+  terminal?: {
+    prepare_ms: number;
+    paste_ms: number;
+    pasted_bytes: number;
+    suffix_visible: boolean;
+    enter_sent: boolean;
+    hook_received: boolean;
+    ack_ms: number | null;
+    issue: string | null;
+  };
   normalized_bytes: number;
   input_limit: number;
   prompt_bytes: number;

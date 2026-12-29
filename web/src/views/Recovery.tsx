@@ -70,15 +70,42 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
     external_tools: l("接收外部工具结果", "External tool results"),
     input_limit: l("终端输入超限", "Terminal input limit"),
     both: l("外部工具结果及大输入", "External results and large input"),
+    large_history: l("长历史分段读取", "Long history via reader"),
+    large_tool_history: l("外部工具历史分段读取", "Long tool history via reader"),
   }[t.trigger];
   const reasons = [t.count_exceeded && l("数量", "count"), t.bytes_exceeded && l("体积", "size")].filter(Boolean);
   const number = (count: number, size: number) => formatNumber(count) + " · " + formatBytes(size);
   const text = (value: number) => formatNumber(value) + " B";
+  const log = t.terminal;
+  const flag = (v: boolean) => v ? l("是", "Yes") : l("否", "No");
+  const issue: Record<string,string> = {
+    prepare_timeout: l("准备超时", "Preparation timeout"),
+    paste_timeout: l("粘贴超时", "Paste timeout"),
+    suffix_timeout: l("等待尾部超时", "Suffix timeout"),
+    ack_timeout: l("回车后确认超时", "Timed out after Enter"),
+    image_prefix: l("附件标签不匹配", "Attachment mismatch"),
+    text_mismatch: l("文本不匹配", "Text mismatch"),
+    missing_expectation: l("重复或未预期的提交", "Unexpected submission"),
+    session_mismatch: l("会话不匹配", "Session mismatch"),
+    prompt_mismatch: l("轮次不匹配", "Turn mismatch"),
+    invalid_callback: l("回调格式异常", "Invalid callback"),
+    unexpected_callback: l("意外回调", "Unexpected callback"),
+    hook_size: l("回调超限", "Callback too large"),
+    hook_queue: l("回调队列异常", "Hook queue error"),
+  };
   return <Card title={l("输入与交付", "Input & delivery")}>
     <Metadata rows={[
       [l("处理原因", "Trigger"), trigger],
       [l("规范化 / 上限", "Normalized / cap"), text(t.normalized_bytes) + " / " + text(t.input_limit)],
       [l("终端输入", "Terminal input"), text(t.prompt_bytes)],
+      ...(t.paste_limit ? [[l("直贴上限", "Direct paste limit"), text(t.paste_limit)] as [string,string]] : []),
+      ...(log ? [
+        [l("准备 / 粘贴", "Prepare / paste"), log.prepare_ms + " ms / " + log.paste_ms + " ms"],
+        [l("已粘贴", "Pasted"), text(log.pasted_bytes)],
+        [l("尾部可见 / 回车", "End visible / Enter"), flag(log.suffix_visible) + " / " + flag(log.enter_sent)],
+        [l("回调 / 确认", "Hook / ACK"), flag(log.hook_received) + " / " + (log.ack_ms == null ? "—" : log.ack_ms + " ms")],
+        ...(log.issue ? [[l("交付异常", "Delivery issue"), issue[log.issue] ?? log.issue]] : []),
+      ] as [string, string][] : []),
       [l("CLI 接收", "CLI receipt"), t.submitted_ms ? when(t.submitted_ms) : l("未确认", "Unconfirmed")],
       [l("分段读取", "Reader"), t.reader_parts ? t.confirmed_parts + " / " + t.reader_parts + " · " + formatBytes(t.reader_bytes) : "—"],
       [l("原始附件", "Images in"), number(t.image_count, t.image_bytes)],
@@ -147,6 +174,7 @@ function PolicyForm({ initial, busy, save, l }: {
     ["idle_seconds", l("空闲回收（秒）", "Idle timeout (s)"), 60, 604800, 1],
     ["failed_seconds", l("失败文件保留（秒）", "Keep failed imports (s)"), 0, 86400, 1],
     ["metadata_days", l("已回收元数据保留（天）", "Retired metadata (days)"), 1, 30, 1],
+    ["paste_bytes", l("新会话直贴上限（KiB）", "Direct paste (KiB)"), 16, 1024, 1024],
     ["history_bytes", l("单次历史上限（MiB）", "One import (MiB)"), 1, 64, MIB],
     ["capacity_bytes", l("临时文件总上限（MiB）", "Total capacity (MiB)"), 1, 16384, MIB],
     ["high_percent", l("触发清理（%）", "Start at (%)"), 2, 100, 1],
@@ -168,7 +196,7 @@ function PolicyForm({ initial, busy, save, l }: {
   return <form className="lg-rc-inspector" onSubmit={submit}>
     <Note icon={<LockKeyhole size={15} />}>{l("CLI 确认加载后立即删除原始 JSON 和附件。仅失败文件按下方时限保留，设置为 0 可在下一次扫描时清除。", "JSON and images are removed after CLI acknowledgement. Only failed imports are retained. Use 0 to clear them on the next scan.")}</Note>
     <div className="lg-rc-fields">{fields.map(([key, label, min, max, factor]) => <label key={key}>
-      {label}<input name={key} className="lg-input" type="number" required min={min} max={max} step={1} defaultValue={initial[key] / factor} />
+      {label}<input name={key} className="lg-input" type="number" required min={min} max={max} step={1} defaultValue={(initial[key] ?? (key === "paste_bytes" ? 128 * 1024 : 0)) / factor} />
     </label>)}</div>
     <p className="text-[13px] text-fg-3">{l("保存后立即应用。容量不足时优先清理较早的闲置文件。若仅剩受保护的文件，新导入会停止并安全回退。", "Changes apply immediately. Old inactive files go first. If only protected files remain, new imports fall back safely.")}</p>
     {error && <Note tone="err">{error}</Note>}

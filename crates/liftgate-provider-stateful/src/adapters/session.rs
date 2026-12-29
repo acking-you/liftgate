@@ -213,6 +213,7 @@ pub enum DialectSessionHandle {
         active_model: String,
         queued: crate::claude::FollowUp,
         checkpoint: Option<liftgate_claude_tui::Checkpoint>,
+        monitor: liftgate_claude_tui::Monitor,
     },
     Codex {
         thread_id: String,

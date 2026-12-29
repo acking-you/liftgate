@@ -165,6 +165,10 @@ impl Session {
         Ok(session)
     }
 
+    pub fn monitor(&self) -> crate::Monitor {
+        self.registration.monitor()
+    }
+
     pub fn checkpoint(&self) -> Option<crate::Checkpoint> {
         self.checkpoint.clone()
     }
@@ -315,12 +319,16 @@ impl Session {
             input::normalize(text)?
         };
         let (labels, paths) = self.paste_images(images).await?;
+        let monitor = self.monitor();
+        monitor.paste();
         let mut remaining = normalized.as_str();
         let large = normalized.len() > 64 * 1024;
         let mut batch = String::new();
         while !remaining.is_empty() {
+            let before = remaining.len();
             remaining = input::paste_batch(remaining, &mut batch, large);
             self.write_paste(&batch).await?;
+            monitor.wrote(before - remaining.len(), remaining.is_empty());
         }
         if normalized.ends_with('\\') {
             self.paste(" ").await?;
@@ -333,6 +341,7 @@ impl Session {
             let output = self.pty.next_event().await;
             self.output(output)?;
         }
+        monitor.visible();
         Ok(input::Expected {
             text: normalized,
             labels,
@@ -433,6 +442,7 @@ impl Session {
         let mut display = Display::default();
         let mut deadline = Instant::now() + RESPONSE;
         let cancel = self.stop.clone();
+        let monitor = self.monitor();
         loop {
             let stop = display.deadline();
             tokio::select! {
@@ -449,11 +459,17 @@ impl Session {
                 }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Submit {text,images}) if !active => {
-                        let expected = tokio::select! {
+                        monitor.start();
+                        let prepared = tokio::select! {
                             biased;
-                            () = cancel.cancelled() => return Err(Error::Interrupted),
-                            result = timeout(PASTE, self.prepare_input(&text, images)) => result.map_err(|_| Error::Delivery)??,
+                            () = cancel.cancelled() => {
+                                monitor.prepared(false);
+                                return Err(if self.registration.failed(){ Error::Delivery } else { Error::Interrupted });
+                            },
+                            result = timeout(PASTE, self.prepare_input(&text, images)) => result,
                         };
+                        monitor.prepared(prepared.is_err());
+                        let expected=prepared.map_err(|_| Error::PrepareTimeout)??;
                         if cancel.is_cancelled() || commands.is_closed() || !commands.is_empty() || events.is_closed() {
                             return Err(Error::Closed);
                         }
@@ -462,6 +478,7 @@ impl Session {
                         self.registration.expect(expected, guard);
                         // One attempt. Never send a second Enter on a missing acknowledgement.
                         self.sign_in.deliver(|| self.pty.write_bytes(b"\r"))??;
+                        monitor.entered();
                         active = true;
                         deadline = Instant::now()+DELIVERY;
                     }
@@ -475,6 +492,7 @@ impl Session {
                     let Some(hook) = self.observe(event.ok_or(Error::Closed)?)? else { continue };
                     match hook {
                         Hook::UserPromptSubmit { .. } if active && !submitted => {
+                            monitor.acknowledged();
                             submitted = true;
                             deadline = Instant::now()+RESPONSE;
                             send(&events, Event::Submitted)?;
@@ -494,7 +512,9 @@ impl Session {
                 () = sleep_until(stop.unwrap_or(deadline)), if active => {
                     if stop.is_none() {
                         self.interrupt().await;
-                        return Err(if submitted {Error::Timeout} else {Error::Delivery});
+                        if submitted {return Err(Error::Timeout);}
+                        monitor.refused(liftgate_recovery::DeliveryIssue::AckTimeout);
+                        return Err(Error::AckTimeout);
                     }
                     let (turn, suffix) = std::mem::take(&mut display).finish()?;
                     self.last_turn = turn;
