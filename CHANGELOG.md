@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.70] - 2026-12-29
+
+### Fixed
+
+- Gemini API requests with client tools no longer fail with HTTP 400 when a tool uses an unsupported schema annotation such as `encrypted`. Liftgate filters annotations in nested objects, arrays and `anyOf` branches while keeping actual parameter names and required fields. [#192](https://github.com/acking-you/liftgate/pull/192)
+
 ## [0.3.69] - 2026-12-29
 
 ### Fixed
