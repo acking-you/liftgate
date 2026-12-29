@@ -8,111 +8,96 @@ use liftgate_provider_stateful::adapters::HostedWebActivity;
 // 3. Google Gemini API (/v1beta/models/{model}:streamGenerateContent?alt=sse)
 // ============================================================================
 
+// Gemini represents nullable unions with one primary type and a nullable flag.
+fn gemini_primary_type(value: &Value) -> Option<&str> {
+    match value {
+        Value::Array(types) => types
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|t| *t != "null"),
+        other => other.as_str(),
+    }
+}
+
 /// Gemini `enum` only accepts strings on `STRING` schemas: keep string enums (dropping `null`
 /// members as `nullable`), turn a string `const` into a one-member enum, and drop the rest
 /// (`enum: [true]`, numeric enums) so the declaration is not rejected with `400`.
 fn gemini_enum_values(v: &Value, declared_type: Option<&Value>) -> Option<(Vec<Value>, bool)> {
-    // `type` may be a JSON Schema union such as `["integer", "null"]`; Gemini keeps its first
-    // non-null member (see the `type` arm of `sanitize_gemini_schema`).
-    let primary_type = match declared_type {
-        Some(Value::Array(types)) => types
-            .iter()
-            .filter_map(Value::as_str)
-            .find(|t| *t != "null"),
-        Some(t) => t.as_str(),
-        None => None,
-    };
-    if primary_type.is_some_and(|t| t != "string") {
+    if declared_type
+        .and_then(gemini_primary_type)
+        .is_some_and(|t| t != "string")
+    {
         return None;
     }
-    let members: Vec<&Value> = match v {
-        Value::Array(arr) => arr.iter().collect(),
-        other => vec![other],
+    let members = match v {
+        Value::Array(arr) => arr.as_slice(),
+        other => std::slice::from_ref(other),
     };
-    let nullable = members.iter().any(|m| m.is_null());
+    let mut nullable = false;
     let mut strings = Vec::with_capacity(members.len());
     for m in members {
         match m {
             Value::String(_) => strings.push(m.clone()),
-            Value::Null => {}
+            Value::Null => nullable = true,
             _ => return None,
         }
     }
     (!strings.is_empty()).then_some((strings, nullable))
 }
 
+/// `FunctionDeclaration.parameters` accepts a fixed set of Gemini Schema fields.
+/// Unknown fields (e.g. a client's `encrypted` annotation) reject the whole
+/// request. Only filter schema nodes, never parameter names or example data.
 fn sanitize_gemini_schema(raw: &Value) -> Value {
-    match raw {
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (k, v) in map {
-                if matches!(
-                    k.as_str(),
-                    "$schema"
-                        | "additionalProperties"
-                        | "$defs"
-                        | "definitions"
-                        | "$id"
-                        | "default"
-                        | "examples"
-                        | "strict"
-                ) {
-                    continue;
-                }
-                if matches!(k.as_str(), "enum" | "const") {
-                    if k == "const" && map.contains_key("enum") {
-                        continue;
-                    }
-                    if let Some((values, nullable)) = gemini_enum_values(v, map.get("type")) {
-                        out.insert("enum".to_owned(), Value::Array(values));
-                        if !map.contains_key("type") {
-                            out.insert("type".to_owned(), Value::String("string".to_owned()));
-                        }
-                        if nullable {
-                            out.insert("nullable".to_owned(), Value::Bool(true));
-                        }
-                    }
-                    continue;
-                }
-                if k == "properties"
-                    && let Value::Object(props) = v
-                {
-                    let mut clean_props = Map::new();
-                    for (pk, pv) in props {
-                        clean_props.insert(pk.clone(), sanitize_gemini_schema(pv));
-                    }
-                    out.insert(k.clone(), Value::Object(clean_props));
-                    continue;
-                }
-                if k == "type"
-                    && let Value::Array(types) = v
-                {
-                    let mut non_null: Option<&str> = None;
-                    let mut nullable = false;
-                    for item in types {
-                        if let Some(s) = item.as_str() {
-                            if s == "null" {
-                                nullable = true;
-                            } else if non_null.is_none() {
-                                non_null = Some(s);
-                            }
-                        }
-                    }
-                    if let Some(primary) = non_null {
-                        out.insert("type".to_owned(), Value::String(primary.to_owned()));
+    let Value::Object(map) = raw else {
+        return raw.clone();
+    };
+    let mut out = Map::new();
+    for (key, value) in map {
+        let field = match (key.as_str(), value) {
+            ("properties", Value::Object(props)) => Value::Object(
+                props
+                    .iter()
+                    .map(|(name, schema)| (name.clone(), sanitize_gemini_schema(schema)))
+                    .collect(),
+            ),
+            ("items", _) => sanitize_gemini_schema(value),
+            ("anyOf", Value::Array(branches)) => {
+                Value::Array(branches.iter().map(sanitize_gemini_schema).collect())
+            }
+            ("const", _) if map.contains_key("enum") => continue,
+            ("enum" | "const", _) => {
+                if let Some((values, nullable)) = gemini_enum_values(value, map.get("type")) {
+                    out.insert("enum".to_owned(), Value::Array(values));
+                    if !map.contains_key("type") {
+                        out.insert("type".to_owned(), Value::String("string".to_owned()));
                     }
                     if nullable {
                         out.insert("nullable".to_owned(), Value::Bool(true));
                     }
-                    continue;
                 }
-                out.insert(k.clone(), sanitize_gemini_schema(v));
+                continue;
             }
-            Value::Object(out)
-        }
-        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_gemini_schema).collect()),
-        other => other.clone(),
+            ("type", Value::Array(types)) => {
+                if types.iter().any(|t| t == "null") {
+                    out.insert("nullable".to_owned(), Value::Bool(true));
+                }
+                let Some(primary) = gemini_primary_type(value) else {
+                    continue;
+                };
+                Value::String(primary.to_owned())
+            }
+            (
+                "type" | "format" | "title" | "description" | "nullable" | "required" | "minItems"
+                | "maxItems" | "minProperties" | "maxProperties" | "minimum" | "maximum"
+                | "minLength" | "maxLength" | "pattern" | "example" | "propertyOrdering",
+                _,
+            ) => value.clone(),
+            _ => continue,
+        };
+        out.insert(key.clone(), field);
     }
+    Value::Object(out)
 }
 
 /// Whether a Gemini model accepts built-in tools (`googleSearch`) next to

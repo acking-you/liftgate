@@ -473,7 +473,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
 }
 
 #[tokio::test]
-async fn gemini_driver_sends_header_key_and_rejects_429_without_retry() {
+async fn gemini_driver_filters_tool_schemas_sends_header_key_and_does_not_retry_429() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
 
@@ -485,6 +485,23 @@ async fn gemini_driver_sends_header_key_and_rejects_429_without_retry() {
         ));
         assert!(raw_req.contains("x-goog-api-key: gem-secret\r\n"));
         assert!(!raw_req.lines().next().unwrap_or("").contains("gem-secret"));
+
+        let (_, body) = raw_req.split_once("\r\n\r\n").unwrap();
+        let request: Value = serde_json::from_str(body).unwrap();
+        // A parameter may itself be named like a client-only schema annotation.
+        assert_eq!(
+            request["tools"][0]["functionDeclarations"][0]["parameters"],
+            json!({
+                "type":"object", "required":["encrypted"],
+                "properties":{
+                    "encrypted":{"type":"boolean","description":"Encrypt the file"},
+                    "files":{"type":"array","minItems":1,"items":{"anyOf":[
+                        {"type":"string","enum":["local"],"nullable":true},
+                        {"type":"integer","minimum":0}
+                    ]}}
+                }
+            })
+        );
 
         let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3\r\nContent-Type: application/json\r\n\r\n{\"error\":{\"message\":\"Resource exhausted\"}}";
         sock.write_all(resp.as_bytes()).await.unwrap();
@@ -507,7 +524,24 @@ async fn gemini_driver_sends_header_key_and_rejects_429_without_retry() {
             role: CanonicalRole::User,
             parts: vec![CanonicalPart::Text("Ping".to_owned())],
         }],
-        tools: Vec::new(),
+        tools: vec![NativeWireTool {
+            name: "save_files".to_owned(),
+            description: None,
+            input_schema: json!({
+                "type":"object", "required":["encrypted"], "additionalProperties":false,
+                "properties":{
+                    "encrypted":{"type":"boolean","description":"Encrypt the file","encrypted":false},
+                    "files":{"type":"array","minItems":1,"encrypted":true,"items":{
+                        "x-client":1,"anyOf":[
+                            {"type":["string","null"],"const":"local","encrypted":true},
+                            {"type":"integer","minimum":0,"readOnly":true}
+                        ]
+                    }}
+                }
+            }),
+            is_custom_freeform: false,
+            custom_format: None,
+        }],
         enable_native_web_search: false,
         enable_native_web_fetch: false,
         hosted_web_policy: Default::default(),
