@@ -1408,6 +1408,15 @@ impl Fixture {
                 (t.method, t.archived_images, t.reader_calls),
                 (Method::TranscriptFork, 7, 0)
             );
+            assert!(
+                t.first_summary_ms.is_some(),
+                "lost the live summary on fork"
+            );
+            assert!(t.first_summary_ms.unwrap() <= t.first_text_ms.unwrap());
+            let visible = answer["content"].to_string();
+            assert!(visible.contains("archive loaded") && !visible.contains("results received."));
+            assert!(!visible.contains("not-public"));
+            assert_eq!(answer["usage"]["output_tokens"], 11);
             let size = request["messages"].as_array().unwrap().len();
             let delta = if external { 9 } else { 1 };
             assert_eq!(
@@ -1431,6 +1440,45 @@ impl Fixture {
             // The caller always resends all messages, with no previous_response_id.
             if external {
                 registry.stateful_pool().evict_all();
+                // Model a burst of unrelated one-turn completions ahead of
+                // the actual fork. The next write must keep its bookmark.
+                let file = self.ledger();
+                let mut ledger: Vec<Value> =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                let bookmark = ledger[0].clone();
+                assert_eq!(bookmark["transcript"]["forked"], true);
+                for i in 1..=66u8 {
+                    let mut other = bookmark.clone();
+                    other["transcript"]["forked"] = json!(false);
+                    other["turns"] = json!(1);
+                    other["session"] = serde_json::to_value([i; 16]).unwrap();
+                    other["scope"] = serde_json::to_value([i; 32]).unwrap();
+                    other["response"] = serde_json::to_value([i; 32]).unwrap();
+                    ledger.insert(0, other);
+                }
+                std::fs::write(&file, serde_json::to_vec(&ledger).unwrap()).unwrap();
+                let (status, _) = api(
+                    &self.router,
+                    "POST",
+                    RESPONSES,
+                    None,
+                    Some(body(json!("summary check backup"), &Value::Null)),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{}", self.failure());
+                registry.stateful_pool().evict_all();
+                let ledger: Vec<Value> =
+                    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+                assert!(ledger.contains(&bookmark));
+                assert_eq!(
+                    ledger
+                        .iter()
+                        .filter(|e| e["transcript"]["forked"] == false
+                            && e["turns"] == 1
+                            && e.get("tool_turn").is_none())
+                        .count(),
+                    64
+                );
             }
             let path = "/p/claude-code/v1/messages";
             request["messages"].as_array_mut().unwrap().extend([

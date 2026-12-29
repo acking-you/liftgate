@@ -276,8 +276,16 @@ if forked and "soft threshold" in origin["messages"][0]["content"][0]["text"]:
     check(replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"executed imported lookup")
     (root/"harness-sid").write_text(sid)
     with transcript.open("w") as stream:
+        # CC rewrites the archive's session and first prompt IDs on fork.
+        # The old final answer must not resolve the new turn. A real reply
+        # can have usage and stop_reason on BOTH the summary and text rows.
+        print(json.dumps({**old,"sessionId":sid,"promptId":"second"}),file=stream)
+        print(json.dumps({**answer,"sessionId":sid}),file=stream)
         print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
-        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="large",usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
+        for part in (dict(type="thinking",thinking="Fork summary.",signature="not-public"),
+                     dict(type="text",text="archive loaded")):
+            print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(
+                id="large",content=[part],usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
     display("large",0,"archive loaded",True)
     stop("archive loaded")
     harness_follow(read())

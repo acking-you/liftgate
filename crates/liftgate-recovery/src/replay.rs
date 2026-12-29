@@ -9,11 +9,22 @@ use uuid::Uuid;
 
 pub struct Replay {
     pub(crate) file: PathBuf,
+    // Only this exported message can be excluded from the first live turn.
+    pub(crate) answer_id: String,
+    pub(crate) export_bytes: u64,
     pub prefix: usize,
     pub images: usize,
 }
 
 impl Replay {
+    pub fn imported_answer(&self, id: &str) -> bool {
+        id == self.answer_id
+    }
+
+    pub fn export_bytes(&self) -> u64 {
+        self.export_bytes
+    }
+
     pub fn file(&self) -> &Path {
         &self.file
     }
@@ -45,6 +56,7 @@ pub fn reply_boundary(messages: &[CanonicalMessage]) -> Option<usize> {
 
 pub(crate) struct Export {
     pub bytes: Vec<u8>,
+    pub answer_id: String,
     pub prefix: usize,
     pub images: usize,
     pub tokens: u64,
@@ -94,6 +106,7 @@ impl History<'_> {
         let origin = Uuid::new_v4().to_string();
         let user = Uuid::new_v4().to_string();
         let assistant = Uuid::new_v4().to_string();
+        let answer_id = format!("msg_import_{}", Uuid::new_v4().simple());
         let now = time::OffsetDateTime::now_utc();
         let mut bytes = Vec::new();
         for (id, parent, role, at, message) in [
@@ -110,7 +123,7 @@ impl History<'_> {
                 "assistant",
                 now + time::Duration::MILLISECOND,
                 json!({
-                    "role":"assistant","content":answer,"type":"message","id":format!("msg_import_{}",Uuid::new_v4().simple()),
+                    "role":"assistant","content":answer,"type":"message","id":answer_id,
                     "model":model,"stop_reason":"end_turn","stop_sequence":null,
                     "usage":{"input_tokens":0,"output_tokens":0}
                 }),
@@ -129,6 +142,7 @@ impl History<'_> {
         }
         Ok(Export {
             bytes,
+            answer_id,
             prefix,
             images: count,
             tokens,

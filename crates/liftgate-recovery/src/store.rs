@@ -656,12 +656,14 @@ impl Session {
             .map_err(|_| Failure::Integrity)?;
         let crate::replay::Export {
             bytes,
+            answer_id,
             prefix,
             images,
             tokens,
         } = history.export(model, &workspace, limit)?;
         let store = self.store.clone();
         let id = self.id.clone();
+        let export_bytes = bytes.len() as u64;
         let file = blocking(move || {
             store.stage(&id, &bytes, true)?;
             store
@@ -678,6 +680,8 @@ impl Session {
             .edit(&self.id, |row| row.estimated_tokens = tokens);
         Ok(crate::Replay {
             file,
+            answer_id,
+            export_bytes,
             prefix,
             images,
         })

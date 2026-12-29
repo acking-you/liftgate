@@ -4,11 +4,7 @@
 use crate::usage::{Transcript, open_owned};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::{
-    collections::HashSet,
-    io::{self, Read, Seek},
-    path::PathBuf,
-};
+use std::{collections::HashSet, io, path::PathBuf, sync::Arc};
 
 // The interactive CLI batches JSONL writes. A completed MessageDisplay
 // callback can precede the corresponding assistant rows by over 100 ms.
@@ -60,6 +56,7 @@ struct Cursor {
     path: PathBuf,
     root: PathBuf,
     session: String,
+    replay: Option<Arc<liftgate_recovery::Replay>>,
     start: u64,
     offset: u64,
     prompt: Option<String>,
@@ -93,12 +90,13 @@ impl Cursor {
         if end == self.offset {
             return Some(String::new());
         }
-        if end < self.offset || end - self.start > MAX_BYTES {
+        let budget = MAX_BYTES.saturating_add(self.replay.as_ref().map_or(0, |r| r.export_bytes()));
+        if end.saturating_sub(self.start) > budget {
             return None;
         }
-        f.seek(io::SeekFrom::Start(self.offset)).ok()?;
-        let mut bytes = Vec::new();
-        f.take(end - self.offset).read_to_end(&mut bytes).ok()?;
+        let (offset, bytes) =
+            crate::usage::turn_window(&mut f, self.replay.as_deref(), self.offset, end).ok()?;
+        self.offset = offset;
         let mut out = String::new();
         for line in bytes.split_inclusive(|b| *b == b'\n') {
             if !line.ends_with(b"\n") {
@@ -147,6 +145,17 @@ impl Cursor {
             else {
                 continue;
             };
+            // A fork may copy the old user with the NEW promptId. Its
+            // completed answer is not a live response, even if it arrived
+            // after Enter. Require a fresh matching user after that row.
+            if self
+                .replay
+                .as_ref()
+                .is_some_and(|r| r.imported_answer(message.id))
+            {
+                self.current = false;
+                continue;
+            }
             if message.id.is_empty()
                 || message.id.len() > 256
                 || message.model == Some("<synthetic>")
@@ -224,6 +233,7 @@ impl Transcript {
             path,
             session,
             root,
+            replay: self.replay.clone(),
             start: 0,
             offset: 0,
             prompt: None,

@@ -387,7 +387,12 @@ item references. After an interrupted launch, Liftgate can try to resume again i
 native transcript still matches the last completed turn. When continuing a saved response,
 repeating a request whose tool may have run returns 400. Check the tool's actual result
 before sending a different follow-up. The recovery index (`liftgate-claude-resume.json`)
-holds up to 64 bookmarks and replay markers in total, for at most 24 hours each.
+keeps three separate lists of up to 64 entries for 24 hours each. Ordinary first
+turns, imported or multi-turn conversations, and tool replay guards have independent
+limits. A burst of new requests cannot evict a restored conversation. On a fork,
+the CLI may attach the same prompt ID to the archived user and the new input.
+The gateway excludes the exact archived answer ID and waits for the live final
+answer before sealing the checkpoint. A public summary alone cannot seal it.
 Once a record expires or is lost, Liftgate cannot use it to detect a duplicate.
 Closing a terminal or changing accounts does not delete conversation text. The gateway's
 `continuations.json` keeps response history under its own size limit. Manage the CLI's

@@ -215,7 +215,12 @@ impl Session {
         let mut session = Self {
             forked: replay.is_some(),
             checkpoint,
-            transcript: crate::usage::Transcript::new(&launch.installation.home, &id, offset),
+            transcript: crate::usage::Transcript::new(
+                &launch.installation.home,
+                &id,
+                offset,
+                replay,
+            ),
             pty,
             files,
             id,

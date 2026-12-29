@@ -2,10 +2,13 @@
 //! reads to a transcript named by SessionStart inside this instance's projects
 //! directory. Never deserialize or retain prompt, response or tool contents.
 
+use liftgate_recovery::Replay;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use tokio::time::{Duration, Instant, sleep_until};
 
 const MAX_READ: u64 = 8 * 1024 * 1024;
@@ -38,12 +41,34 @@ struct Message<'a> {
     id: Option<&'a str>,
     usage: Option<Usage>,
     stop_reason: Option<&'a str>,
+    #[serde(borrow)]
+    content: Option<&'a RawValue>,
+}
+
+// A split summary row can already carry the final usage and stop reason.
+// It is not a safe checkpoint until the matching answer has actually landed.
+// Only inspect block types. Never retain text, signatures or tool arguments.
+fn summary_only(content: Option<&RawValue>) -> bool {
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+    }
+    content
+        .and_then(|v| serde_json::from_str::<Vec<Kind<'_>>>(v.get()).ok())
+        .is_some_and(|blocks| {
+            !blocks.is_empty()
+                && blocks
+                    .iter()
+                    .all(|b| matches!(b.kind, "thinking" | "redacted_thinking"))
+        })
 }
 
 pub(crate) struct Transcript {
     pub(crate) root: PathBuf,
     pub(crate) id: String,
     pub(crate) path: Option<PathBuf>,
+    pub(crate) replay: Option<Arc<Replay>>,
     offset: u64,
     seal: Option<Seal>,
 }
@@ -52,6 +77,10 @@ pub(crate) struct Transcript {
 /// Only this CLI's project folder underneath the isolated home is eligible.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Seal {
+    // Preserve the first completed turn of an imported conversation even
+    // when many unrelated one-shot requests finish in between.
+    #[serde(default)]
+    pub(crate) forked: bool,
     project: String,
     offset: u64,
     tail: [u8; 32],
@@ -98,8 +127,9 @@ impl Seal {
 }
 
 impl Transcript {
-    pub fn new(home: &Path, id: &str, offset: u64) -> Self {
+    pub fn new(home: &Path, id: &str, offset: u64, replay: Option<Replay>) -> Self {
         Self {
+            replay: replay.map(Arc::new),
             root: home.join("projects"),
             id: id.to_owned(),
             path: None,
@@ -136,7 +166,10 @@ impl Transcript {
     /// The last record can be written after Stop. Advance only to complete
     /// lines and associate each sample with its own UserPromptSubmit id.
     pub async fn usage(&mut self, prompt: &str) -> Option<Usage> {
-        let mut batch = Batch::default();
+        let mut batch = Batch {
+            replay: self.replay.take(),
+            ..Batch::default()
+        };
         let deadline = Instant::now() + Duration::from_millis(550);
         let mut delay = Duration::from_millis(25);
         loop {
@@ -153,7 +186,7 @@ impl Transcript {
             .ok()?;
             batch = read_batch;
             self.offset = next;
-            if batch.terminal {
+            if batch.terminal.is_some() {
                 self.seal = batch.seal.take();
                 return batch.total();
             }
@@ -169,7 +202,8 @@ impl Transcript {
 #[derive(Default)]
 struct Batch {
     in_prompt: bool,
-    terminal: bool,
+    terminal: Option<String>,
+    replay: Option<Arc<Replay>>,
     messages: HashMap<String, Usage>,
     seal: Option<Seal>,
 }
@@ -220,6 +254,34 @@ pub(crate) fn open_owned(path: &Path, root: &Path, id: &str) -> io::Result<std::
     options.open(path)
 }
 
+// A new native fork can append its exported prefix *after* Enter. Keep
+// reads bounded to the usual per-turn tail, even with 24 MiB of old images.
+// Advance to a newline before parsing when the archive crosses that bound.
+pub(crate) fn turn_window(
+    file: &mut std::fs::File,
+    replay: Option<&Replay>,
+    offset: u64,
+    end: u64,
+) -> io::Result<(u64, Vec<u8>)> {
+    let limit = MAX_READ.saturating_add(replay.map_or(0, Replay::export_bytes));
+    if end < offset || end - offset > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let start = offset.max(end.saturating_sub(MAX_READ));
+    file.seek(io::SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.take(end - start).read_to_end(&mut buf)?;
+    if start > offset {
+        let skip = buf
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(buf.len(), |i| i + 1);
+        buf.drain(..skip);
+        return Ok((start + skip as u64, buf));
+    }
+    Ok((start, buf))
+}
+
 fn read(
     path: &Path,
     root: &Path,
@@ -231,13 +293,7 @@ fn read(
     let mut file = open_owned(path, root, id)?;
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let len = file.metadata()?.len();
-    if len < offset || len - offset > MAX_READ {
-        return Err(invalid());
-    }
-    file.seek(io::SeekFrom::Start(offset))?;
-    let mut buf = Vec::new();
-    file.take(len - offset).read_to_end(&mut buf)?;
-    let mut next = offset;
+    let (mut next, buf) = turn_window(&mut file, batch.replay.as_deref(), offset, len)?;
     for line in buf.split_inclusive(|&b| b == b'\n') {
         if !line.ends_with(b"\n") {
             break;
@@ -251,7 +307,11 @@ fn read(
         }
         // A later conversation entry is not part of the confirmed reply.
         // Keep its usage separate and never seal across another submission.
-        if batch.terminal && matches!(row.kind, "user" | "assistant") {
+        if let Some(id) = &batch.terminal
+            && matches!(row.kind, "user" | "assistant")
+            && (row.kind != "assistant"
+                || row.message.as_ref().and_then(|m| m.id) != Some(id.as_str()))
+        {
             return Ok((next, batch));
         }
         if row.kind == "user"
@@ -264,25 +324,40 @@ fn read(
         }
         let Some(Message {
             id: Some(key),
-            usage: Some(usage),
+            usage,
             stop_reason,
+            content,
         }) = row.message
         else {
             continue;
         };
-        if key.is_empty() || key.len() > 256 || usage == Usage::default() {
+        if batch
+            .replay
+            .as_ref()
+            .is_some_and(|fork| fork.imported_answer(key))
+        {
+            batch.in_prompt = false;
             continue;
         }
-        if batch.messages.len() >= MAX_MESSAGES {
-            return Err(invalid());
+        if key.is_empty() || key.len() > 256 {
+            continue;
         }
-        batch.terminal = matches!(
+        if let Some(usage) = usage.filter(|u| u != &Usage::default()) {
+            if batch.messages.len() >= MAX_MESSAGES && !batch.messages.contains_key(key) {
+                return Err(invalid());
+            }
+            batch.messages.insert(key.to_owned(), usage);
+        }
+        if matches!(
             stop_reason,
             Some("end_turn" | "stop_sequence" | "max_tokens")
-        );
-        batch.messages.insert(key.to_owned(), usage);
+        ) && batch.messages.contains_key(key)
+            && !summary_only(content)
+        {
+            batch.terminal = Some(key.to_owned());
+        }
     }
-    if batch.terminal
+    if batch.terminal.is_some()
         && let Some(project) = path
             .parent()
             .and_then(Path::file_name)
@@ -294,6 +369,7 @@ fn read(
         let mut tail = Vec::new();
         file.take(next - start).read_to_end(&mut tail)?;
         batch.seal = Some(Seal {
+            forked: batch.replay.is_some(),
             project: project.to_owned(),
             offset: next,
             tail: crate::resume::digest([&tail]),

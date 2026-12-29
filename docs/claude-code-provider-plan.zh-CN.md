@@ -35,7 +35,7 @@ Liftgate 统一采用实例私有目录，避免从代理连接和提示词猜�
 | `work/` | 用户在设置时核对并信任的目录。会话结束时保留，业务项目不放在这里 |
 | `claude-<UUID>.lock` | 可恢复会话持有的系统文件锁，防止另一个网关同时接管同一 UUID |
 | `liftgate-claude-login.json` | Liftgate 生成的随机登录代次，成功完成 `lg provider login` 后更新。不含账号或凭据 |
-| `liftgate-claude-resume.json` | 已完成的恢复点和防止工具重放的标记，共用 64 条和 24 小时的上限。只保存标识、摘要和校验信息 |
+| `liftgate-claude-resume.json` | 普通首轮、已导入或多轮会话、工具防重放标记各保留最多 64 条，单条有效期 24 小时。只保存标识、摘要和校验信息 |
 
 记录过期或被淘汰后，网关无法再通过该记录恢复原生会话或识别重复请求。网关的 `continuations.json` 另有容量预算，用于补全 Responses 历史和条目引用。
 [官方 CLI 的本地会话记录](https://code.claude.com/docs/en/data-usage)有独立的保留设置。停止网关、退出登录和切换账号均不会删除这些内容。
