@@ -12,8 +12,9 @@ use std::{
 
 // The interactive CLI batches JSONL writes. A completed MessageDisplay
 // callback can precede the corresponding assistant rows by over 100 ms.
-// Poll only for the first block and release on *any* resolved block.
-const FIRST_BLOCK_GRACE: tokio::time::Duration = tokio::time::Duration::from_millis(185);
+// A normal text or public summary row releases the reader immediately.
+// Only a still-unresolved first display can incur the full grace period.
+const FIRST_BLOCK_GRACE: tokio::time::Duration = tokio::time::Duration::from_millis(450);
 const READ_STEP: tokio::time::Duration = tokio::time::Duration::from_millis(12);
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SUMMARY: usize = 256 * 1024;
@@ -51,7 +52,6 @@ enum Block {
     Text {
         text: String,
     },
-    RedactedThinking,
     #[serde(other)]
     Ignore,
 }
@@ -70,6 +70,7 @@ struct Cursor {
     // different namespace, so it cannot fence late callbacks.
     displayed: bool,
     resolved: bool,
+    terminal_id: Option<String>,
     tool_pending: bool,
     bytes: usize,
     final_text: Option<(String, String)>,
@@ -129,6 +130,7 @@ impl Cursor {
                 self.tool_pending = false;
                 self.displayed = false;
                 self.resolved = false;
+                self.terminal_id = None;
                 self.final_text = None;
             }
             if !self.current
@@ -156,11 +158,19 @@ impl Cursor {
                 message.stop_reason,
                 Some("end_turn" | "max_tokens" | "stop_sequence")
             );
+            // CC may flush a terminal redacted/empty row ahead of the
+            // public summary and text rows. A non-final revision of an
+            // already finalized message, however, is stale.
+            if terminal {
+                self.terminal_id = Some(message.id.to_owned());
+            } else if self.terminal_id.as_deref() == Some(message.id) {
+                continue;
+            }
             let mut complete = String::new();
             for (index, raw) in message.content.iter().enumerate() {
                 match serde_json::from_str::<Block>(raw.get()) {
                     Ok(Block::Thinking { thinking }) => {
-                        self.resolved |= terminal || !thinking.trim().is_empty();
+                        self.resolved |= !thinking.trim().is_empty();
                         // A redacted/empty placeholder may precede a public
                         // block. Never use its signature to identify content.
                         if !self.displayed
@@ -175,7 +185,6 @@ impl Cursor {
                             out.push_str(&thinking);
                         }
                     }
-                    Ok(Block::RedactedThinking) => self.resolved |= terminal,
                     Ok(Block::Text { text }) => {
                         if !text.is_empty() {
                             self.resolved = true;
@@ -223,6 +232,7 @@ impl Transcript {
             seen: HashSet::new(),
             displayed: false,
             resolved: false,
+            terminal_id: None,
             tool_pending: false,
             bytes: 0,
             final_text: None,

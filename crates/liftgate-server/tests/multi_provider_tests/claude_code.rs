@@ -1312,7 +1312,7 @@ impl Fixture {
                 } else {
                     "Public summary.Final text."
                 },
-                "{raw} {}",
+                "responses={responses} mode={mode}: {raw} {}",
                 self.failure()
             );
             assert_eq!(summary_count, usize::from(mode != "empty"));
