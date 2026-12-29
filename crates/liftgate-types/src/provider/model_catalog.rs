@@ -89,6 +89,91 @@ pub const fn default_max_output_tokens() -> u64 {
     32_768
 }
 
+fn claude_model(id: &str, name: &str) -> ProviderModelEntry {
+    ProviderModelEntry {
+        id: id.to_owned(),
+        display_name: name.to_owned(),
+        context_window_tokens: 1_000_000,
+        auto_compact_token_limit: 850_000,
+        max_output_tokens: 128_000,
+        supports_reasoning: true,
+        native_efforts: None,
+        supports_vision: true,
+        harness_context_window_tokens: None,
+        harness_auto_compact_token_limit: None,
+    }
+}
+
+/// Subscription menu for the installed CLI generation. Extra-usage models
+/// are opt-in by entitlement, never inferred from the API catalog.
+#[must_use]
+pub fn claude_code_models(current_pair: bool, included_fable: bool) -> Vec<ProviderModelEntry> {
+    let (opus, sonnet) = if current_pair {
+        (
+            claude_model("claude-opus-5-6", "Claude Opus 5.6"),
+            claude_model("claude-sonnet-5-6", "Claude Sonnet 5.6"),
+        )
+    } else {
+        (
+            claude_model("claude-opus-5-5", "Claude Opus 5.5"),
+            claude_model("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+        )
+    };
+    let mut models = vec![
+        opus,
+        sonnet,
+        claude_model("claude-haiku-5-5", "Claude Haiku 5.5"),
+    ];
+    if included_fable {
+        models.push(claude_model("claude-fable-5-2", "Claude Fable 5.2"));
+    }
+    models
+}
+
+/// Resolve short names and public 5.x spellings only. A caller's
+/// explicit older version is never silently promoted to a newer one.
+#[must_use]
+pub fn claude_model_alias(name: &str, current_pair: bool) -> Option<&'static str> {
+    if name.len() > 128 || !name.is_ascii() {
+        return None;
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    let short = lower
+        .strip_prefix("anthropic/")
+        .or_else(|| lower.strip_prefix("anthropic:"))
+        .unwrap_or(&lower);
+    let short = short
+        .strip_prefix("claude")
+        .unwrap_or(short)
+        .trim_start_matches(['-', '_', ' ']);
+    let normalized = short.replace([' ', '_', '.'], "-");
+    match normalized.as_str() {
+        "opus" | "opus-latest" if !current_pair => Some("claude-opus-5-5"),
+        "sonnet" | "sonnet-latest" if !current_pair => Some("claude-sonnet-5-5"),
+        "opus" | "opus-latest" | "opus-5-6" | "opus5-6" | "5-6-opus" | "opus56" | "opus-56"
+        | "56-opus" => Some("claude-opus-5-6"),
+        "sonnet" | "sonnet-latest" | "sonnet-5-6" | "sonnet5-6" | "5-6-sonnet" | "sonnet56"
+        | "sonnet-56" | "56-sonnet" => Some("claude-sonnet-5-6"),
+        "opus-5-5" | "opus5-5" | "5-5-opus" => Some("claude-opus-5-5"),
+        "sonnet-5-5" | "sonnet5-5" | "5-5-sonnet" => Some("claude-sonnet-5-5"),
+        "haiku" | "haiku-latest" | "haiku-5-5" | "haiku5-5" | "5-5-haiku" => {
+            Some("claude-haiku-5-5")
+        }
+        "fable" | "fable-latest" | "fable-5-2" | "fable5-2" | "5-2-fable" => {
+            Some("claude-fable-5-2")
+        }
+        _ => None,
+    }
+}
+
+/// An explicit CLI Fable request can also name a pinned older version.
+#[must_use]
+pub fn is_claude_fable(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    name.split(['-', ' ', '_', '.', ':', '/', '['])
+        .any(|part| part.starts_with("fable") || part.starts_with("claudefable"))
+}
+
 /// Returns the built-in curated model catalog for `driver`.
 #[must_use]
 pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderModelEntry> {
@@ -277,92 +362,23 @@ pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderMode
                 harness_auto_compact_token_limit: None,
             },
         ],
-        ProviderDriverKind::ClaudeCode | ProviderDriverKind::AnthropicMessages => vec![
-            ProviderModelEntry {
-                id: "claude-opus-5-5".to_owned(),
-                display_name: "Claude Opus 5.5".to_owned(),
-                context_window_tokens: 1_000_000,
-                auto_compact_token_limit: 850_000,
-                max_output_tokens: 128_000,
-                supports_reasoning: true,
-                native_efforts: None,
-                supports_vision: true,
-                harness_context_window_tokens: None,
-                harness_auto_compact_token_limit: None,
-            },
-            ProviderModelEntry {
-                id: "claude-sonnet-5-5".to_owned(),
-                display_name: "Claude Sonnet 5.5".to_owned(),
-                context_window_tokens: 1_000_000,
-                auto_compact_token_limit: 850_000,
-                max_output_tokens: 128_000,
-                supports_reasoning: true,
-                native_efforts: None,
-                supports_vision: true,
-                harness_context_window_tokens: None,
-                harness_auto_compact_token_limit: None,
-            },
-            ProviderModelEntry {
-                id: "claude-haiku-5-5".to_owned(),
-                display_name: "Claude Haiku 5.5".to_owned(),
-                context_window_tokens: 1_000_000,
-                auto_compact_token_limit: 850_000,
-                max_output_tokens: 128_000,
-                supports_reasoning: true,
-                native_efforts: None,
-                supports_vision: true,
-                harness_context_window_tokens: None,
-                harness_auto_compact_token_limit: None,
-            },
-            ProviderModelEntry {
-                id: "claude-fable-5-2".to_owned(),
-                display_name: "Claude Fable 5.2".to_owned(),
-                context_window_tokens: 1_000_000,
-                auto_compact_token_limit: 850_000,
-                max_output_tokens: 128_000,
-                supports_reasoning: true,
-                native_efforts: None,
-                supports_vision: true,
-                harness_context_window_tokens: None,
-                harness_auto_compact_token_limit: None,
-            },
-            ProviderModelEntry {
-                id: "claude-opus-4-6".to_owned(),
-                display_name: "Claude Opus 4.6".to_owned(),
-                context_window_tokens: 1_000_000,
-                auto_compact_token_limit: 850_000,
-                max_output_tokens: 128_000,
-                supports_reasoning: true,
-                native_efforts: None,
-                supports_vision: true,
-                harness_context_window_tokens: None,
-                harness_auto_compact_token_limit: None,
-            },
-            ProviderModelEntry {
-                id: "claude-sonnet-4-6".to_owned(),
-                display_name: "Claude Sonnet 4.6".to_owned(),
-                context_window_tokens: 1_000_000,
-                auto_compact_token_limit: 850_000,
-                max_output_tokens: 128_000,
-                supports_reasoning: true,
-                native_efforts: None,
-                supports_vision: true,
-                harness_context_window_tokens: None,
-                harness_auto_compact_token_limit: None,
-            },
-            ProviderModelEntry {
-                id: "claude-haiku-4-5".to_owned(),
-                display_name: "Claude Haiku 4.5".to_owned(),
-                context_window_tokens: 200_000,
-                auto_compact_token_limit: 170_000,
-                max_output_tokens: 64_000,
-                supports_reasoning: true,
-                native_efforts: None,
-                supports_vision: true,
-                harness_context_window_tokens: None,
-                harness_auto_compact_token_limit: None,
-            },
-        ],
+        ProviderDriverKind::ClaudeCode => claude_code_models(true, false),
+        ProviderDriverKind::AnthropicMessages => {
+            let mut models = claude_code_models(true, true);
+            models.extend([
+                claude_model("claude-opus-5-5", "Claude Opus 5.5"),
+                claude_model("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                claude_model("claude-opus-4-6", "Claude Opus 4.6"),
+                claude_model("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+                ProviderModelEntry {
+                    context_window_tokens: 200_000,
+                    auto_compact_token_limit: 170_000,
+                    max_output_tokens: 64_000,
+                    ..claude_model("claude-haiku-4-5", "Claude Haiku 4.5")
+                },
+            ]);
+            models
+        }
         ProviderDriverKind::GoogleGemini => vec![
             ProviderModelEntry {
                 id: "gemini-4-carbon".to_owned(),

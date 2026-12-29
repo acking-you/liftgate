@@ -298,9 +298,47 @@ impl ProviderProfileConfig {
         caps
     }
 
+    // Claude Code's official login determines which models to advertise.
+    // A saved default or custom description must not grant access on another plan.
+    fn claude_code_menu(&self, mut menu: Vec<ProviderModelEntry>) -> Vec<ProviderModelEntry> {
+        let current = menu.iter().any(|m| m.id == "claude-opus-5-6");
+        for entry in &mut menu {
+            if let Some(custom) = self
+                .custom_models
+                .iter()
+                .find(|m| m.id.eq_ignore_ascii_case(&entry.id))
+            {
+                let id = entry.id.clone();
+                entry.clone_from(custom);
+                entry.id = id;
+            }
+        }
+        let requested = self.default_model.as_str();
+        let preferred = claude_model_alias(requested, current).unwrap_or(requested);
+        let position = menu
+            .iter()
+            .position(|m| m.id.eq_ignore_ascii_case(preferred))
+            .or_else(|| {
+                // Retain the default family when upgrading the CLI or returning to an older one.
+                let family = match preferred {
+                    "claude-opus-5-6" | "claude-opus-5-5" => "claude-opus-",
+                    "claude-sonnet-5-6" | "claude-sonnet-5-5" => "claude-sonnet-",
+                    _ => return None,
+                };
+                menu.iter().position(|m| m.id.starts_with(family))
+            });
+        if let Some(pos) = position {
+            menu[..=pos].rotate_right(1);
+        }
+        menu
+    }
+
     /// Returns the merged model catalog (custom entries override built-in entries of the same ID).
     #[must_use]
     pub fn effective_models(&self) -> Vec<ProviderModelEntry> {
+        if self.driver == ProviderDriverKind::ClaudeCode {
+            return self.claude_code_menu(builtin_models_for_driver(self.driver));
+        }
         let mut out = self.custom_models.clone();
         for builtin in builtin_models_for_driver(self.driver) {
             if !out.iter().any(|m| m.id.eq_ignore_ascii_case(&builtin.id)) {
@@ -362,13 +400,14 @@ impl ProviderProfileConfig {
         let Some(live) = discovered.filter(|d| !d.is_empty()) else {
             return self.effective_models();
         };
+        if self.driver == ProviderDriverKind::ClaudeCode {
+            return self.claude_code_menu(live.to_vec());
+        }
         // ACP announces the actual context window of the selected plan, not
         // necessarily the largest one the model could theoretically serve.
         let acp = matches!(
             self.driver,
-            ProviderDriverKind::GrokAcp
-                | ProviderDriverKind::ClaudeCode
-                | ProviderDriverKind::CodeBuddyAcp
+            ProviderDriverKind::GrokAcp | ProviderDriverKind::CodeBuddyAcp
         );
         let curated = builtin_models_for_driver(self.driver);
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);

@@ -61,6 +61,7 @@ impl ProviderRuntimeRegistry {
                     // display the old account's mode or rank by its quota.
                     if self.catalog_generation(&profile.id) == resolved.catalog_generation {
                         self.set_claude_session(&profile.id, resolved.catalog_generation, None);
+                        self.publish_catalog(&profile.id, resolved.catalog_generation, Vec::new());
                         self.quota_cache().signed_in(profile.id.as_str());
                         self.routing().signed_in(&profile.id);
                     }
@@ -245,6 +246,26 @@ pub(super) async fn execute_stateful_dialect_turn(
         .catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
         resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.as_deref(), &req);
+    if claude
+        .as_ref()
+        .is_some_and(|access| !access.login.includes_fable())
+        && liftgate_types::provider::is_claude_fable(resolved_model.as_str())
+    {
+        let err = GatewayError::Acp {
+            source: AcpError::UpstreamFailed {
+                class: ErrorClass::InvalidRequest,
+                detail: "Fable is not included in this Claude Code subscription. Select a model from the instance catalog.".into(),
+            },
+        };
+        return Err(reject_before_task(
+            telemetry,
+            &resolved,
+            protocol,
+            &req,
+            &response_id,
+            err,
+        ));
+    }
     let requested_label = req
         .requested_model
         .clone()

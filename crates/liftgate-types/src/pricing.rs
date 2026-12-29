@@ -337,6 +337,20 @@ pub const DEFAULT_PRICING: &[PricingFamily] = &[
         source_url: GEMINI_PRICING_URL,
     },
     PricingFamily {
+        key: "claude-opus-5-6",
+        label: "Claude Opus 5.6",
+        aliases: &["claude-opus-5.6", "opus5.6", "opus-5.6", "opus-5-6"],
+        schedule: &[from_start(claude_price(4.00, 0.20, 5.00, 20.00))],
+        source_url: CLAUDE_PRICING_URL,
+    },
+    PricingFamily {
+        key: "claude-sonnet-5-6",
+        label: "Claude Sonnet 5.6",
+        aliases: &["claude-sonnet-5.6", "sonnet5.6", "sonnet-5.6", "sonnet-5-6"],
+        schedule: &[from_start(claude_price(2.00, 0.10, 2.50, 10.00))],
+        source_url: CLAUDE_PRICING_URL,
+    },
+    PricingFamily {
         key: "claude-opus-5-5",
         label: "Claude Opus 5.5",
         aliases: &["claude-opus-5.5", "claude-opus-5"],

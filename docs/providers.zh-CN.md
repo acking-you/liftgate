@@ -137,6 +137,14 @@ lg cx -P claude-code
 每个实例独立登录。第二个账号可以用 `lg provider login cc-work --driver claude-code`。
 `claude` 仍指向 `anthropic` API，`lg cc` 仍用于启动下游客户端。
 
+模型目录由 CLI 版本与 `claude auth status` 返回的订阅类型共同决定。
+[2.1.354 起](https://code.claude.com/docs/en/changelog#2-1-354)列出 Opus 5.6、Sonnet 5.6 和 Haiku 5.5，
+此前支持的版本列出 Opus 5.5 和 Sonnet 5.5。`opus` 跟随版本，`Opus5.6`、`claude-opus-5.6` 和
+`claude-opus-5-6` 都指定同一版本。更换订阅或升级 CLI 后可用 `lg provider test claude-code` 刷新。
+只有明确识别为 Max 或 Ultra 才会列出 Fable。Pro 上使用 Fable
+[需要额外付费](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan)，
+直接指定也会在启动会话前拒绝。
+
 部分 Codex 版本默认请求缓存网页搜索，这条路由不支持。若看到缓存搜索错误，可以只给当前
 Codex 命令追加 `-c 'web_search="disabled"'`，也可以在生效的 Codex 配置中设置 `web_search = "disabled"`。
 

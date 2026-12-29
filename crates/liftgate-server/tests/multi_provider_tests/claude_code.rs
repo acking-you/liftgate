@@ -11,6 +11,7 @@ const RESPONSES: &str = "/p/claude-code/v1/responses";
 #[tokio::test]
 async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_calls() {
     let test = Fixture::start().await;
+    test.subscription_menu().await;
     let completed = test.responses_with_tools().await;
     test.recovery(&completed).await;
     test.image_and_broken_cache().await;
@@ -124,6 +125,86 @@ impl Fixture {
         self.tmp
             .path()
             .join("providers/claude-code/liftgate-claude-resume.json")
+    }
+
+    async fn subscription_menu(&self) {
+        use liftgate_types::provider::{claude_code_models, claude_model_alias};
+        let registry = self.telemetry.provider_registry();
+        let id = ProviderId::claude_code();
+        let plan = self.tmp.path().join("plan");
+        let uri = "/p/claude-code/v1/models";
+        let mut stale = self.cfg.get(&id).unwrap().clone();
+        stale.default_model = ModelId::try_new("claude-fable-5-2").unwrap();
+        stale.custom_models = claude_code_models(true, true);
+        for models in [
+            stale.effective_models(),
+            stale.merged_models(Some(&claude_code_models(true, false))),
+        ] {
+            assert_eq!(models.len(), 3);
+            assert!(models.iter().all(|m| !m.id.contains("fable")));
+        }
+        for alias in [
+            "opus",
+            "OPUS5.6",
+            "claude-opus5.6",
+            "Claude Opus 5.6",
+            "claude-5-6-opus",
+            "opus-56",
+            "anthropic/claude-opus-5.6",
+        ] {
+            assert_eq!(claude_model_alias(alias, true), Some("claude-opus-5-6"));
+        }
+        assert_eq!(
+            claude_model_alias("opus-5.5", true),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(claude_model_alias("opus", false), Some("claude-opus-5-5"));
+        assert_eq!(claude_model_alias("opus-5.60", true), None);
+        let old = ProviderId::try_new("claude-plain").unwrap();
+        registry
+            .probe_provider(&old, &DummyAcpBackend)
+            .await
+            .unwrap();
+        let old_models = registry.catalog_for(&old).unwrap();
+        assert_eq!(old_models[0].id, "claude-opus-5-5");
+        assert!(old_models.iter().all(|m| !m.id.ends_with("5-6")));
+        for (tier, fable) in [("max", true), ("unknown", false), ("pro", false)] {
+            std::fs::write(&plan, tier).unwrap();
+            let report = registry
+                .probe_provider(&id, &DummyAcpBackend)
+                .await
+                .unwrap();
+            let size = if fable { 4 } else { 3 };
+            assert_eq!(report.models_discovered, Some(size));
+            let (status, menu) = api(&self.router, "GET", uri, None, None).await;
+            assert_eq!(status, StatusCode::OK, "{menu}");
+            let list = menu["data"].as_array().unwrap();
+            let ids: Vec<_> = list.iter().filter_map(|item| item["id"].as_str()).collect();
+            for name in ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+                assert!(ids.contains(&name), "{ids:?}");
+            }
+            assert_eq!(
+                ids.iter().any(|name| name.contains("fable")),
+                fable,
+                "{ids:?}"
+            );
+        }
+        for (path, payload) in [
+            (
+                RESPONSES,
+                json!({"model":"fable","input":"test","stream":false}),
+            ),
+            (
+                "/p/claude-code/v1/messages",
+                json!({"model":"claude-fable-5-2","stream":false,"max_tokens":16,
+                "messages":[{"role":"user","content":"test"}]}),
+            ),
+        ] {
+            let (status, reply) = api(&self.router, "POST", path, None, Some(payload)).await;
+            assert!(status.is_client_error(), "{status} {reply}");
+            assert!(reply.to_string().contains("Fable"), "{reply}");
+        }
+        assert!(!self.tmp.path().join("selected-models").exists());
     }
 
     async fn responses_with_tools(&self) -> Value {
@@ -432,22 +513,29 @@ impl Fixture {
         registry.stateful_pool().evict_all();
         // A failed bookmark write must not break the live process either.
         std::fs::write(&ledger, b"[").unwrap();
+        let opus = |input, previous: &Value| {
+            let mut request = body(input, previous);
+            request["model"] = json!("Opus5.6");
+            request
+        };
         let (status, seen) = api(
             &self.router,
             "POST",
             uri,
             None,
-            Some(body(media, &Value::Null)),
+            Some(opus(media, &Value::Null)),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{seen} {}", self.failure());
         assert_eq!(seen["output"][0]["content"][0]["text"], "seen");
+        let models = std::fs::read_to_string(self.tmp.path().join("selected-models")).unwrap();
+        assert_eq!(models.lines().last(), Some("claude-opus-5-6"));
         let (status, warm) = api(
             &self.router,
             "POST",
             uri,
             None,
-            Some(body(json!("still here"), &seen["id"])),
+            Some(opus(json!("still here"), &seen["id"])),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{warm} {}", self.failure());
@@ -671,6 +759,14 @@ impl Fixture {
         ])).await;
     }
 
+    // Both CLI generations advertise Haiku. Test same-model failover
+    // without routing a 5.5-only request directly to the older instance.
+    fn shared_body(input: Value) -> Value {
+        let mut request = body(input, &Value::Null);
+        request["model"] = json!("claude-haiku-5-5");
+        request
+    }
+
     async fn failover(&self) {
         let uri = RESPONSES;
         let registry = self.telemetry.provider_registry();
@@ -684,7 +780,7 @@ impl Fixture {
             "POST",
             "/p/route:startup/v1/responses",
             None,
-            Some(body(json!("fallback"), &Value::Null)),
+            Some(Self::shared_body(json!("fallback"))),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{backup} {}", self.failure());
@@ -706,7 +802,7 @@ impl Fixture {
                 "POST",
                 uri,
                 None,
-                Some(body(json!(prompt), &Value::Null)),
+                Some(Self::shared_body(json!(prompt))),
             )
             .await;
             if prompt == "limited" {
@@ -733,7 +829,7 @@ impl Fixture {
                 "POST",
                 "/p/route:sent/v1/responses",
                 None,
-                Some(body(json!(format!("slow-{stage}")), &Value::Null)),
+                Some(Self::shared_body(json!(format!("slow-{stage}")))),
             );
             tokio::pin!(attempt);
             let (mut signal, _) = tokio::select! {

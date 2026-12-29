@@ -280,6 +280,17 @@ For a second account run `lg provider login cc-work --driver claude-code`.
 The `claude` alias still selects the `anthropic` API provider. `lg cc` still launches
 the downstream client.
 
+The instance menu is a curated list based on the installed CLI and the plan
+reported by `claude auth status`. Starting with
+[2.1.354](https://code.claude.com/docs/en/changelog#2-1-354), it offers Opus 5.6,
+Sonnet 5.6 and Haiku 5.5. Earlier supported CLIs use Opus and Sonnet 5.5.
+`opus` follows the installed generation. `Opus5.6`, `claude-opus-5.6` and
+`claude-opus-5-6` all request the same explicit version. After changing the
+subscription or CLI, run `lg provider test claude-code` to refresh the list.
+Only an identified Max or Ultra plan adds Fable. The driver skips
+[separately billed Fable usage](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan)
+on Pro and declines direct requests for it before starting a session.
+
 Codex may request cached web search by default. This route does not provide that service.
 If Codex reports a cached search error, set `web_search = "disabled"` in the active
 Codex configuration or pass `-c 'web_search="disabled"'` to Codex for this run.

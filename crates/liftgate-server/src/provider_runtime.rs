@@ -853,19 +853,20 @@ impl ProviderRuntimeRegistry {
                         home.as_deref(),
                         proxy.as_ref().map(|p| p.as_str()),
                     )?;
-                    cli.setup(profile.native_code_mode(), profile.default_model.as_str())
-                        .await?;
-                    if !cli.signed_in().await? {
-                        return Err(liftgate_claude_tui::Error::Auth);
-                    }
-                    Ok(())
+                    cli.catalog_support().await
                 };
-                check
+                let support = check
                     .await
                     .map_err(|err| ProviderProbeError::SessionFailed {
                         provider_id: id.into(),
                         detail: err.to_string(),
                     })?;
+                let models = liftgate_types::provider::claude_code_models(
+                    support.current_pair,
+                    support.includes_fable,
+                );
+                report.models_discovered = Some(models.len());
+                self.core.publish_catalog(&profile.id, generation, models);
             }
             ProviderDriverKind::CodexAppServer => {
                 let binary = profile
@@ -1104,6 +1105,9 @@ impl ProviderRuntimeRegistry {
             .filter(|p| {
                 p.enabled
                     && (p.driver.family() == ProviderFamily::StatelessHttp
+                        || (p.driver == ProviderDriverKind::ClaudeCode
+                            && p.verified_ms.is_some()
+                            && (cold || !full))
                         || (p.driver == ProviderDriverKind::CodexAppServer
                             && p.auth == ApiKeySource::None
                             && p.verified_ms.is_some())

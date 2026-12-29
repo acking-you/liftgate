@@ -14,12 +14,21 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use crate::Error;
 
 const MAX_PROBE_BYTES: u64 = 16 * 1024;
+pub(crate) const PAIR_56_PATCH: u32 = 354;
+
+/// Non-secret capabilities derived from the official CLI.
+#[derive(Clone, Copy)]
+pub struct CatalogSupport {
+    pub current_pair: bool,
+    pub includes_fable: bool,
+}
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(crate) struct Account {
     pub signed_in: bool,
     pub identity: Option<[u8; 32]>,
+    includes_fable: bool,
 }
 
 /// Shared by all PTYs for a particular observed login. Revocation also
@@ -27,15 +36,25 @@ pub(crate) struct Account {
 #[derive(Clone)]
 pub struct SignIn(Arc<Access>);
 
-struct Access {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Subscription {
     owner: Option<[u8; 32]>,
+    includes_fable: bool,
+}
+
+struct Access {
+    subscription: Subscription,
     stop: CancellationToken,
     submission: Mutex<()>,
 }
 
 impl SignIn {
     pub fn owner(&self) -> Option<[u8; 32]> {
-        self.0.owner
+        self.0.subscription.owner
+    }
+
+    pub fn includes_fable(&self) -> bool {
+        self.0.subscription.includes_fable
     }
 
     pub fn child(&self) -> CancellationToken {
@@ -55,7 +74,8 @@ impl SignIn {
             () = self.0.stop.cancelled() => return Err(Error::SignInChanged),
             identity = installation.owner(id) => identity,
         };
-        if current.is_ok_and(|owner| owner == self.owner()) && !self.revoked() {
+        if current.is_ok_and(|subscription| subscription == self.0.subscription) && !self.revoked()
+        {
             return Ok(());
         }
         self.revoke();
@@ -146,7 +166,9 @@ impl Login {
         if let Some(last) = state.last.take() {
             if !last.revoked()
                 && last.owner().is_some()
-                && observed.as_ref().is_ok_and(|owner| *owner == last.owner())
+                && observed
+                    .as_ref()
+                    .is_ok_and(|subscription| *subscription == last.0.subscription)
             {
                 state.last = Some(last.clone());
                 return Ok(last);
@@ -160,7 +182,7 @@ impl Login {
             }
         }
         let sign_in = SignIn(Arc::new(Access {
-            owner: observed?,
+            subscription: observed?,
             stop: CancellationToken::new(),
             submission: Mutex::new(()),
         }));
@@ -402,20 +424,39 @@ impl Installation {
         Ok(true)
     }
 
-    async fn owner(&self, id: &str) -> Result<Option<[u8; 32]>, Error> {
+    /// The CLI reports a subscription tier, not a complete provider model list.
+    /// Unknown and seat-dependent plans use the common subscription menu.
+    pub async fn catalog_support(&self) -> Result<CatalogSupport, Error> {
+        let version = self.version().await?;
         let account = self.account().await?;
         if !account.signed_in {
             return Err(Error::Auth);
         }
-        let Some(identity) = account.identity else {
-            return Ok(None);
+        Ok(CatalogSupport {
+            current_pair: version.patch >= PAIR_56_PATCH,
+            includes_fable: account.includes_fable,
+        })
+    }
+
+    async fn owner(&self, id: &str) -> Result<Subscription, Error> {
+        let account = self.account().await?;
+        if !account.signed_in {
+            return Err(Error::Auth);
+        }
+        let owner = if let Some(identity) = account.identity {
+            Some(crate::resume::digest([
+                id.as_bytes(),
+                self.home.as_os_str().as_encoded_bytes(),
+                &self.epoch(false).await?,
+                &identity,
+            ]))
+        } else {
+            None
         };
-        Ok(Some(crate::resume::digest([
-            id.as_bytes(),
-            self.home.as_os_str().as_encoded_bytes(),
-            &self.epoch(false).await?,
-            &identity,
-        ])))
+        Ok(Subscription {
+            owner,
+            includes_fable: account.includes_fable,
+        })
     }
 
     async fn account(&self) -> Result<Account, Error> {
@@ -424,6 +465,7 @@ impl Installation {
         struct Status {
             logged_in: bool,
             auth_method: Option<String>,
+            subscription_type: Option<String>,
             config_directory: Option<PathBuf>,
             email: Option<String>,
             org_id: Option<String>,
@@ -448,9 +490,13 @@ impl Installation {
             .zip(status.org_id)
             .filter(|(email, org)| signed_in && !email.is_empty() && !org.is_empty())
             .map(|pair| crate::resume::digest([pair.0.as_bytes(), pair.1.as_bytes()]));
+        let includes_fable = status.subscription_type.as_deref().is_some_and(|plan| {
+            plan.eq_ignore_ascii_case("max") || plan.eq_ignore_ascii_case("ultra")
+        });
         Ok(Account {
             signed_in,
             identity,
+            includes_fable,
         })
     }
 

@@ -1875,12 +1875,19 @@ impl ProviderRegistry {
                     (default_model, agy_models.to_vec())
                 }
             }
+            ProviderDriverKind::ClaudeCode => {
+                let models = catalog();
+                let selected = models
+                    .first()
+                    .and_then(|m| ModelId::try_new(&m.model_id).ok())
+                    .unwrap_or_else(|| profile.default_model.clone());
+                (selected, models)
+            }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini
             | ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::ClaudeCode
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OmpRpc

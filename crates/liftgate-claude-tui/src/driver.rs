@@ -96,7 +96,20 @@ impl Session {
         {
             return Err(Error::Model);
         }
+        if !launch.sign_in.includes_fable()
+            && liftgate_types::provider::is_claude_fable(&launch.model)
+        {
+            return Err(Error::Model);
+        }
         let version = launch.installation.version().await?;
+        if version.patch < crate::launch::PAIR_56_PATCH
+            && matches!(
+                launch.model.as_str(),
+                "claude-opus-5-6" | "claude-sonnet-5-6"
+            )
+        {
+            return Err(Error::Model);
+        }
         let checkpoint =
             crate::Checkpoint::open(&launch, launch.sign_in.owner(), version.patch).await?;
         let native = checkpoint

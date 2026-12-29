@@ -172,6 +172,8 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
     let mut model_overrides = Map::new();
     for (canonical, target) in [
         ("claude-fable-5-2", &params.primary_model),
+        ("claude-opus-5-6", &params.primary_model),
+        ("claude-sonnet-5-6", &params.primary_model),
         ("claude-opus-5-5", &params.primary_model),
         ("claude-sonnet-5-5", &params.primary_model),
         ("claude-haiku-5-5", &params.fast_model),
@@ -192,7 +194,11 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
         .iter()
         .map(|m| {
             let lower = m.id.to_ascii_lowercase();
-            let behaves_as = if lower.starts_with("gpt-oss") {
+            let behaves_as = if lower == "claude-opus-5-6" {
+                "claude-opus-5-6"
+            } else if lower == "claude-sonnet-5-6" {
+                "claude-sonnet-5-6"
+            } else if lower.starts_with("gpt-oss") {
                 "claude-haiku-4-5-20251001"
             } else if lower.starts_with("gemini-") {
                 if lower.contains("flash-low")

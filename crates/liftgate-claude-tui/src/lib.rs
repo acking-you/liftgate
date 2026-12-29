@@ -16,7 +16,7 @@ pub use usage::Usage;
 pub use driver::{Command, Event, Image, Launch, Session};
 pub use guard::run_hook_helper;
 pub use hooks::{HookRegistry, Ingress, MAX_BODY, Observation, ToolObservations, Window};
-pub use launch::{Installation, Login, Mode, Setup, SignIn};
+pub use launch::{CatalogSupport, Installation, Login, Mode, Setup, SignIn};
 
 use thiserror::Error;
 

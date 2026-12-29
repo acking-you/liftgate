@@ -844,7 +844,7 @@ impl ProviderDriverKind {
             Self::PiRpc => "gemini-4-carbon",
             Self::OmpRpc => "gemini-4-carbon",
             Self::OpenAiResponses => "gpt-6.2-astra",
-            Self::ClaudeCode | Self::AnthropicMessages => "claude-opus-5-5",
+            Self::ClaudeCode | Self::AnthropicMessages => "claude-opus-5-6",
             Self::GoogleGemini => "gemini-4-carbon",
         }
     }

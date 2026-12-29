@@ -16,10 +16,12 @@ if args == ["auth", "status", "--json"]:
         print(json.dumps({"loggedIn":False,"authMethod":"none"}))
         sys.exit(1)
     config = home.parent / "other" if home.parent.name == "wrong-profile" else home
-    print(json.dumps({"loggedIn":True,"authMethod":"claude.ai","configDirectory":str(config),
+    plan = (root / "plan").read_text() if (root / "plan").exists() else "pro"
+    print(json.dumps({"loggedIn":True,"authMethod":"claude.ai","configDirectory":str(config),"subscriptionType":plan,
                       "email":"other@example.invalid" if (root / "switched").exists() else "fixture@example.invalid","orgId":"isolated-test"}))
     sys.exit()
 def opt(k): return args[args.index(k)+1]
+with (root / "selected-models").open("a") as f: print(opt("--model"),file=f)
 def check(ok, stage):
     if not ok:
         (root / "failed").write_text(stage)
