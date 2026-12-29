@@ -365,9 +365,9 @@ Model metadata and generated client settings use empirically verified context
 and auto-compact limits: Gemini `500k / 425k`, Claude `200k / 170k`, and GPT-OSS
 `128k / 110k`. Codex uses per-model catalog entries, and Claude Code uses
 per-model `autoCompactWindow` settings. Canonical Claude aliases shared by
-several Claude models take the smallest limit. Claude Code caps that setting at
-the window of the profile a model borrows, so third-party models that compact
-past 200k never borrow a 200k profile. Upstream `agy acp` enforces an
+Claude models or the launch model take the smallest limit. Claude Code caps that
+setting at the window of the profile a model borrows, so third-party models that
+compact past 200k never borrow a 200k profile. Upstream `agy acp` enforces an
 internal post-turn auto-compaction cliff at `524,288` tokens (`50%` of the
 `1,048,576`-token `usage_update` window) on Gemini sessions; keeping the
 client window at `500k / 425k` triggers client `/compact` cleanly on the warm

@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Switching models with `/model` in `lg cc` no longer cuts GPT and Grok to a 200K context window. They now keep the window Liftgate advertises, as they do when you start with them. The model you start with also keeps its window when Claude Fable, Opus, Sonnet and Haiku 5.x are all on the menu. After a switch, these models use the same default effort as a direct start. [#196](https://github.com/acking-you/liftgate/issues/196)
+- Switching models with `/model` in `lg cc` no longer cuts GPT and Grok to a 200K context window. They now keep the window Liftgate advertises, as they do when you start with them. The model you start with also keeps its window when Claude Fable, Opus, Sonnet and Haiku 5.x are all on the menu, and a Claude model listed per account (`model@instance`) keeps its own. After a switch, these models use the same default effort as a direct start. [#196](https://github.com/acking-you/liftgate/issues/196)
 
 ## [0.3.70] - 2026-12-29
 

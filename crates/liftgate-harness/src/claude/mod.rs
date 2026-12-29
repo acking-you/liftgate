@@ -194,9 +194,11 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
         ("claude-sonnet-4-6", &params.primary_model),
         ("claude-haiku-4-5-20251001", &params.fast_model),
     ] {
-        let collides_with_distinct_picker_model = picker_models
-            .iter()
-            .any(|m| m.id.eq_ignore_ascii_case(canonical) && !m.id.eq_ignore_ascii_case(target));
+        let target_is_canonical = without_instance(target).eq_ignore_ascii_case(canonical);
+        let collides_with_distinct_picker_model = picker_models.iter().any(|m| {
+            (m.id.eq_ignore_ascii_case(canonical) && !m.id.eq_ignore_ascii_case(target))
+                || (without_instance(&m.id).eq_ignore_ascii_case(canonical) && !target_is_canonical)
+        });
         // Claude Code gives a model the first profile mapped to it, ahead of `behavesAs`.
         let would_hold_at_200k = CLAUDE_200K_PROFILES.contains(&canonical)
             && !model_overrides
@@ -262,6 +264,11 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
     merge_claude_context_settings(existing, params);
 }
 
+/// `id` without the `@instance` that tells apart one model served by several instances.
+fn without_instance(id: &str) -> &str {
+    id.split_once('@').map_or(id, |(model, _)| model)
+}
+
 /// Claude resolves modelSettings through canonical model names. Cover both exact gateway IDs
 /// and every canonical alias, taking the smallest window when several IDs share a capability map.
 /// Models of other vendors are read by their own ID, so they only fill an alias nothing else set.
@@ -310,6 +317,11 @@ fn merge_claude_context_settings(existing: &mut Map<String, Value>, params: &Har
             if let Some(id) = option.get("model").and_then(Value::as_str) {
                 let limit = resolve(id);
                 add(&mut windows, id, limit);
+                // Claude Code reads `claude-*@instance` by its plain name.
+                let plain = without_instance(id);
+                if plain != id && plain.to_ascii_lowercase().starts_with("claude-") {
+                    add(&mut windows, plain, limit);
+                }
                 if let Some(canonical) = option.get("behavesAs").and_then(Value::as_str) {
                     let shared = if id.to_ascii_lowercase().contains("claude") {
                         &mut windows
@@ -369,6 +381,7 @@ fn strip_managed_claude_context(existing: &mut Map<String, Value>) {
             for key in ["model", "behavesAs"] {
                 if let Some(id) = option.get(key).and_then(Value::as_str) {
                     ids.push(id.to_owned());
+                    ids.push(without_instance(id).to_owned());
                 }
             }
         }
