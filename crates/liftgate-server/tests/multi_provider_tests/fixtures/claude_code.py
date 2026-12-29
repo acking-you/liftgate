@@ -206,11 +206,32 @@ if first.startswith("summary check "):
     answer("subagent","forbidden-side",isSidechain=True)
     answer("older","forbidden-prompt",promptId="previous")
     answer("meta","forbidden-meta",isMeta=True)
-    line(type="assistant",message=dict(id="msg",content=[dict(type="redacted_thinking",data="forbidden-hidden"),dict(type="thinking",thinking="",signature="secret-empty")]))
+    line(type="assistant",message=dict(id="msg",content=[dict(type="redacted_thinking",data="forbidden-hidden"),dict(type="thinking",thinking="",signature="secret-empty")],stop_reason="end_turn" if mode=="empty" else None))
+    if mode=="delayed":
+        # CC can batch multiple JSONL rows after the display callback.
+        # Its UI UUID is distinct from the API message id. Both rows may
+        # already have the final stop_reason when flushed.
+        display("ui-uuid",0,"Final text.",True)
+        time.sleep(0.125)
+        line(type="assistant",message=dict(id="msg_api",content=[dict(type="thinking",thinking="Public summary.",signature="secret-signature")],stop_reason="end_turn"))
+        line(type="assistant",message=dict(id="msg_api",content=[dict(type="text",text="Final text.")],stop_reason="end_turn"))
+        stop("Final text.")
+        read()
+        sys.exit()
     if mode!="empty":
         answer("msg","Public summary.")
         answer("msg","Public summary.")
-        time.sleep(0.12)
+        if mode=="visible":
+            # A buffered response cannot acknowledge the summary before
+            # the CLI is allowed to produce the answer.
+            marker=root/"summary-seen"
+            for _ in range(500):
+                if marker.is_file(): break
+                time.sleep(0.01)
+            check(marker.is_file(),"summary was buffered")
+            marker.unlink()
+        else:
+            time.sleep(0.12)
     if mode=="backup":
         display("msg",0,"Final",False)
     else:

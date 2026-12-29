@@ -522,7 +522,7 @@ impl Session {
         let mut submitted = false;
         let mut display = Display::default();
         let mut output = crate::public_output::PublicOutput::default();
-        let mut poll = tokio::time::interval(Duration::from_millis(90));
+        let mut poll = tokio::time::interval(Duration::from_millis(30));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut deadline = Instant::now() + RESPONSE;
         let cancel = self.stop.clone();
@@ -587,31 +587,28 @@ impl Session {
                         }
                         Hook::MessageDisplay {turn_id, message_id,index,delta,done} if submitted => {
                             if self.last_turn.as_ref() == Some(&turn_id) { continue; }
-                            let id=message_id.clone();
                             let text = display.append(turn_id,message_id,index,delta,done)?;
                             if !text.is_empty() {
-                                if output.before_text(&id) {
-                                    if let Some(summary)=output.next().await{
+                                if output.before_text() {
+                                    let summary=tokio::select!{
+                                        biased;
+                                        ()=cancel.cancelled()=>continue,
+                                        cmd = commands.recv() => {
+                                            if matches!(cmd,Some(Command::Submit {..})){return Err(Error::Unexpected);}
+                                            self.interrupt().await;
+                                            return Err(Error::Interrupted);
+                                        }
+                                        summary=output.before_display()=>summary,
+                                    };
+                                    if let Some(summary)=summary && !cancel.is_cancelled(){
                                         send(&events,Event::Summary(summary))?;
-                                    } else if output.first(){
-                                        // MessageDisplay can race the completed thinking block.
-                                        // Bound the extra first-text latency and never reorder
-                                        // the same message once any text was forwarded.
-                                        tokio::select!{
-                                            biased;
-                                            ()=cancel.cancelled()=>continue,
-                                            ()=tokio::time::sleep(Duration::from_millis(40))=>{}
-                                        }
-                                        if let Some(summary)=output.next().await{
-                                            send(&events,Event::Summary(summary))?;
-                                        }
                                     }
-                                    output.displayed(&id);
+                                    output.displayed();
                                 }
                                 if !cancel.is_cancelled(){send(&events, Event::Text(text,crate::BodySource::Display))?;}
                             }
                         }
-                        Hook::PreToolUse {..} if submitted => {}
+                        Hook::PreToolUse {..} if submitted => output.tool(),
                         Hook::Stop {last_assistant_message} if submitted => display.stop(last_assistant_message),
                         Hook::StopFailure {error,error_details} => return Err(failure(&error, error_details.as_deref())),
                         Hook::Interrupt => return Err(Error::Interrupted),

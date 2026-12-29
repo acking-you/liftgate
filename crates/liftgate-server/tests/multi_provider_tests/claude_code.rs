@@ -1220,6 +1220,8 @@ impl Fixture {
         for (responses, mode) in [
             (true, "visible"),
             (false, "visible"),
+            (true, "delayed"),
+            (false, "delayed"),
             (false, "empty"),
             (false, "backup"),
         ] {
@@ -1246,13 +1248,23 @@ impl Fixture {
                 .unwrap();
             let response = self.router.clone().oneshot(request).await.unwrap();
             let status = response.status();
-            let raw = String::from_utf8(
-                to_bytes(response.into_body(), 1024 * 1024)
-                    .await
-                    .unwrap()
-                    .to_vec(),
-            )
-            .unwrap();
+            use tokio_stream::StreamExt;
+            let mut parts = response.into_body().into_data_stream();
+            let mut bytes = Vec::new();
+            let mut confirmed = false;
+            while let Some(part) = parts.next().await {
+                bytes.extend_from_slice(&part.unwrap());
+                assert!(bytes.len() < 1024 * 1024);
+                if mode == "visible"
+                    && !confirmed
+                    && String::from_utf8_lossy(&bytes).contains("Public summary.")
+                {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("Final text."));
+                    std::fs::write(self.tmp.path().join("summary-seen"), b"ok").unwrap();
+                    confirmed = true;
+                }
+            }
+            let raw = String::from_utf8(bytes).unwrap();
             assert_eq!(status, StatusCode::OK, "{raw} {}", self.failure());
             for private in [
                 "forbidden-",

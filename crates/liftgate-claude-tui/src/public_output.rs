@@ -10,6 +10,11 @@ use std::{
     path::PathBuf,
 };
 
+// The interactive CLI batches JSONL writes. A completed MessageDisplay
+// callback can precede the corresponding assistant rows by over 100 ms.
+// Poll only for the first block and release on *any* resolved block.
+const FIRST_BLOCK_GRACE: tokio::time::Duration = tokio::time::Duration::from_millis(185);
+const READ_STEP: tokio::time::Duration = tokio::time::Duration::from_millis(12);
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SUMMARY: usize = 256 * 1024;
 const MAX_BLOCKS: usize = 1024;
@@ -46,6 +51,7 @@ enum Block {
     Text {
         text: String,
     },
+    RedactedThinking,
     #[serde(other)]
     Ignore,
 }
@@ -60,7 +66,11 @@ struct Cursor {
     current: bool,
     done: bool,
     seen: HashSet<(String, usize)>,
-    displayed: HashSet<String>,
+    // MessageDisplay uses a UI UUID. The API id in a transcript is a
+    // different namespace, so it cannot fence late callbacks.
+    displayed: bool,
+    resolved: bool,
+    tool_pending: bool,
     bytes: usize,
     final_text: Option<(String, String)>,
 }
@@ -113,6 +123,14 @@ impl Cursor {
                 }
                 self.current = Some(key) == self.prompt.as_deref();
             }
+            if self.tool_pending && self.current && row.kind == "user" {
+                // Only an actual tool boundary of this prompt reopens
+                // summary delivery. Parallel results form a single batch.
+                self.tool_pending = false;
+                self.displayed = false;
+                self.resolved = false;
+                self.final_text = None;
+            }
             if !self.current
                 || row.kind != "assistant"
                 || row
@@ -141,28 +159,38 @@ impl Cursor {
             let mut complete = String::new();
             for (index, raw) in message.content.iter().enumerate() {
                 match serde_json::from_str::<Block>(raw.get()) {
-                    Ok(Block::Thinking { thinking })
-                        // An empty signed block still occupies its position.
-                        // It must not reopen the wait for a late summary.
-                        if !self.displayed.contains(message.id)
+                    Ok(Block::Thinking { thinking }) => {
+                        self.resolved |= terminal || !thinking.trim().is_empty();
+                        // A redacted/empty placeholder may precede a public
+                        // block. Never use its signature to identify content.
+                        if !self.displayed
+                            && !thinking.trim().is_empty()
                             && self.seen.len() < MAX_BLOCKS
                             && self.seen.insert((message.id.to_owned(), index))
-                            && !thinking.trim().is_empty() =>
-                    {
-                        self.bytes = self.bytes.checked_add(thinking.len())?;
-                        if self.bytes > MAX_SUMMARY {
-                            return None;
+                        {
+                            self.bytes = self.bytes.checked_add(thinking.len())?;
+                            if self.bytes > MAX_SUMMARY {
+                                return None;
+                            }
+                            out.push_str(&thinking);
                         }
-                        out.push_str(&thinking);
                     }
-                    Ok(Block::Text { text }) if terminal => complete.push_str(&text),
+                    Ok(Block::RedactedThinking) => self.resolved |= terminal,
+                    Ok(Block::Text { text }) => {
+                        if !text.is_empty() {
+                            self.resolved = true;
+                        }
+                        if terminal {
+                            complete.push_str(&text);
+                        }
+                    }
                     _ => {}
                 }
             }
-            if terminal {
-                if !complete.is_empty() {
-                    self.final_text = Some((message.id.to_owned(), complete));
-                }
+            // The CLI can repeat stop_reason on a standalone thinking
+            // row. Do not lose the text row immediately after it.
+            if terminal && !complete.is_empty() {
+                self.final_text = Some((message.id.to_owned(), complete));
                 self.done = true;
                 break;
             }
@@ -193,7 +221,9 @@ impl Transcript {
             current: false,
             done: false,
             seen: HashSet::new(),
-            displayed: HashSet::new(),
+            displayed: false,
+            resolved: false,
+            tool_pending: false,
             bytes: 0,
             final_text: None,
         };
@@ -224,24 +254,38 @@ impl PublicOutput {
             .as_ref()
             .is_some_and(|c| c.prompt.is_some() && !c.done)
     }
-    pub fn before_text(&self, id: &str) -> bool {
-        self.active() && self.0.as_ref().is_some_and(|c| !c.displayed.contains(id))
+    pub fn before_text(&self) -> bool {
+        self.active() && self.0.as_ref().is_some_and(|c| !c.displayed)
     }
-    pub fn displayed(&mut self, id: &str) {
+    pub fn tool(&mut self) {
         if let Some(c) = &mut self.0 {
-            if c.displayed.len() >= MAX_BLOCKS {
-                self.0 = None
-            } else {
-                c.displayed.insert(id.to_owned());
-            }
+            c.tool_pending = true;
         }
     }
-    pub fn first(&self) -> bool {
-        self.active()
-            && self
-                .0
-                .as_ref()
-                .is_some_and(|c| c.displayed.is_empty() && c.seen.is_empty())
+    pub fn displayed(&mut self) {
+        if let Some(c) = &mut self.0 {
+            c.displayed = true;
+        }
+    }
+
+    /// Ordinary polling emits public blocks immediately. This short rendezvous
+    /// applies only when the first body callback wins the race. There is no
+    /// fixed delay when the transcript has already resolved the first block.
+    pub async fn before_display(&mut self) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + FIRST_BLOCK_GRACE;
+        loop {
+            if let Some(summary) = self.next().await {
+                return Some(summary);
+            }
+            if !self.before_text() || self.0.as_ref().is_none_or(|c| c.resolved) {
+                return None;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            tokio::time::sleep_until((now + READ_STEP).min(deadline)).await;
+        }
     }
     pub async fn next(&mut self) -> Option<String> {
         if !self.active() {
