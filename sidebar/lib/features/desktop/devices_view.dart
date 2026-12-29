@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/desktop_theme.dart';
+import '../../ui/panel_disclosure.dart';
 import '../../ui/setting_rows.dart';
 import 'controller.dart';
 import 'files_view.dart';
@@ -167,7 +168,7 @@ class DevicesView extends StatelessWidget {
           (s) => d.run({'rename': s}),
           initial: me['name'],
         ),
-        ExpansionTile(
+        PanelDisclosure(
           title: Text(zh ? '地址与连接' : 'Addresses', style: context.body),
           children: [
             Note('ID · ${me["id"]}   TCP · ${me["port"]}'),

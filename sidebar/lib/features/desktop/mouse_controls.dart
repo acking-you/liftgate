@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoSlider;
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/desktop_theme.dart';
+import '../../ui/panel_disclosure.dart';
 import '../../ui/setting_rows.dart';
 import 'controller.dart';
 
@@ -40,13 +41,11 @@ class MouseControls extends StatelessWidget {
             onPressed: () => edit('pointer', 'windows'),
             child: Text(zh ? '改用 Windows 线性速度' : 'Use Windows linear speed'),
           ),
-        ExpansionTile(
+        PanelDisclosure(
           title: Text(
             zh ? '指针、滚轮与侧键' : 'Pointer, wheel & buttons',
             style: context.body,
           ),
-          tilePadding: const EdgeInsets.symmetric(horizontal: 9),
-          dense: true,
           children: [
             SettingChoice<String>(
               zh ? '指针加速' : 'Acceleration',

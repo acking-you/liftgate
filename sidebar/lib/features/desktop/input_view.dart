@@ -3,6 +3,7 @@ import 'package:cupertino_ui/cupertino_ui.dart'
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/desktop_theme.dart';
+import '../../ui/panel_disclosure.dart';
 import '../../ui/setting_rows.dart';
 import 'controller.dart';
 import 'input_device.dart';
@@ -138,9 +139,23 @@ class InputView extends StatelessWidget {
                   (v) => d.editInput((s) => s['mouse']['middleDragScroll'] = v),
                 ),
               )
-            else
+            else ...[
+              if (d.inputEnabled &&
+                  settings['keyboard']['enabled'] == true &&
+                  input['keyboardStyle'] != 'mac' &&
+                  input['permission'] == 'granted' &&
+                  input['keyboard'] != 'running')
+                Note(
+                  zh ? '键盘监听未运行，Alt + Tab 等快捷键暂不可用。请检查辅助功能权限并重新启用键盘。' : 'Keyboard shortcuts such as Alt + Tab are inactive. Check Accessibility and re-enable the keyboard.',
+                  warning: true,
+                ),
+              for (final device in devices.where((e) => e.switchable))
+                DeviceControls(d, device, settings[kind]),
               _Shortcuts(d, settings['keyboard']),
-            for (final device in devices.where((e) => e.kind == kind))
+            ],
+            for (final device in devices.where(
+              (e) => e.kind == kind && !e.switchable,
+            ))
               DeviceControls(d, device, settings[kind]),
           ],
           const Divider(),
@@ -176,9 +191,7 @@ class _Shortcuts extends StatelessWidget {
       });
     }
 
-    return ExpansionTile(
-      tilePadding: const EdgeInsets.symmetric(horizontal: 9),
-      dense: true,
+    return PanelDisclosure(
       title: Text(
         zh ? '快捷键与应用例外' : 'Shortcuts and app exceptions',
         style: context.body,
@@ -192,7 +205,7 @@ class _Shortcuts extends StatelessWidget {
         for (final e in {
           'editing': '编辑',
           'navigation': '导航',
-          'windows': '窗口与切换应用',
+          'windows': '窗口与切换应用 · Alt + Tab',
           'startMenu': '开始菜单',
           'system': '系统与截图',
           'inputSource': '输入法',
@@ -200,7 +213,11 @@ class _Shortcuts extends StatelessWidget {
           'terminal': '终端',
         }.entries)
           SettingToggle(
-            zh ? e.value : e.key,
+            zh
+                ? e.value
+                : e.key == 'windows'
+                ? 'Windows & apps · Alt + Tab'
+                : e.key,
             keyboard['groups'][e.key],
             (v) => d.editInput((s) => s['keyboard']['groups'][e.key] = v),
           ),

@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liftgate_sidebar/main.dart';
 import 'package:liftgate_sidebar/ui/panel_frame.dart';
+import 'package:liftgate_sidebar/ui/panel_disclosure.dart';
+import 'package:liftgate_sidebar/ui/setting_rows.dart';
 import 'package:liftgate_sidebar/features/desktop/controller.dart'
     show DesktopController;
 import 'package:liftgate_sidebar/features/desktop/input_device.dart';
@@ -181,6 +183,7 @@ class _InputSettings extends DesktopController {
       'devices': [],
       'defaults': {'pointerSpeed': 10, 'linesPerNotch': 3},
     },
+    'keyboard': {'devices': [], 'defaultStyle': 'windows'},
     'futureField': 42,
   };
 
@@ -199,6 +202,14 @@ class _InputSettings extends DesktopController {
             'kind': 'mouse',
             'name': 'Office',
             'connected': true,
+          },
+          {
+            'id': 'keyboard-1',
+            'kind': 'keyboard',
+            'name': 'Dual mode',
+            'connected': true,
+            'hasModeSwitch': true,
+            'layout': 'mac',
           },
           {
             'id': 'pad-1',
@@ -230,9 +241,17 @@ void main() {
                 child: name == 'system'
                     ? const Column(
                         children: [
-                          ExpansionTile(
+                          SizedBox(height: 445),
+                          PanelDisclosure(
                             title: Text('Excluded apps'),
-                            children: [Text('App list')],
+                            children: [SizedBox(height: 150), Text('App list')],
+                          ),
+                          PanelDisclosure(
+                            title: Text('More shortcuts'),
+                            children: [
+                              Text('First shortcut'),
+                              SizedBox(height: 1100),
+                            ],
                           ),
                           SizedBox(height: 1100),
                         ],
@@ -248,7 +267,8 @@ void main() {
       await page('system');
       await tester.tap(find.text('Excluded apps'));
       await tester.pumpAndSettle();
-      expect(find.text('App list'), findsOneWidget);
+      expect(find.text('App list').hitTestable(), findsOneWidget);
+      expect(find.text('Excluded apps').hitTestable(), findsOneWidget);
       await page('home');
       await page('system');
       final content = find.byType(SingleChildScrollView);
@@ -264,6 +284,10 @@ void main() {
       await page('system');
       expect(offset(), before);
       expect(find.text('Excluded apps'), findsOneWidget);
+      await tester.tap(find.text('More shortcuts'));
+      await tester.pumpAndSettle();
+      expect(find.text('More shortcuts').hitTestable(), findsOneWidget);
+      expect(find.text('First shortcut').hitTestable(), findsOneWidget);
     },
   );
 
@@ -271,7 +295,8 @@ void main() {
     final d = _InputSettings();
     addTearDown(d.dispose);
     await d.run('status');
-    final device = InputDevice.read(d.input!).single;
+    final device = InputDevice.read(d.input!)
+        .singleWhere((e) => e.kind == 'mouse');
     await Future.wait([
       d.editInput((s) => s['mouse']['defaults']['pointerSpeed'] = 15),
       d.editInput((s) {
@@ -290,6 +315,45 @@ void main() {
       'linesPerNotch': 7,
     });
   });
+
+  testWidgets(
+    'a switchable keyboard can confirm PC mode without changing the preset',
+    (tester) async {
+      final d = _InputSettings();
+      addTearDown(d.dispose);
+      await d.run('status');
+      final device = InputDevice.read(d.input!)
+          .singleWhere((e) => e.switchable);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: SingleChildScrollView(
+              child: DeviceControls(d, device, d.settings['keyboard']),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Check mode'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(PanelSegments<String>),
+          matching: find.text('Windows'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final JsonMap keyboard = d.settings['keyboard'];
+      expect(device.record(keyboard), {
+        'id': device.id,
+        'name': device.name,
+        'layout': 'pc',
+        'style': 'windows',
+        'functionKeys': 'standard',
+      });
+      expect(keyboard['defaultStyle'], 'windows');
+      expect(d.settings['enabled'], false);
+    },
+  );
 
   testWidgets(
     'an edited or retargeted translation never replays a queued submission',

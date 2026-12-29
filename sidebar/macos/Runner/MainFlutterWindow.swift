@@ -37,6 +37,10 @@ final class MainFlutterWindow: NSWindow {
           client.insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0))
           return
         }
+      case .scrollWheel:
+        // Keep the original phase, momentum and precise trackpad deltas.
+        view.scrollWheel(with: event)
+        return
       case .leftMouseDown:
         activateForInput()
         view.mouseDown(with: event)

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/desktop_theme.dart';
+import '../../ui/panel_disclosure.dart';
 import '../../ui/setting_rows.dart';
 import 'controller.dart';
 import 'mouse_controls.dart';
@@ -30,6 +31,8 @@ class InputDevice {
       }
     }
   }
+
+  bool get switchable => kind == 'keyboard' && details['hasModeSwitch'] == true;
 
   MapView? record(MapView group) =>
       rows(group['devices']).where((r) => r['id'] == id).firstOrNull;
@@ -89,11 +92,13 @@ class DeviceControls extends StatelessWidget {
     final entry = existing ?? device.defaults(group);
     final meta = device.details;
     final connected = meta['connected'] == true;
+    final automatic = entry['layout'] == 'auto';
+    final layout = meta['layout'] == 'mac' ? 'Mac' : 'PC';
+    final confirmMode = device.switchable && connected && automatic;
     Widget choice(String key, String label, Map<String, String> options) =>
         SettingChoice<String>(label, entry[key], options, (v) => _edit(key, v));
-    return ExpansionTile(
-      tilePadding: const EdgeInsets.symmetric(horizontal: 9),
-      dense: true,
+    return PanelDisclosure(
+      initiallyExpanded: confirmMode,
       title: Text(
         device.name,
         style: context.body,
@@ -110,7 +115,9 @@ class DeviceControls extends StatelessWidget {
               when type.isNotEmpty)
             type,
           if (meta['viaKvm'] == true) 'KVM',
-          if (keyboard) meta['layout'] == 'mac' ? 'Mac' : 'PC',
+          if (keyboard)
+            automatic ? (zh ? '自动识别为 $layout' : 'Auto: $layout') : layout,
+          if (confirmMode) zh ? '请确认拨杆' : 'Check mode',
           if (existing != null)
             zh ? '独立设置' : 'Override'
           else
@@ -120,14 +127,37 @@ class DeviceControls extends StatelessWidget {
       ),
       children: [
         if (keyboard) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    device.switchable
+                        ? (zh ? '键盘拨杆' : 'Keyboard mode')
+                        : (zh ? '物理布局' : 'Physical layout'),
+                  ),
+                ),
+                PanelSegments<String>(entry['layout'], {
+                  'auto': zh ? '自动' : 'Auto',
+                  'pc': device.switchable ? 'Windows' : 'PC',
+                  'mac': 'Mac',
+                }, (v) => _edit('layout', v)),
+              ],
+            ),
+          ),
+          if (meta['viaKvm'] == true)
+            Note(
+              zh ? 'KVM 可能隐藏真实布局，请按实际键盘选择。' : 'A KVM may hide the layout. Choose the attached keyboard’s layout.',
+            )
+          else if (device.switchable)
+            Note(
+              zh ? '系统无法读取键盘拨杆。请按实际模式选择，选错会影响 Alt + Tab 等快捷键。' : 'Match the keyboard’s physical mode for Alt + Tab and other shortcuts. The system cannot read the switch.',
+              warning: confirmMode,
+            ),
           choice('style', zh ? '键盘习惯' : 'Key mapping', const {
             'mac': 'macOS',
             'windows': 'Windows',
-          }),
-          choice('layout', zh ? '物理布局' : 'Physical layout', {
-            'auto': zh ? '自动' : 'Auto',
-            'mac': 'Mac',
-            'pc': 'PC',
           }),
           choice('functionKeys', zh ? '功能键' : 'Function keys', {
             'system': zh ? '跟随系统' : 'System',

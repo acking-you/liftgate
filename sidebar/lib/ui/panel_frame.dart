@@ -45,6 +45,14 @@ class _PanelFrameState extends State<PanelFrame> {
   // a boundary, an unkeyed ExpansionTile writes a bool under that same key.
   final _contentStorage = PageStorageBucket();
 
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
   bool _queued = false;
   void _scheduleMeasure() {
     if (_queued || widget.onHeight == null) return;
@@ -116,20 +124,34 @@ class _PanelFrameState extends State<PanelFrame> {
         Expanded(
           child: SizedBox.expand(
             key: _viewport,
-            child: SingleChildScrollView(
-              key: PageStorageKey(widget.scrollKey),
-              child: NotificationListener<SizeChangedLayoutNotification>(
-                onNotification: (_) {
-                  _scheduleMeasure();
-                  return false;
-                },
-                child: SizeChangedLayoutNotifier(
-                  child: Padding(
-                    key: _body,
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-                    child: PageStorage(
-                      bucket: _contentStorage,
-                      child: widget.child,
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context)
+                  .copyWith(scrollbars: false),
+              child: RawScrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
+                interactive: true,
+                thickness: 5,
+                crossAxisMargin: 2,
+                radius: const Radius.circular(3),
+                thumbColor: context.colors.onSurface.withValues(alpha: 0.32),
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  key: PageStorageKey(widget.scrollKey),
+                  child: NotificationListener<SizeChangedLayoutNotification>(
+                    onNotification: (_) {
+                      _scheduleMeasure();
+                      return false;
+                    },
+                    child: SizeChangedLayoutNotifier(
+                      child: Padding(
+                        key: _body,
+                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+                        child: PageStorage(
+                          bucket: _contentStorage,
+                          child: widget.child,
+                        ),
+                      ),
                     ),
                   ),
                 ),
