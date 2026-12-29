@@ -178,12 +178,8 @@ pub fn merged_claude_settings_into(existing: &mut Map<String, Value>, params: &H
     // `modelOverrides` and `modelPicker` so retired models or old aliases never linger as orphans.
     strip_managed_claude_context(existing);
 
-    let compacts_past_200k = |id: &str| {
-        picker_models
-            .iter()
-            .find(|m| m.id.eq_ignore_ascii_case(id))
-            .is_some_and(|m| m.context_limits().1 > CLAUDE_DEFAULT_WINDOW)
-    };
+    let compacts_past_200k =
+        |id: &str| menu_limit(&picker_models, id).is_some_and(|l| l > CLAUDE_DEFAULT_WINDOW);
     let mut model_overrides = Map::new();
     for (canonical, target) in [
         ("claude-fable-5-2", &params.primary_model),
@@ -269,6 +265,28 @@ fn without_instance(id: &str) -> &str {
     id.split_once('@').map_or(id, |(model, _)| model)
 }
 
+/// The plain name of a `claude-*@instance` id, which is what Claude Code reads its window by.
+fn plain_claude_name(id: &str) -> Option<&str> {
+    let plain = without_instance(id);
+    (plain != id && plain.to_ascii_lowercase().starts_with("claude-")).then_some(plain)
+}
+
+/// Compaction threshold of `id` on the menu, else the smallest of its `id@instance` entries.
+fn menu_limit(models: &[DiscoveredModel], id: &str) -> Option<u64> {
+    let limit = |m: &DiscoveredModel| m.context_limits().1;
+    models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(id))
+        .map(limit)
+        .or_else(|| {
+            models
+                .iter()
+                .filter(|m| without_instance(&m.id).eq_ignore_ascii_case(id))
+                .map(limit)
+                .min()
+        })
+}
+
 /// Claude resolves modelSettings through canonical model names. Cover both exact gateway IDs
 /// and every canonical alias, taking the smallest window when several IDs share a capability map.
 /// Models of other vendors are read by their own ID, so they only fill an alias nothing else set.
@@ -282,12 +300,8 @@ fn merge_claude_context_settings(existing: &mut Map<String, Value>, params: &Har
     let fallback_model =
         ModelId::try_new(&params.primary_model).unwrap_or_else(|_| ModelId::fallback_primary());
     let resolve = |id: &str| {
-        if let Some(exact) = params
-            .discovered_models
-            .iter()
-            .find(|m| m.id.eq_ignore_ascii_case(id))
-        {
-            return exact.context_limits().1;
+        if let Some(limit) = menu_limit(&params.discovered_models, id) {
+            return limit;
         }
         if !available.is_empty() {
             let mapped = resolve_model_id(Some(id), None, &available, &fallback_model);
@@ -317,9 +331,7 @@ fn merge_claude_context_settings(existing: &mut Map<String, Value>, params: &Har
             if let Some(id) = option.get("model").and_then(Value::as_str) {
                 let limit = resolve(id);
                 add(&mut windows, id, limit);
-                // Claude Code reads `claude-*@instance` by its plain name.
-                let plain = without_instance(id);
-                if plain != id && plain.to_ascii_lowercase().starts_with("claude-") {
+                if let Some(plain) = plain_claude_name(id) {
                     add(&mut windows, plain, limit);
                 }
                 if let Some(canonical) = option.get("behavesAs").and_then(Value::as_str) {
@@ -381,7 +393,7 @@ fn strip_managed_claude_context(existing: &mut Map<String, Value>) {
             for key in ["model", "behavesAs"] {
                 if let Some(id) = option.get(key).and_then(Value::as_str) {
                     ids.push(id.to_owned());
-                    ids.push(without_instance(id).to_owned());
+                    ids.extend(plain_claude_name(id).map(str::to_owned));
                 }
             }
         }
