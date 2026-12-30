@@ -478,6 +478,7 @@ impl TelemetryHub {
             stop_reason: None,
             error_message: None,
             usage: None,
+            shared_usage: None,
             cache_hit_rate_bps: None,
             cost_usd: None,
             credits_milli: None,

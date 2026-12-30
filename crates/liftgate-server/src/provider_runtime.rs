@@ -500,7 +500,12 @@ impl ProviderRuntimeRegistry {
             cold_catalogs: Default::default(),
             probes: Mutex::default(),
             responses,
-            stateful_pool: StatefulSessionPool::default(),
+            stateful_pool: {
+                let pool = StatefulSessionPool::default();
+                let budget = liftgate_resource_budget::limits();
+                pool.configure_claude(budget.claude_slots, budget.claude_idle_secs);
+                pool
+            },
             recovery: Default::default(),
             grok_bot_pool,
             gemini_app: GeminiAppRuntime::new(Arc::clone(&browser)),

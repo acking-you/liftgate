@@ -127,6 +127,12 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
         [l("匿名会话", "Session reference"), <Identifier value={row.session_ref ?? null} />],
         [l("前缀 / 新增消息", "Prefix / new messages"), formatNumber(t.matched_messages ?? 0) + " / " + formatNumber(t.delta_messages ?? 0)],
         [l("历史图片", "Archived images"), formatNumber(t.archived_images ?? 0)],
+        ...(t.native_usage ? [
+          [l("模型用量", "Model usage"), t.usage_shared ? l("同一回复 · 已计入首条请求", "Shared reply · already counted") : l("本次新增", "New usage")],
+          [l("普通输入 / 输出", "Uncached / output"), formatNumber(t.native_usage.inputTokens) + " / " + formatNumber(t.native_usage.outputTokens)],
+          [l("缓存读 / 写", "Cache read / write"), formatNumber(t.native_usage.cachedReadTokens) + " / " + formatNumber(t.native_usage.cachedWriteTokens)],
+        ] as [string, string][] : []),
+        ...(t.pruned_prefix_images ? [[l("裁剪前历史一致", "Original history verified"), l(`沿用会话，上游少传 ${t.pruned_prefix_images} 张旧图`, `Resumed with ${t.pruned_prefix_images} earlier images omitted`)] as [string, string]] : []),
         [l("Reader 调用", "Reader calls"), formatNumber(t.reader_calls ?? 0)],
         [l("首段摘要", "First summary"), summary],
         [l("首段正文", "First text"), body ? body + " · " + ms(t.first_text_ms) : "—"],

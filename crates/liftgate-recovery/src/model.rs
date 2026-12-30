@@ -49,13 +49,21 @@ pub fn service_link(raw: &str) -> Option<RecoveryLink> {
         return None;
     }
     let link: RecoveryLink = serde_json::from_str(raw).ok()?;
+    let fingerprint = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
     (valid_id(&link.id)
         && valid_usage_id(&link.usage_id)
-        && link.scope.len() == 64
-        && link
-            .scope
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && fingerprint(&link.scope)
+        && link.image_history.as_ref().is_none_or(|h| {
+            fingerprint(&h.full)
+                && h.parent.as_deref().is_none_or(fingerprint)
+                && h.messages > 0
+                && h.retained > 0
+                && h.retained <= h.input
+        })
         && matches!(
             link.source.as_str(),
             "kiro" | "grok" | "liftgate" | "client" | "other" | "unknown"
@@ -316,6 +324,15 @@ pub struct Transfer {
     pub matched_messages: usize,
     pub delta_messages: usize,
     pub archived_images: usize,
+    /// Old images removed by the gateway since this live tool batch began.
+    /// The original prefix was verified and the CLI already has those images.
+    #[serde(default)]
+    pub pruned_prefix_images: usize,
+    /// The native message counts. Values marked shared have already been
+    /// accounted for on the first HTTP leg of a multi-tool response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_usage: Option<liftgate_types::acp::AcpUsage>,
+    pub usage_shared: bool,
     pub reader_calls: usize,
     pub trigger: Trigger,
     pub paste_limit: usize,

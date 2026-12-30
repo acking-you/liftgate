@@ -91,6 +91,7 @@ pub async fn open(
         queued: FollowUp::default(),
         checkpoint: session.checkpoint(),
         monitor: session.monitor(),
+        usage_tap: session.usage_tap(),
     };
     let (rpc, bridge) = tokio::io::duplex(64 * 1024);
     let (reader, writer) = tokio::io::split(rpc);

@@ -108,6 +108,8 @@ pub struct Session {
     started: bool,
     observation: watch::Sender<Option<Observation>>,
     transcript: crate::usage::Transcript,
+    usage_tap: crate::UsageTap,
+    usage_rx: mpsc::Receiver<crate::usage::Reply>,
     last_turn: Option<String>,
 }
 
@@ -212,7 +214,10 @@ impl Session {
         let offset = checkpoint
             .as_ref()
             .map_or(0, crate::Checkpoint::prior_offset);
+        let (usage_tx, usage_rx) = mpsc::channel(1);
         let mut session = Self {
+            usage_tap: crate::UsageTap(usage_tx),
+            usage_rx,
             forked: replay.is_some(),
             checkpoint,
             transcript: crate::usage::Transcript::new(
@@ -241,6 +246,10 @@ impl Session {
             .await
             .map_err(|_| Error::Setup)??;
         Ok(session)
+    }
+
+    pub fn usage_tap(&self) -> crate::UsageTap {
+        self.usage_tap.clone()
     }
 
     pub fn monitor(&self) -> crate::Monitor {
@@ -546,6 +555,15 @@ impl Session {
                     if active { self.interrupt().await; }
                     return Err(Error::Interrupted);
                 }
+                Some(reply) = self.usage_rx.recv() => {
+                    let sample = if submitted && !reply.is_closed()
+                        && let Some(prompt) = self.registration.output_prompt() {
+                        self.transcript.sample(&prompt, false).await
+                    } else {
+                        None
+                    };
+                    let _ = reply.send(sample);
+                }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Submit {text,images}) if !active => {
                         monitor.start();
@@ -646,8 +664,12 @@ impl Session {
                     submitted = false;
                     if !suffix.is_empty() { send(&events, Event::Text(suffix,source))?; }
                     if let Some(prompt) = prompt
-                        && let Some(usage) = self.transcript.usage(&prompt).await {
-                        send(&events,Event::Usage(usage))?;
+                        && let Some(crate::UsageSample::New(u)) = self.transcript.sample(&prompt, true).await {
+                        send(&events,Event::Usage(crate::Usage{
+                            input_tokens:u.input_tokens,output_tokens:u.output_tokens,
+                            cache_read_input_tokens:u.cached_read_tokens,cache_creation_input_tokens:u.cached_write_tokens,
+                            cache_creation:u.cache_creation,
+                        }))?;
                     }
                     if !cancel.is_cancelled()
                         && let Some(summary) = std::mem::take(&mut output).final_summary(&finished).await

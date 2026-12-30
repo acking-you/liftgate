@@ -755,7 +755,16 @@ impl Session {
             .is_some_and(|r| r.acknowledged_ms.is_some())
     }
 
-    pub fn finish(mut self, waiting: bool) -> Option<Waiting> {
+    pub fn finish(self, waiting: bool) -> Option<Waiting> {
+        self.finish_accounted(waiting, None, None)
+    }
+
+    pub fn finish_accounted(
+        mut self,
+        waiting: bool,
+        measured: Option<liftgate_types::acp::AcpUsage>,
+        shared: Option<liftgate_types::acp::AcpUsage>,
+    ) -> Option<Waiting> {
         if self.pending_read() {
             self.fail(Failure::IncompleteRead);
             return None;
@@ -772,6 +781,8 @@ impl Session {
             r.accessed_ms = now();
             r.elapsed_ms
                 .get_or_insert(r.accessed_ms.saturating_sub(r.created_ms));
+            r.transfer.native_usage = measured.or(shared);
+            r.transfer.usage_shared = measured.is_none() && shared.is_some();
             r.status = if waiting {
                 Status::Waiting
             } else {

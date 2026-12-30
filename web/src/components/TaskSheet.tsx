@@ -1,4 +1,4 @@
-import { WriteDuration } from "@/components/TokenBreakdown";
+import { lacksReading, TokenBreakdown, WriteDuration } from "@/components/TokenBreakdown";
 import { TransportBadge } from "@/components/TransportBadge";
 import * as React from "react";
 import {
@@ -170,6 +170,9 @@ export function ToolOutcome({ counts }: { counts: ToolOutcomeCounts | undefined 
 export function TaskCharge({ task }: { task: TaskSnapshot }): React.JSX.Element {
   const { m } = useI18n();
   const credits = task.credits_milli ?? 0;
+  if (credits === 0 && (task.shared_usage || lacksReading(task))) {
+    return <span className="text-fg-4" title={task.shared_usage ? m.overview.sheet.sharedHint : m.overview.sheet.noReadingHint}>—</span>;
+  }
   return (
     <span className="inline-flex flex-wrap justify-end gap-x-1.5" title={m.overview.col.chargeHint}>
       {(credits === 0 || task.cost_usd != null) && (
@@ -228,7 +231,7 @@ export function TaskSheet({
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.overview.sheet;
-  const usage = task?.usage ?? null;
+  const usage = task && !lacksReading(task) ? task.usage : null;
   const { callsByTask } = useGateway();
   const live = task !== null && task.finished_at_unix_ms === null;
   const toolCallCount = task ? taskToolCount(task, toolOutcome?.total ?? callsByTask.get(task.task_id)?.length) : 0;
@@ -356,6 +359,13 @@ export function TaskSheet({
             <Figure label={t.cost} value={<TaskCharge task={task} />} />
           </div>
 
+          {task.shared_usage ? (
+            <section>
+              <h3 className="lg-section-title">{t.sharedUsage}</h3>
+              <p className="lg-hint">{t.sharedHint}</p>
+              <TokenBreakdown usage={task.shared_usage} horizontal />
+            </section>
+          ) : lacksReading(task) && <p className="lg-hint">{t.noReadingHint}</p>}
           {usage && taskPromptTokens(task) > 0 && (
             <section>
               <h3 className="lg-section-title">{t.inputMix(formatNumber(taskPromptTokens(task)))}</h3>

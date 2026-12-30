@@ -1545,6 +1545,30 @@ pub(super) async fn execute_stateful_dialect_turn(
         if credits_milli > 0 {
             task_guard.set_credits_milli(credits_milli);
         }
+        // The MCP reply goes back to the client before the CLI's Stop hook.
+        // Read the same prompt cursor here, before parking or retiring the PTY.
+        let mut shared_usage = None;
+        if rpc_err.is_none()
+            && let Some(fin) = run_outcome.as_ref()
+            && matches!(fin.outcome, DialectTurnOutcome::SuspendedClaude)
+            && let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                usage_tap,
+                ..
+            } = &fin.session.handle
+        {
+            let sample = tokio::select! {
+                biased;
+                () = cancel_child.cancelled() => return,
+                sample = usage_tap.snapshot() => sample,
+            };
+            match sample {
+                Some(liftgate_claude_tui::UsageSample::New(usage)) => {
+                    turn_usage.record(&StatefulStreamEvent::Usage(usage));
+                }
+                Some(liftgate_claude_tui::UsageSample::Shared(usage)) => shared_usage = Some(usage),
+                None => {}
+            }
+        }
         let usage = turn_usage.total();
 
         let local_reads = reads.load(Ordering::Relaxed);
@@ -1729,9 +1753,13 @@ pub(super) async fn execute_stateful_dialect_turn(
                 Ok(g) => g.clone(),
                 Err(p) => p.into_inner().clone(),
             };
-            let waiting = recovery
-                .take()
-                .and_then(|trace| trace.finish(!pending_ids.is_empty() && current));
+            let waiting = recovery.take().and_then(|trace| {
+                trace.finish_accounted(
+                    !pending_ids.is_empty() && current,
+                    (usage.total_tokens > 0).then_some(usage),
+                    shared_usage,
+                )
+            });
             fin.session.attached_state = active_mcp.map(|handle| {
                 if current
                     && !parked_mcp_calls.is_empty()
@@ -1769,6 +1797,7 @@ pub(super) async fn execute_stateful_dialect_turn(
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
             (fin.session.conversation_len, fin.session.conversation_hash) = conv_hashes.resent();
+            fin.session.remember_image_history(req.recovery.as_ref());
 
             let registry = telemetry_for_worker.provider_registry();
             if req.auxiliary_task.is_none()
@@ -1876,7 +1905,8 @@ pub(super) async fn execute_stateful_dialect_turn(
             distill_harness: req.distillation_harness(),
             developer_slots: &req.developer_slots,
         };
-        task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diag));
+        let billable = (!is_claude || usage != Default::default()).then_some(usage);
+        task_guard.complete_accounted(stop_reason.clone(), billable, shared_usage, Some(diag));
         let _ = events_tx
             .send(TurnEvent::Completed { usage, stop_reason })
             .await;

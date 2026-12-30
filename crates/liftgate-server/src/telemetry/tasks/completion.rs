@@ -6,11 +6,22 @@ impl ActiveTaskGuard {
     }
 
     pub fn complete_with_diagnostics(
-        mut self,
+        self,
         stop_reason: String,
         usage: AcpUsage,
         diagnostics: Option<TurnCompletionDiagnostics<'_>>,
     ) {
+        self.complete_accounted(stop_reason, Some(usage), None, diagnostics);
+    }
+
+    pub(crate) fn complete_accounted(
+        mut self,
+        stop_reason: String,
+        billable: Option<AcpUsage>,
+        shared: Option<AcpUsage>,
+        diagnostics: Option<TurnCompletionDiagnostics<'_>>,
+    ) {
+        let usage = billable.unwrap_or_default();
         self.armed = false;
         let now_ms = unix_timestamp_ms();
         let turn_prompt_tokens = usage.total_prompt_tokens();
@@ -141,7 +152,8 @@ impl ActiveTaskGuard {
                 task.finished_at_unix_ms = Some(now_ms);
                 task.elapsed_ms = elapsed_ms;
                 task.stop_reason = Some(stop_reason);
-                task.usage = Some(usage);
+                task.usage = billable;
+                task.shared_usage = shared.filter(|_| billable.is_none());
                 let credits_milli = self
                     .credits_milli
                     .load(std::sync::atomic::Ordering::Relaxed);

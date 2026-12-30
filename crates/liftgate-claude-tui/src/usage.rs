@@ -3,6 +3,7 @@
 //! directory. Never deserialize or retain prompt, response or tool contents.
 
 use liftgate_recovery::Replay;
+use liftgate_types::acp::AcpUsage;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -14,7 +15,30 @@ use tokio::time::{Duration, Instant, sleep_until};
 const MAX_READ: u64 = 8 * 1024 * 1024;
 const MAX_MESSAGES: usize = 8192;
 
-#[derive(Default, Deserialize, Serialize, PartialEq)]
+/// A second MCP request can belong to the same native assistant message.
+/// Shared samples are for display only. They never enter the usage ledger.
+pub enum Sample {
+    New(AcpUsage),
+    Shared(AcpUsage),
+}
+
+pub(crate) type Reply = tokio::sync::oneshot::Sender<Option<Sample>>;
+
+#[derive(Clone, Debug)]
+pub struct UsageTap(pub(crate) tokio::sync::mpsc::Sender<Reply>);
+
+impl UsageTap {
+    pub async fn snapshot(&self) -> Option<Sample> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.0.try_send(tx).ok()?;
+        tokio::time::timeout(Duration::from_millis(400), rx)
+            .await
+            .ok()?
+            .ok()?
+    }
+}
+
+#[derive(Default, Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Usage {
     pub input_tokens: u64,
@@ -70,6 +94,7 @@ pub(crate) struct Transcript {
     pub(crate) path: Option<PathBuf>,
     pub(crate) replay: Option<Arc<Replay>>,
     offset: u64,
+    pending: Option<Batch>,
     seal: Option<Seal>,
 }
 
@@ -135,6 +160,7 @@ impl Transcript {
             path: None,
             offset,
             seal: None,
+            pending: None,
         }
     }
 
@@ -163,15 +189,16 @@ impl Transcript {
         self.path = path;
     }
 
-    /// The last record can be written after Stop. Advance only to complete
-    /// lines and associate each sample with its own UserPromptSubmit id.
-    pub async fn usage(&mut self, prompt: &str) -> Option<Usage> {
-        let mut batch = Batch {
+    /// One transcript cursor spans the entire CLI prompt, including all MCP
+    /// suspensions. Only independent, positive changes are billable.
+    pub async fn sample(&mut self, prompt: &str, final_turn: bool) -> Option<Sample> {
+        let mut batch = self.pending.take().unwrap_or_else(|| Batch {
             replay: self.replay.take(),
             ..Batch::default()
-        };
-        let deadline = Instant::now() + Duration::from_millis(550);
-        let mut delay = Duration::from_millis(25);
+        });
+        let wait = if final_turn { 550 } else { 80 };
+        let deadline = Instant::now() + Duration::from_millis(wait);
+        let mut delay = Duration::from_millis(20);
         loop {
             let path = self.path.clone()?;
             let root = self.root.clone();
@@ -186,9 +213,14 @@ impl Transcript {
             .ok()?;
             batch = read_batch;
             self.offset = next;
-            if batch.terminal.is_some() {
+            if final_turn && batch.terminal.is_some() {
                 self.seal = batch.seal.take();
-                return batch.total();
+                return batch.drain(true);
+            }
+            if !final_turn && (batch.tool_ready || Instant::now() >= deadline) {
+                let sample = batch.drain(false);
+                self.pending = Some(batch);
+                return sample;
             }
             if Instant::now() >= deadline {
                 return None;
@@ -205,28 +237,55 @@ struct Batch {
     terminal: Option<String>,
     replay: Option<Arc<Replay>>,
     messages: HashMap<String, Usage>,
+    charged: HashMap<String, AcpUsage>,
+    last_tool: Option<String>,
+    tool_ready: bool,
     seal: Option<Seal>,
 }
 
+impl From<Usage> for AcpUsage {
+    fn from(u: Usage) -> Self {
+        let mut out = Self {
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            cached_read_tokens: u.cache_read_input_tokens,
+            cached_write_tokens: u.cache_creation_input_tokens,
+            cache_creation: u.cache_creation.bounded(u.cache_creation_input_tokens),
+            ..Self::default()
+        };
+        out.total_tokens = out.total_prompt_tokens().saturating_add(out.output_tokens);
+        out
+    }
+}
+
 impl Batch {
-    fn total(self) -> Option<Usage> {
-        let mut total = Usage::default();
-        for usage in self.messages.into_values() {
-            total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
-            total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
-            total.cache_read_input_tokens = total
-                .cache_read_input_tokens
-                .saturating_add(usage.cache_read_input_tokens);
-            total.cache_creation = total.cache_creation.saturating_add(
-                usage
-                    .cache_creation
-                    .bounded(usage.cache_creation_input_tokens),
-            );
-            total.cache_creation_input_tokens = total
-                .cache_creation_input_tokens
-                .saturating_add(usage.cache_creation_input_tokens);
+    fn drain(&mut self, final_turn: bool) -> Option<Sample> {
+        if !final_turn && !self.tool_ready && self.last_tool.is_none() {
+            return None;
         }
-        (total != Usage::default()).then_some(total)
+        self.tool_ready = false;
+        let mut sum = AcpUsage::default();
+        for (id, u) in &self.messages {
+            let current = AcpUsage::from(*u);
+            let charged = self.charged.entry(id.clone()).or_default();
+            let mut delta = current.saturating_sub(*charged);
+            // Some versions refine the same block more than once.
+            // Never re-bill a component that has already been accounted.
+            delta.total_tokens = delta
+                .total_prompt_tokens()
+                .saturating_add(delta.output_tokens);
+            delta.cache_creation = delta.cache_creation.bounded(delta.cached_write_tokens);
+            *charged = charged.saturating_add(delta);
+            sum = sum.saturating_add(delta);
+        }
+        if sum.total_tokens > 0 {
+            return Some(Sample::New(sum));
+        }
+        if !final_turn {
+            let usage = self.charged.get(self.last_tool.as_ref()?)?;
+            return (usage.total_tokens > 0).then_some(Sample::Shared(*usage));
+        }
+        None
     }
 }
 
@@ -314,10 +373,11 @@ fn read(
         {
             return Ok((next, batch));
         }
-        if row.kind == "user"
-            && let Some(found) = row.prompt
-        {
-            batch.in_prompt = found == prompt;
+        if row.kind == "user" {
+            batch.last_tool = None;
+            if let Some(found) = row.prompt {
+                batch.in_prompt = found == prompt;
+            }
         }
         if !batch.in_prompt || row.kind != "assistant" {
             continue;
@@ -342,11 +402,21 @@ fn read(
         if key.is_empty() || key.len() > 256 {
             continue;
         }
+        if batch.last_tool.as_deref() != Some(key) {
+            batch.last_tool = None;
+        }
         if let Some(usage) = usage.filter(|u| u != &Usage::default()) {
             if batch.messages.len() >= MAX_MESSAGES && !batch.messages.contains_key(key) {
                 return Err(invalid());
             }
             batch.messages.insert(key.to_owned(), usage);
+        }
+        if stop_reason == Some("tool_use")
+            && batch.messages.contains_key(key)
+            && !summary_only(content)
+        {
+            batch.tool_ready = true;
+            batch.last_tool = Some(key.to_owned());
         }
         if matches!(
             stop_reason,

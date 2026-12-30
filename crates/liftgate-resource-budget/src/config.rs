@@ -71,6 +71,10 @@ resource_fields! {
     queue_timeout_secs: u64,
     max_inflight_requests: usize,
     idle_session_secs: u64,
+    #[serde(default)]
+    claude_idle_secs: u64,
+    #[serde(default)]
+    claude_slots: usize,
     park_idle_worker: bool,
     process_per_session: bool,
     lazy_workers: bool,
@@ -222,6 +226,9 @@ impl Limits {
             max_queued_turns: queue,
             queue_timeout_secs: 8,
             max_inflight_requests: parallel + queue,
+            // Zero preserves the native Claude pool's separate idle and tool deadlines.
+            claude_idle_secs: 0,
+            claude_slots: 0,
             idle_session_secs: if small {
                 90
             } else if compact {
@@ -377,6 +384,11 @@ impl Limits {
         }
         if !(1..=256).contains(&self.runtime_threads) {
             return Err(Invalid("runtime_threads must be 1..256"));
+        }
+        if self.claude_idle_secs > 2700 || self.claude_slots > 16 {
+            return Err(Invalid(
+                "claude_idle_secs must be 0..2700 and claude_slots must be 0..16",
+            ));
         }
         if self.max_workers > 1024
             || [

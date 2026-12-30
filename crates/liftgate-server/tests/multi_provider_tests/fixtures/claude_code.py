@@ -189,6 +189,8 @@ def harness_follow(text):
         params=dict(name=name,arguments={"n":n},_meta={"claudecode/toolUseId":ident})
         reply=post(url,dict(jsonrpc="2.0",id=n+2,method="tools/call",params=params),mcp["headers"])
         check("result-"+str(n) in json.dumps(reply),"follow-up tool result not delivered")
+        if first == "rolling screenshot lookup":
+            check(sum(part.get("type") == "image" for part in reply["result"]["content"]) == 1, "wrong screenshot delta")
     with transcript.open("a") as stream:
         print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
         print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="next",usage=dict(output_tokens=2),stop_reason="end_turn"))),file=stream)
@@ -273,6 +275,10 @@ if first.startswith("summary check "):
     read()
     sys.exit()
 if first=="new lookup only": harness_follow(first)
+if first=="rolling screenshot lookup":
+    check(forked, "missing native screenshot history")
+    (root/"harness-sid").write_text(sid)
+    harness_follow("new lookup only")
 check(not (root / "external-change").exists(), "delivered to a replaced login")
 if first=="only send the delta":
     check(resuming and transcript.is_file(), "large input did not resume verified CLI")
@@ -513,6 +519,18 @@ check(first == "[user message]\n!red    blue" or "serial lookups" in first, "pro
 if "serial lookups" in first:
     # Claude treats a per-step call cap as the end of the entire PTY turn.
     check("at most one client tool call" not in first and "Make only one call." not in first, "serial turn capped at one lookup")
+def pad(stream):
+    # Each turn fits the read budget, the full history does not.
+    if enabled: print(json.dumps(dict(type="progress",padding="x"*(4*1024*1024))),file=stream)
+with transcript.open('a') as stream:
+    pad(stream)
+    print(json.dumps(dict(sessionId=sid,type="user",promptId="prior")),file=stream)
+    print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="late",usage=dict(output_tokens=77),stop_reason="end_turn"))),file=stream)
+    print(json.dumps(dict(sessionId=sid,type="user",promptId="first" if first.startswith("[user message]") else "second")),file=stream)
+    # Multiple blocks and HTTP continuations share this assistant message.
+    for typ, n in [("thinking",1),("tool_use",2),("tool_use",2)]:
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="a",content=[dict(type=typ)],stop_reason="tool_use",usage=dict(
+            input_tokens=n,output_tokens=n,cache_read_input_tokens=10,cache_creation_input_tokens=4,cache_creation=dict(ephemeral_5m_input_tokens=1,ephemeral_1h_input_tokens=3))))),file=stream)
 if enabled: emit("PreToolUse",tool_name="REPL",tool_use_id="outer")
 def call(i):
     ident = "tool"+str(i)
@@ -536,14 +554,7 @@ if not enabled:
 post(hook["url"],dict(session_id=sid,model={"id":opt("--model")},rate_limits={
     "five_hour":{"used_percentage":25,"resets_at":int(time.time())+5400}
 }),dict(hook["headers"],**{"X-Lg-Status":"1"}))
-def pad(stream):
-    # Each turn fits the read budget, the full history does not.
-    if enabled: print(json.dumps(dict(type="progress",padding="x"*(4*1024*1024))),file=stream)
-with transcript.open('w') as stream:
-    pad(stream)
-    print(json.dumps(dict(sessionId=sid,type="user",promptId="prior")),file=stream)
-    print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="late",usage=dict(output_tokens=77),stop_reason="end_turn"))),file=stream)
-    print(json.dumps(dict(sessionId=sid,type="user",promptId="first")),file=stream)
+with transcript.open('a') as stream:
     for m, n, s in [("a",1,sid),("a",2,sid),("b",3,sid),("c",100,"other")]:
         print(json.dumps(dict(sessionId=s,type="assistant",message=dict(id=m,stop_reason="end_turn" if m=="b" else "tool_use",usage=dict(
             input_tokens=n,output_tokens=n,cache_read_input_tokens=10,cache_creation_input_tokens=4,cache_creation=dict(ephemeral_5m_input_tokens=1,ephemeral_1h_input_tokens=3))))),file=stream)

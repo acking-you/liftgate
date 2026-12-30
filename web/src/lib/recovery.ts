@@ -17,6 +17,9 @@ export interface RecoveryTransfer {
   matched_messages?: number;
   delta_messages?: number;
   archived_images?: number;
+  pruned_prefix_images?: number;
+  native_usage?: import("@/types/telemetry").AcpUsage;
+  usage_shared?: boolean;
   reader_calls?: number;
   first_summary_ms?: number;
   first_text_ms?: number;

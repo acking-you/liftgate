@@ -676,6 +676,8 @@ export interface TaskSnapshot {
   stop_reason: string | null;
   error_message: string | null;
   usage: AcpUsage | null;
+  /** Display only. Already billed on another HTTP turn of the same native reply. */
+  shared_usage?: AcpUsage | null;
   cache_hit_rate_bps?: number | null;
   /** Cost in USD at the model's current price; absent while unknown or unpriced. */
   cost_usd?: number | null;

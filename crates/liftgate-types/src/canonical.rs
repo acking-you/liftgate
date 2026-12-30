@@ -563,11 +563,24 @@ impl std::fmt::Debug for HistoryScope {
     }
 }
 
+/// Ingress evidence from the trusted gateway, before its per-key media
+/// policy. This must stay out of Debug, receipts, transcripts and storage.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageHistory {
+    pub full: String,
+    pub parent: Option<String>,
+    pub messages: usize,
+    pub input: usize,
+    pub retained: usize,
+}
+
 /// Correlation for a protected gateway handoff. Scope is a one-way digest of
 /// the calling gateway tenant, key, conversation and project. Never log it.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryLink {
+    pub image_history: Option<ImageHistory>,
     pub id: String,
     pub usage_id: String,
     pub scope: String,

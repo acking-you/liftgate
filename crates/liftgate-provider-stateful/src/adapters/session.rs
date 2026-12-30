@@ -214,6 +214,7 @@ pub enum DialectSessionHandle {
         queued: crate::claude::FollowUp,
         checkpoint: Option<liftgate_claude_tui::Checkpoint>,
         monitor: liftgate_claude_tui::Monitor,
+        usage_tap: liftgate_claude_tui::UsageTap,
     },
     Codex {
         thread_id: String,

@@ -23,6 +23,9 @@ use crate::adapters::{
 use crate::shared::{ProcessKey, Processes};
 use crate::stdio_rpc::StdioRpcPeer;
 
+mod claude;
+mod image_history;
+
 /// Default cap on resident non-`agy` stateful sessions across providers.
 pub const DEFAULT_MAX_POOLED_STATEFUL_SESSIONS: usize = 16;
 /// Default idle TTL (`45 minutes`) before an untouched stateful session is reaped.
@@ -47,6 +50,8 @@ pub struct PooledDialectSession {
     /// How many messages the session holds, as [`ConversationHashes`] counts them.
     pub conversation_len: usize,
     pub conversation_hash: u64,
+    image_history: Option<image_history::Pending>,
+    pruned_prefix_images: usize,
     pub turn_count: u64,
     pub last_response_id: Option<String>,
     pub pending_tool_call_ids: Vec<String>,
@@ -60,6 +65,7 @@ pub struct PooledDialectSession {
     pub attached_state: Option<Box<dyn Any + Send + Sync>>,
     pub created_at: Instant,
     pub last_active: Instant,
+    claude_expiry: Option<claude::Expiry>,
 }
 
 impl PooledDialectSession {
@@ -107,6 +113,8 @@ impl PooledDialectSession {
             custom_tool_names,
             conversation_len: 0,
             conversation_hash: 0,
+            image_history: None,
+            pruned_prefix_images: 0,
             turn_count: 0,
             last_response_id: None,
             pending_tool_call_ids: Vec::new(),
@@ -117,6 +125,7 @@ impl PooledDialectSession {
             attached_state,
             created_at: now,
             last_active: now,
+            claude_expiry: None,
         }
     }
 
@@ -195,6 +204,7 @@ struct PoolInner {
     entries: VecDeque<Box<PooledDialectSession>>,
     processes: Processes,
     claude: Vec<(String, std::sync::Weak<ClaudeLease>)>,
+    claude_budget: claude::Budget,
     logins: HashMap<String, (u64, Arc<liftgate_claude_tui::Login>)>,
 }
 
@@ -210,10 +220,12 @@ impl Drop for ClaudeLease {
 impl PoolInner {
     /// Ends the sessions whose process is gone or that nobody used for `idle_ttl`.
     fn evict_expired(&mut self, now: Instant, idle_ttl: Duration) {
+        let clock = tokio::time::Instant::now();
         self.entries.retain(|entry| {
             let mut ttl = idle_ttl;
             if let DialectSessionHandle::ClaudeCode { stop, .. } = &entry.handle {
-                if stop.is_cancelled() {
+                if stop.is_cancelled() || entry.claude_expiry.as_ref().is_some_and(|e| e.due(clock))
+                {
                     return false;
                 }
                 if entry.is_suspended() {
@@ -381,26 +393,43 @@ impl StatefulSessionPool {
                         return StatefulCheckout::Rejected("Duplicate Claude Code tool result");
                     }
                 }
-                let mut candidates = guard.entries.iter().enumerate().filter(|(_, entry)| {
-                    same_provider(entry)
-                        && entry.is_suspended()
-                        && entry.codex_thread == request.codex_thread
-                        && entry.handle.active_model() == model
-                        && entry.system_fingerprint == system_fingerprint
-                        && previous_response_id.map_or_else(
-                            || {
-                                conv_hashes
-                                    .after(entry.conversation_len, entry.conversation_hash)
-                                    .is_some()
-                            },
-                            |id| entry.last_response_id.as_deref() == Some(id),
-                        )
-                        && entry
-                            .pending_tool_call_ids
-                            .iter()
-                            .any(|id| supplied.contains(normalize_tool_call_stem(id)))
-                });
-                let Some((idx, _)) = candidates.next() else {
+                let mut candidates = guard
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| {
+                        same_provider(entry)
+                            && entry.is_suspended()
+                            && entry.codex_thread == request.codex_thread
+                            && entry.handle.active_model() == model
+                            && entry.system_fingerprint == system_fingerprint
+                            && entry
+                                .pending_tool_call_ids
+                                .iter()
+                                .any(|id| supplied.contains(normalize_tool_call_stem(id)))
+                    })
+                    .filter_map(|(idx, entry)| {
+                        let removed = match previous_response_id {
+                            Some(id) => {
+                                (entry.last_response_id.as_deref() == Some(id)).then_some(0)
+                            }
+                            None if conv_hashes
+                                .after(entry.conversation_len, entry.conversation_hash)
+                                .is_some() =>
+                            {
+                                Some(0)
+                            }
+                            None => entry.image_history.as_ref()?.match_batch(
+                                request,
+                                conv_msgs,
+                                conv_hashes,
+                                entry,
+                                &supplied,
+                            ),
+                        };
+                        removed.map(|n| (idx, n))
+                    });
+                let Some((idx, removed)) = candidates.next() else {
                     // A mismatched model, instance or conversation must never turn a
                     // live MCP reply into a new prompt, even across account changes.
                     let waiting = guard.entries.iter().any(|entry| {
@@ -439,7 +468,8 @@ impl StatefulSessionPool {
                         "Send exactly one result for every outstanding Claude Code tool call in this batch. The original turn is still waiting",
                     );
                 }
-                if let Some(session) = guard.entries.remove(idx) {
+                if let Some(mut session) = guard.entries.remove(idx) {
+                    session.pruned_prefix_images = removed;
                     return StatefulCheckout::ResumedSuspended {
                         delta_start: conv_hashes.end(session.conversation_len),
                         session,
@@ -550,8 +580,6 @@ impl StatefulSessionPool {
     /// Reserve space before spawning, including checked-out and suspended PTYs.
     /// The lease lives in the pump so cancelling a launch also releases it.
     pub async fn reserve_claude(&self, id: &str) -> Option<Arc<ClaudeLease>> {
-        const PER_INSTANCE: usize = 2;
-        const GLOBAL: usize = 4;
         for attempt in 0..2 {
             let mut released = {
                 let mut guard = self
@@ -559,13 +587,14 @@ impl StatefulSessionPool {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.claude.retain(|(_, lease)| lease.strong_count() > 0);
+                let limits = guard.claude_budget;
                 let full = guard
                     .claude
                     .iter()
                     .filter(|(provider, _)| provider == id)
                     .count()
-                    >= PER_INSTANCE;
-                if !full && guard.claude.len() < GLOBAL.min(self.max_sessions) {
+                    >= limits.per_instance;
+                if !full && guard.claude.len() < limits.global.min(self.max_sessions) {
                     let lease = Arc::new(ClaudeLease(self.claude_release.clone()));
                     guard.claude.push((id.to_owned(), Arc::downgrade(&lease)));
                     return Some(lease);
@@ -618,6 +647,9 @@ impl StatefulSessionPool {
                 // lease makes this impossible for a new Claude session.
                 return;
             }
+        }
+        if session.dialect == StatefulDialect::ClaudeCode {
+            session.claude_expiry = guard.claude_budget.schedule(self, &session);
         }
         guard.entries.push_back(session);
     }

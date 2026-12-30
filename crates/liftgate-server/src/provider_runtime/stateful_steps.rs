@@ -695,6 +695,7 @@ where
                 let mut transfer = claude_input::plan(delta_slice, Trigger::Live);
                 transfer.method = RecoveryMethod::LiveTool;
                 transfer.reuse = Reuse::AwaitingTool;
+                transfer.pruned_prefix_images = session.pruned_prefix_images();
                 transfer.matched_messages = delta_start;
                 if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
                     checkpoint,
