@@ -870,6 +870,11 @@ where
                         let _ = send();
                     }
                 }
+                if parked_len != 0
+                    && let Some(tools) = &attached.handle.claude_observations
+                {
+                    tools.client_progress(tokio::time::Instant::now());
+                }
                 if let Some(mut hold) = attached.waiting.take() {
                     hold.resumed();
                 }

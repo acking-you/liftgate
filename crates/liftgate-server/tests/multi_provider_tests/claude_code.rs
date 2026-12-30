@@ -1549,33 +1549,49 @@ impl Fixture {
                 (t.matched_messages, t.delta_messages, t.reader_calls),
                 (size + 1, 1, 0)
             );
-            assert_eq!(reply["stop_reason"], "tool_use");
-            let action = reply["content"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|i| i["type"] == "tool_use")
-                .unwrap();
-            assert_eq!(action["input"]["n"], 400);
-            request["messages"].as_array_mut().unwrap().extend([
-                json!({"role":"assistant","content":reply["content"]}),
-                json!({"role":"user","content":[{"type":"tool_result","tool_use_id":action["id"],"content":"result-400"}]}),
-            ]);
-            let (status, completed) = api(&self.router, "POST", path, None, Some(request)).await;
-            let third = registry.recovery().page("", 0, 1).records.remove(0);
-            let t = third.transfer;
-            assert_eq!(status, StatusCode::OK, "{completed} {}", self.failure());
-            assert_eq!(completed["content"][0]["text"], "followed");
-            assert_eq!(third.session_ref.as_ref(), Some(&first_session));
-            assert_eq!(
-                (t.method, t.reuse, t.reader_calls),
-                (Method::LiveTool, Reuse::AwaitingTool, 0)
-            );
-            assert_eq!((t.matched_messages, t.delta_messages), (size + 3, 1));
-            assert_eq!(
-                (third.stage, t.reader_parts, t.prepared_count),
-                (Stage::P0, 0, 0)
-            );
+            // Two successive (not concurrent) MCP batches on one prompt.
+            // Both are within the client limit but the second reply crosses
+            // the initial 600s response deadline. No restart or re-import.
+            let mut reply = reply;
+            for (index, delay) in [361, 347].into_iter().enumerate() {
+                let n = 400 + index;
+                assert_eq!(reply["stop_reason"], "tool_use");
+                let mut calls = reply["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|i| i["type"] == "tool_use");
+                let action = calls.next().unwrap();
+                assert!(calls.next().is_none());
+                assert_eq!(action["input"]["n"], n);
+                request["messages"].as_array_mut().unwrap().extend([
+                    json!({"role":"assistant","content":reply["content"]}),
+                    json!({"role":"user","content":[{"type":"tool_result","tool_use_id":action["id"],"content":format!("result-{n}")}]}),
+                ]);
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(delay)).await;
+                tokio::time::resume();
+                let (status, completed) =
+                    api(&self.router, "POST", path, None, Some(request.clone())).await;
+                let next = registry.recovery().page("", 0, 1).records.remove(0);
+                let t = next.transfer;
+                assert_eq!(status, StatusCode::OK, "{completed} {}", self.failure());
+                assert_eq!(next.session_ref.as_ref(), Some(&first_session));
+                assert_eq!(
+                    (t.method, t.reuse, t.reader_calls),
+                    (Method::LiveTool, Reuse::AwaitingTool, 0)
+                );
+                assert_eq!(
+                    (t.matched_messages, t.delta_messages),
+                    (size + 3 + index * 2, 1)
+                );
+                assert_eq!(
+                    (next.stage, t.reader_parts, t.prepared_count),
+                    (Stage::P0, 0, 0)
+                );
+                reply = completed;
+            }
+            assert_eq!(reply["content"][0]["text"], "followed");
         }
         registry.stateful_pool().evict_all();
     }

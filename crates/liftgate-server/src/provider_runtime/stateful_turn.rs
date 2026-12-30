@@ -1733,6 +1733,12 @@ pub(super) async fn execute_stateful_dialect_turn(
                 .take()
                 .and_then(|trace| trace.finish(!pending_ids.is_empty() && current));
             fin.session.attached_state = active_mcp.map(|handle| {
+                if current
+                    && !parked_mcp_calls.is_empty()
+                    && let Some(tools) = &handle.claude_observations
+                {
+                    tools.client_progress(tokio::time::Instant::now());
+                }
                 Box::new(AttachedGrokMcpState {
                     handle,
                     parked_calls: parked_mcp_calls,

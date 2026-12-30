@@ -319,7 +319,9 @@ the calling client over loopback MCP. To receive one call at a time, set
 `parallel_tool_calls` to `false` in Responses or `disable_parallel_tool_use` to `true`
 in Messages tool choice. Return one result per call ID
 in the current batch, in any order. A partial batch can be corrected while the original
-session is waiting. Finish within four minutes to leave time for delivery. A cancelled
+session is waiting. Each batch can wait up to 9 minutes 45 seconds. Aim for nine
+minutes or less to leave time for delivery. A new client tool batch and its matched
+results each renew the response timer. Keepalives do not. A cancelled
 or disconnected turn is discarded. Keep the conversation history for cold starts.
 A restart loses pending calls and REPL state.
 

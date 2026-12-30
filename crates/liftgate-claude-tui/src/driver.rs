@@ -19,7 +19,6 @@ const START: Duration = Duration::from_secs(20);
 const BANNER: Duration = Duration::from_secs(1);
 const PASTE: Duration = Duration::from_secs(45);
 const DELIVERY: Duration = Duration::from_secs(10);
-const RESPONSE: Duration = Duration::from_secs(600);
 const DRAIN: Duration = Duration::from_millis(100);
 
 pub struct Launch {
@@ -530,7 +529,7 @@ impl Session {
         let mut output = crate::public_output::PublicOutput::default();
         let mut poll = tokio::time::interval(Duration::from_millis(30));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut deadline = Instant::now() + RESPONSE;
+        let mut deadline = Instant::now() + crate::RESPONSE_TIMEOUT;
         let cancel = self.stop.clone();
         let monitor = self.monitor();
         loop {
@@ -588,7 +587,7 @@ impl Session {
                             submitted = true;
                             output.confirm(self.registration.output_prompt());
                             poll.reset();
-                            deadline = Instant::now()+RESPONSE;
+                            deadline = Instant::now()+crate::RESPONSE_TIMEOUT;
                             send(&events, Event::Submitted)?;
                         }
                         Hook::MessageDisplay {turn_id, message_id,index,delta,done} if submitted => {
@@ -623,6 +622,12 @@ impl Session {
                 }
                 () = sleep_until(stop.unwrap_or(deadline)), if active => {
                     if stop.is_none() {
+                        // One CLI prompt can span many client tool exchanges.
+                        // Neither terminal output nor an unacknowledged prompt renews it.
+                        if submitted && let Some(next) = self.registration.response_extension(Instant::now()) {
+                            deadline = next;
+                            continue;
+                        }
                         self.interrupt().await;
                         if submitted {return Err(Error::Timeout);}
                         monitor.refused(liftgate_recovery::DeliveryIssue::AckTimeout);

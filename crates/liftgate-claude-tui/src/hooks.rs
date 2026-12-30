@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Error, resume::ToolGuard};
@@ -111,6 +112,7 @@ struct Correlation {
     ids: HashMap<String, (bool, bool)>,
     pending: usize,
     displaying: bool,
+    client_progress: Option<Instant>,
     active: bool,
     tool_guard: Option<Arc<ToolGuard>>,
 }
@@ -183,10 +185,18 @@ impl ToolObservations {
         self.tools.contains(name)
     }
 
-    /// Leave headroom for the CLI's own five-minute MCP deadline. A client
-    /// that abandoned one result cannot later finish a different tool batch.
+    /// Only a forwarded batch or delivery of all its matched results advances
+    /// the response timer. Raw hooks and private reader calls do not count.
+    pub fn client_progress(&self, now: Instant) {
+        let mut state = lock(&self.state);
+        if state.active && !self.closed() {
+            state.client_progress = Some(now);
+        }
+    }
+
+    /// Each pending MCP call has its own fixed limit, independent of later calls.
     pub async fn expired(&self) {
-        if tokio::time::timeout(std::time::Duration::from_secs(290), self.stop.cancelled())
+        if tokio::time::timeout(crate::BRIDGE_TIMEOUT, self.stop.cancelled())
             .await
             .is_err()
         {
@@ -519,6 +529,18 @@ impl Registration {
         }
     }
 
+    /// Consume progress at the old deadline. Use the time of the exchange,
+    /// never the time at which the driver observed it.
+    pub fn response_extension(&self, now: Instant) -> Option<Instant> {
+        let tools = self.endpoint.tools.as_ref()?;
+        let mut state = lock(&tools.state);
+        if !state.active || tools.closed() {
+            return None;
+        }
+        let until = state.client_progress.take()? + crate::RESPONSE_TIMEOUT;
+        (until > now).then_some(until)
+    }
+
     pub fn output_prompt(&self) -> Option<String> {
         // Never echo the private reader's intermediate conversation.
         if self
@@ -540,6 +562,7 @@ impl Registration {
         if let Some(tools) = &self.endpoint.tools {
             let mut state = lock(&tools.state);
             state.active = false;
+            state.client_progress = None;
             state.tool_guard = None;
         }
         gate.prompt_id.take()
@@ -560,5 +583,67 @@ impl Drop for Registration {
         self.endpoint.stop.cancel();
         self.finish();
         lock(&self.registry.slots).remove(&self.slot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn only_active_client_exchanges_renew_the_authenticated_mcp_turn() {
+        let stop = CancellationToken::new();
+        let tools = ToolObservations::new(stop.clone(), std::iter::once("lookup".into()));
+        let hooks = HookRegistry::new(0);
+        let registration = hooks
+            .register("test".into(), false, stop.clone(), Some(tools.clone()))
+            .unwrap();
+        let (_, slot, secret) = registration.credentials();
+        let peer = hooks.authorize(slot, secret.as_bytes()).unwrap();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let submit = || {
+            registration.expect(
+                crate::input::Expected {
+                    text: "look up".into(),
+                    labels: String::new(),
+                    paths: String::new(),
+                },
+                None,
+            )
+        };
+        let prompt =
+            br#"{"session_id":"test","hook_event_name":"UserPromptSubmit","prompt":"look up"}"#;
+        submit();
+        tools.client_progress(start);
+        peer.deliver(prompt, false).await.unwrap();
+        peer.deliver(br#"{"session_id":"test","hook_event_name":"PreToolUse","tool_name":"mcp__lg__lookup","tool_use_id":"one"}"#,false).await.unwrap();
+        tools.received("lookup", Some("one")).await.unwrap();
+        assert_eq!(registration.response_extension(start), None);
+
+        // The last call is 361s into a chain. Its result comes back 347s
+        // later, past the original prompt deadline but within this batch.
+        tools.client_progress(at(120));
+        tools.client_progress(at(361));
+        assert_eq!(registration.response_extension(at(600)), Some(at(961)));
+        assert!(at(708) < at(361) + crate::CLIENT_TOOL_TTL);
+        assert_eq!(at(361) + crate::CLIENT_TOOL_TTL, at(946));
+        assert_eq!(at(361) + crate::BRIDGE_TIMEOUT, at(951));
+        tools.client_progress(at(708));
+        assert_eq!(registration.response_extension(at(961)), Some(at(1308)));
+        assert_eq!(registration.response_extension(at(1308)), None);
+        tools.client_progress(at(1310));
+        assert_eq!(registration.response_extension(at(1910)), None);
+
+        tools.client_progress(at(2000));
+        registration.finish();
+        assert_eq!(registration.response_extension(at(2001)), None);
+        submit();
+        peer.deliver(prompt, false).await.unwrap();
+        assert_eq!(registration.response_extension(at(2010)), None);
+        tools.client_progress(at(2020));
+        stop.cancel();
+        assert_eq!(registration.response_extension(at(2021)), None);
     }
 }

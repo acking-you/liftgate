@@ -24,7 +24,16 @@ pub use guard::run_hook_helper;
 pub use hooks::{HookRegistry, Ingress, MAX_BODY, Observation, ToolObservations, Window};
 pub use launch::{CatalogSupport, Installation, Login, Mode, Setup, SignIn};
 
+use std::time::Duration;
 use thiserror::Error;
+
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(600);
+// Reject stale client results before the bridge cancels the turn. Let the
+// bridge cancel before the CLI can synthesize its own timeout result.
+const MCP_TIMEOUT: Duration = Duration::from_secs(600);
+const BRIDGE_TIMEOUT: Duration = MCP_TIMEOUT.saturating_sub(Duration::from_secs(10));
+/// Upper bound on how long a suspended Claude Code session accepts tool results.
+pub const CLIENT_TOOL_TTL: Duration = BRIDGE_TIMEOUT.saturating_sub(Duration::from_secs(5));
 
 /// No terminal output, hook content, prompt text or credentials in diagnostics.
 #[derive(Debug, Error)]

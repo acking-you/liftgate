@@ -31,6 +31,8 @@ def fail(typ, exc, tb):
     (root / "failed").write_text(typ.__name__ + " at " + str(tb.tb_lineno))
 sys.excepthook = fail
 check(os.isatty(0) and os.isatty(1) and "-p" not in args, "tty")
+check(all(os.environ.get(k) == "600000" for k in ("MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"))
+      and os.environ.get("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS") == "0", "tool deadlines")
 check(not any(k.startswith("ANTHROPIC_") for k in os.environ) and "CLAUDECODE" not in os.environ, "env")
 check(not list(work.iterdir()), "shared workdir has private files")
 check(all(os.environ.get("CLAUDE_CODE_DISABLE_"+k)=="1" for k in ("GIT_INSTRUCTIONS", "ARTIFACT", "AUTO_MEMORY")), "workspace context")
@@ -181,10 +183,12 @@ ready()
 first = read()
 def harness_follow(text):
     check(text=="new lookup only" and (root/"harness-sid").read_text()==sid, "full replay instead of pure delta")
-    emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="follow")
-    params=dict(name=name,arguments={"n":400},_meta={"claudecode/toolUseId":"follow"})
-    reply=post(url,dict(jsonrpc="2.0",id=402,method="tools/call",params=params),mcp["headers"])
-    check("result-400" in json.dumps(reply),"follow-up tool result not delivered")
+    for n in [400,401]:
+        ident = "follow-"+str(n)
+        emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id=ident)
+        params=dict(name=name,arguments={"n":n},_meta={"claudecode/toolUseId":ident})
+        reply=post(url,dict(jsonrpc="2.0",id=n+2,method="tools/call",params=params),mcp["headers"])
+        check("result-"+str(n) in json.dumps(reply),"follow-up tool result not delivered")
     with transcript.open("a") as stream:
         print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
         print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="next",usage=dict(output_tokens=2),stop_reason="end_turn"))),file=stream)

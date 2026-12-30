@@ -316,6 +316,7 @@ impl Installation {
             env.push(("HTTPS_PROXY".into(), proxy.clone()));
             env.push(("HTTP_PROXY".into(), proxy.clone()));
         }
+        let tool_timeout = crate::MCP_TIMEOUT.as_millis().to_string();
         env.extend(
             [
                 ("TERM", "xterm-256color"),
@@ -332,7 +333,8 @@ impl Installation {
                 ("DISABLE_AUTO_COMPACT", "1"),
                 ("ENABLE_TOOL_SEARCH", "false"),
                 ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
-                ("MCP_TOOL_TIMEOUT", "300000"),
+                ("MCP_TOOL_TIMEOUT", tool_timeout.as_str()),
+                ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", tool_timeout.as_str()),
             ]
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
         );

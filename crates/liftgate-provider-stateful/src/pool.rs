@@ -217,7 +217,7 @@ impl PoolInner {
                     return false;
                 }
                 if entry.is_suspended() {
-                    ttl = ttl.min(Duration::from_secs(285));
+                    ttl = ttl.min(liftgate_claude_tui::CLIENT_TOOL_TTL);
                 }
             }
             !entry.peer.is_closed() && now.saturating_duration_since(entry.last_active) <= ttl
