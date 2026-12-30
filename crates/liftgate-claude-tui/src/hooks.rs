@@ -541,17 +541,18 @@ impl Registration {
         (until > now).then_some(until)
     }
 
-    pub fn output_prompt(&self) -> Option<String> {
-        // Never echo the private reader's intermediate conversation.
-        if self
-            .endpoint
+    // Capture this before Enter. Even if the reader finishes while the
+    // driver drains callbacks, none of the private steps may be forwarded.
+    pub fn pending_reader(&self) -> Option<liftgate_recovery::Reader> {
+        self.endpoint
             .tools
-            .as_ref()
-            .and_then(ToolObservations::history)
-            .is_some_and(|r| r.required())
-        {
-            return None;
-        }
+            .as_ref()?
+            .history()
+            .filter(|reader| reader.required())
+            .cloned()
+    }
+
+    pub fn output_prompt(&self) -> Option<String> {
         lock(&self.endpoint.gate).prompt_id.clone()
     }
 

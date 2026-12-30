@@ -1,6 +1,7 @@
 //! Public summaries from the current CLI turn. No terminal scraping, signing
-//! data, prompts or tool arguments. MessageDisplay remains the live text source.
+//! data, prompts or tool arguments are forwarded. MessageDisplay supplies live text.
 //! Only a complete, matching assistant message may fill a gap at Stop.
+mod import;
 use crate::usage::{Transcript, open_owned};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -57,6 +58,7 @@ struct Cursor {
     root: PathBuf,
     session: String,
     replay: Option<Arc<liftgate_recovery::Replay>>,
+    import: Option<import::PrivateImport>,
     start: u64,
     offset: u64,
     prompt: Option<String>,
@@ -78,6 +80,12 @@ struct Cursor {
 }
 
 impl Cursor {
+    fn loading(&self) -> bool {
+        self.import
+            .as_ref()
+            .is_some_and(import::PrivateImport::loading)
+    }
+
     fn open(&self) -> io::Result<Option<std::fs::File>> {
         match open_owned(&self.path, &self.root, &self.session) {
             Ok(file) => Ok(Some(file)),
@@ -126,6 +134,11 @@ impl Cursor {
                 }
                 self.current = Some(key) == self.prompt.as_deref();
             }
+            if let Some(import) = &mut self.import
+                && !import.public(&row, self.current, self.prompt.as_deref())?
+            {
+                continue;
+            }
             if self.tool_pending && self.current && row.kind == "user" {
                 // Only an actual tool boundary of this prompt reopens
                 // summary delivery. Parallel results form a single batch.
@@ -164,6 +177,10 @@ impl Cursor {
             }
             if message.id.is_empty()
                 || message.id.len() > 256
+                || self
+                    .import
+                    .as_ref()
+                    .is_some_and(|import| import.hidden(message.id))
                 || message.model == Some("<synthetic>")
                 || message.content.len() > MAX_BLOCKS
             {
@@ -241,7 +258,7 @@ pub(crate) struct PublicOutput(Option<Cursor>);
 impl Transcript {
     /// Freeze the lower bound *before* Enter. A fork can include arbitrary
     /// earlier message IDs. They must never identify this prompt.
-    pub async fn output(&self) -> PublicOutput {
+    pub async fn output(&self, reader: Option<liftgate_recovery::Reader>) -> PublicOutput {
         let Some(path) = self.path.as_ref().filter(|p| self.accepts(p)).cloned() else {
             return PublicOutput(None);
         };
@@ -252,6 +269,7 @@ impl Transcript {
             session,
             root,
             replay: self.replay.clone(),
+            import: reader.map(import::PrivateImport::new),
             start: 0,
             offset: 0,
             prompt: None,
@@ -295,7 +313,11 @@ impl PublicOutput {
             .is_some_and(|c| c.prompt.is_some() && !c.done)
     }
     pub fn before_text(&self) -> bool {
-        self.active() && self.0.as_ref().is_some_and(|c| !c.displayed)
+        self.active()
+            && self
+                .0
+                .as_ref()
+                .is_some_and(|c| !c.displayed && !c.loading())
     }
     pub fn tool(&mut self) {
         if let Some(c) = &mut self.0 {
@@ -329,7 +351,7 @@ impl PublicOutput {
         }
     }
     pub async fn next(&mut self) -> Option<String> {
-        if !self.active() {
+        if !self.active() || self.0.as_ref().is_some_and(Cursor::loading) {
             return None;
         }
         let mut c = self.0.take()?;

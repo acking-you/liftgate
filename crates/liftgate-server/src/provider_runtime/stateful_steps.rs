@@ -1412,6 +1412,10 @@ where
                         } else {
                             let part = liftgate_recovery::History {
                                 messages: tail,
+                                // The fork exports the complete catalog and the CLI
+                                // discovers live tools over MCP. Repeating schemas in
+                                // the paste can push a short suffix past the limit.
+                                tools: &[],
                                 ..budget
                             }
                             .inline()

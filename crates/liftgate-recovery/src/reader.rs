@@ -21,7 +21,9 @@ enum State {
         parts: usize,
     },
     Confirming,
-    Complete,
+    Complete {
+        cursor: String,
+    },
     Revoked,
 }
 
@@ -78,21 +80,29 @@ impl Reader {
         ))
     }
 
+    pub const COMPLETE_TEXT: &'static str = "IMPORT_COMPLETE. All parts acknowledged. Continue the task. Do not repeat completed actions.";
+
+    /// The cursor is spent and cannot authorize another read. Its only
+    /// remaining use is matching the CLI's own final tool record.
+    pub fn confirmed_cursor(&self, value: &str) -> bool {
+        matches!(&*self.state(), State::Complete { cursor } if cursor == value)
+    }
+
     pub fn required(&self) -> bool {
-        !matches!(*self.state(), State::Idle | State::Complete)
+        !matches!(*self.state(), State::Idle | State::Complete { .. })
     }
 
     pub fn allows(&self, name: &str) -> bool {
         match *self.state() {
             State::Reading { .. } => name == READ_TOOL,
-            State::Idle | State::Complete => name != READ_TOOL,
+            State::Idle | State::Complete { .. } => name != READ_TOOL,
             State::Confirming | State::Revoked => false,
         }
     }
 
     pub(crate) fn revoke(&self) {
         let mut state = self.state();
-        if !matches!(*state, State::Idle | State::Complete) {
+        if !matches!(*state, State::Idle | State::Complete { .. }) {
             *state = State::Revoked;
         }
     }
@@ -165,7 +175,9 @@ impl Reader {
         {
             return Err(Failure::Expired);
         }
-        *state = State::Complete;
-        Ok("IMPORT_COMPLETE. All parts acknowledged. Continue the task. Do not repeat completed actions.".into())
+        *state = State::Complete {
+            cursor: next.to_owned(),
+        };
+        Ok(Self::COMPLETE_TEXT.into())
     }
 }

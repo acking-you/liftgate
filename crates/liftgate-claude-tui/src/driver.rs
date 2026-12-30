@@ -564,7 +564,7 @@ impl Session {
                         }
                         if self.screen.dialog() { return Err(Error::Unexpected); }
                         let guard = self.checkpoint.as_ref().and_then(crate::Checkpoint::tool_guard);
-                        output=self.transcript.output().await;
+                        output=self.transcript.output(self.registration.pending_reader()).await;
                         if cancel.is_cancelled() || commands.is_closed() || !commands.is_empty() || events.is_closed(){return Err(Error::Closed);}
                         self.registration.expect(expected, guard);
                         // One attempt. Never send a second Enter on a missing acknowledgement.
@@ -613,7 +613,11 @@ impl Session {
                                 if !cancel.is_cancelled(){send(&events, Event::Text(text,crate::BodySource::Display))?;}
                             }
                         }
-                        Hook::PreToolUse {..} if submitted => output.tool(),
+                        Hook::PreToolUse {tool_name, ..} if submitted => {
+                            if tool_name.strip_prefix("mcp__lg__") != Some(liftgate_recovery::READ_TOOL) {
+                                output.tool();
+                            }
+                        }
                         Hook::Stop {last_assistant_message} if submitted => display.stop(last_assistant_message),
                         Hook::StopFailure {error,error_details} => return Err(failure(&error, error_details.as_deref())),
                         Hook::Interrupt => return Err(Error::Interrupted),

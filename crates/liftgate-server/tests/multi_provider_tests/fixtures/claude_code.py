@@ -288,7 +288,10 @@ if forked and "soft threshold" in origin["messages"][0]["content"][0]["text"]:
     data=origin["messages"]
     if last[0]["text"]=="Earlier results received.":
         check("new lookups" in first and "end169" in first and "end165" not in first,"bad tool delta")
-        data+=json.loads(first[first.index("{"):])["messages"]
+        tail=json.loads(first[first.index("{"):])
+        check(len(origin["tools"])==66 and "catalog-marker" in json.dumps(origin["tools"]), "tool catalog missing from export")
+        check(not tail["tools"] and "catalog-marker" not in first, "pasted the archived tools twice")
+        data+=tail["messages"]
     else: check(last[0]["text"]=="All results received." and "Summarize those results." in first,"bad question delta")
     items=[p for m in data for p in m["content"]]
     calls=[p for p in items if p["type"]=="tool_call"]
@@ -364,11 +367,28 @@ if "read_lg_import" in first:
         params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":"replay"})
         replay=post(url,dict(jsonrpc="2.0",id=73,method="tools/call",params=params),mcp["headers"])
         check(replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"replayed completed tool")
-    if not name or "soft threshold" in data["messages"][0]["content"][0]["text"]:
-        (root/"harness-sid").write_text(sid)
-        with transcript.open("w") as stream:
-            print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
-            print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="large",usage=dict(output_tokens=11),stop_reason="end_turn"))),file=stream)
+    (root/"harness-sid").write_text(sid)
+    # No public output until the matching final call and successful result.
+    # The same completion text without either binding must be ignored.
+    with transcript.open("w") as stream:
+        def entry(role, **message):
+            print(json.dumps(dict(sessionId=sid,type=role,promptId="second",message=dict(role=role,**message))),file=stream)
+        def hidden():
+            entry("assistant",id="internal",stop_reason="tool_use",content=[dict(type="thinking",thinking="intermediate",signature="hidden")])
+        def receipt(call_id, error=False):
+            entry("user",content=[dict(type="tool_result",tool_use_id=call_id,is_error=error,content=[dict(type="text",text=result)])])
+        entry("user",content="bootstrap")
+        receipt(ident)
+        hidden()
+        value="wrong" if (root/"wrong-reader-cursor").exists() else cursor
+        entry("assistant",id="ack-call",stop_reason="tool_use",content=[dict(type="tool_use",id=ident,name="mcp__lg__read_lg_import",input=dict(cursor=value))])
+        receipt(ident,True)
+        entry("assistant",id="pre-ack",stop_reason="tool_use",content=[dict(type="thinking",thinking="hidden")])
+        receipt("unrelated" if (root/"wrong-reader-reply").exists() else ident)
+        hidden()
+        for _ in range(2):
+            entry("assistant",id="large",stop_reason="end_turn",content=[dict(type="thinking",thinking="Public progress.",signature="hidden")])
+        entry("assistant",id="large",usage=dict(output_tokens=11),stop_reason="end_turn",content=[dict(type="text",text="all fragments loaded")])
     display("large",0,"all fragments loaded",True)
     stop("all fragments loaded")
     if "soft threshold" in data["messages"][0]["content"][0]["text"]: harness_follow(read())

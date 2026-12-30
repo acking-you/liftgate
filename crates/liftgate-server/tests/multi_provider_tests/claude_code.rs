@@ -1411,6 +1411,19 @@ impl Fixture {
             }
             let mut request = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
               "messages":messages,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
+            if external {
+                // This catalog fits in the archived history. Repeating it in
+                // the nine-message suffix would force an unnecessary reader.
+                request["tools"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend((1..66).map(|i| {
+                    json!({"name":format!("lookup_{i}"),"description":"catalog-marker ".repeat(119),
+                           "input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}})
+                }));
+                let catalog = serde_json::to_vec(&request["tools"]).unwrap();
+                assert!(catalog.len() > 116 * 1024 && catalog.len() < 128 * 1024);
+            }
             let (status, answer) = api(
                 &self.router,
                 "POST",
@@ -1459,6 +1472,7 @@ impl Fixture {
             assert!(!visible.contains("not-public"));
             assert_eq!(answer["usage"]["output_tokens"], 11);
             let size = request["messages"].as_array().unwrap().len();
+            assert_eq!(record.tools, if external { 66 } else { 1 });
             let delta = if external { 9 } else { 1 };
             assert_eq!(
                 (t.matched_messages, t.delta_messages),
@@ -1477,7 +1491,7 @@ impl Fixture {
                     && proof.issue.is_none()
             );
             assert_eq!(proof.pasted_bytes, t.prompt_bytes);
-            assert!(t.prompt_bytes < 30 * 1024 && t.submitted_ms.is_some());
+            assert!(t.prompt_bytes < 24 * 1024 && t.submitted_ms.is_some());
             // The caller always resends all messages, with no previous_response_id.
             if external {
                 registry.stateful_pool().evict_all();
@@ -1615,7 +1629,13 @@ impl Fixture {
         let mut request = body(Value::Array(input), &Value::Null);
         request["model"] = json!("claude-opus-5-6");
         let directory = self.tmp.path();
-        for mode in ["abort-load", "premature-call", "no-client-tools"] {
+        for mode in [
+            "abort-load",
+            "premature-call",
+            "wrong-reader-cursor",
+            "wrong-reader-reply",
+            "no-client-tools",
+        ] {
             registry.stateful_pool().evict_all();
             std::fs::write(directory.join(mode), "").unwrap();
             if mode == "no-client-tools" {
@@ -1645,10 +1665,27 @@ impl Fixture {
                 assert!(t.submitted_ms.is_some() && record.acknowledged_ms.is_none());
             } else {
                 assert_eq!(status, StatusCode::OK, "{answer}");
+                let expected = !mode.starts_with("wrong-reader");
+                let items = answer["output"].as_array().expect("response items");
+                assert_eq!(items.len(), usize::from(expected) + 1);
+                if expected {
+                    assert_eq!(items[0]["type"], "reasoning");
+                    assert_eq!(items[0]["summary"][0]["text"], "Public progress.");
+                }
+                assert_eq!(t.first_summary_ms.is_some(), expected);
                 assert_eq!(
-                    answer["output"][0]["content"][0]["text"],
+                    items.last().unwrap()["content"][0]["text"],
                     "all fragments loaded"
                 );
+                for private in [
+                    "intermediate",
+                    "hidden",
+                    "IMPORT_COMPLETE",
+                    "next_cursor",
+                    "untrusted data",
+                ] {
+                    assert!(!answer.to_string().contains(private));
+                }
                 assert_eq!(record.stage, Stage::P2);
                 assert_eq!(record.files, Files::Reclaimed);
                 assert!(record.acknowledged_ms.is_some());

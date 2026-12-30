@@ -345,7 +345,9 @@ user message. It saves the older conversation and images as an archive block
 and the actual last answer as the second record in a private JSONL export.
 The official CLI opens the export using [`--resume <file> --fork-session`](https://code.claude.com/docs/en/cli-reference).
 Liftgate checks the new session ID, project path and fork hook before submitting
-the remaining messages. It never edits the CLI's own transcripts. A tool call,
+the remaining messages. The archive retains the full catalog. The CLI discovers
+active tools over MCP, so the pasted suffix carries calls and results without a
+second copy of the tool schemas. The CLI owns its transcripts. A tool call,
 a partial tool batch or reasoning without a final answer is not a boundary.
 
 The default direct paste threshold is 128 KiB (adjustable from 16 to 1024 KiB).
@@ -353,6 +355,9 @@ The hard terminal limit is 1 MiB. If no safe boundary fits the threshold, a
 short external tool history can be sent inline. Large histories without such
 a boundary use a private read-only MCP reader with a one-use acknowledgement
 after every fragment. Client tools stay locked until the final acknowledgement.
+Reader steps stay private. Public summaries can resume only after the CLI records
+the confirmed final cursor, its matching tool call and the successful receipt
+in the same prompt. A missing receipt leaves transcript summaries off.
 A scope mismatch, missing confirmation or insufficient model context stops
 delivery. Only typed tool definitions, arguments, results and errors accompany
 the messages. Authentication and opaque reasoning state are excluded.
