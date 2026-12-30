@@ -2,7 +2,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use liftgate_resumable_sessions::{
-    PreparedResumableSnapshot, ResumableSessionLedger, ResumableSessionRecord,
+    PreparedResumableSnapshot, ResumableSessionConfig, ResumableSessionLedger,
+    ResumableSessionRecord,
 };
 use liftgate_types::session_key::format_conversation_hash_hex;
 use serde_json::Map;
@@ -49,7 +50,14 @@ pub(super) fn record_from_idle_entry(entry: &IdleSessionEntry) -> ResumableSessi
             .map(format_conversation_hash_hex),
         post_turn_dialogue_hash_hex: format_conversation_hash_hex(&entry.post_turn_dialogue_hash),
         declared_tools: Arc::from(entry.declared_tools.as_slice()),
-        config: entry.resumable_config,
+        config: ResumableSessionConfig {
+            called_mcp_tools: entry.resumable_config.called_mcp_tools
+                || entry
+                    .mcp_handle
+                    .as_ref()
+                    .is_some_and(|handle| handle.was_called()),
+            ..entry.resumable_config
+        },
         last_context_used: entry.last_context_used,
         total_prompt_tokens: entry.total_prompt_tokens,
         total_cached_read_tokens: entry.total_cached_read_tokens,
