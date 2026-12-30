@@ -197,6 +197,29 @@ pub(super) async fn execute_stateful_dialect_turn(
         // recovery index. Never trust a client's bare conversation ID.
         req.codex_thread = Some(Arc::from(format!("lg-service/{}", link.scope)));
     }
+    if let Some(trace) = &recovery
+        && let Some(delay) = crate::quota::claude_retry_after_ms(
+            &telemetry.provider_registry(),
+            resolved.profile.id.as_str(),
+        )
+    {
+        trace.fail(Failure::Upstream);
+        return Err(reject_before_task(
+            telemetry,
+            &resolved,
+            protocol,
+            &req,
+            &response_id,
+            GatewayError::Acp {
+                source: AcpError::UpstreamRateLimited {
+                    model: resolved.profile.default_model.as_str().to_owned(),
+                    detail: "Claude Code subscription window exhausted before submission".into(),
+                    retry_after_ms: Some(delay),
+                    model_only: false,
+                },
+            },
+        ));
+    }
     prepare_driver_request(
         telemetry,
         &resolved,

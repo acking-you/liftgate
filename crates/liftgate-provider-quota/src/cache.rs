@@ -342,12 +342,14 @@ impl QuotaCache {
             && group.id == "claude-subscription"
         {
             let now = unix_now_ms();
-            if now.saturating_sub(seen.fetched_at_unix_ms) > OBSERVED_UNTIMED_MS {
-                return None;
-            }
-            group
-                .meters
-                .retain(|m| m.resets_at_unix_ms.is_some_and(|t| t > now));
+            // An exhausted window stops new CLI calls, so no later status line
+            // is guaranteed. Expire that refusal at its own advertised reset.
+            // Non-blocking observations retain the short dashboard lifetime.
+            let fresh = now.saturating_sub(seen.fetched_at_unix_ms) <= OBSERVED_UNTIMED_MS;
+            group.meters.retain(|m| {
+                m.resets_at_unix_ms.is_some_and(|t| t > now)
+                    && (fresh || m.status == liftgate_types::quota::MeterStatus::Exhausted)
+            });
             if group.meters.is_empty() {
                 return None;
             }

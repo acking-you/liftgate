@@ -87,7 +87,7 @@ pub(crate) fn observe_claude(
 ) {
     use liftgate_types::quota::{MeterStatus, QuotaGroup, QuotaMeter, RemainingFraction};
     let now = crate::telemetry::unix_timestamp_ms();
-    let meters: Vec<_> = [
+    let mut meters: Vec<_> = [
         ("five_hour", 300, observation.five_hour),
         ("seven_day", 10080, observation.seven_day),
     ]
@@ -95,7 +95,10 @@ pub(crate) fn observe_claude(
     .filter_map(|(id, minutes, window)| {
         let window = window?;
         let resets = window.resets_at.checked_mul(1000)?;
-        if resets <= now || !(0.0..=100.0).contains(&window.used_percentage) {
+        if resets <= now
+            || resets - now > u64::from(minutes) * 60_000 + 60_000
+            || !(0.0..=100.0).contains(&window.used_percentage)
+        {
             return None;
         }
         Some(QuotaMeter {
@@ -116,6 +119,21 @@ pub(crate) fn observe_claude(
     if meters.is_empty() {
         return;
     }
+    // A status line can contain just one window. It cannot clear a known
+    // refusal in the other one. Account changes invalidate the cache.
+    if let Some(last) = registry.quota_cache().observed(provider_id) {
+        for group in last.snapshot.groups {
+            if group.id == "claude-subscription" {
+                for meter in group.meters {
+                    if meter.status == MeterStatus::Exhausted
+                        && !meters.iter().any(|new| new.id == meter.id)
+                    {
+                        meters.push(meter);
+                    }
+                }
+            }
+        }
+    }
     let snapshot = QuotaSnapshot {
         blocked: meters.iter().any(|m| m.status == MeterStatus::Exhausted),
         groups: vec![QuotaGroup {
@@ -128,6 +146,25 @@ pub(crate) fn observe_claude(
     };
     record_quota_samples(telemetry, registry, [(provider_id, &snapshot, now)]);
     registry.quota_cache().observe(provider_id, snapshot, now);
+}
+
+/// A fixed /p/ route does not participate in provider ranking. Honor the
+/// actual signed-in instance's status line here too, before a PTY checkout.
+pub(crate) fn claude_retry_after_ms(registry: &ProviderRuntimeRegistry, id: &str) -> Option<u64> {
+    use liftgate_types::quota::MeterStatus;
+    let seen = registry.quota_cache().observed(id)?;
+    let now = crate::telemetry::unix_timestamp_ms();
+    seen.snapshot
+        .groups
+        .iter()
+        .filter(|g| g.id == "claude-subscription")
+        .flat_map(|g| &g.meters)
+        .filter(|m| {
+            matches!(m.id.as_str(), "five_hour" | "seven_day") && m.status == MeterStatus::Exhausted
+        })
+        .filter_map(|m| m.resets_at_unix_ms?.checked_sub(now))
+        .filter(|ms| *ms > 0)
+        .max()
 }
 
 /// What a quota read needs from the running gateway besides the registry.

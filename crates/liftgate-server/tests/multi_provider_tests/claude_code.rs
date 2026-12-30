@@ -13,7 +13,7 @@ async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_cal
     let test = Fixture::start().await;
     test.subscription_menu().await;
     let completed = test.responses_with_tools().await;
-    test.recovery(&completed).await;
+    let quota = test.recovery(&completed).await;
     test.image_and_broken_cache().await;
     test.account_and_branches().await;
     test.serial_calls().await;
@@ -24,6 +24,8 @@ async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_cal
     test.medium_history().await;
     test.public_summaries().await;
     test.fork_isolation().await;
+    // The real 429 also cools the instance for graph-based routing.
+    test.exhausted_window(quota).await;
 }
 
 fn body(input: Value, previous: &Value) -> Value {
@@ -295,7 +297,7 @@ impl Fixture {
         third["id"].clone()
     }
 
-    async fn recovery(&self, previous: &Value) {
+    async fn recovery(&self, previous: &Value) -> liftgate_provider_quota::LastGood {
         let uri = RESPONSES;
         let registry = self.telemetry.provider_registry();
         // A second pool with the same complete history shares the trusted cwd.
@@ -417,6 +419,50 @@ impl Fixture {
         assert_eq!(quota.snapshot.groups[0].meters.len(), 1);
         assert_eq!(quota.snapshot.groups[0].meters[0].window_mins, Some(300));
         registry.stateful_pool().evict_all();
+        quota
+    }
+
+    async fn exhausted_window(&self, quota: liftgate_provider_quota::LastGood) {
+        let registry = self.telemetry.provider_registry();
+        let ledger = self.ledger();
+        // Pinning an instance must not bypass its last subscription refusal.
+        // Active samples can expire without clearing an exhausted window.
+        let mut exhausted = quota.snapshot.clone();
+        exhausted.blocked = true;
+        exhausted.groups[0].meters[0].status = liftgate_types::quota::MeterStatus::Exhausted;
+        registry.quota_cache().observe(
+            "claude-code",
+            exhausted.clone(),
+            quota.fetched_at_unix_ms.saturating_sub(700_000),
+        );
+        let before = std::fs::read(&ledger).unwrap();
+        for (uri, payload) in [
+            (RESPONSES, Self::shared_body(json!("must not enter"))),
+            (
+                "/p/claude-code/v1/messages",
+                json!({
+                    "model":"claude-sonnet-5-5","stream":true,"max_tokens":16,
+                    "messages":[{"role":"user","content":"must not enter"}]
+                }),
+            ),
+        ] {
+            let (status, headers, error) =
+                api_with(&self.router, "POST", uri, &[], Some(payload)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{error}");
+            let seconds = headers["retry-after"]
+                .to_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+            assert!((1..=5401).contains(&seconds));
+            assert!(error.to_string().contains("window exhausted"));
+        }
+        assert_eq!(std::fs::read(&ledger).unwrap(), before);
+        exhausted.groups[0].meters[0].resets_at_unix_ms = Some(1);
+        registry
+            .quota_cache()
+            .observe("claude-code", exhausted, quota.fetched_at_unix_ms);
+        assert!(registry.quota_cache().observed("claude-code").is_none());
     }
 
     async fn lookup_reply(&self, request: &Value) -> Value {
