@@ -178,6 +178,18 @@ impl Login {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Last verified identity for passive quota display only. A turn must
+    /// still call `verify` before it uses the account or session history.
+    #[must_use]
+    pub fn verified_owner(&self) -> Option<[u8; 32]> {
+        let state = self.state();
+        let last = state.last.as_ref()?;
+        if state.retired || last.revoked() {
+            return None;
+        }
+        last.owner()
+    }
+
     pub fn retire(&self) {
         let mut state = self.state();
         state.retired = true;

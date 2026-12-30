@@ -1679,6 +1679,8 @@ export interface ProviderQuota {
   cached: boolean;
   /** Present when the gateway supports cache-only polls; `true` while it refreshes this instance in the background. */
   background_refresh?: boolean;
+  /** CLI readings are dated independently. Past resets are history only. */
+  last_windows?: Array<{ meter: QuotaMeter; sampled_at_unix_ms?: number | null }>;
   /** With `error` too: the newest read failed for a passing reason and this is the last good answer. */
   snapshot?: QuotaSnapshot | null;
   error?: { kind: QuotaFailureKind; message: string } | null;

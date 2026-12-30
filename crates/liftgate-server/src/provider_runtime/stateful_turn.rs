@@ -32,6 +32,37 @@ impl ClaudeAccess {
 }
 
 impl ProviderRuntimeRegistry {
+    /// A cold dashboard may match a private status-line snapshot to this
+    /// instance via the CLI's existing auth check. No turn or PTY is opened.
+    pub(crate) async fn claude_quota_owner(
+        &self,
+        id: &ProviderId,
+        cache_only: bool,
+        refresh: bool,
+    ) -> Option<[u8; 32]> {
+        let generation = self.catalog_generation(id);
+        let login = self.stateful_pool.claude_login(id.as_str(), generation)?;
+        let previous = login.verified_owner();
+        if cache_only || (previous.is_some() && !refresh) {
+            return previous;
+        }
+        let resolved = self
+            .core
+            .resolve_instance(
+                id,
+                liftgate_types::provider::ProviderRouteSource::Session,
+                None,
+                None,
+            )
+            .ok()?;
+        if resolved.catalog_generation != generation
+            || resolved.profile.driver != liftgate_types::provider::ProviderDriverKind::ClaudeCode
+        {
+            return None;
+        }
+        self.claude_access(&resolved).await.ok()?.login.owner()
+    }
+
     /// Validate the selected account before hydrating gateway-held history,
     /// matching an idle process or resuming a pending tool operation.
     async fn claude_access(

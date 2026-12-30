@@ -1,4 +1,4 @@
-//! Keep just the two reset times of an *exhausted* CLI subscription.
+//! Keep live refusals separate from the last two CLI readings for display.
 //! The opaque owner already covers the instance, directory, login epoch
 //! and account. A restart never authorizes using a previous login's limit.
 use std::{
@@ -7,7 +7,7 @@ use std::{
 };
 
 use liftgate_recovery::Failure;
-use liftgate_types::quota::{MeterStatus, QuotaMeter, RemainingFraction};
+use liftgate_types::quota::{MeterStatus, QuotaMeter, QuotaWindowObservation, RemainingFraction};
 use serde::{Deserialize, Serialize};
 
 const MAX: usize = 64;
@@ -16,20 +16,82 @@ const WINDOWS: [(&str, u32, Failure); 2] = [
     ("seven_day", 10080, Failure::SevenDayLimit),
 ];
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
+struct Sample {
+    at: u64,
+    remaining: RemainingFraction,
+    reset: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 struct Entry {
     owner: [u8; 32],
+    // Only this field can stop a request, including when upgrading v1.
     reset: [u64; 2],
+    #[serde(default)]
+    last: [Option<Sample>; 2],
+}
+
+fn valid(at: u64, reset: u64, minutes: u32) -> bool {
+    reset > at && reset - at <= u64::from(minutes + 1) * 60_000
+}
+
+fn meter(id: &str, minutes: u32, reset: u64, remaining: Option<RemainingFraction>) -> QuotaMeter {
+    let exhausted = remaining.is_none_or(|r| r.get() <= 0.0);
+    QuotaMeter {
+        id: id.into(),
+        label: None,
+        window_mins: Some(minutes),
+        remaining: remaining.or_else(|| RemainingFraction::from_used_percent(100.)),
+        resets_at_unix_ms: Some(reset),
+        status: if exhausted {
+            MeterStatus::Exhausted
+        } else {
+            MeterStatus::Active
+        },
+        note: None,
+    }
 }
 
 impl Entry {
     fn prune(&mut self, now: u64) -> bool {
-        for (reset, (_, minutes, _)) in self.reset.iter_mut().zip(WINDOWS) {
-            if *reset <= now || *reset - now > u64::from(minutes + 1) * 60_000 {
+        for ((reset, last), (_, minutes, _)) in
+            self.reset.iter_mut().zip(&mut self.last).zip(WINDOWS)
+        {
+            if !valid(now, *reset, minutes) {
                 *reset = 0;
             }
+            // Keep a completed window as *history*, never as evidence of
+            // today's allowance. Discard malformed or future measurements.
+            if last.is_some_and(|s| s.at == 0 || s.at > now || !valid(s.at, s.reset, minutes)) {
+                *last = None;
+            }
         }
-        self.reset != [0; 2]
+        self.reset != [0; 2] || self.last.iter().any(Option::is_some)
+    }
+
+    fn observations(mut self, now: u64) -> Vec<QuotaWindowObservation> {
+        self.prune(now);
+        self.reset
+            .into_iter()
+            .zip(self.last)
+            .zip(WINDOWS)
+            .filter_map(|((reset, sample), (id, minutes, _))| {
+                if reset > now {
+                    return Some(QuotaWindowObservation {
+                        meter: meter(id, minutes, reset, None),
+                        sampled_at_unix_ms: sample
+                            .filter(|s| s.reset == reset && s.remaining.get() <= 0.)
+                            .map(|s| s.at),
+                    });
+                }
+                let s = sample?;
+                Some(QuotaWindowObservation {
+                    meter: meter(id, minutes, s.reset, Some(s.remaining)),
+                    sampled_at_unix_ms: Some(s.at),
+                })
+            })
+            .collect()
     }
 }
 
@@ -62,7 +124,7 @@ impl ClaudeWindows {
                         return None;
                     }
                 }
-                liftgate_state_file::read_json_bounded(p, 32 * 1024)
+                liftgate_state_file::read_json_bounded(p, 64 * 1024)
                     .ok()
                     .flatten()
             })
@@ -79,6 +141,27 @@ impl ClaudeWindows {
         }
     }
 
+    pub(super) fn has_rows(&self) -> bool {
+        !self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rows
+            .is_empty()
+    }
+
+    pub(super) fn observations(&self, owner: [u8; 32], now: u64) -> Vec<QuotaWindowObservation> {
+        let row = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rows
+            .iter()
+            .copied()
+            .find(|row| row.owner == owner);
+        row.map(|row| row.observations(now)).unwrap_or_default()
+    }
+
     pub(super) fn blocked(&self, owner: [u8; 32], now: u64) -> Option<(u64, Failure)> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut row = *state.rows.iter().find(|row| row.owner == owner)?;
@@ -88,50 +171,62 @@ impl ClaudeWindows {
         row.reset
             .into_iter()
             .zip(WINDOWS)
+            .filter(|(reset, _)| *reset > now)
             .map(|(reset, (_, _, reason))| (reset, reason))
             .max_by_key(|(t, _)| *t)
     }
 
     // A delayed sample from another CLI cannot reopen a known closed window.
-    // Snapshot writes happen only on a transition, never in the request path.
+    // Persist readings off the request path. Do not date an absent window
+    // with the arrival time of the other window.
     pub(super) fn merge(&self, owner: [u8; 32], meters: &mut Vec<QuotaMeter>, now: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let old = state.rows.iter().copied().find(|row| row.owner == owner);
         let mut row = old.unwrap_or(Entry {
             owner,
             reset: [0; 2],
+            last: [None; 2],
         });
         row.prune(now);
-        for (reset, (id, minutes, _)) in row.reset.iter_mut().zip(WINDOWS) {
-            if let Some(m) = meters
-                .iter()
-                .find(|m| m.id == id && m.status == MeterStatus::Exhausted)
+        for ((reset, last), (id, minutes, _)) in
+            row.reset.iter_mut().zip(&mut row.last).zip(WINDOWS)
+        {
+            if let Some(m) = meters.iter().find(|m| m.id == id)
                 && let Some(t) = m.resets_at_unix_ms
-                && t > now
-                && t - now <= u64::from(minutes + 1) * 60_000
+                && valid(now, t, minutes)
             {
-                *reset = (*reset).max(t);
+                if m.status == MeterStatus::Exhausted {
+                    *reset = (*reset).max(t);
+                }
+                if let Some(remaining) = m.remaining
+                    && (*reset == 0 || (m.status == MeterStatus::Exhausted && t == *reset))
+                {
+                    *last = Some(Sample {
+                        at: now,
+                        remaining,
+                        reset: t,
+                    });
+                }
             }
             if *reset > now {
                 meters.retain(|m| m.id != id);
-                meters.push(QuotaMeter {
-                    id: id.into(),
-                    label: None,
-                    window_mins: Some(minutes),
-                    remaining: RemainingFraction::from_used_percent(100.),
-                    resets_at_unix_ms: Some(*reset),
-                    status: MeterStatus::Exhausted,
-                    note: None,
-                });
+                meters.push(meter(id, minutes, *reset, None));
             }
         }
-        if old == Some(row) || (old.is_none() && row.reset == [0; 2]) {
+        let keep = row.prune(now);
+        if old == Some(row) || (old.is_none() && !keep) {
             return;
         }
         state.rows.retain_mut(|v| v.owner != owner && v.prune(now));
-        if row.reset != [0; 2] {
+        if keep {
             if state.rows.len() >= MAX {
-                state.rows.remove(0);
+                if let Some(i) = state.rows.iter().position(|v| v.reset == [0; 2]) {
+                    state.rows.remove(i);
+                } else if row.reset == [0; 2] {
+                    return;
+                } else {
+                    state.rows.remove(0);
+                }
             }
             state.rows.push(row);
         }
@@ -170,8 +265,19 @@ mod tests {
     #[tokio::test]
     async fn restart_honors_only_verified_live_windows_for_the_original_login() {
         let root = tempfile::tempdir().unwrap();
-        let limits = ClaudeWindows::open(Some(root.path()));
         let now = crate::telemetry::unix_timestamp_ms();
+        // Older files only contain the two possible refusal deadlines.
+        let legacy = serde_json::json!([{"owner": vec![9_u8; 32], "reset": [now + 600_000, 0]}]);
+        liftgate_state_file::write_compact_json_private(
+            &root.path().join("claude-limits-v1.json"),
+            &legacy,
+        )
+        .unwrap();
+        let limits = ClaudeWindows::open(Some(root.path()));
+        let old = limits.observations([9; 32], now);
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].sampled_at_unix_ms, None);
+        assert_eq!(old[0].meter.status, MeterStatus::Exhausted);
         let meter = |id: &str, delay: u64| QuotaMeter {
             id: id.into(),
             label: None,
@@ -181,7 +287,18 @@ mod tests {
             status: MeterStatus::Exhausted,
             note: None,
         };
-        limits.merge([1; 32], &mut vec![meter("five_hour", 30_000)], now);
+        // A later status line reporting only the refusal must not re-date
+        // the weekly reading. Both precede the old ten-minute dashboard TTL.
+        let earlier = now - 3_600_000;
+        let mut weekly = meter("seven_day", 48 * 3_600_000);
+        weekly.status = MeterStatus::Active;
+        weekly.remaining = RemainingFraction::from_used_percent(44.);
+        limits.merge([1; 32], &mut vec![weekly.clone()], earlier);
+        limits.merge(
+            [1; 32],
+            &mut vec![meter("five_hour", 30_000)],
+            earlier + 1_000,
+        );
         limits.merge([2; 32], &mut vec![meter("seven_day", 60_000)], now);
         limits.merge([3; 32], &mut vec![meter("five_hour", 86_400_000)], now);
         let mut stale = meter("five_hour", 30_000);
@@ -208,5 +325,51 @@ mod tests {
         assert!(next.blocked([1; 32], now + 30_000).is_none());
         assert!(next.blocked([3; 32], now).is_none());
         assert!(next.blocked([4; 32], now).is_none());
+        assert!(next.observations([4; 32], now).is_empty());
+        let saved = next.observations([1; 32], now);
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].sampled_at_unix_ms, Some(earlier + 1_000));
+        assert_eq!(saved[1].sampled_at_unix_ms, Some(earlier));
+        assert_eq!(saved[1].meter.remaining, weekly.remaining);
+        use liftgate_types::provider::{ProviderDriverKind, ProviderId, ProviderProfileConfig};
+        let profile = ProviderProfileConfig::builtin(
+            ProviderId::claude_code(),
+            ProviderDriverKind::ClaudeCode,
+        );
+        let quota = |data| super::super::observed_quota(&profile, String::new(), None, data);
+        let dashboard = quota(saved.clone());
+        assert_eq!(dashboard.fetched_at_unix_ms, earlier + 1_000);
+        let live = dashboard.snapshot.unwrap();
+        assert!(live.blocked);
+        assert_eq!(live.groups[0].meters.len(), 2);
+        // Rendering a past reading cannot keep the expired refusal alive,
+        // nor can a page load create a new USD sample.
+        let mut ended = saved;
+        ended[0].meter.resets_at_unix_ms = Some(now - 1);
+        let dashboard = quota(ended.clone());
+        assert_eq!(dashboard.last_windows.len(), 2);
+        let live = dashboard.snapshot.as_ref().unwrap();
+        assert!(!live.blocked);
+        assert_eq!(live.groups[0].meters.len(), 1);
+        assert_eq!(live.groups[0].meters[0].id, "seven_day");
+        let report = liftgate_types::quota::QuotaReport {
+            providers: vec![dashboard],
+        };
+        assert_eq!(super::super::current_answers(&report).count(), 0);
+        ended[1].meter.resets_at_unix_ms = Some(now - 1);
+        let history = quota(ended);
+        assert!(history.snapshot.is_none() && history.error.is_none());
+        assert_eq!(history.last_windows.len(), 2);
+        let later = now + 30_001;
+        let mut fresh = meter("five_hour", 90_000);
+        fresh.remaining = RemainingFraction::from_used_percent(7.);
+        fresh.status = MeterStatus::Active;
+        let resumed = ClaudeWindows::open(None);
+        resumed.merge([1; 32], &mut vec![meter("five_hour", 30_000), weekly], now);
+        resumed.merge([1; 32], &mut vec![fresh.clone()], later);
+        let saved = resumed.observations([1; 32], later);
+        assert_eq!(saved[0].meter.remaining, fresh.remaining);
+        assert_eq!(saved[1].sampled_at_unix_ms, Some(now));
+        assert!(resumed.blocked([1; 32], later).is_none());
     }
 }

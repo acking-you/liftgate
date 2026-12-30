@@ -77,6 +77,16 @@ discovery rules as an unfiltered read, even with `refresh=1`. An untouched
 template can return a cached observation without launching a CLI. An explicit
 read for one provider can still start its CLI.
 
+For Claude Code the gateway reads the official CLI's status line during
+turns. `last_windows` holds the last reported `five_hour` and `seven_day`
+meters, each with its own `sampled_at_unix_ms` when known. Missing windows
+do not advance the other timestamp. A reset removes that meter from the
+live `snapshot`. A past reading stays in `last_windows` for display, even
+when both windows have ended and there is no live snapshot. It cannot block
+a turn or contribute another cost sample. A cold read may check the selected
+CLI login before displaying private readings. `cache_only=1` never starts
+a CLI. Neither read sends an inference request.
+
 ## Cache write duration
 
 Claude reports writes in `usage.cache_creation` for Messages and

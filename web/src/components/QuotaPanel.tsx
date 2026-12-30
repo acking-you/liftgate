@@ -130,7 +130,7 @@ function sharedOf(client: GatewayClient): ClientQuotas {
 
 /** An answer that only says "no plan quota here": its provider is left out. */
 function isSilent(quota: ProviderQuota): boolean {
-  return !quota.snapshot && !!quota.error && SILENT_FAILURES.has(quota.error.kind);
+  return !quota.snapshot && !quota.last_windows?.length && !!quota.error && SILENT_FAILURES.has(quota.error.kind);
 }
 
 function answeredRow(account: string, quota: ProviderQuota | null): Row {
@@ -225,7 +225,7 @@ function useProviderQuotas(targets: readonly Target[], gatewayVersion: string, w
               }
               mismatched.current.delete(id);
               // Failures that may pass (timeouts, a CLI signed out) are read again, never repainted.
-              if (quota === null || quota.snapshot || isSilent(quota)) memory.set(id, { account, quota });
+              if (quota === null || quota.snapshot || quota.last_windows?.length || isSilent(quota)) memory.set(id, { account, quota });
               else memory.delete(id);
               setRows((prev) => ({ ...prev, [id]: answeredRow(account, quota) }));
             },
@@ -448,13 +448,20 @@ function useRefreshAfterResets(resets: readonly Reset[], refresh: (ids: Readonly
   }, [key, rearm, refresh]);
 }
 
-/** Re-renders every minute so countdowns and the "updated" age stay current. */
-function useMinuteClock(): number {
+/** Tick locally, down to seconds in the final minute. No network polling. */
+function useMinuteClock(nextReset?: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), MINUTE);
-    return () => window.clearInterval(timer);
-  }, []);
+    const tick = () => setNow(Date.now());
+    const left = nextReset == null ? Infinity : nextReset - Date.now();
+    const delay = left <= 0 ? 0 : left <= MINUTE ? Math.min(1000, left) : Math.min(MINUTE, left - MINUTE);
+    const timer = window.setTimeout(tick, Math.max(1, delay));
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [now, nextReset]);
   return now;
 }
 
@@ -476,6 +483,7 @@ function windowLabel(meter: QuotaMeter, t: QuotaText): string {
 
 /** The two largest units: "3d 4h", "2h 5m", "12m". */
 function formatSpan(ms: number, t: QuotaText): string {
+  if (ms < MINUTE) return t.seconds(Math.max(1, Math.ceil(ms / 1000)));
   const total = Math.max(1, Math.round(ms / MINUTE));
   const d = Math.floor(total / 1440);
   const h = Math.floor((total % 1440) / 60);
@@ -487,6 +495,7 @@ function formatSpan(ms: number, t: QuotaText): string {
 
 /** Rounded down, so "1%" never hides a meter that is about to run out. */
 function formatShare(share: number): string {
+  if (share === 0) return "0%";
   // Snap float noise first (0.29 * 100 is 28.999…), then round down.
   const pct = Math.round(share * 1e6) / 1e4;
   if (pct >= 10) return `${Math.floor(pct)}%`;
@@ -636,6 +645,57 @@ function MeterLine({
   );
 }
 
+function windowDate(ms: number): string {
+  return `${new Date(ms).getFullYear()}-${formatDateTime(ms)}`;
+}
+
+/** Each window has a separate clock, including after only one is refreshed. */
+function SubscriptionWindows({
+  id, readings, estimates, now, t,
+}: {
+  id: string;
+  readings: NonNullable<ProviderQuota["last_windows"]>;
+  estimates: QuotaEstimateReport | null;
+  now: number;
+  t: QuotaText;
+}): React.JSX.Element {
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      {(["five_hour", "seven_day"] as const).map((key) => {
+        const sample = readings.find(({ meter }) => meter.id === key);
+        const label = key === "five_hour" ? t.window.h5 : t.window.weekly;
+        if (!sample) return (
+          <div key={key} className={cn(LINE_H, "flex items-center gap-3 text-[12px] text-fg-3")}>
+            <span>{label}</span><span>{t.pendingWindow}</span>
+          </div>
+        );
+        const { meter, sampled_at_unix_ms: at } = sample;
+        const reset = meter.resets_at_unix_ms ?? 0;
+        const previous = meter.remaining == null ? "—" : formatShare(meter.remaining);
+        const estimate = findEstimate(estimates, id, "claude-subscription", key);
+        return (
+          <div key={key} className="flex min-w-0 flex-col gap-1" data-quota-window={key}>
+            {reset > now ? (
+              <MeterLine meter={meter} now={now} t={t}
+                estimate={estimate?.resets_at_unix_ms === reset ? estimate : undefined} />
+            ) : (
+              <div className={cn(LINE_H, "flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-fg-3")}>
+                <span className="text-fg-2">{label}</span>
+                <span className="lg-num">{t.previousWindow(previous)}</span>
+                <span>{t.resetPassed}</span>
+              </div>
+            )}
+            <div className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 text-[11.5px] tabular-nums text-fg-3">
+              {!!at && <time dateTime={new Date(at).toISOString()}>{t.sampled(windowDate(at))}</time>}
+              {!!reset && <time dateTime={new Date(reset).toISOString()}>{t.resetTime(windowDate(reset))}</time>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function SkeletonLines({ label }: { label: string }): React.JSX.Element {
   return (
     <div className={STACK} role="status" aria-label={label}>
@@ -689,7 +749,10 @@ function ProviderRow({
     onlyGroup ? pace(onlyGroup.id) : null,
   ].filter((fact): fact is string => !!fact);
   // A block the meters already explain (a used-up window) needs no second mark.
-  const blocked = !!snap?.blocked;
+  const readings = quota?.last_windows;
+  const blocked = readings?.length
+    ? readings.some(({ meter }) => meter.status === "exhausted" && (meter.resets_at_unix_ms ?? 0) > now)
+    : !!snap?.blocked;
   // A failed re-read keeps the account's last good answer on screen, marked as not current:
   // the gateway's own (snapshot plus a passing error) or the last one it sent.
   const stale = row?.stale ?? (snap && quota?.error ? quota.error.message : null);
@@ -705,6 +768,8 @@ function ProviderRow({
         <span className="truncate text-fg-3">{t.changedHint}</span>
       </div>
     );
+  } else if (readings?.length) {
+    body = <SubscriptionWindows id={id} readings={readings} estimates={estimates} now={now} t={t} />;
   } else if (failure) {
     body = (
       <div className={cn(LINE_H, "flex min-w-0 items-center gap-2 text-[12px]")}>
@@ -834,8 +899,10 @@ export function useQuota(provider?: ProviderTelemetrySummary, watching = true): 
   const resets: Reset[] = [];
   for (const { id, row } of shown) {
     const quota = row?.quota;
+    if (quota && (quota.snapshot || quota.last_windows?.length) && quota.fetched_at_unix_ms > 0) {
+      fetchedAt = Math.min(fetchedAt, quota.fetched_at_unix_ms);
+    }
     if (!quota?.snapshot) continue;
-    fetchedAt = Math.min(fetchedAt, quota.fetched_at_unix_ms);
     for (const group of quota.snapshot.groups) {
       for (const meter of group.meters) {
         const at = meter.resets_at_unix_ms;
@@ -933,7 +1000,15 @@ function quotaNotes(quota: QuotaState, solo: boolean, now: number) {
 export function QuotaPanel({ quota, solo = false }: { quota: QuotaState; solo?: boolean }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.usage.quota;
-  const now = useMinuteClock();
+  const current = Date.now();
+  const next = quota.shown.reduce((first, { row }) => {
+    for (const { meter } of row?.quota?.last_windows ?? []) {
+      const at = meter.resets_at_unix_ms;
+      if (at && at > current) first = Math.min(first, at);
+    }
+    return first;
+  }, Infinity);
+  const now = useMinuteClock(next);
   // The Usage view explains the USD figures once; an instance's panel only shows them.
   const { priced, incomplete } = quotaNotes(quota, solo, now);
   return (
