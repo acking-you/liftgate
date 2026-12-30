@@ -350,6 +350,16 @@ active tools over MCP, so the pasted suffix carries calls and results without a
 second copy of the tool schemas. The CLI owns its transcripts. A tool call,
 a partial tool batch or reasoning without a final answer is not a boundary.
 
+Long tool exchanges can make even this suffix slow to display. When the
+structured suffix exceeds 32 KiB or the configured paste threshold, Liftgate
+can put argument and result strings of at least 512 bytes in a data table in
+the same archived user message. The submitted messages keep the user's text,
+call IDs, error flags, attachments and order. Each reference names a table
+entry by number, call ID and field. The data is already in the CLI context.
+This step requires no file tool, extra model turn or new permission. The
+original conversation still determines reuse and replay protection. The full
+data and reference overhead count toward the context limit.
+
 The default direct paste threshold is 128 KiB (adjustable from 16 to 1024 KiB).
 The hard terminal limit is 1 MiB. If no safe boundary fits the threshold, a
 short external tool history can be sent inline. Large histories without such

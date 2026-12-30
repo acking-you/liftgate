@@ -1378,16 +1378,19 @@ impl Fixture {
     async fn medium_history(&self) {
         use liftgate_recovery::{Files, Method, Reuse, Stage, Trigger};
         let registry = self.telemetry.provider_registry();
-        for external in [true, false] {
+        // A real reply can precede a long, still growing tool exchange.
+        // Cover a 100 KiB suffix and one larger than the direct paste budget.
+        for split in [119, 0, 141, 145] {
+            let external = split != 145;
             registry.stateful_pool().evict_all();
             let mut opening = vec![
-                json!({"type":"text","text":format!("long-delivery soft threshold {external} 🦀\r\ncontinued")}),
+                json!({"type":"text","text":format!("long-delivery soft threshold {split} 🦀\r\ncontinued")}),
             ];
             opening.extend((0..7).map(|_|json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}})));
             let mut messages = vec![json!({"role":"user","content":opening})];
             let mut id = 0;
             for turn in 0..145 {
-                if external && turn == 141 {
+                if turn == split {
                     messages
                         .push(json!({"role":"assistant","content":"Earlier results received."}));
                     messages.push(json!({"role":"user","content":"new lookups"}));
@@ -1413,7 +1416,7 @@ impl Fixture {
               "messages":messages,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
             if external {
                 // This catalog fits in the archived history. Repeating it in
-                // the nine-message suffix would force an unnecessary reader.
+                // a short suffix would force an unnecessary reader.
                 request["tools"]
                     .as_array_mut()
                     .unwrap()
@@ -1473,7 +1476,7 @@ impl Fixture {
             assert_eq!(answer["usage"]["output_tokens"], 11);
             let size = request["messages"].as_array().unwrap().len();
             assert_eq!(record.tools, if external { 66 } else { 1 });
-            let delta = if external { 9 } else { 1 };
+            let delta = 1 + 2 * (145 - split);
             assert_eq!(
                 (t.matched_messages, t.delta_messages),
                 (size - delta, delta)
@@ -1491,7 +1494,16 @@ impl Fixture {
                     && proof.issue.is_none()
             );
             assert_eq!(proof.pasted_bytes, t.prompt_bytes);
-            assert!(t.prompt_bytes < 24 * 1024 && t.submitted_ms.is_some());
+            let threshold = match split {
+                0 => 48 * 1024,
+                119 => 10 * 1024,
+                _ => 24 * 1024,
+            };
+            assert!(
+                t.prompt_bytes < threshold && t.submitted_ms.is_some(),
+                "split {split}: pasted {} bytes for {delta} messages",
+                t.prompt_bytes
+            );
             // The caller always resends all messages, with no previous_response_id.
             if external {
                 registry.stateful_pool().evict_all();

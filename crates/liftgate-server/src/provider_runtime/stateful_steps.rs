@@ -1370,14 +1370,17 @@ where
                 if prior_turns > 0 && over {
                     return Err(reject_import(Failure::InputLimit));
                 }
-                let boundary = liftgate_recovery::reply_boundary(&selected);
+                let full = liftgate_recovery::History {
+                    messages: &selected,
+                    ..budget
+                };
+                let plan = full.fork_plan();
+                let can_split = plan.is_some();
                 let eligible = prior_turns == 0
                     && access.login.owner().is_some()
                     && req.auxiliary_task.is_none();
                 let restore = prior_turns == 0
-                    && (importing
-                        || large
-                        || (eligible && boundary.is_some() && session.can_export()));
+                    && (importing || large || (eligible && can_split && session.can_export()));
                 if restore {
                     if !eligible {
                         return Err(reject_import(Failure::UnverifiedLogin));
@@ -1392,13 +1395,9 @@ where
                         _ => Trigger::Ordinary,
                     };
                     session.transfer(transfer);
-                    let full = liftgate_recovery::History {
-                        messages: &selected,
-                        ..budget
-                    };
                     let mut forked = false;
-                    if let Some(end) = boundary {
-                        let tail = &selected[end..];
+                    if let Some(mut plan) = plan {
+                        let tail = plan.delta();
                         let (mut prompt, images) = if let [only] = tail
                             && only.role == CanonicalRole::User
                             && only.parts.iter().all(|p| {
@@ -1410,26 +1409,17 @@ where
                             let (text, images, _) = render_stateful_prompt(tail, true, false);
                             (text, images)
                         } else {
-                            let part = liftgate_recovery::History {
-                                messages: tail,
-                                // The fork exports the complete catalog and the CLI
-                                // discovers live tools over MCP. Repeating schemas in
-                                // the paste can push a short suffix past the limit.
-                                tools: &[],
-                                ..budget
-                            }
-                            .inline()
-                            .map_err(reject_import)?;
+                            let part = plan.continuation(paste_limit).map_err(reject_import)?;
                             (part.text, import_images(part.images))
                         };
                         step(&mut prompt);
                         if liftgate_claude_tui::normalized_bytes(&prompt) <= paste_limit {
                             transfer.method = RecoveryMethod::TranscriptFork;
-                            transfer.matched_messages = end;
+                            transfer.matched_messages = selected.len() - tail.len();
                             transfer.delta_messages = tail.len();
                             session.transfer(transfer);
                             let export = session
-                                .fork(full, model, prepared.workspace())
+                                .fork(plan, model, prepared.workspace())
                                 .await
                                 .map_err(reject_import)?;
                             transfer.archived_images = export.images;
@@ -1458,7 +1448,7 @@ where
                                 };
                             }
                             transfer.method = RecoveryMethod::Reader;
-                            transfer.reuse = if boundary.is_some() {
+                            transfer.reuse = if can_split {
                                 Reuse::LargeDelta
                             } else {
                                 Reuse::NoTextBoundary

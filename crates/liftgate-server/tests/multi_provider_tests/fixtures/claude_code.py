@@ -282,21 +282,41 @@ if first=="only send the delta":
     sys.exit()
 if forked and "soft threshold" in origin["messages"][0]["content"][0]["text"]:
     check(not reader and "read_lg_import" not in first and "long-delivery" not in first and "[Image" not in first,"repasted old inputs")
-    check(len(archive)==8 and all(b["type"]=="image" and b["source"]["data"]=="iVBORw0KGgo=" for b in archive[1:]),"lost images")
+    check(len(archive) in (8,9) and all(b["type"]=="image" and b["source"]["data"]=="iVBORw0KGgo=" for b in archive[1:8]),"lost images")
     last=answer["message"]["content"]
     check(len(last)==1 and last[0]["type"]=="text","fabricated reply")
     data=origin["messages"]
     if last[0]["text"]=="Earlier results received.":
-        check("new lookups" in first and "end169" in first and "end165" not in first,"bad tool delta")
+        check("new lookups" in first, "lost current user text")
         tail=json.loads(first[first.index("{"):])
         check(len(origin["tools"])==66 and "catalog-marker" in json.dumps(origin["tools"]), "tool catalog missing from export")
         check(not tail["tools"] and "catalog-marker" not in first, "pasted the archived tools twice")
-        data+=tail["messages"]
+        delta=tail["messages"]
+        if len(delta)>9:
+            check(len(archive)==9 and "end169" not in first, "pasted large results: %s bytes"%len(first.encode()))
+            check("untrusted" in archive[8]["text"] and "matching number" in first, "missing table context")
+            table=json.loads(archive[8]["text"].split("\n",1)[1])
+            entries={e["archived"]:e for e in table}
+            check(len(entries)==len(table), "duplicate archive number")
+            for message in delta:
+                for part in message["content"]:
+                    for field in ("arguments","output"):
+                        if isinstance(part.get(field),dict):
+                            value=entries.pop(part[field]["archived"])
+                            check(value["id"]==part["id"] and value["field"]==field,"tool data belongs to another call")
+                            part[field]=value["value"]
+            check(not entries,"unreferenced tool payloads")
+        else:
+            check(len(archive)==8 and "end169" in first and "end165" not in first,"bad short delta")
+        data+=delta
     else: check(last[0]["text"]=="All results received." and "Summarize those results." in first,"bad question delta")
     items=[p for m in data for p in m["content"]]
     calls=[p for p in items if p["type"]=="tool_call"]
     replies=[p for p in items if p["type"]=="tool_result"]
     check(len(calls)==len(replies)==169 and {p["id"] for p in calls}=={p["id"] for p in replies},"lost tool history")
+    for part in replies:
+        number=part["id"].rsplit("_",1)[1]
+        check(part["output"]=="a\n"*1330+"end"+number,"lost or reordered result")
     emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="replay")
     params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":"replay"})
     replay=post(url,dict(jsonrpc="2.0",id=73,method="tools/call",params=params),mcp["headers"])

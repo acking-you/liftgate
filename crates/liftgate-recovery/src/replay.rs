@@ -62,15 +62,79 @@ pub(crate) struct Export {
     pub tokens: u64,
 }
 
+pub(crate) struct Appendix {
+    pub text: String,
+    pub extra_bytes: usize,
+}
+
+/// The suffix references and the export must come from the same validated
+/// conversation. Never accept a caller-provided appendix or split offset.
+pub struct ForkPlan<'a> {
+    pub(crate) history: History<'a>,
+    prefix: usize,
+    appendix: Option<Appendix>,
+}
+
+impl<'a> History<'a> {
+    pub fn fork_plan(self) -> Option<ForkPlan<'a>> {
+        Some(ForkPlan {
+            history: self,
+            prefix: reply_boundary(self.messages)?,
+            appendix: None,
+        })
+    }
+}
+
+impl<'a> ForkPlan<'a> {
+    pub fn delta(&self) -> &'a [CanonicalMessage] {
+        &self.history.messages[self.prefix..]
+    }
+
+    pub fn continuation(&mut self, paste_limit: usize) -> Result<Delivery, Failure> {
+        // Tool schemas are already in the export and available over MCP.
+        let (prompt, appendix) = History {
+            messages: self.delta(),
+            tools: &[],
+            ..self.history
+        }
+        .continuation(paste_limit)?;
+        self.appendix = appendix;
+        Ok(prompt)
+    }
+
+    pub(crate) fn export(self, model: &str, cwd: &Path, limit: u64) -> Result<Export, Failure> {
+        let Self {
+            history,
+            prefix,
+            appendix,
+        } = self;
+        history.export(prefix, appendix, model, cwd, limit)
+    }
+}
+
 impl History<'_> {
-    pub(crate) fn export(&self, model: &str, cwd: &Path, limit: u64) -> Result<Export, Failure> {
-        let prefix = reply_boundary(self.messages).ok_or(Failure::InvalidBatch)?;
+    fn export(
+        &self,
+        prefix: usize,
+        appendix: Option<Appendix>,
+        model: &str,
+        cwd: &Path,
+        limit: u64,
+    ) -> Result<Export, Failure> {
         let (previous, suffix) = self.messages.split_at(prefix);
         let (reply, old) = previous.split_last().ok_or(Failure::InvalidBatch)?;
         // Validate both sides and the whole separately. This forbids a pair
         // split by the proposed boundary as well as duplicates across it.
         let whole = self.restore(&self.encode(limit)?)?;
-        let tokens = whole.estimated_tokens;
+        let extra = appendix.as_ref().map_or(0, |data| data.extra_bytes);
+        let tokens = whole
+            .estimated_tokens
+            .saturating_add(extra.div_ceil(3) as u64);
+        if tokens.saturating_add(self.output_tokens.max(8192)) > self.context_tokens
+            || whole.text.len().saturating_add(extra) > self.input_bytes
+        {
+            return Err(Failure::ContextLimit);
+        }
         drop(whole);
         History {
             messages: suffix,
@@ -92,6 +156,9 @@ impl History<'_> {
         let count = images.len();
         for image in images {
             content.push(json!({"type":"image","source":{"type":"base64","media_type":image.media_type,"data":image.data}}));
+        }
+        if let Some(data) = appendix {
+            content.push(json!({"type":"text","text":data.text}));
         }
         let answer: Vec<_> = reply
             .parts

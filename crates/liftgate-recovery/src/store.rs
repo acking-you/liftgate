@@ -645,7 +645,7 @@ impl Session {
 
     pub async fn fork(
         &self,
-        history: History<'_>,
+        plan: crate::ForkPlan<'_>,
         model: &str,
         cwd: &std::path::Path,
     ) -> Result<crate::Replay, Failure> {
@@ -654,13 +654,14 @@ impl Session {
         let workspace = tokio::fs::canonicalize(cwd)
             .await
             .map_err(|_| Failure::Integrity)?;
+        let history = plan.history;
         let crate::replay::Export {
             bytes,
             answer_id,
             prefix,
             images,
             tokens,
-        } = history.export(model, &workspace, limit)?;
+        } = plan.export(model, &workspace, limit)?;
         let store = self.store.clone();
         let id = self.id.clone();
         let export_bytes = bytes.len() as u64;

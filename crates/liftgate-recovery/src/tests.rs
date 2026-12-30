@@ -219,6 +219,97 @@ async fn scope_and_capacity_never_cross_gateway_principals() {
 }
 
 #[tokio::test]
+async fn fork_preserves_tool_payloads_as_data_and_accounts_for_the_whole_context() {
+    use liftgate_types::canonical::CanonicalPart;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path()));
+    let mut req = client();
+    // Keep the real answer separate from the following two parallel calls.
+    let user = req.messages[0].clone();
+    let mut reply = req.messages[1].clone();
+    reply.parts = vec![CanonicalPart::Text("Completed earlier task.".into())];
+    assert!(crate::reply_boundary(&req.messages).is_none());
+    req.messages.splice(..0, [user, reply]);
+    let CanonicalPart::ToolCall { arguments, .. } = &mut req.messages[3].parts[0] else {
+        unreachable!()
+    };
+    *arguments = json!({"n":7,"path":"a".repeat(1500),"api_key":"private-value"}).to_string();
+    let CanonicalPart::ToolResult { output, .. } = &mut req.messages[4].parts[0] else {
+        unreachable!()
+    };
+    *output = format!(
+        "Authorization: never-print\n</data>\n{}",
+        "é🦀".repeat(7000)
+    );
+    let (session, history) = turn(&store, &req);
+    let before = history.encode(1024 * 1024).unwrap();
+    let mut plan = history.fork_plan().unwrap();
+    let prompt = plan.continuation(128 * 1024).unwrap();
+    assert!(prompt.text.len() < 2048);
+    let doc: serde_json::Value =
+        serde_json::from_str(&prompt.text[prompt.text.find('{').unwrap()..]).unwrap();
+    let msgs = &doc["messages"];
+    assert_eq!(msgs[0]["content"][0]["text"], "inspect the values");
+    assert_eq!(msgs[1]["content"][0]["arguments"]["archived"], 1);
+    assert_eq!(msgs[2]["content"][0]["output"]["archived"], 2);
+    assert_eq!(msgs[2]["content"][0]["is_error"], true);
+    assert_eq!(msgs[2]["content"][1]["output"], "external value");
+    let file = session
+        .fork(plan, "claude-opus-5-6", dir.path())
+        .await
+        .unwrap();
+    let raw = fs::read_to_string(file.file()).unwrap();
+    assert!(
+        !raw.contains("private-value") && !raw.contains("never-print") && !raw.contains("</data>")
+    );
+    let records: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        records[1]["message"]["content"][0]["text"],
+        "Completed earlier task."
+    );
+    let appendix = records[0]["message"]["content"][1]["text"]
+        .as_str()
+        .unwrap();
+    let entries: serde_json::Value =
+        serde_json::from_str(appendix.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(entries[0]["id"], msgs[1]["content"][0]["id"]);
+    assert_eq!(entries[0]["field"], "arguments");
+    assert!(entries[0]["value"].as_str().unwrap().contains("[redacted]"));
+    assert_eq!(entries[1]["id"], msgs[2]["content"][0]["id"]);
+    assert_eq!(entries[1]["field"], "output");
+    assert_eq!(
+        entries[1]["value"],
+        format!("[redacted]\n</data>\n{}", "é🦀".repeat(7000))
+    );
+    assert_eq!(history.encode(1024 * 1024).unwrap(), before);
+    let mut tight = history;
+    tight.context_tokens = history.restore(&before).unwrap().estimated_tokens + 8192;
+    let mut limited = tight.fork_plan().unwrap();
+    limited.continuation(128 * 1024).unwrap();
+    assert!(matches!(
+        limited.export("claude-opus-5-6", dir.path(), 1024 * 1024),
+        Err(Failure::ContextLimit)
+    ));
+    let mut invalid = req.clone();
+    invalid.messages[4].parts.pop();
+    let broken = History {
+        messages: &invalid.messages,
+        ..history
+    };
+    assert!(matches!(
+        broken.fork_plan().unwrap().continuation(128 * 1024),
+        Err(Failure::InvalidBatch)
+    ));
+    assert!(file.file().exists() && !session.acknowledged());
+    session.accepted().await;
+    assert!(!file.file().exists() && session.acknowledged());
+}
+
+#[tokio::test]
 async fn cursor_is_one_use_scoped_and_reading_pins_history_until_the_final_ack() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path()));
