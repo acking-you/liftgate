@@ -87,6 +87,14 @@ fn maybe_strip_billing(input: &str, strip_billing: bool) -> std::borrow::Cow<'_,
     }
 }
 
+/// Whether a cold replay can send this whole conversation in one ACP prompt, next to the largest
+/// tool directive. Otherwise the replay shortens tool results and leaves out early turns.
+/// An upper estimate from the part lengths, so nothing is rendered.
+#[must_use]
+pub fn full_history_fits_one_prompt(messages: &[CanonicalMessage]) -> bool {
+    estimate_raw_prompt_bytes(&[], messages) <= MAX_ACP_PROMPT_TEXT_BYTES - MAX_TOOL_DIRECTIVE_BYTES
+}
+
 /// Converts a slice of `CanonicalMessage` turns into ACP `AcpPromptBlock`s.
 ///
 /// When `is_full_history_replay` is true and there are prior turns before the latest turn,

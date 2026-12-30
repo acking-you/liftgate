@@ -25,9 +25,10 @@ use liftgate_types::{
         build_mcp_virtualized_tools_delta_xml_with_spill,
         build_session_system_append_for_mcp_with_spill_sink,
         build_session_system_append_with_spill_sink, compute_routing_plan,
-        format_conversation_hash_hex, hash_conversation_state, hash_conversation_with_reply,
-        hash_dialogue_state, hash_dialogue_with_reply, is_code_mode_orchestrator_tool,
-        scrub_terminal_control_noise, strip_billing_noise, truncate_head_tail_lines_with_spill,
+        format_conversation_hash_hex, full_history_fits_one_prompt, hash_conversation_state,
+        hash_conversation_with_reply, hash_dialogue_state, hash_dialogue_with_reply,
+        is_code_mode_orchestrator_tool, scrub_terminal_control_noise, strip_billing_noise,
+        truncate_head_tail_lines_with_spill,
     },
     telemetry::{
         ClientToolTransport, LowCacheRoutingStrategy, TaskProtocol, ToolCallErrorKind,

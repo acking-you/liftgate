@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Switching models with `/model` in `lg cc` no longer cuts GPT and Grok to a 200K context window. They now keep the window Liftgate advertises, as they do when you start with them. The model you start with also keeps its window when Claude Fable, Opus, Sonnet and Haiku 5.x are all on the menu, and Claude models listed per account (`model@instance`) no longer take the window of the model you start with. After a switch, these models use the same default effort as a direct start. [#196](https://github.com/acking-you/liftgate/issues/196)
+- After an idle cleanup, an update or a restart, an Antigravity conversation with earlier tool calls no longer keeps calling tools under the old MCP server name, which `agy` refuses. If the history fits in one prompt (about 128 KB of text), Liftgate starts a new session from it. The first turn then costs more uncached input. A longer conversation is still restored in full and only told the new name. [#198](https://github.com/acking-you/liftgate/pull/198)
 
 ## [0.3.70] - 2026-12-29
 
