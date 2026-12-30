@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use liftgate_state_file::{StateFileError, read_json_bounded, update_json_private_bounded};
 use tokio_util::sync::CancellationToken;
@@ -46,9 +46,27 @@ struct Access {
     subscription: Subscription,
     stop: CancellationToken,
     submission: Mutex<()>,
+    exhausted: tokio::sync::watch::Sender<Option<(u64, liftgate_recovery::Failure)>>,
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
 }
 
 impl SignIn {
+    fn new(subscription: Subscription) -> Self {
+        Self(Arc::new(Access {
+            subscription,
+            stop: CancellationToken::new(),
+            submission: Mutex::new(()),
+            exhausted: tokio::sync::watch::channel(None).0,
+        }))
+    }
+
     pub fn owner(&self) -> Option<[u8; 32]> {
         self.0.subscription.owner
     }
@@ -82,25 +100,58 @@ impl SignIn {
         Err(Error::SignInChanged)
     }
 
-    /// Never hold this across an await. Only the actual handoff belongs here.
-    pub fn deliver<T>(&self, send: impl FnOnce() -> T) -> Result<T, Error> {
-        let _guard = self
-            .0
+    fn submission(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.0
             .submission
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The authenticated status hook and the actual handoff share one
+    /// ordering, even when they belong to different terminals of this login.
+    pub fn pause_submissions(&self, reset_ms: u64, reason: liftgate_recovery::Failure) {
+        let _guard = self.submission();
+        if !self.revoked() {
+            self.0.exhausted.send_if_modified(|current| {
+                if current.is_some_and(|(until, _)| until >= reset_ms) {
+                    return false;
+                }
+                *current = Some((reset_ms, reason));
+                true
+            });
+        }
+    }
+
+    pub fn blocked(&self, now_ms: u64) -> Option<(u64, liftgate_recovery::Failure)> {
+        self.0
+            .exhausted
+            .borrow()
+            .filter(|(until, _)| *until > now_ms)
+    }
+
+    // Only race this with pre-submission work. A submitted turn may still
+    // finish, including the turn which consumed the last available credit.
+    pub async fn exhausted(&self) {
+        let mut rx = self.0.exhausted.subscribe();
+        let _ = rx
+            .wait_for(|v| v.is_some_and(|(until, _)| until > unix_ms()))
+            .await;
+    }
+
+    /// Never hold this across an await. Only the actual handoff belongs here.
+    pub fn deliver<T>(&self, send: impl FnOnce() -> T) -> Result<T, Error> {
+        let _guard = self.submission();
         if self.revoked() {
             return Err(Error::SignInChanged);
+        }
+        if self.blocked(unix_ms()).is_some() {
+            return Err(Error::RateLimit);
         }
         Ok(send())
     }
 
     fn revoke(&self) {
-        let _guard = self
-            .0
-            .submission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.submission();
         self.0.stop.cancel();
     }
 }
@@ -181,11 +232,7 @@ impl Login {
                 return Err(Error::SignInChanged);
             }
         }
-        let sign_in = SignIn(Arc::new(Access {
-            subscription: observed?,
-            stop: CancellationToken::new(),
-            submission: Mutex::new(()),
-        }));
+        let sign_in = SignIn::new(observed?);
         state.last = Some(sign_in.clone());
         Ok(sign_in)
     }

@@ -777,6 +777,7 @@ where
                 take_calls_from(Some(Arc::clone(&attached.handle)));
 
                 let parked_len = attached.parked_calls.len();
+                let mut claude_replies = Vec::new();
                 for (idx, parked) in attached.parked_calls.drain(..).enumerate() {
                     let target_stem = normalize_tool_call_stem(&parked.call_id);
                     let matched = tool_outputs
@@ -862,17 +863,28 @@ where
                             mime_type: img.media_type.clone(),
                         });
                     }
-                    let send = || parked.reply_tx.send(McpToolCallReply { content, is_error });
-                    if let Some(access) = claude {
-                        use liftgate_provider_stateful::claude::failure;
-                        access
-                            .login
-                            .deliver(send)
-                            .map_err(failure)?
-                            .map_err(|_| failure(liftgate_claude_tui::Error::Closed))?;
+                    let reply = McpToolCallReply { content, is_error };
+                    if claude.is_some() {
+                        claude_replies.push((parked.reply_tx, reply));
                     } else {
-                        let _ = send();
+                        let _ = parked.reply_tx.send(reply);
                     }
+                }
+                // A quota change must not split one batch of parallel results.
+                // Finish all async rendering before taking the handoff lock.
+                if let Some(access) = claude
+                    && !claude_replies.is_empty()
+                {
+                    use liftgate_provider_stateful::claude::failure;
+                    access
+                        .login
+                        .deliver(|| {
+                            claude_replies
+                                .into_iter()
+                                .try_for_each(|(tx, reply)| tx.send(reply).map_err(|_| ()))
+                        })
+                        .map_err(failure)?
+                        .map_err(|()| failure(liftgate_claude_tui::Error::Closed))?;
                 }
                 if parked_len != 0
                     && let Some(tools) = &attached.handle.claude_observations
@@ -1267,6 +1279,7 @@ where
                 let lease = tokio::select! {
                     biased;
                     () = stop.cancelled() => return Err(claude::failure(liftgate_claude_tui::Error::Interrupted)),
+                    () = access.login.exhausted() => return Err(claude::failure(liftgate_claude_tui::Error::RateLimit)),
                     reserved = pool.reserve_claude_until(provider_id,grace) => reserved,
                 };
                 let reservation = lease.ok_or_else(|| {
@@ -1283,6 +1296,7 @@ where
                 let starting = tokio::select! {
                     biased;
                     () = stop.cancelled() => return Err(claude::failure(liftgate_claude_tui::Error::Interrupted)),
+                    () = access.login.exhausted() => return Err(claude::failure(liftgate_claude_tui::Error::RateLimit)),
                     guard = STARTING.lock() => guard,
                 };
                 let worker = liftgate_resource_budget::WorkerPermit::acquire_or_reclaim(async {
@@ -1322,6 +1336,10 @@ where
                     )
                     .scoped(req.recovery.as_ref().map(|r| r.scope.as_str()))
                 });
+                let weak = telemetry.clone();
+                let provider = ProviderId::try_new(provider_id)
+                    .map_err(|_| claude::failure(liftgate_claude_tui::Error::Isolation))?;
+                let active_login = access.login.clone();
                 let launch = liftgate_claude_tui::Launch {
                     resume,
                     hooks,
@@ -1337,7 +1355,22 @@ where
                         .first()
                         .and_then(|m| m.url.clone())
                         .zip(claude_tools.clone()),
-                    observation: watch::channel(None).0,
+                    observation: Arc::new(move |sample| {
+                        if let Some(hub) = weak.upgrade() {
+                            let registry = hub.provider_registry();
+                            if !active_login.revoked()
+                                && registry.catalog_generation(&provider) == account_generation
+                            {
+                                crate::quota::observe_claude(
+                                    &hub,
+                                    &registry,
+                                    provider.as_str(),
+                                    &active_login,
+                                    sample,
+                                );
+                            }
+                        }
+                    }),
                 };
                 let mut prepared = liftgate_claude_tui::Session::prepare(launch)
                     .await
@@ -1499,40 +1532,17 @@ where
                 if transfer.prompt_bytes > transfer.input_limit {
                     return Err(reject_import(Failure::InputLimit));
                 }
-                let weak = telemetry.clone();
-                let provider = ProviderId::try_new(provider_id)
-                    .map_err(|_| claude::failure(liftgate_claude_tui::Error::Isolation))?;
-                let active_login = access.login.clone();
-                let (peer, handle) = claude::open(
-                    prepared,
-                    spawn_cfg.max_line_bytes,
-                    (reservation, worker),
-                    move |sample| {
-                        if let Some(hub) = weak.upgrade() {
-                            let registry = hub.provider_registry();
-                            if !active_login.revoked()
-                                && registry.catalog_generation(&provider) == account_generation
+                let (peer, handle) =
+                    claude::open(prepared, spawn_cfg.max_line_bytes, (reservation, worker))
+                        .await
+                        .map_err(|err| {
+                            if transfer.method == RecoveryMethod::TranscriptFork
+                                && matches!(err, liftgate_claude_tui::Error::Resume)
                             {
-                                crate::quota::observe_claude(
-                                    &hub,
-                                    &registry,
-                                    provider.as_str(),
-                                    active_login.owner(),
-                                    sample,
-                                );
+                                session.fail(Failure::UnverifiedFork);
                             }
-                        }
-                    },
-                )
-                .await
-                .map_err(|err| {
-                    if transfer.method == RecoveryMethod::TranscriptFork
-                        && matches!(err, liftgate_claude_tui::Error::Resume)
-                    {
-                        session.fail(Failure::UnverifiedFork);
-                    }
-                    claude::failure(err)
-                })?;
+                            claude::failure(err)
+                        })?;
                 access
                     .login
                     .confirm(&access.installation, provider_id)

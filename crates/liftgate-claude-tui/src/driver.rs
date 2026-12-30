@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use liftgate_headless_pty::{HeadlessPtyError, HeadlessPtySession, PtyEvent};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +32,7 @@ pub struct Launch {
     pub system: String,
     pub code_mode: bool,
     pub mcp: Option<(String, ToolObservations)>,
-    pub observation: watch::Sender<Option<Observation>>,
+    pub observation: std::sync::Arc<dyn Fn(Observation) + Send + Sync>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -106,7 +106,6 @@ pub struct Session {
     observed_model: bool,
     mode_confirmed: bool,
     started: bool,
-    observation: watch::Sender<Option<Observation>>,
     transcript: crate::usage::Transcript,
     usage_tap: crate::UsageTap,
     usage_rx: mpsc::Receiver<crate::usage::Reply>,
@@ -116,9 +115,11 @@ pub struct Session {
 impl Session {
     pub async fn start(prepared: Prepared) -> Result<Self, Error> {
         let stop = prepared.launch.stop.clone();
+        let login = prepared.launch.sign_in.clone();
         tokio::select! {
             biased;
             () = stop.cancelled() => Err(Error::Interrupted),
+            () = login.exhausted() => Err(Error::RateLimit),
             result = Self::open(prepared) => result,
         }
     }
@@ -184,6 +185,7 @@ impl Session {
             mode.enabled(),
             launch.stop.clone(),
             launch.mcp.as_ref().map(|(_, obs)| obs.clone()),
+            launch.observation.clone(),
         )?;
         let files = Files::create(mode, launch.installation.work_root()).await?;
         let config = files
@@ -239,7 +241,6 @@ impl Session {
             observed_model: false,
             mode_confirmed: false,
             started: false,
-            observation: launch.observation,
             last_turn: None,
         };
         timeout(START, session.ready())
@@ -273,12 +274,7 @@ impl Session {
 
     fn observe(&mut self, event: Callback) -> Result<Option<Hook>, Error> {
         let model = match event {
-            Callback::Status { model, limits } => {
-                if let Some(limits) = limits {
-                    self.observation.send_replace(Some(limits));
-                }
-                Some(model.id)
-            }
+            Callback::Status { model, .. } => Some(model.id),
             Callback::Hook(Hook::SessionStart {
                 model,
                 transcript_path,
@@ -567,11 +563,16 @@ impl Session {
                 cmd = commands.recv() => match cmd {
                     Some(Command::Submit {text,images}) if !active => {
                         monitor.start();
+                        let login = self.sign_in.clone();
                         let prepared = tokio::select! {
                             biased;
                             () = cancel.cancelled() => {
                                 monitor.prepared(false);
                                 return Err(if self.registration.failed(){ Error::Delivery } else { Error::Interrupted });
+                            },
+                            () = login.exhausted() => {
+                                monitor.prepared(false);
+                                return Err(Error::RateLimit);
                             },
                             result = timeout(PASTE, self.prepare_input(&text, images)) => result,
                         };

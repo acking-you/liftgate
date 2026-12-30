@@ -115,6 +115,18 @@ def read():
             if pasted == "exit during paste":
                 check(resuming, "lost session before paste")
                 sys.exit()
+            if (root / "quota-paste").exists():
+                with socket.socket(socket.AF_UNIX) as signal:
+                    signal.connect(str(root / "quota-paste"))
+                    check(signal.recv(1)==b"!", "quota barrier")
+                    pending = post(hook["url"],dict(session_id=sid,model={"id":opt("--model")},rate_limits={
+                        "five_hour":{"used_percentage":100,"resets_at":int(time.time())+600},
+                        "seven_day":{"used_percentage":56,"resets_at":int(time.time())+86400},
+                    }),dict(hook["headers"],**{"X-Lg-Status":"1"}),wait=False)
+                    try:
+                        while block := os.read(0,4096): check(b"\r" not in block, "submitted after exhaustion")
+                    except OSError: pass
+                sys.exit()
             sys.stdout.write("\r\n" + pasted.replace("\n","\r\n"))
             sys.stdout.flush()
     if image: check(not image.parent.exists() and not list(work.iterdir()), "attachment retained")
@@ -158,6 +170,10 @@ wrong_source = (root / "wrong-source").exists()
 wrong_fork=(root/"wrong-fork").exists()
 if wrong_fork: check(forked,"did not try verified fork")
 if wrong_source: check(resuming, "missing second resume")
+if forked and "soft threshold 141" in archive[0]["text"]:
+    # A native resume redraw can be much larger than the submitted delta.
+    sys.stdout.buffer.write((b"\r" + b"x" * 99) * 8192 + b"\033[2J\033[H")
+    sys.stdout.buffer.flush()
 emit("SessionStart",source="fork" if forked and not wrong_fork else "resume" if resuming and not wrong_source else "startup",model=opt("--model"),transcript_path=str(transcript))
 if wrong_source or wrong_fork:
     ready()

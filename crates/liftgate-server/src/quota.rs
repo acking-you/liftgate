@@ -86,7 +86,7 @@ pub(crate) fn observe_claude(
     telemetry: &TelemetryHub,
     registry: &ProviderRuntimeRegistry,
     provider_id: &str,
-    owner: Option<[u8; 32]>,
+    login: &liftgate_claude_tui::SignIn,
     observation: liftgate_claude_tui::Observation,
 ) {
     use liftgate_types::quota::{MeterStatus, QuotaGroup, QuotaMeter, RemainingFraction};
@@ -123,6 +123,11 @@ pub(crate) fn observe_claude(
     if meters.is_empty() {
         return;
     }
+    // Stop queued submissions first. The cache and durable record also
+    // serve later requests, including after a process restart.
+    if let Some((until, reason)) = meters.iter().filter_map(claude_limit).max_by_key(|v| v.0) {
+        login.pause_submissions(until, reason);
+    }
     // A status line can contain just one window. It cannot clear a known
     // refusal in the other one. Account changes invalidate the cache.
     if let Some(last) = registry.quota_cache().observed(provider_id) {
@@ -138,7 +143,7 @@ pub(crate) fn observe_claude(
             }
         }
     }
-    if let Some(owner) = owner {
+    if let Some(owner) = login.owner() {
         registry.claude_windows.merge(owner, &mut meters, now);
     }
     let snapshot = QuotaSnapshot {
@@ -155,14 +160,27 @@ pub(crate) fn observe_claude(
     registry.quota_cache().observe(provider_id, snapshot, now);
 }
 
+fn claude_limit(
+    m: &liftgate_types::quota::QuotaMeter,
+) -> Option<(u64, liftgate_recovery::Failure)> {
+    if m.status != liftgate_types::quota::MeterStatus::Exhausted {
+        return None;
+    }
+    let window = match m.id.as_str() {
+        "five_hour" => liftgate_recovery::Failure::FiveHourLimit,
+        "seven_day" => liftgate_recovery::Failure::SevenDayLimit,
+        _ => return None,
+    };
+    Some((m.resets_at_unix_ms?, window))
+}
+
 /// A fixed /p/ route does not participate in provider ranking. Honor the
 /// actual signed-in instance's status line here too, before a PTY checkout.
 pub(crate) fn claude_retry_after_ms(
     registry: &ProviderRuntimeRegistry,
     id: &str,
-    owner: Option<[u8; 32]>,
+    login: Option<&liftgate_claude_tui::SignIn>,
 ) -> Option<(u64, liftgate_recovery::Failure)> {
-    use liftgate_types::quota::MeterStatus;
     let now = crate::telemetry::unix_timestamp_ms();
     let seen = registry.quota_cache().observed(id);
     let current = seen
@@ -174,17 +192,13 @@ pub(crate) fn claude_retry_after_ms(
                 .filter(|g| g.id == "claude-subscription")
                 .flat_map(|g| &g.meters)
         })
-        .filter(|m| m.status == MeterStatus::Exhausted)
-        .filter_map(|m| {
-            let reset = m.resets_at_unix_ms?;
-            let window = match m.id.as_str() {
-                "five_hour" => liftgate_recovery::Failure::FiveHourLimit,
-                "seven_day" => liftgate_recovery::Failure::SevenDayLimit,
-                _ => return None,
-            };
-            Some((reset, window))
-        })
-        .chain(owner.and_then(|o| registry.claude_windows.blocked(o, now)))
+        .filter_map(claude_limit)
+        .chain(login.and_then(|l| l.blocked(now)))
+        .chain(
+            login
+                .and_then(|l| l.owner())
+                .and_then(|o| registry.claude_windows.blocked(o, now)),
+        )
         .filter(|(t, _)| *t > now)
         .max_by_key(|(t, _)| *t)?;
     Some((current.0 - now, current.1))

@@ -127,7 +127,11 @@ impl Files {
         cfg.env_set.push(("CLAUDE_CODE_SHELL_PREFIX".into(), guard));
         cfg.rows = input::ROWS;
         cfg.cols = input::COLS;
-        cfg.max_output_bytes = 256 * 1024;
+        // --resume can redraw the historical transcript before the first
+        // prompt. Bound that transient backlog separately from pasted input.
+        if matches!(source, Source::Resume | Source::Fork(_)) {
+            cfg.max_output_bytes = 2 * 1024 * 1024;
+        }
         cfg.args.push("--disable-slash-commands".into());
         if let Source::Fork(path) = source {
             let name = path

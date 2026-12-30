@@ -54,6 +54,7 @@ pub(super) async fn handoff<B: AcpBackend>(
     };
     let registry = state.telemetry.provider_registry();
     let store = registry.recovery();
+    let messages = req.uri().path().ends_with("/messages");
     let Some(_admission) = store.admit(&link.id) else {
         return StatusCode::CONFLICT.into_response();
     };
@@ -75,13 +76,45 @@ pub(super) async fn handoff<B: AcpBackend>(
         && encoded.len() <= 4096
         && let Ok(value) = HeaderValue::from_bytes(&encoded)
     {
-        if response.status() == StatusCode::TOO_MANY_REQUESTS {
-            let window = match row.failure {
-                Some(Failure::FiveHourLimit) => Some("five_hour"),
-                Some(Failure::SevenDayLimit) => Some("seven_day"),
-                _ => None,
-            };
-            if let Some(window) = window {
+        let window = match row.failure {
+            Some(Failure::FiveHourLimit) => Some("five_hour"),
+            Some(Failure::SevenDayLimit) => Some("seven_day"),
+            _ => None,
+        };
+        if let Some(window) = window {
+            // No SSE bytes have left the handoff middleware yet. A cold
+            // launch can lose its quota after the stream was constructed.
+            // Never turn an uncertain or submitted attempt into a safe retry.
+            if streamed
+                && response.status().is_success()
+                && row.acknowledged_ms.is_none()
+                && row.transfer.submitted_ms.is_none()
+                && !row
+                    .transfer
+                    .terminal
+                    .is_some_and(|t| t.enter_sent || t.hook_received)
+                && let Some(delay) = row
+                    .transfer
+                    .quota_reset_ms
+                    .and_then(|t| t.checked_sub(crate::telemetry::unix_timestamp_ms()))
+                    .filter(|ms| *ms > 0)
+            {
+                let error = GatewayError::Acp {
+                    source: AcpError::UpstreamRateLimited {
+                        model: row.model,
+                        detail: "Claude Code subscription window exhausted before submission"
+                            .into(),
+                        retry_after_ms: Some(delay),
+                        model_only: false,
+                    },
+                };
+                response = if messages {
+                    error.into_anthropic_response()
+                } else {
+                    error.into_openai_response()
+                };
+            }
+            if response.status() == StatusCode::TOO_MANY_REQUESTS {
                 response
                     .headers_mut()
                     .insert("x-lg-quota-window", HeaderValue::from_static(window));

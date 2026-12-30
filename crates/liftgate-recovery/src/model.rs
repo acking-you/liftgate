@@ -313,6 +313,9 @@ pub enum Reuse {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Transfer {
+    /// Verified subscription deadline at the time this attempt was refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_reset_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_summary_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

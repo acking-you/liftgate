@@ -75,12 +75,10 @@ pub async fn open(
     prepared: Prepared,
     max_line_bytes: usize,
     lease: impl Send + 'static,
-    mut observe: impl FnMut(liftgate_claude_tui::Observation) + Send + 'static,
 ) -> Result<(StdioRpcPeer, DialectSessionHandle), Error> {
     let launch = prepared.launch();
     let active_model = launch.model.clone();
     let stop = launch.stop.clone();
-    let mut updates = launch.observation.subscribe();
     let session = Session::start(prepared).await?;
     let handle = DialectSessionHandle::ClaudeCode {
         session_id: session.id().to_owned(),
@@ -98,18 +96,7 @@ pub async fn open(
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         let _lease = lease;
-        let pump = bridge_session(session, bridge);
-        tokio::pin!(pump);
-        loop {
-            tokio::select! {
-                () = &mut pump => return,
-                updated = updates.changed() => {
-                    if updated.is_err() { pump.await; return; }
-                    let observation = *updates.borrow_and_update();
-                    if let Some(sample) = observation { observe(sample); }
-                }
-            }
-        }
+        bridge_session(session, bridge).await;
     });
     let peer = StdioRpcPeer::connect(
         tasks,

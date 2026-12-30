@@ -757,9 +757,14 @@ impl Session {
     }
 
     pub fn fail(&self, why: Failure) {
+        self.fail_with_reset(why, None);
+    }
+
+    pub fn fail_with_reset(&self, why: Failure, quota_reset_ms: Option<u64>) {
         self.reader.revoke();
         self.store.edit(&self.id, |r| {
             if r.protected() {
+                r.transfer.quota_reset_ms = quota_reset_ms;
                 r.failed(why, now());
             }
         });

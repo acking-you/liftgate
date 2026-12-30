@@ -201,10 +201,13 @@ pub(super) async fn execute_stateful_dialect_turn(
         && let Some((delay, limit)) = crate::quota::claude_retry_after_ms(
             &telemetry.provider_registry(),
             resolved.profile.id.as_str(),
-            claude.as_ref().and_then(|a| a.login.owner()),
+            claude.as_ref().map(|a| &a.login),
         )
     {
-        trace.fail(limit);
+        trace.fail_with_reset(
+            limit,
+            Some(crate::telemetry::unix_timestamp_ms().saturating_add(delay)),
+        );
         return Err(reject_before_task(
             telemetry,
             &resolved,
@@ -1524,11 +1527,10 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
 
         drop(run_fut);
-        if let Some(trace) = recovery
+        let missing_read = recovery
             .as_ref()
-            .filter(|r| r.pending_read() && !r.acknowledged())
-        {
-            trace.fail(Failure::IncompleteRead);
+            .is_some_and(|r| r.pending_read() && !r.acknowledged());
+        if missing_read {
             rpc_err.get_or_insert_with(|| StatefulRpcError::Upstream {
                 kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::InvalidRequest,
                 message: "Claude Code did not confirm all history fragments".into(),
@@ -1614,20 +1616,20 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
         zero_rtt_count = zero_rtt_count.saturating_add(local_reads);
         if let Some(err) = rpc_err {
-            if let Some(trace) = &recovery {
-                trace.fail(if trace.acknowledged() {
-                    Failure::Upstream
-                } else {
-                    Failure::NotAcknowledged
-                });
-            }
+            let refused_model = matches!(
+                &err,
+                StatefulRpcError::Upstream {
+                    kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::ModelUnavailable,
+                    ..
+                }
+            );
             for _ in 0..dyn_searches.load(Ordering::Relaxed) {
                 task_guard.record_zero_rtt_search();
             }
             for _ in 0..dyn_heals.load(Ordering::Relaxed) {
                 task_guard.record_zero_rtt_preflight_heal();
             }
-            let acp_err = match err {
+            let mut acp_err = match err {
                 StatefulRpcError::RateLimited { message, .. } => AcpError::UpstreamRateLimited {
                     model: resolved_model_worker.as_str().to_owned(),
                     detail: message,
@@ -1664,6 +1666,31 @@ pub(super) async fn execute_stateful_dialect_turn(
                     message: other.to_string(),
                 },
             };
+            if let Some(trace) = &recovery {
+                let mut reset = None;
+                let reason = if let AcpError::UpstreamRateLimited {
+                    retry_after_ms,
+                    model_only: false,
+                    ..
+                } = &mut acp_err
+                    && let Some(access) = &claude
+                    && let Some((delay, limit)) = crate::quota::claude_retry_after_ms(
+                        &telemetry_for_worker.provider_registry(),
+                        &provider_id_for_run,
+                        Some(&access.login),
+                    ) {
+                    *retry_after_ms = Some(delay);
+                    reset = Some(crate::telemetry::unix_timestamp_ms().saturating_add(delay));
+                    limit
+                } else if refused_model || trace.acknowledged() {
+                    Failure::Upstream
+                } else if missing_read {
+                    Failure::IncompleteRead
+                } else {
+                    Failure::NotAcknowledged
+                };
+                trace.fail_with_reset(reason, reset);
+            }
             // A dead peer can force a cold replay before the first event.
             let cold = cold_attempt.load(Ordering::Relaxed);
             if cold && initial_reused {

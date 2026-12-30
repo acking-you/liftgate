@@ -253,6 +253,7 @@ struct Endpoint {
     tx: mpsc::Sender<Callback>,
     mode: bool,
     tools: Option<ToolObservations>,
+    observe: Arc<dyn Fn(Observation) + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -281,6 +282,7 @@ impl HookRegistry {
         mode: bool,
         stop: CancellationToken,
         tools: Option<ToolObservations>,
+        observe: Arc<dyn Fn(Observation) + Send + Sync>,
     ) -> Result<Registration, Error> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|_| Error::Random)?;
@@ -292,6 +294,7 @@ impl HookRegistry {
             mode,
             stop,
             tools,
+            observe,
             tx,
             secret: URL_SAFE_NO_PAD.encode(bytes),
             gate: Mutex::default(),
@@ -488,6 +491,15 @@ impl Ingress {
         if !valid {
             return Err(self.reject(&mut gate, DeliveryIssue::UnexpectedCallback));
         }
+        // The terminal pump may be pasting or waiting for a redraw. Publish
+        // a validated window before waking it, even during native resume.
+        if let Callback::Status {
+            limits: Some(sample),
+            ..
+        } = &event
+        {
+            (self.0.observe)(*sample);
+        }
         if self.0.tx.try_send(event).is_err() {
             return Err(self.reject(&mut gate, DeliveryIssue::HookQueue));
         }
@@ -598,7 +610,13 @@ mod tests {
         let tools = ToolObservations::new(stop.clone(), std::iter::once("lookup".into()));
         let hooks = HookRegistry::new(0);
         let registration = hooks
-            .register("test".into(), false, stop.clone(), Some(tools.clone()))
+            .register(
+                "test".into(),
+                false,
+                stop.clone(),
+                Some(tools.clone()),
+                Arc::new(|_| {}),
+            )
             .unwrap();
         let (_, slot, secret) = registration.credentials();
         let peer = hooks.authorize(slot, secret.as_bytes()).unwrap();

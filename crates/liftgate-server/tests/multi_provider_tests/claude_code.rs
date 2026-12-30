@@ -26,6 +26,7 @@ async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_cal
     test.fork_isolation().await;
     // The real 429 also cools the instance for graph-based routing.
     test.exhausted_window(quota).await;
+    test.exhausted_while_pasting().await;
 }
 
 fn body(input: Value, previous: &Value) -> Value {
@@ -1024,8 +1025,13 @@ impl Fixture {
         }
     }
 
-    async fn recovery_receipts(&self, mut messages: Value) {
-        use liftgate_recovery::{Files, Stage, Status};
+    async fn service(
+        &self,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+        impl AsyncFn(&str, &str, &str, &str) -> String,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(liftgate_server::routes::serve_router(
@@ -1033,7 +1039,7 @@ impl Fixture {
             self.protected.clone(),
             std::future::pending(),
         ));
-        let request = async |method: &str, path: &str, headers: &str, body: &str| {
+        let request = async move |method: &str, path: &str, headers: &str, body: &str| {
             let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
             let raw = format!(
                 "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}\r\n{body}",
@@ -1050,6 +1056,85 @@ impl Fixture {
             .unwrap();
             response
         };
+        (address, server, request)
+    }
+
+    async fn exhausted_while_pasting(&self) {
+        use tokio::net::UnixListener;
+        let registry = self.telemetry.provider_registry();
+        let pool = registry.stateful_pool();
+        pool.evict_all();
+        pool.configure_claude(5, 60);
+        let (_, server, request) = self.service().await;
+        let send = async |tag: &str| {
+            let link = json!({
+                "usage_id":format!("llm-usage-277c5517-dafd-4831-a70c-55eec75651{tag}"),
+                "id":tag.repeat(16),"scope":tag.repeat(32),"source":"grok",
+                "requested_model":"claude-opus-5-6","ownership":"verified"
+            });
+            let headers = format!("Authorization: Bearer fixture-only\r\nx-lg-handoff: {link}\r\n");
+            let body = json!({"model":"claude-opus-5-6","max_tokens":128,"stream":true,
+                "system":"sensitive instruction","messages":[{"role":"user","content":"quota handoff"}],
+                "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
+            request(
+                "POST",
+                "/p/claude-code/v1/messages",
+                &headers,
+                &body.to_string(),
+            )
+            .await
+        };
+        // Hold the first CLI before it echoes the paste, the second before
+        // it reports a ready terminal. Neither can reach Enter.
+        let pasted = UnixListener::bind(self.tmp.path().join("quota-paste")).unwrap();
+        let first = send("32");
+        tokio::pin!(first);
+        let (mut signal, _) = tokio::select! {
+            early = &mut first => panic!("failed before paste: {early} {}",self.failure()),
+            pair = pasted.accept() => pair.unwrap(),
+        };
+        let before = UnixListener::bind(self.tmp.path().join("before")).unwrap();
+        let second = send("43");
+        tokio::pin!(second);
+        let (_other, _) = tokio::select! {
+            early = &mut first => panic!("paste did not wait: {early}"),
+            early = &mut second => panic!("second did not start: {early} {}",self.failure()),
+            pair = before.accept() => pair.unwrap(),
+        };
+        signal.write_all(b"!").await.unwrap();
+        let (a, b) = tokio::join!(first, second);
+        let launches = || std::fs::read(self.tmp.path().join("selected-models")).unwrap();
+        let count = launches();
+        for raw in [a, b, send("54").await] {
+            assert!(raw.starts_with("HTTP/1.1 429"), "{raw} {}", self.failure());
+            assert!(raw.contains("x-lg-quota-window: five_hour\r\n"), "{raw}");
+            assert!(!raw.contains("text/event-stream"));
+            let secs: u64 = raw
+                .lines()
+                .find_map(|l| l.strip_prefix("retry-after: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((570..=600).contains(&secs));
+            let row: liftgate_recovery::Record = serde_json::from_str(
+                raw.lines()
+                    .find_map(|l| l.strip_prefix("x-lg-recovery: "))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(row.failure, Some(liftgate_recovery::Failure::FiveHourLimit));
+            assert!(row.transfer.quota_reset_ms.is_some());
+            assert!(row.acknowledged_ms.is_none() && row.transfer.submitted_ms.is_none());
+            assert!(!row.transfer.terminal.is_some_and(|t| t.enter_sent));
+        }
+        assert_eq!(count, launches());
+        assert!(self.failure().is_empty(), "{}", self.failure());
+        server.abort();
+    }
+
+    async fn recovery_receipts(&self, mut messages: Value) {
+        use liftgate_recovery::{Files, Stage, Status};
+        let (address, server, request) = self.service().await;
         let auth = "Authorization: Bearer fixture-only\r\n";
         let usage = "llm-usage-277c5517-dafd-4831-a70c-55eec756512a";
         let link = |id: &str, ownership: &str| {
