@@ -57,6 +57,10 @@ const fn default_schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
+const fn default_called_mcp_tools() -> bool {
+    true
+}
+
 /// Errors encountered when reading or updating a persisted resumable-sessions file.
 #[derive(Debug, Error)]
 pub enum ResumableStoreError {
@@ -100,8 +104,8 @@ pub struct ResumableSessionConfig {
     #[serde(default)]
     pub enable_context_spill_reader: bool,
     /// Whether the conversation holds calls to a server name that ends with its worker. Set by the
-    /// first call, not at creation.
-    #[serde(default)]
+    /// first call, not at creation. Older records do not say, so they count as if it does.
+    #[serde(default = "default_called_mcp_tools")]
     pub called_mcp_tools: bool,
 }
 
