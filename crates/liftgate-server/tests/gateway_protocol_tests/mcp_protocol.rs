@@ -300,6 +300,7 @@ async fn agy_resume_registers_current_tools_and_names_the_live_server()
 
 /// A Claude Messages client sends a tool result, goes idle, then uses the
 /// same tool again. The two calls must each reach their own live registration.
+/// A history that a replay would cut stays in its agy session instead.
 #[tokio::test]
 async fn messages_rebuilds_tool_history_after_an_idle_reap()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -322,90 +323,92 @@ async fn messages_rebuilds_tool_history_after_an_idle_reap()
         ],
         cancelled_usage: AcpUsage::default(),
     };
-    let mut mock = MockAcpBackend::new(vec![read("a.rs"), read("b.rs")]);
-    mock.client_agent = true;
-    mock.resume_enabled.store(true, Ordering::SeqCst);
-    let backend = Arc::new(mock);
-    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
-    let dir = TestDir::new()?;
-    let path = dir.0.join("resumable-sessions.json");
-    state.pool = Arc::new(SessionPool::with_resumable_store_path(
-        state.config.limits,
-        path.clone(),
-    ));
-    let app = build_router(state.clone());
-    let mut messages = vec![];
-    let tools = json!([{
-        "name": "Read",
-        "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}}
-    }]);
-    for file in ["a.rs", "b.rs"] {
-        if file == "b.rs" {
-            state.pool.flush_resumable_sessions().await;
-            assert!(
-                !liftgate_resumable_sessions::ResumableSessionLedger::open(path.clone())?
-                    .is_empty()
-            );
-            assert_eq!(
-                state
-                    .pool
-                    .reap_expired_idle_sessions(u64::MAX, 1, backend.as_ref()),
-                1
-            );
-        }
-        messages.push(json!({"role":"user","content":format!("Read {file}")}));
-        for tool_round in [true, false] {
-            let body = json!({
-                "model": "gemini-4-carbon-high", "max_tokens": 1024,
-                "messages": messages, "tools": tools
-            });
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::post("/v1/messages")
-                        .header("content-type", "application/json")
-                        .body(Body::from(body.to_string()))?,
-                )
-                .await?;
-            let status = response.status();
-            let reply: Value =
-                serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
-            assert_eq!(status, StatusCode::OK, "{reply}");
-            messages.push(json!({"role":"assistant","content":reply["content"]}));
-            let item = &reply["content"][0];
-            if tool_round {
-                assert_eq!(item["name"], "Read");
-                assert_eq!(item["input"]["file_path"], file);
-                messages.push(json!({"role":"user", "content":[{
-                    "type":"tool_result", "tool_use_id":item["id"],
-                    "content":format!("contents of {file}")
-                }]}));
-            } else {
-                assert_eq!(item["text"], "OK");
+    for pasted in ["", &"log line\n".repeat(16_000)] {
+        let mut mock = MockAcpBackend::new(vec![read("a.rs"), read("b.rs")]);
+        mock.client_agent = true;
+        mock.resume_enabled.store(true, Ordering::SeqCst);
+        let backend = Arc::new(mock);
+        let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+        let dir = TestDir::new()?;
+        let path = dir.0.join("resumable-sessions.json");
+        state.pool = Arc::new(SessionPool::with_resumable_store_path(
+            state.config.limits,
+            path.clone(),
+        ));
+        let app = build_router(state.clone());
+        let mut messages = vec![];
+        let tools = json!([{
+            "name": "Read",
+            "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}}
+        }]);
+        for file in ["a.rs", "b.rs"] {
+            if file == "b.rs" {
+                state.pool.flush_resumable_sessions().await;
+                assert!(
+                    !liftgate_resumable_sessions::ResumableSessionLedger::open(path.clone())?
+                        .is_empty()
+                );
+                assert_eq!(
+                    state
+                        .pool
+                        .reap_expired_idle_sessions(u64::MAX, 1, backend.as_ref()),
+                    1
+                );
+            }
+            let pasted = if file == "a.rs" { pasted } else { "" };
+            messages.push(json!({"role":"user","content":format!("{pasted}Read {file}")}));
+            for tool_round in [true, false] {
+                let body = json!({
+                    "model": "gemini-4-carbon-high", "max_tokens": 1024,
+                    "messages": messages, "tools": tools
+                });
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::post("/v1/messages")
+                            .header("content-type", "application/json")
+                            .body(Body::from(body.to_string()))?,
+                    )
+                    .await?;
+                let status = response.status();
+                let reply: Value =
+                    serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+                assert_eq!(status, StatusCode::OK, "{reply}");
+                messages.push(json!({"role":"assistant","content":reply["content"]}));
+                let item = &reply["content"][0];
+                if tool_round {
+                    assert_eq!(item["name"], "Read");
+                    assert_eq!(item["input"]["file_path"], file);
+                    messages.push(json!({"role":"user", "content":[{
+                        "type":"tool_result", "tool_use_id":item["id"],
+                        "content":format!("contents of {file}")
+                    }]}));
+                } else {
+                    assert_eq!(item["text"], "OK");
+                }
             }
         }
+        let sessions = backend.session_mcp_servers.lock().unwrap();
+        let [(old_session, old), (new_session, live)] = sessions.as_slice() else {
+            panic!("expected one registration per worker")
+        };
+        assert_eq!(
+            old_session == new_session,
+            !pasted.is_empty(),
+            "agy would restore obsolete MCP calls or lose the pasted log"
+        );
+        let (old, live) = (&old[0].name, &live[0].name);
+        assert_ne!(old, live);
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        let [_, second] = prompts.as_slice() else {
+            panic!("expected one prompt per read")
+        };
+        let second = &second.text_joined;
+        assert_eq!(second.contains("contents of a.rs"), pasted.is_empty());
+        assert!(second.contains("Read b.rs"));
+        assert!(!second.contains(old));
+        assert!(second.contains(&format!("ServerName=`{live}`")));
     }
-    let sessions = backend.session_mcp_servers.lock().unwrap();
-    let [(old_session, old), (new_session, live)] = sessions.as_slice() else {
-        panic!("expected one registration per worker")
-    };
-    assert_ne!(
-        old_session, new_session,
-        "agy would restore obsolete MCP calls"
-    );
-    assert_ne!(old[0].name, live[0].name);
-    let prompts = backend.recorded_prompts.lock().unwrap();
-    let [_, rebuilt] = prompts.as_slice() else {
-        panic!("expected one prompt per read")
-    };
-    assert!(rebuilt.text_joined.contains("contents of a.rs"));
-    assert!(rebuilt.text_joined.contains("Read b.rs"));
-    assert!(!rebuilt.text_joined.contains(&old[0].name));
-    assert!(
-        rebuilt
-            .text_joined
-            .contains(&format!("ServerName=`{}`", live[0].name))
-    );
     Ok(())
 }
 
