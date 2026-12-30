@@ -99,6 +99,10 @@ pub struct ResumableSessionConfig {
     pub code_mode_enhancements: bool,
     #[serde(default)]
     pub enable_context_spill_reader: bool,
+    /// Whether the conversation holds calls to a server name that ends with its worker. Set by the
+    /// first call, not at creation.
+    #[serde(default)]
+    pub called_mcp_tools: bool,
 }
 
 impl ResumableSessionConfig {
@@ -131,6 +135,7 @@ impl ResumableSessionConfig {
             // Spill-reader availability is intersecting-gated with the turn's live `spill_store`
             // when rebuilding the session catalog, so it never invalidates the session.
             enable_context_spill_reader: _,
+            called_mcp_tools: _,
         } = self;
         if !self.fits_agent(client_workspace)
             || mcp_enabled != want_mcp

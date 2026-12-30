@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroUsize;
 use std::sync::{
     Arc, Mutex, OnceLock, RwLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -198,6 +198,7 @@ pub struct McpSessionHandle {
     registry: Arc<SessionRegistryMap>,
     bridge_rules: OnceLock<Box<str>>,
     live_context: Mutex<SentLiveContext>,
+    called: AtomicBool,
 }
 
 const LIVE_CONTEXT_UNCHANGED: &str = "(Blocks that did not change are left out.)";
@@ -612,6 +613,11 @@ impl McpSessionHandle {
         }
     }
 
+    /// Whether the model has called a tool here, also one that the gateway answers itself.
+    pub(crate) fn was_called(&self) -> bool {
+        self.called.load(Ordering::Relaxed)
+    }
+
     /// Resolves an incoming loopback MCP `tools/call` against the live routing table, handling
     /// `search_client_tools`, Hub unwrapping, and required-parameter preflight locally.
     #[must_use]
@@ -620,6 +626,7 @@ impl McpSessionHandle {
         incoming: IncomingMcpToolCall,
         active_tools: &[CanonicalToolSpec],
     ) -> ResolvedMcpIncoming {
+        self.called.store(true, Ordering::Relaxed);
         let table = {
             let guard = match self.routing.read() {
                 Ok(g) => g,
@@ -919,6 +926,7 @@ impl LoopbackMcpServer {
             registry: Arc::clone(&self.registry),
             bridge_rules: OnceLock::new(),
             live_context: Mutex::default(),
+            called: AtomicBool::new(false),
         })
     }
 }

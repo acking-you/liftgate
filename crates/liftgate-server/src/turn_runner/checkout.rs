@@ -1054,21 +1054,15 @@ async fn try_resume_persisted_session<B: AcpBackend>(
 
     // agy restores earlier calls with the old MCP server name. Even with the
     // new name in caller_workspace, the model can copy a stale call. Rebuild
-    // from the client's tool history before sending a prompt. A scoped Pi
-    // branch may omit messages, so only use a matched transcript prefix.
-    // A replay cuts a history that does not fit one prompt, and losing most of
-    // a long conversation is worse than a refused call, so that one is restored.
+    // from the client's history before sending a prompt. A scoped Pi branch
+    // may omit messages, so only use a matched transcript prefix. A replay
+    // cuts a history that is too long for one prompt, and losing most of a
+    // long conversation is worse than a refused call, so that one is restored.
     if matched_hash.is_some()
         && !is_compaction_resume
-        && record.config.mcp_enabled
+        && record.config.called_mcp_tools
         && !record.config.passthrough
         && !req.client_tools.is_empty()
-        && req
-            .messages
-            .iter()
-            .take(delta_start)
-            .flat_map(|message| &message.parts)
-            .any(|part| matches!(part, CanonicalPart::ToolCall { .. }))
         && full_history_fits_one_prompt(&req.messages)
     {
         tracing::info!(

@@ -252,14 +252,15 @@ summarization turns match the warm coding session via a dialogue hash and retire
 it cleanly afterward.
 
 After an idle reap or restart, agy's saved tool calls still name the old
-MCP server. For ordinary optimized MCP turns with client tools, Liftgate
-checks the matched prefix for a tool call. If it finds one and the whole
-history fits in one prompt (about 128 KB of text), it opens a new ACP session
-from the client's history. This costs a cold prompt but keeps the old
-registration out of the model's tool history. A replay would cut a longer
-history, so that one still uses `session/resume`, and the prompt names the live
-server. So do text-only prefixes. Compaction and scoped Pi branches keep
-their own recovery paths.
+MCP server. The restart ledger records whether the session called a tool
+there. If it did, an optimized turn with client tools opens a new ACP session
+from the client's history, as long as that holds at most about 128 KB of
+text. This costs a cold prompt but keeps the old name out of the model's tool
+history. Like any replay it sums up earlier patches and omits older images.
+A longer history could lose most of its early turns, so it still uses
+`session/resume`, and the prompt names the live server. So do sessions
+without calls. Passthrough, compaction and scoped Pi branches keep their own
+recovery paths.
 
 Grok Bot, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi find a session
 by a separate hash of the history, kept in memory only. It covers tool results
