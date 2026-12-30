@@ -32,6 +32,8 @@ const tone = (r: Recovery): Tone => r.failure ? "err" : r.status === "completed"
 function failure(code: string, l: L) {
   const labels: Record<string, string> = {
     instance_busy: l("实例繁忙，未提交请求", "Instance busy, no submission"),
+    five_hour_limit: l("5 小时额度已耗尽，未提交请求", "5-hour limit reached, no submission"),
+    seven_day_limit: l("7 天额度已耗尽，未提交请求", "7-day limit reached, no submission"),
     unverified_fork: l("CLI 未确认已从历史文件恢复，未提交增量", "CLI did not confirm the history fork. Delta withheld."),
     invalid_batch: l("调用与结果无法逐一配对，或等待中的调用已失效", "Mismatched results or expired native calls"),
     invalid_reference: l("历史引用已过期或不属于当前会话", "Expired or unrelated history reference"),
@@ -112,6 +114,7 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
     no_checkpoint: l("无匹配检查点", "No matching checkpoint"),
     ambiguous: l("分支不唯一", "Ambiguous branch"),
     foreign_results: l("工具来自其他上游", "External tool results"),
+    expired_tool_results: l("热会话已释放，已核验迟到的工具结果", "Verified tool results after idle release"),
     no_text_boundary: l("没有已完成的文字回复", "No completed text reply"),
     large_delta: l("新增内容超过直贴阈值", "Delta above paste threshold"),
   };
@@ -128,7 +131,7 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
         [l("前缀 / 新增消息", "Prefix / new messages"), formatNumber(t.matched_messages ?? 0) + " / " + formatNumber(t.delta_messages ?? 0)],
         [l("历史图片", "Archived images"), formatNumber(t.archived_images ?? 0)],
         ...(t.native_usage ? [
-          [l("模型用量", "Model usage"), t.usage_shared ? l("同一回复 · 已计入首条请求", "Shared reply · already counted") : l("本次新增", "New usage")],
+          [l("模型用量", "Model usage"), t.usage_shared ? l("共享回复 · 只计一次", "Shared reply · counted once") : l("本次新增", "New usage")],
           [l("普通输入 / 输出", "Uncached / output"), formatNumber(t.native_usage.inputTokens) + " / " + formatNumber(t.native_usage.outputTokens)],
           [l("缓存读 / 写", "Cache read / write"), formatNumber(t.native_usage.cachedReadTokens) + " / " + formatNumber(t.native_usage.cachedWriteTokens)],
         ] as [string, string][] : []),

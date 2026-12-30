@@ -139,6 +139,9 @@ const zh = {
   },
   inspector: {
     turnStep: (turn: number, step: number) => `轮 ${turn} · 步 ${step}`,
+    roundTrip: "客户端往返",
+    awaiting: "待回传",
+    awaitingHint: "工具调用已发给客户端。这里统计从发出调用到网关收到结果的时间，包括客户端执行、等待和网络传输。",
     duration: "耗时",
     running: "进行中",
     input: "输入",
@@ -396,6 +399,9 @@ const en: ToolsMessages = {
   },
   inspector: {
     turnStep: (turn, step) => `Turn ${turn} · step ${step}`,
+    roundTrip: "Client round trip",
+    awaiting: "Awaiting result",
+    awaitingHint: "The client received a tool request. The round trip includes client execution, waiting and network transfer until the gateway receives the result.",
     duration: "Duration",
     running: "Running",
     input: "Input",

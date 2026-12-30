@@ -556,6 +556,22 @@ pub struct Reporter {
 }
 
 impl Reporter {
+    /// Late native MCP readings are shared with a metered sibling. Do not
+    /// refresh the lease, GC deadlines, status, or replace existing usage.
+    pub fn shared_usage(&self, usage: liftgate_types::acp::AcpUsage) {
+        if usage.total_tokens == 0 {
+            return;
+        }
+        self.store.edit(&self.id, |r| {
+            if matches!(r.status, Status::Completed | Status::Waiting)
+                && r.transfer.native_usage.is_none()
+            {
+                r.transfer.native_usage = Some(usage);
+                r.transfer.usage_shared = true;
+            }
+        });
+    }
+
     pub fn terminal(&self, sample: crate::Terminal) {
         self.store.edit(&self.id, |r| {
             r.transfer.terminal = Some(sample);

@@ -20,7 +20,7 @@ import { RouteFlow, ToolGlyph, ToolInputView } from "@/components/ToolExchange";
 import { Button, Figure, HarnessBadge, Latency, Note, Pill, Segmented } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { useRevisionResource } from "@/hooks/useResource";
-import { byteLength, formatBytes, formatNumber, formatSmartTime, shortId } from "@/lib/format";
+import { byteLength, formatBytes, formatDurationMs, formatNumber, formatSmartTime, shortId } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import {
   codexBatchInput,
@@ -156,6 +156,23 @@ export function ToolCallInput({
   );
 }
 
+// Local timer for the selected pending record. Never poll the provider.
+function WaitingClock({ start }: { start: number }) {
+  const { snapshot } = useGateway();
+  const [base] = useState(() => ({
+    at: performance.now(),
+    elapsed: Math.max(0, (snapshot?.generated_at_unix_ms ?? Date.now()) - start),
+  }));
+  const [elapsed, setElapsed] = useState(base.elapsed);
+  React.useEffect(() => {
+    const timer = window.setInterval(() => {
+      setElapsed(base.elapsed + performance.now() - base.at);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [base]);
+  return <span className="lg-num">{formatDurationMs(elapsed)}</span>;
+}
+
 /**
  * Everything about one tool call: the route it took, what went in, what came
  * back. Renders without chrome so it can sit in a docked pane or a sheet.
@@ -200,6 +217,9 @@ export function ToolCallInspector({
     record.forwarded_output_bytes ??
     (forwardedOutput !== null ? byteLength(forwardedOutput) : null);
   const resultTask = record.result_task_id;
+  const roundTrip = ["client_roundtrip", "namespace_hub", "generic_dispatcher"].includes(record.route);
+  const pending = record.status === "pending";
+  const missing = pending || (record.status === "abandoned" && !record.output_bytes);
 
   const inputSection = <ToolCallInput key={record.call_id} call={shown} />;
   const outputSection = <ToolResultComparison call={shown} />;
@@ -210,8 +230,8 @@ export function ToolCallInspector({
 
       <div className="grid grid-cols-3 gap-3">
         <Figure
-          label={t.duration}
-          value={record.status === "pending" ? t.running : <Latency ms={record.duration_ms} kind="tool" />}
+          label={roundTrip ? t.roundTrip : t.duration}
+          value={pending ? <WaitingClock key={record.call_id} start={record.started_at_unix_ms} /> : <Latency ms={record.duration_ms} kind="tool" />}
         />
         {wireBytes === null ? (
           <Figure
@@ -229,13 +249,14 @@ export function ToolCallInspector({
         <Figure
           label={t.output}
           value={
-            record.output_spilled && forwardedBytes !== null
+            missing ? (pending && roundTrip ? t.awaiting : "—") : record.output_spilled && forwardedBytes !== null
               ? `${formatBytes(record.output_bytes)} → ${formatBytes(forwardedBytes)}`
               : formatBytes(record.output_bytes)
           }
-          sub={`≈ ${formatNumber(record.output_tokens_est)} tokens`}
+          sub={missing ? undefined : `≈ ${formatNumber(record.output_tokens_est)} tokens`}
         />
       </div>
+      {roundTrip && pending && <p className="lg-hint">{t.awaitingHint}</p>}
       {(record.v4a_auto_repaired || record.output_sanitized || record.output_spilled) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">

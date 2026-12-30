@@ -770,9 +770,12 @@ impl Fixture {
         // parallelism. Each follow-up must answer one original HTTP call.
         self.finish_serial_calls(body(json!("serial lookups"), &Value::Null))
             .await;
+        self.finish_serial_calls(body(json!("serial lookups delayed"), &Value::Null))
+            .await;
     }
 
     async fn finish_serial_calls(&self, mut request: Value) {
+        let delayed = request["input"] == "serial lookups delayed";
         request["parallel_tool_calls"] = json!(false);
         let mut seen = Vec::new();
         for i in 0..2 {
@@ -780,14 +783,34 @@ impl Fixture {
             assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
             let tasks = self.telemetry.snapshot_tasks().3;
             let latest = &tasks[0];
-            if i == 0 {
+            if i == usize::from(delayed) {
                 assert_eq!(latest.usage.map(|u| u.output_tokens), Some(2));
                 assert_eq!(latest.shared_usage, None);
             } else {
                 assert_eq!(latest.usage, None);
                 assert_eq!(latest.cost_usd, None);
-                assert_eq!(latest.shared_usage.map(|u| u.output_tokens), Some(2));
+                assert_eq!(
+                    latest.shared_usage.map(|u| u.output_tokens),
+                    (!delayed).then_some(2)
+                );
                 assert_eq!(result["usage"]["output_tokens"], 0);
+            }
+            if delayed && i == 1 {
+                tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                    loop {
+                        let tasks = self.telemetry.snapshot_tasks().3;
+                        if let Some(u) = tasks[1].shared_usage {
+                            assert_eq!(u.output_tokens, 2);
+                            assert_eq!(tasks[1].usage, None);
+                            assert_eq!(tasks[1].cost_usd, None);
+                            assert_eq!(tasks[1].session_id, tasks[0].session_id);
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("late receipt did not reach its original task");
             }
             let mut calls = result["output"]
                 .as_array()
@@ -1112,8 +1135,133 @@ impl Fixture {
                 .await
                 .starts_with("HTTP/1.1 200")
         );
-        self.rolling_tool_images(request).await;
+        self.late_tool(&request).await;
+        self.rolling_tool_images(&request).await;
+        use liftgate_types::quota::{
+            MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
+        };
+        let registry = self.telemetry.provider_registry();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            * 1000;
+        let cache = registry.quota_cache();
+        let meter = |id: &str, t| QuotaMeter {
+            id: id.into(),
+            label: None,
+            window_mins: None,
+            remaining: RemainingFraction::from_used_percent(100.0),
+            resets_at_unix_ms: Some(now + t),
+            status: MeterStatus::Exhausted,
+            note: None,
+        };
+        let exhausted = QuotaSnapshot {
+            blocked: true,
+            groups: vec![QuotaGroup {
+                id: "claude-subscription".into(),
+                label: "Claude Code".into(),
+                models: None,
+                meters: vec![meter("five_hour", 300_000), meter("seven_day", 600_000)],
+            }],
+            ..Default::default()
+        };
+        let prior = cache.observed("claude-code");
+        cache.observe("claude-code", exhausted, now);
+        let h = format!(
+            "{auth}x-lg-handoff: {}\r\n",
+            link(&"2".repeat(32), "verified")
+        );
+        let blocked = request("POST", endpoint, &h, &messages.to_string()).await;
+        assert!(blocked.starts_with("HTTP/1.1 429"), "{blocked}");
+        assert!(blocked.contains("x-lg-quota-window: seven_day\r\n"));
+        assert!(blocked.contains("\"failure\":\"seven_day_limit\""));
+        let seconds: u64 = blocked
+            .lines()
+            .find_map(|l| l.strip_prefix("retry-after: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((570..=600).contains(&seconds));
+        cache.observe(
+            "claude-code",
+            prior.map(|v| v.snapshot).unwrap_or_default(),
+            now,
+        );
         server.abort();
+    }
+
+    async fn late_tool(&self, request: impl AsyncFn(&str, &str, &str, &str) -> String) {
+        use liftgate_recovery::{Method, Record, Reuse, Stage};
+        let registry = self.telemetry.provider_registry();
+        let pool = registry.stateful_pool();
+        pool.evict_all();
+        pool.configure_claude(5, 60);
+        let mut body = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+            "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}],
+            "messages":[{"role":"user","content":"late client tool"}]});
+        let usage = |i: usize| format!("llm-usage-5b7ac3f7-a6e4-4366-86d3-{:012}", i + 200);
+        let send = async |id: usize, scope: &str, body: &Value| {
+            let mut link = json!({"usage_id":usage(id),"id":format!("{:032x}",id+200),
+                "scope":scope.repeat(64),"ownership":"self_contained","source":"client","requested_model":"claude-opus-5-6"});
+            if id > 0 {
+                link["ownership"] = json!("verified");
+                link["source"] = json!("liftgate");
+                link["source_usage_id"] = json!(usage(0));
+            }
+            let headers = format!("Authorization: Bearer fixture-only\r\nx-lg-handoff: {link}\r\n");
+            request(
+                "POST",
+                "/p/claude-code/v1/messages",
+                &headers,
+                &body.to_string(),
+            )
+            .await
+        };
+        let original = send(0, "6", &body).await;
+        assert!(
+            original.starts_with("HTTP/1.1 200"),
+            "{original} {}",
+            self.failure()
+        );
+        let pending: Value =
+            serde_json::from_str(original.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let messages = body["messages"].as_array_mut().unwrap();
+        messages.push(json!({"role":"assistant","content":pending["content"]}));
+        messages.push(json!({"role":"user","content":[{"type":"tool_result",
+            "tool_use_id":pending["content"][0]["id"],"content":"late-value-72"}]}));
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        pool.evict_expired();
+        tokio::time::resume();
+        assert!(send(1, "7", &body).await.starts_with("HTTP/1.1 400"));
+        let mut changed = body.clone();
+        changed["messages"][0]["content"] = json!("altered");
+        assert!(send(2, "6", &changed).await.starts_with("HTTP/1.1 400"));
+        let restored = send(3, "6", &body).await;
+        assert!(
+            restored.starts_with("HTTP/1.1 200"),
+            "{restored} {}",
+            self.failure()
+        );
+        let (headers, raw) = restored.split_once("\r\n\r\n").unwrap();
+        let row: Record = serde_json::from_str(
+            headers
+                .lines()
+                .find_map(|l| l.strip_prefix("x-lg-recovery: "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (row.stage, row.transfer.method, row.transfer.reuse),
+            (Stage::P2, Method::InlineHistory, Reuse::ExpiredToolResults)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(raw).unwrap()["content"][0]["text"],
+            "continued"
+        );
+        assert!(send(4, "6", &body).await.starts_with("HTTP/1.1 400"));
+        pool.configure_claude(0, 0);
     }
 
     async fn rolling_tool_images(&self, request: impl AsyncFn(&str, &str, &str, &str) -> String) {
@@ -1327,10 +1475,10 @@ impl Fixture {
         self.finish_serial_calls(request).await;
         assert_eq!(launches(), before + 2);
         self.recovery_receipts(good).await;
-        assert_eq!(launches(), before + 4);
+        assert_eq!(launches(), before + 6);
         let registry = self.telemetry.provider_registry();
         let page = registry.recovery().page("P2", 0, 10);
-        assert_eq!(page.stats.successful, imported + 4);
+        assert_eq!(page.stats.successful, imported + 5);
         assert!(page.stats.stages.get("P0").copied().unwrap_or(0) >= 2);
         assert!(page.stats.stages.get("P1").copied().unwrap_or(0) >= 1);
         assert_eq!(page.stats.disk_bytes, 0);

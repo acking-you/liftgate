@@ -24,6 +24,52 @@ impl Default for Budget {
 }
 
 impl StatefulSessionPool {
+    /// A short release race need not send the request down the next route.
+    /// Admit one cold waiter at most. Hot checkouts don't join this queue,
+    /// and protected tool sessions are never evicted to service it.
+    pub async fn reserve_claude_until(
+        &self,
+        id: &str,
+        grace: Duration,
+    ) -> Option<Arc<super::ClaudeLease>> {
+        let mut released = self.claude_release.subscribe();
+        let deadline = Instant::now() + grace;
+        let first = self.reserve_claude(id).await;
+        if first.is_some() || grace.is_zero() {
+            return first;
+        }
+        let _one = self.claude_wait.try_acquire().ok()?;
+        {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let parked = guard
+                .entries
+                .iter()
+                .filter(|s| {
+                    s.dialect == super::StatefulDialect::ClaudeCode
+                        && s.is_suspended()
+                        && s.claude_expiry.as_ref().is_none_or(|e| !e.due(deadline))
+                })
+                .count();
+            if parked >= guard.claude_budget.global.min(self.max_sessions) {
+                return None;
+            }
+        }
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                released.changed().await.ok()?;
+                if let Some(lease) = self.reserve_claude(id).await {
+                    return Some(lease);
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Only explicit resource overrides opt in to different PTY residency.
     /// Worker and turn semaphores still apply independently.
     pub fn configure_claude(&self, slots: usize, idle_secs: u64) {
@@ -81,6 +127,9 @@ impl Budget {
                             .is_some_and(|expiry| expiry.due(deadline))
                 }) {
                     let retired = guard.entries.remove(index);
+                    if let Some(session) = &retired {
+                        guard.retired.expire(session);
+                    }
                     drop(guard);
                     drop(retired);
                 }
@@ -90,5 +139,45 @@ impl Budget {
             deadline,
             _timer: AbortOnDropHandle::new(timer),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_one_cold_waiter_and_cancellation_releases_its_place() {
+        let pool = StatefulSessionPool::default();
+        pool.configure_claude(2, 60);
+        let running = pool.reserve_claude("cc").await.unwrap();
+        let finishing = pool.reserve_claude("cc").await.unwrap();
+        {
+            let first = pool.reserve_claude_until("cc", Duration::from_secs(5));
+            tokio::pin!(first);
+            tokio::select! {
+                biased;
+                _=&mut first=>panic!("full pool granted another lease"),
+                ()=tokio::task::yield_now()=>{}
+            }
+            assert!(
+                pool.reserve_claude_until("cc", Duration::from_secs(1))
+                    .await
+                    .is_none()
+            );
+        }
+        let next = pool.reserve_claude_until("cc", Duration::from_secs(2));
+        let (granted, ()) = tokio::join!(next, async {
+            tokio::task::yield_now().await;
+            drop(finishing);
+        });
+        assert!(granted.is_some());
+        assert!(
+            pool.reserve_claude_until("cc", Duration::from_millis(2))
+                .await
+                .is_none()
+        );
+        drop(running);
+        assert!(pool.reserve_claude("cc").await.is_some());
     }
 }

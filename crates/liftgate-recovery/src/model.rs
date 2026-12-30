@@ -193,6 +193,8 @@ pub enum Failure {
     Integrity,
     NotAcknowledged,
     InstanceBusy,
+    FiveHourLimit,
+    SevenDayLimit,
     UnverifiedFork,
     Rejected,
     Interrupted,
@@ -303,6 +305,7 @@ pub enum Reuse {
     NoCheckpoint,
     Ambiguous,
     ForeignResults,
+    ExpiredToolResults,
     NoTextBoundary,
     LargeDelta,
 }

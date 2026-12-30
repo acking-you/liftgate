@@ -19,6 +19,9 @@ use liftgate_types::{
 };
 use tokio::time::Instant;
 
+mod claude_windows;
+pub(crate) use claude_windows::ClaudeWindows;
+
 use crate::{
     acp_client::{AcpBackend, AgyLaunch, LiveAcpClient, acp_quota_failure},
     platform::acp_child_env,
@@ -83,6 +86,7 @@ pub(crate) fn observe_claude(
     telemetry: &TelemetryHub,
     registry: &ProviderRuntimeRegistry,
     provider_id: &str,
+    owner: Option<[u8; 32]>,
     observation: liftgate_claude_tui::Observation,
 ) {
     use liftgate_types::quota::{MeterStatus, QuotaGroup, QuotaMeter, RemainingFraction};
@@ -134,6 +138,9 @@ pub(crate) fn observe_claude(
             }
         }
     }
+    if let Some(owner) = owner {
+        registry.claude_windows.merge(owner, &mut meters, now);
+    }
     let snapshot = QuotaSnapshot {
         blocked: meters.iter().any(|m| m.status == MeterStatus::Exhausted),
         groups: vec![QuotaGroup {
@@ -150,21 +157,37 @@ pub(crate) fn observe_claude(
 
 /// A fixed /p/ route does not participate in provider ranking. Honor the
 /// actual signed-in instance's status line here too, before a PTY checkout.
-pub(crate) fn claude_retry_after_ms(registry: &ProviderRuntimeRegistry, id: &str) -> Option<u64> {
+pub(crate) fn claude_retry_after_ms(
+    registry: &ProviderRuntimeRegistry,
+    id: &str,
+    owner: Option<[u8; 32]>,
+) -> Option<(u64, liftgate_recovery::Failure)> {
     use liftgate_types::quota::MeterStatus;
-    let seen = registry.quota_cache().observed(id)?;
     let now = crate::telemetry::unix_timestamp_ms();
-    seen.snapshot
-        .groups
+    let seen = registry.quota_cache().observed(id);
+    let current = seen
         .iter()
-        .filter(|g| g.id == "claude-subscription")
-        .flat_map(|g| &g.meters)
-        .filter(|m| {
-            matches!(m.id.as_str(), "five_hour" | "seven_day") && m.status == MeterStatus::Exhausted
+        .flat_map(|v| {
+            v.snapshot
+                .groups
+                .iter()
+                .filter(|g| g.id == "claude-subscription")
+                .flat_map(|g| &g.meters)
         })
-        .filter_map(|m| m.resets_at_unix_ms?.checked_sub(now))
-        .filter(|ms| *ms > 0)
-        .max()
+        .filter(|m| m.status == MeterStatus::Exhausted)
+        .filter_map(|m| {
+            let reset = m.resets_at_unix_ms?;
+            let window = match m.id.as_str() {
+                "five_hour" => liftgate_recovery::Failure::FiveHourLimit,
+                "seven_day" => liftgate_recovery::Failure::SevenDayLimit,
+                _ => return None,
+            };
+            Some((reset, window))
+        })
+        .chain(owner.and_then(|o| registry.claude_windows.blocked(o, now)))
+        .filter(|(t, _)| *t > now)
+        .max_by_key(|(t, _)| *t)?;
+    Some((current.0 - now, current.1))
 }
 
 /// What a quota read needs from the running gateway besides the registry.

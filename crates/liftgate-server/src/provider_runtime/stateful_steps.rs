@@ -657,14 +657,17 @@ where
             refusal: None,
         }
     };
-    let importing = matches!(checkout, StatefulCheckout::ExternalToolHistory);
+    let expired = matches!(checkout, StatefulCheckout::ExpiredToolHistory);
+    let importing = expired || matches!(checkout, StatefulCheckout::ExternalToolHistory);
     let ambiguous = matches!(checkout, StatefulCheckout::Ambiguous);
     let skip_resume = importing || ambiguous;
     if let Some(session) = recovery {
         match checkout {
             StatefulCheckout::ResumedSuspended { .. } => session.classify(Stage::P0),
             StatefulCheckout::WarmIdle { .. } => session.classify(Stage::P1),
-            StatefulCheckout::ExternalToolHistory => session.classify(Stage::P2),
+            StatefulCheckout::ExternalToolHistory | StatefulCheckout::ExpiredToolHistory => {
+                session.classify(Stage::P2)
+            }
             StatefulCheckout::Rejected(_) => session.fail(Failure::InvalidBatch),
             _ => {}
         }
@@ -1024,6 +1027,7 @@ where
         }
         StatefulCheckout::ColdNew
         | StatefulCheckout::ExternalToolHistory
+        | StatefulCheckout::ExpiredToolHistory
         | StatefulCheckout::Ambiguous => {}
     }
 
@@ -1043,7 +1047,9 @@ where
         },
     );
     transfer.paste_limit = paste_limit;
-    transfer.reuse = if importing {
+    transfer.reuse = if expired {
+        Reuse::ExpiredToolResults
+    } else if importing {
         Reuse::ForeignResults
     } else if ambiguous {
         Reuse::Ambiguous
@@ -1248,18 +1254,32 @@ where
                     .clone();
                 let access =
                     claude.ok_or_else(|| claude::failure(liftgate_claude_tui::Error::Isolation))?;
-                let reservation = pool.reserve_claude(provider_id).await.ok_or_else(|| {
+                let stop = claude_control()?;
+                let limits = liftgate_resource_budget::limits();
+                let grace = if limits.claude_slots > 0
+                    && limits.max_active_turns > 1
+                    && limits.max_queued_turns > 0
+                {
+                    Duration::from_secs(limits.queue_timeout_secs).min(Duration::from_millis(1200))
+                } else {
+                    Duration::ZERO
+                };
+                let lease = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => return Err(claude::failure(liftgate_claude_tui::Error::Interrupted)),
+                    reserved = pool.reserve_claude_until(provider_id,grace) => reserved,
+                };
+                let reservation = lease.ok_or_else(|| {
                     if let Some(trace)=recovery {trace.fail(Failure::InstanceBusy);}
                     StatefulRpcError::Upstream {
                     kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::Unavailable,
-                    message:"Claude Code is busy. Finish an active turn before starting another session.".into(),
+                    message:"Claude Code is busy. Running turns and pending tool results occupy the available sessions.".into(),
                     refusal:None,
                 }})?;
                 // Concurrent cold starts can starve each other on small hosts.
                 // Queue only admitted launches, under the turn's deadline.
                 // A waiter holds no worker slot and never blocks a warm turn.
                 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-                let stop = claude_control()?;
                 let starting = tokio::select! {
                     biased;
                     () = stop.cancelled() => return Err(claude::failure(liftgate_claude_tui::Error::Interrupted)),
@@ -1449,7 +1469,9 @@ where
                                 };
                             }
                             transfer.method = RecoveryMethod::Reader;
-                            transfer.reuse = if can_split {
+                            transfer.reuse = if expired {
+                                Reuse::ExpiredToolResults
+                            } else if can_split {
                                 Reuse::LargeDelta
                             } else {
                                 Reuse::NoTextBoundary
@@ -1495,6 +1517,7 @@ where
                                     &hub,
                                     &registry,
                                     provider.as_str(),
+                                    active_login.owner(),
                                     sample,
                                 );
                             }

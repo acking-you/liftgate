@@ -27,7 +27,7 @@ pub(super) async fn ensure_anthropic_message_started(
                     "input_tokens": 0,
                     "cache_creation_input_tokens": 0,
                     "cache_read_input_tokens": 0,
-                    "output_tokens": 1
+                    "output_tokens": 0
                 }
             }
         }),

@@ -2735,8 +2735,19 @@
   }
 
   .lg-flow-node {
+    flex: 1 1 auto;
     min-width: 0;
     max-width: 170px;
+    padding-inline: 7px;
+  }
+
+  .lg-flow-link {
+    flex: 0 0 14px;
+  }
+
+  .lg-flow-name, .lg-flow-cap {
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .lg-map-title {

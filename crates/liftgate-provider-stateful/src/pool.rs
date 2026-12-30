@@ -25,6 +25,7 @@ use crate::stdio_rpc::StdioRpcPeer;
 
 mod claude;
 mod image_history;
+mod retired;
 
 /// Default cap on resident non-`agy` stateful sessions across providers.
 pub const DEFAULT_MAX_POOLED_STATEFUL_SESSIONS: usize = 16;
@@ -51,6 +52,7 @@ pub struct PooledDialectSession {
     pub conversation_len: usize,
     pub conversation_hash: u64,
     image_history: Option<image_history::Pending>,
+    waiting_usage: Option<String>,
     pruned_prefix_images: usize,
     pub turn_count: u64,
     pub last_response_id: Option<String>,
@@ -114,6 +116,7 @@ impl PooledDialectSession {
             conversation_len: 0,
             conversation_hash: 0,
             image_history: None,
+            waiting_usage: None,
             pruned_prefix_images: 0,
             turn_count: 0,
             last_response_id: None,
@@ -170,6 +173,8 @@ pub enum StatefulCheckout {
     /// Complete caller-supplied tool history from another provider. Start
     /// a fresh Claude session without delivering replies to an MCP waiter.
     ExternalToolHistory,
+    /// A verified return after our own idle timer fired. Import history only.
+    ExpiredToolHistory,
     /// Multiple Claude UUIDs match. A new session must skip native resume.
     Ambiguous,
 }
@@ -178,7 +183,7 @@ impl StatefulCheckout {
     pub fn is_cold(&self) -> bool {
         matches!(
             self,
-            Self::ColdNew | Self::ExternalToolHistory | Self::Ambiguous
+            Self::ColdNew | Self::ExternalToolHistory | Self::ExpiredToolHistory | Self::Ambiguous
         )
     }
 
@@ -193,7 +198,11 @@ impl StatefulCheckout {
                     return stop.clone();
                 }
             }
-            Self::ColdNew | Self::ExternalToolHistory | Self::Ambiguous | Self::Rejected(_) => {}
+            Self::ColdNew
+            | Self::ExternalToolHistory
+            | Self::ExpiredToolHistory
+            | Self::Ambiguous
+            | Self::Rejected(_) => {}
         }
         login.child()
     }
@@ -201,6 +210,7 @@ impl StatefulCheckout {
 
 #[derive(Default)]
 struct PoolInner {
+    retired: retired::Retired,
     entries: VecDeque<Box<PooledDialectSession>>,
     processes: Processes,
     claude: Vec<(String, std::sync::Weak<ClaudeLease>)>,
@@ -224,8 +234,11 @@ impl PoolInner {
         self.entries.retain(|entry| {
             let mut ttl = idle_ttl;
             if let DialectSessionHandle::ClaudeCode { stop, .. } = &entry.handle {
-                if stop.is_cancelled() || entry.claude_expiry.as_ref().is_some_and(|e| e.due(clock))
-                {
+                if stop.is_cancelled() {
+                    return false;
+                }
+                if entry.claude_expiry.as_ref().is_some_and(|e| e.due(clock)) {
+                    self.retired.expire(entry);
                     return false;
                 }
                 if entry.is_suspended() {
@@ -259,6 +272,7 @@ impl PoolInner {
 pub struct StatefulSessionPool {
     inner: Arc<Mutex<PoolInner>>,
     claude_release: tokio::sync::watch::Sender<()>,
+    claude_wait: Arc<tokio::sync::Semaphore>,
     max_sessions: usize,
     idle_ttl: Duration,
 }
@@ -291,6 +305,7 @@ impl StatefulSessionPool {
         Self {
             inner: Arc::new(Mutex::new(PoolInner::default())),
             claude_release: tokio::sync::watch::channel(()).0,
+            claude_wait: Arc::new(tokio::sync::Semaphore::new(1)),
             max_sessions: max_sessions.max(1),
             idle_ttl,
         }
@@ -440,14 +455,18 @@ impl StatefulSessionPool {
                                 .iter()
                                 .any(|id| supplied.contains(normalize_tool_call_stem(id)))
                     });
-                    drop(guard);
-                    if !waiting
+                    let eligible = !waiting
                         && previous_response_id.is_none()
                         && request.auxiliary_task.is_none()
-                        && request.referenced_scope.is_none()
-                        && completed_external_batch(conv_msgs, &supplied)
-                    {
-                        return StatefulCheckout::ExternalToolHistory;
+                        && request.referenced_scope.is_none();
+                    let native = supplied.iter().all(|id| gateway_mcp_id(id));
+                    if eligible && completed_batch(conv_msgs, &supplied, native) {
+                        if !native {
+                            return StatefulCheckout::ExternalToolHistory;
+                        }
+                        if guard.retired.claim(&lookup, conv_hashes, &supplied) {
+                            return StatefulCheckout::ExpiredToolHistory;
+                        }
                     }
                     return StatefulCheckout::Rejected(
                         "Claude Code tool result has no matching live turn. Check the instance, conversation, model and call IDs",
@@ -648,10 +667,16 @@ impl StatefulSessionPool {
                 return;
             }
         }
+        let reusable = session.dialect == StatefulDialect::ClaudeCode && !session.is_suspended();
         if session.dialect == StatefulDialect::ClaudeCode {
             session.claude_expiry = guard.claude_budget.schedule(self, &session);
         }
         guard.entries.push_back(session);
+        drop(guard);
+        if reusable {
+            // A completed turn can now yield its idle PTY to a cold start.
+            self.claude_release.send_replace(());
+        }
     }
 
     /// Hand a small machine's idle CLI capacity to the next provider, and return how many
@@ -708,6 +733,7 @@ impl StatefulSessionPool {
             login.retire();
         }
         guard.processes.evict_provider(provider_id);
+        guard.retired.forget(provider_id);
         before.saturating_sub(guard.entries.len())
     }
 
@@ -722,6 +748,7 @@ impl StatefulSessionPool {
             login.retire();
         }
         guard.entries.clear();
+        guard.retired = retired::Retired::default();
         guard.processes.clear();
         count
     }
@@ -729,8 +756,9 @@ impl StatefulSessionPool {
 
 /// A provider switch can land here after the client has already run every
 /// tool. Only import a self-contained transcript. Never infer a missing call
-/// from its result, or accept a stale gateway-issued MCP reply.
-fn completed_external_batch(messages: &[CanonicalMessage], results: &HashSet<&str>) -> bool {
+/// from its result or mix native and foreign IDs. A gateway-issued batch
+/// additionally requires its own expiring service binding.
+fn completed_batch(messages: &[CanonicalMessage], results: &HashSet<&str>, native: bool) -> bool {
     if results.is_empty() || results.len() > 128 {
         return false;
     }
@@ -785,7 +813,7 @@ fn completed_external_batch(messages: &[CanonicalMessage], results: &HashSet<&st
                     || stem.is_empty()
                     || stem.len() > 512
                     || stem.chars().any(char::is_control)
-                    || gateway_mcp_id(stem)
+                    || gateway_mcp_id(stem) != native
                     || !results.contains(stem)
                     || !paired.insert(stem)
                 {

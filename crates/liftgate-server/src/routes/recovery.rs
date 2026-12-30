@@ -75,6 +75,18 @@ pub(super) async fn handoff<B: AcpBackend>(
         && encoded.len() <= 4096
         && let Ok(value) = HeaderValue::from_bytes(&encoded)
     {
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            let window = match row.failure {
+                Some(Failure::FiveHourLimit) => Some("five_hour"),
+                Some(Failure::SevenDayLimit) => Some("seven_day"),
+                _ => None,
+            };
+            if let Some(window) = window {
+                response
+                    .headers_mut()
+                    .insert("x-lg-quota-window", HeaderValue::from_static(window));
+            }
+        }
         response.headers_mut().insert(RECEIPT, value);
     }
     response

@@ -150,6 +150,7 @@ pub struct ProviderRuntimeRegistry {
     browser: Arc<BrowserBridge>,
     gemini_app: GeminiAppRuntime,
     quota_cache: liftgate_provider_quota::QuotaCache,
+    pub(crate) claude_windows: crate::quota::ClaudeWindows,
     grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
     /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
     /// requests never silently shift previously advertised slots after background catalog refreshes.
@@ -491,7 +492,9 @@ impl ProviderRuntimeRegistry {
             .state_root()
             .map(|dir| ResponseHistory::open(dir.join(liftgate_response_history::FILE)))
             .unwrap_or_default();
+        let claude_windows = crate::quota::ClaudeWindows::open(core.state_root().as_deref());
         Self {
+            claude_windows,
             routing,
             traces,
             routing_events,

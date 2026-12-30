@@ -12,6 +12,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::time::{Duration, Instant, sleep_until};
 
+mod links;
+
 const MAX_READ: u64 = 8 * 1024 * 1024;
 const MAX_MESSAGES: usize = 8192;
 
@@ -20,17 +22,28 @@ const MAX_MESSAGES: usize = 8192;
 pub enum Sample {
     New(AcpUsage),
     Shared(AcpUsage),
+    /// A later MCP suspension or Stop may be the first point at which the
+    /// official transcript exposes the completed native message.
+    Pending(tokio::sync::oneshot::Receiver<AcpUsage>),
 }
 
-pub(crate) type Reply = tokio::sync::oneshot::Sender<Option<Sample>>;
+pub(crate) struct Reply {
+    pub ids: Vec<String>,
+    pub tx: tokio::sync::oneshot::Sender<Option<Sample>>,
+}
 
 #[derive(Clone, Debug)]
 pub struct UsageTap(pub(crate) tokio::sync::mpsc::Sender<Reply>);
 
 impl UsageTap {
     pub async fn snapshot(&self) -> Option<Sample> {
+        self.for_tools(Vec::new()).await
+    }
+
+    /// These are the CLI's validated, private MCP IDs, never client call IDs.
+    pub async fn for_tools(&self, ids: Vec<String>) -> Option<Sample> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.0.try_send(tx).ok()?;
+        self.0.try_send(Reply { ids, tx }).ok()?;
         tokio::time::timeout(Duration::from_millis(400), rx)
             .await
             .ok()?
@@ -189,6 +202,19 @@ impl Transcript {
         self.path = path;
     }
 
+    pub async fn tool_sample(&mut self, prompt: &str, ids: Vec<String>) -> Option<Sample> {
+        let sample = self.sample(prompt, false).await;
+        if ids.is_empty() || matches!(sample, Some(Sample::New(_))) {
+            return sample;
+        }
+        let batch = self.pending.as_mut()?;
+        if batch.links.is_empty() && sample.is_some() {
+            // Older clients may provide a usage record without any block IDs.
+            return sample;
+        }
+        batch.links.subscribe(ids, &batch.charged)
+    }
+
     /// One transcript cursor spans the entire CLI prompt, including all MCP
     /// suspensions. Only independent, positive changes are billable.
     pub async fn sample(&mut self, prompt: &str, final_turn: bool) -> Option<Sample> {
@@ -238,6 +264,7 @@ struct Batch {
     replay: Option<Arc<Replay>>,
     messages: HashMap<String, Usage>,
     charged: HashMap<String, AcpUsage>,
+    links: links::Links,
     last_tool: Option<String>,
     tool_ready: bool,
     seal: Option<Seal>,
@@ -278,6 +305,7 @@ impl Batch {
             *charged = charged.saturating_add(delta);
             sum = sum.saturating_add(delta);
         }
+        self.links.notify(&self.charged);
         if sum.total_tokens > 0 {
             return Some(Sample::New(sum));
         }
@@ -401,6 +429,9 @@ fn read(
         }
         if key.is_empty() || key.len() > 256 {
             continue;
+        }
+        if stop_reason == Some("tool_use") {
+            batch.links.observe(key, content);
         }
         if batch.last_tool.as_deref() != Some(key) {
             batch.last_tool = None;

@@ -198,12 +198,13 @@ pub(super) async fn execute_stateful_dialect_turn(
         req.codex_thread = Some(Arc::from(format!("lg-service/{}", link.scope)));
     }
     if let Some(trace) = &recovery
-        && let Some(delay) = crate::quota::claude_retry_after_ms(
+        && let Some((delay, limit)) = crate::quota::claude_retry_after_ms(
             &telemetry.provider_registry(),
             resolved.profile.id.as_str(),
+            claude.as_ref().and_then(|a| a.login.owner()),
         )
     {
-        trace.fail(Failure::Upstream);
+        trace.fail(limit);
         return Err(reject_before_task(
             telemetry,
             &resolved,
@@ -863,6 +864,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
         StatefulCheckout::ColdNew
         | StatefulCheckout::ExternalToolHistory
+        | StatefulCheckout::ExpiredToolHistory
         | StatefulCheckout::Ambiguous
         | StatefulCheckout::Rejected(_) => (sess_label.clone(), false, 1u64, 0),
     };
@@ -1165,6 +1167,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut final_parts = Vec::new();
         let mut assistant_tool_calls: Vec<CanonicalPart> = Vec::new();
         let mut parked_mcp_calls: Vec<ParkedMcpCall> = Vec::new();
+        let mut native_usage_ids = Vec::new();
         let mut mcp_coalesce_deadline: Option<tokio::time::Instant> = None;
         // A Claude turn can issue MCP calls before its preceding text has arrived.
         // Once sealed, leave any later requests on this session's channel.
@@ -1257,8 +1260,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                 // A dead peer may replace a still-referenced handle. Refresh
                 // the receiver on every new registration, including retries.
                 Ok(()) = mcp_gen_rx.changed(), if !run_done => {}
-                Some(incoming) = mcp_recv_fut, if has_mcp => {
+                Some(mut incoming) = mcp_recv_fut, if has_mcp => {
                     let Some(ref handle) = cur_mcp_handle else { continue };
+                    let native_usage_id = incoming.claude_usage_id.take();
                     match handle.resolve_incoming_call(incoming, &req.client_tools) {
                         ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, mut reply, kind } => {
                             zero_rtt_count = zero_rtt_count.saturating_add(1);
@@ -1299,6 +1303,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                                     is_error:true,
                                 });
                                 continue;
+                            }
+                            if let Some(id) = native_usage_id {
+                                native_usage_ids.push(id);
                             }
                             any_client_event_emitted.store(true, Ordering::Release);
                             mcp_call_seq = mcp_call_seq.saturating_add(1);
@@ -1571,6 +1578,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         // The MCP reply goes back to the client before the CLI's Stop hook.
         // Read the same prompt cursor here, before parking or retiring the PTY.
         let mut shared_usage = None;
+        let mut late_usage = None;
         if rpc_err.is_none()
             && let Some(fin) = run_outcome.as_ref()
             && matches!(fin.outcome, DialectTurnOutcome::SuspendedClaude)
@@ -1579,16 +1587,22 @@ pub(super) async fn execute_stateful_dialect_turn(
                 ..
             } = &fin.session.handle
         {
+            if native_usage_ids.len() != parked_mcp_calls.len() {
+                native_usage_ids.clear();
+            }
             let sample = tokio::select! {
                 biased;
                 () = cancel_child.cancelled() => return,
-                sample = usage_tap.snapshot() => sample,
+                sample = usage_tap.for_tools(native_usage_ids) => sample,
             };
             match sample {
                 Some(liftgate_claude_tui::UsageSample::New(usage)) => {
                     turn_usage.record(&StatefulStreamEvent::Usage(usage));
                 }
                 Some(liftgate_claude_tui::UsageSample::Shared(usage)) => shared_usage = Some(usage),
+                Some(liftgate_claude_tui::UsageSample::Pending(rx)) => {
+                    late_usage = Some((rx, recovery.as_ref().map(|trace| trace.reporter())));
+                }
                 None => {}
             }
         }
@@ -1929,7 +1943,22 @@ pub(super) async fn execute_stateful_dialect_turn(
             developer_slots: &req.developer_slots,
         };
         let billable = (!is_claude || usage != Default::default()).then_some(usage);
+        let pending = late_usage
+            .filter(|_| billable.is_none())
+            .map(|(rx, reporter)| (rx, reporter, task_guard.shared_projection()));
         task_guard.complete_accounted(stop_reason.clone(), billable, shared_usage, Some(diag));
+        if let Some((rx, reporter, project)) = pending {
+            // This leg is complete. A later, matched native reading may only
+            // annotate the row, never send more wire events or bill it again.
+            tokio::spawn(async move {
+                if let Ok(Ok(usage)) = tokio::time::timeout(Duration::from_secs(600), rx).await {
+                    if let Some(reporter) = reporter {
+                        reporter.shared_usage(usage);
+                    }
+                    project(usage);
+                }
+            });
+        }
         let _ = events_tx
             .send(TurnEvent::Completed { usage, stop_reason })
             .await;

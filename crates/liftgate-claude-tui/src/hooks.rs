@@ -14,7 +14,7 @@ use crate::{Error, resume::ToolGuard};
 
 pub const MAX_BODY: usize = 2 * 1024 * 1024;
 const HOOK_QUEUE: usize = 32;
-const MAX_TOOL_IDS: usize = 4096;
+pub(crate) const MAX_TOOL_IDS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Window {

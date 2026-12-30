@@ -236,7 +236,7 @@ function CallRow({
             <span>{formatBytes(rec.input_bytes)}</span>
             <span className="text-fg-4"> → </span>
             <span className={rec.output_bytes > 9600 ? "font-medium text-fg" : undefined}>
-              {formatBytes(rec.output_bytes)}
+              {pending ? (rec.route === "client_roundtrip" || unwrapped ? m.tools.inspector.awaiting : "—") : rec.status === "abandoned" && !rec.output_bytes ? "—" : formatBytes(rec.output_bytes)}
             </span>
           </>
         )}

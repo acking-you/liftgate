@@ -107,6 +107,8 @@ pub struct IncomingMcpToolCall {
     pub mcp_name: String,
     pub arguments: Value,
     pub reply_tx: oneshot::Sender<McpToolCallReply>,
+    // Private link to usage only. Never expose it as a wire call ID.
+    pub(crate) claude_usage_id: Option<String>,
 }
 
 impl fmt::Debug for IncomingMcpToolCall {
@@ -1352,6 +1354,7 @@ async fn handle_mcp_post(
                 Err(_) => return json_rpc_error_response(&req_id, -32602, "Invalid params"),
             };
 
+            let mut claude_usage_id = None;
             if let McpPeer::Claude(_, observations) = &session.peer {
                 let id = parsed_params
                     .meta
@@ -1369,6 +1372,7 @@ async fn handle_mcp_post(
                         "Invalid tool, inactive turn or duplicate tool use id",
                     );
                 }
+                claude_usage_id = id.map(str::to_owned);
                 if parsed_params.name == liftgate_recovery::READ_TOOL
                     && let Some(reader) = observations.history()
                 {
@@ -1390,6 +1394,7 @@ async fn handle_mcp_post(
                 mcp_name: parsed_params.name,
                 arguments: parsed_params.arguments,
                 reply_tx,
+                claude_usage_id,
             };
 
             let mut shutdown_rx = state.shutdown_rx.clone();

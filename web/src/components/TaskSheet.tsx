@@ -36,7 +36,7 @@ import {
   formatNumber,
   formatSmartTime,
   protocolPath,
-  taskHitBps,
+  reportedHitBps,
   taskPromptTokens,
 } from "@/lib/format";
 import { type Messages, useI18n } from "@/lib/i18n";
@@ -232,6 +232,8 @@ export function TaskSheet({
   const { m } = useI18n();
   const t = m.overview.sheet;
   const usage = task && !lacksReading(task) ? task.usage : null;
+  const reported = task?.shared_usage ?? usage;
+  const toolOnly = task?.stop_reason === "tool_use" && task.output_chars === 0 && task.client_tool_calls.length > 0;
   const { callsByTask } = useGateway();
   const live = task !== null && task.finished_at_unix_ms === null;
   const toolCallCount = task ? taskToolCount(task, toolOutcome?.total ?? callsByTask.get(task.task_id)?.length) : 0;
@@ -352,13 +354,18 @@ export function TaskSheet({
             <Figure label={t.elapsed} value={<Latency ms={task.elapsed_ms} kind="elapsed" pending={live} />} />
             <Figure label={t.ttft} value={<Latency ms={task.ttft_ms} kind="ttft" />} />
             <Figure
-              label={t.hitRate}
-              value={<HitRate bps={taskHitBps(task)} thresholdBps={thresholdBps} digits={2} />}
+              label={task.shared_usage ? t.groupHitRate : t.hitRate}
+              value={<HitRate bps={reportedHitBps(task)} thresholdBps={thresholdBps} digits={2} />}
             />
-            <Figure label={t.output} value={usage ? formatNumber(usage.outputTokens) : "—"} sub="tokens" />
+            <Figure
+              label={task.shared_usage ? t.groupOutput : t.output}
+              value={reported ? formatNumber(reported.outputTokens) : toolOnly ? t.toolResponse(task.client_tool_calls.length) : "—"}
+              sub={reported ? "tokens" : toolOnly ? t.noReading : undefined}
+            />
             <Figure label={t.cost} value={<TaskCharge task={task} />} />
           </div>
 
+          {toolOnly && <p className="lg-hint"><strong className="text-fg">{t.toolResponse(task.client_tool_calls.length)}</strong> · {t.toolResponseHint}</p>}
           {task.shared_usage ? (
             <section>
               <h3 className="lg-section-title">{t.sharedUsage}</h3>

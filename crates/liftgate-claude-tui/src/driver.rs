@@ -556,13 +556,13 @@ impl Session {
                     return Err(Error::Interrupted);
                 }
                 Some(reply) = self.usage_rx.recv() => {
-                    let sample = if submitted && !reply.is_closed()
+                    let sample = if submitted && !reply.tx.is_closed()
                         && let Some(prompt) = self.registration.output_prompt() {
-                        self.transcript.sample(&prompt, false).await
+                        self.transcript.tool_sample(&prompt, reply.ids).await
                     } else {
                         None
                     };
-                    let _ = reply.send(sample);
+                    let _ = reply.tx.send(sample);
                 }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Submit {text,images}) if !active => {

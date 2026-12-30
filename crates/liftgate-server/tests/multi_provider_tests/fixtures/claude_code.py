@@ -181,6 +181,24 @@ if (root / "external-change").exists():
     (root / "switched").touch()
 ready()
 first = read()
+if "late client tool" in first:
+    restoring = "late-value-72" in first
+    if restoring:
+        check(not resuming and "Do not repeat" in first, "missing completed tool protection")
+        data = json.loads(first.split("\n",2)[1])
+        parts = [p for m in data["messages"] for p in m["content"]]
+        call, = [p for p in parts if p["type"] == "tool_call"]
+        result, = [p for p in parts if p["type"] == "tool_result"]
+        check(call["id"] == result["id"] and call["name"] == "lookup", "expired result attribution")
+        check(json.loads(call["arguments"]) == {"n":72} and result["output"] == "late-value-72", "expired payload")
+    emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="late")
+    params = dict(name=name,arguments={"n":72},_meta={"claudecode/toolUseId":"late"})
+    replay = post(url,dict(jsonrpc="2.0",id=72,method="tools/call",params=params),mcp["headers"])
+    check(restoring and replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"late tool re-executed")
+    display("late",0,"continued",True)
+    stop("continued")
+    read()
+    sys.exit()
 def harness_follow(text):
     check(text=="new lookup only" and (root/"harness-sid").read_text()==sid, "full replay instead of pure delta")
     for n in [400,401]:
@@ -522,31 +540,40 @@ if "serial lookups" in first:
 def pad(stream):
     # Each turn fits the read budget, the full history does not.
     if enabled: print(json.dumps(dict(type="progress",padding="x"*(4*1024*1024))),file=stream)
+delayed = "serial lookups delayed" in first
+def tool_usage(stream):
+    # Multiple blocks and HTTP continuations share this assistant message.
+    for typ, n, ident in [("thinking",1,None),("tool_use",2,"tool1"),("tool_use",2,"tool2")]:
+        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="a",content=[dict(type=typ,id=ident)],stop_reason="tool_use",usage=dict(
+            input_tokens=n,output_tokens=n,cache_read_input_tokens=10,cache_creation_input_tokens=4,cache_creation=dict(ephemeral_5m_input_tokens=1,ephemeral_1h_input_tokens=3))))),file=stream)
 with transcript.open('a') as stream:
     pad(stream)
     print(json.dumps(dict(sessionId=sid,type="user",promptId="prior")),file=stream)
     print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="late",usage=dict(output_tokens=77),stop_reason="end_turn"))),file=stream)
     print(json.dumps(dict(sessionId=sid,type="user",promptId="first" if first.startswith("[user message]") else "second")),file=stream)
-    # Multiple blocks and HTTP continuations share this assistant message.
-    for typ, n in [("thinking",1),("tool_use",2),("tool_use",2)]:
-        print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="a",content=[dict(type=typ)],stop_reason="tool_use",usage=dict(
-            input_tokens=n,output_tokens=n,cache_read_input_tokens=10,cache_creation_input_tokens=4,cache_creation=dict(ephemeral_5m_input_tokens=1,ephemeral_1h_input_tokens=3))))),file=stream)
+    if not delayed: tool_usage(stream)
 if enabled: emit("PreToolUse",tool_name="REPL",tool_use_id="outer")
 def call(i):
     ident = "tool"+str(i)
     emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id=ident)
     params = dict(name=name,arguments={"n":i},_meta={"claudecode/toolUseId":ident})
-    if not enabled: del params["_meta"]
+    if not enabled and not delayed: del params["_meta"]
     return post(url,dict(jsonrpc="2.0",id=i+2,method="tools/call",params=params),mcp["headers"],wait=False)
 a = call(1)
 if enabled:
     display("intro",1,"",True)
     display("intro",0,"Checking.",False)
     display("intro",0,"Checking.",False)
-b = call(2)
 def result(conn):
     return json.loads(conn.getresponse().read())["result"]
-blue, red = result(b)["content"], result(a)["content"]
+if delayed:
+    red = result(a)["content"]
+    with transcript.open("a") as stream:
+        tool_usage(stream)
+        print(json.dumps(dict(sessionId=sid,type="user",message=dict(content=[dict(type="tool_result",tool_use_id="tool1")]))),file=stream)
+b = call(2)
+blue = result(b)["content"]
+if not delayed: red = result(a)["content"]
 check(blue[0]["text"].strip() == "47" and red[0]["text"].strip() == "31","routed replies")
 if not enabled:
     check(len(blue)==1 and len(red)==2 and red[1]["mimeType"]=="image/png", "result attachment")

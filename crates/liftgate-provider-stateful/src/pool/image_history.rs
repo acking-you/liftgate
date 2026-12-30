@@ -23,6 +23,9 @@ impl PooledDialectSession {
     pub fn remember_image_history(&mut self, link: Option<&RecoveryLink>) {
         self.pruned_prefix_images = 0;
         self.image_history = None;
+        self.waiting_usage = link
+            .filter(|_| self.is_suspended())
+            .map(|l| l.usage_id.clone());
         if self.dialect == StatefulDialect::ClaudeCode
             && self.is_suspended()
             && !self.pending_tool_call_ids.is_empty()
