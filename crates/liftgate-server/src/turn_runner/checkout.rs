@@ -1060,6 +1060,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     // long conversation is worse than a refused call, so that one is restored.
     if matched_hash.is_some()
         && !is_compaction_resume
+        && record.config.mcp_enabled
         && record.config.called_mcp_tools
         && !record.config.passthrough
         && !req.client_tools.is_empty()
