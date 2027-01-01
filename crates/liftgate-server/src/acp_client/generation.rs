@@ -117,10 +117,12 @@ impl LiveAcpGeneration {
         let cap = cfg.limits.channel_capacity().get();
         let (stdin_tx, stdin_rx) = mpsc::channel::<Bytes>(cap);
         let (abort_tx, abort_rx) = mpsc::channel::<AbortCommand>(cap);
-        // Separate from the normal abort queue so outstanding creates cannot
-        // consume the capacity needed to retire existing sessions.
-        let (unclaimed_tx, unclaimed_rx) = mpsc::channel(cap);
-        let pending: Arc<PendingResponseMap> = Arc::new(Mutex::new(HashMap::new()));
+        let pending = Arc::new(PendingRequests::new(
+            cfg.limits.channel_capacity(),
+            CloseUnclaimedSession {
+                abort_tx: abort_tx.clone(),
+            },
+        ));
         let session_streams = Arc::new(SessionStreamMap {
             prompts: Mutex::new(HashMap::new()),
             commands: tokio::sync::broadcast::channel(8).0,
@@ -206,7 +208,6 @@ impl LiveAcpGeneration {
             next_id: AtomicU64::new(1),
             stdin_tx,
             abort_tx,
-            unclaimed_tx,
             pending,
             session_streams,
             child_pid,
@@ -223,12 +224,7 @@ impl LiveAcpGeneration {
         {
             let abort_inner = Arc::clone(&inner);
             let abort_cancel = cancel.clone();
-            tasks.spawn(run_abort_worker(
-                abort_inner,
-                abort_rx,
-                unclaimed_rx,
-                abort_cancel,
-            ));
+            tasks.spawn(run_abort_worker(abort_inner, abort_rx, abort_cancel));
         }
 
         #[cfg(target_os = "linux")]
@@ -336,14 +332,11 @@ impl LiveAcpGeneration {
         };
         let res: SessionNewResult = self
             .inner
-            .call_rpc(
-                "session/new",
-                SessionNewParams {
-                    cwd: &self.inner.session_cwd,
-                    mcp_servers,
-                    meta,
-                },
-            )
+            .new_session(SessionNewParams {
+                cwd: &self.inner.session_cwd,
+                mcp_servers,
+                meta,
+            })
             .await?;
 
         if !res.models.available_models.is_empty() {

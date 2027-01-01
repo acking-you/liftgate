@@ -9,6 +9,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
+use liftgate_pending_calls::{PendingCalls, Reclaim, Untaken};
 use liftgate_resource_budget::{WorkerGate, WorkerPermit};
 use liftgate_types::{
     acp::{
@@ -31,7 +32,7 @@ use serde_json::value::RawValue;
 use tokio::{
     io::AsyncWriteExt,
     process::Command,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, watch},
     task::JoinSet,
 };
 use tokio_stream::StreamExt;
@@ -494,35 +495,36 @@ struct RpcCounters {
     notifications_received: AtomicU64,
 }
 
-type PendingResponseMap = Mutex<HashMap<u64, PendingRequest>>;
-
-struct PendingRequest {
-    tx: oneshot::Sender<Result<RpcReply, JsonRpcErrorPayload>>,
-    unclaimed: Option<mpsc::OwnedPermit<SessionId>>,
+/// Closes a session that `session/new` opened for a caller that has gone. Nobody else knows its id,
+/// so its process would stay until the whole generation ends.
+struct CloseUnclaimedSession {
+    abort_tx: mpsc::Sender<AbortCommand>,
 }
 
-// Carry cleanup ownership through both sides of the oneshot. A caller can
-// disappear before the reply arrives or after delivery but before polling it.
-struct RpcReply {
-    value: Box<RawValue>,
-    unclaimed: Option<mpsc::OwnedPermit<SessionId>>,
-}
+impl Reclaim for CloseUnclaimedSession {
+    type Reply = Result<Box<RawValue>, JsonRpcErrorPayload>;
 
-impl Drop for RpcReply {
-    fn drop(&mut self) {
+    fn reclaim(&self, reply: Self::Reply) {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Created {
             session_id: SessionId,
         }
 
-        if let Some(slot) = self.unclaimed.take()
-            && let Ok(created) = serde_json::from_str::<Created>(self.value.get())
-        {
-            slot.send(created.session_id);
+        let Some(created) = reply
+            .ok()
+            .and_then(|created| serde_json::from_str::<Created>(created.get()).ok())
+        else {
+            return;
+        };
+        let close = AbortCommand::CancelAndClose(created.session_id);
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.abort_tx.try_send(close) {
+            tracing::warn!("too many closes are queued to end an abandoned Antigravity session");
         }
     }
 }
+
+type PendingRequests = PendingCalls<CloseUnclaimedSession>;
 
 #[derive(Default)]
 pub struct PromptTools {
@@ -674,8 +676,7 @@ struct LiveAcpInner {
     next_id: AtomicU64,
     stdin_tx: mpsc::Sender<Bytes>,
     abort_tx: mpsc::Sender<AbortCommand>,
-    unclaimed_tx: mpsc::Sender<SessionId>,
-    pending: Arc<PendingResponseMap>,
+    pending: Arc<PendingRequests>,
     session_streams: Arc<SessionStreamMap>,
     child_pid: Option<u32>,
     binary_path: Arc<str>,
@@ -705,28 +706,6 @@ impl Drop for StreamSlotGuard {
             }
             Err(poisoned) => {
                 let _ = poisoned.into_inner().remove(&self.session_id);
-            }
-        }
-    }
-}
-
-struct PendingSlotGuard {
-    keep_until_reply: bool,
-    map: Arc<PendingResponseMap>,
-    id: u64,
-}
-
-impl Drop for PendingSlotGuard {
-    fn drop(&mut self) {
-        if self.keep_until_reply {
-            return;
-        }
-        match self.map.lock() {
-            Ok(mut guard) => {
-                let _ = guard.remove(&self.id);
-            }
-            Err(poisoned) => {
-                let _ = poisoned.into_inner().remove(&self.id);
             }
         }
     }

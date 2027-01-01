@@ -2632,6 +2632,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-pending-calls"
+version = "0.3.70"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "liftgate-pi-catalog"
 version = "0.3.70"
 dependencies = [
@@ -3063,6 +3070,7 @@ dependencies = [
  "liftgate-mcp-gateway",
  "liftgate-media-retention",
  "liftgate-omp-catalog",
+ "liftgate-pending-calls",
  "liftgate-pi-catalog",
  "liftgate-pi-replay",
  "liftgate-pi-setup",

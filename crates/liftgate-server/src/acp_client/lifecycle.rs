@@ -103,16 +103,14 @@ impl LiveAcpClient {
         guard.2.clone()
     }
 
-    /// Returns `(rpc_pending_in_flight, active_prompt_streams)` on the active ACP generation.
+    /// Returns `(rpc_pending_in_flight, active_prompt_streams)` on the active ACP generation. A
+    /// request whose caller has gone is not in flight, even if `agy` never answers it.
     #[must_use]
     pub fn active_activity_counts(&self) -> (usize, usize) {
         let Some(active) = self.active_gen() else {
             return (0, 0);
         };
-        let rpc_pending = match active.inner.pending.lock() {
-            Ok(g) => g.len(),
-            Err(p) => p.into_inner().len(),
-        };
+        let rpc_pending = active.inner.pending.waiting();
         let streams = match active.inner.session_streams.prompts.lock() {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
@@ -773,10 +771,7 @@ impl LiveAcpClient {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
         };
-        let rpc_pending_in_flight = match inner.pending.lock() {
-            Ok(g) => g.len(),
-            Err(p) => p.into_inner().len(),
-        };
+        let rpc_pending_in_flight = inner.pending.waiting();
         let active_prompt_streams = match inner.session_streams.prompts.lock() {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
