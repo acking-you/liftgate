@@ -179,8 +179,9 @@ impl ClaudeWindows {
     // A delayed sample from another CLI cannot reopen a known closed window.
     // Persist readings off the request path. Do not date an absent window
     // with the arrival time of the other window.
-    pub(super) fn merge(&self, owner: [u8; 32], meters: &mut Vec<QuotaMeter>, now: u64) {
+    pub(super) fn merge(&self, owner: [u8; 32], meters: &mut Vec<QuotaMeter>, sampled: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = crate::telemetry::unix_timestamp_ms().max(sampled);
         let old = state.rows.iter().copied().find(|row| row.owner == owner);
         let mut row = old.unwrap_or(Entry {
             owner,
@@ -193,16 +194,18 @@ impl ClaudeWindows {
         {
             if let Some(m) = meters.iter().find(|m| m.id == id)
                 && let Some(t) = m.resets_at_unix_ms
-                && valid(now, t, minutes)
+                && valid(sampled, t, minutes)
+                && t > now
             {
                 if m.status == MeterStatus::Exhausted {
                     *reset = (*reset).max(t);
                 }
                 if let Some(remaining) = m.remaining
+                    && last.is_none_or(|s| s.at <= sampled)
                     && (*reset == 0 || (m.status == MeterStatus::Exhausted && t == *reset))
                 {
                     *last = Some(Sample {
-                        at: now,
+                        at: sampled,
                         remaining,
                         reset: t,
                     });
@@ -293,7 +296,10 @@ mod tests {
         let mut weekly = meter("seven_day", 48 * 3_600_000);
         weekly.status = MeterStatus::Active;
         weekly.remaining = RemainingFraction::from_used_percent(44.);
-        limits.merge([1; 32], &mut vec![weekly.clone()], earlier);
+        limits.merge([1; 32], &mut vec![weekly.clone()], earlier + 2_000);
+        let mut older = weekly.clone();
+        older.remaining = RemainingFraction::from_used_percent(1.);
+        limits.merge([1; 32], &mut vec![older], earlier);
         limits.merge(
             [1; 32],
             &mut vec![meter("five_hour", 30_000)],
@@ -329,7 +335,7 @@ mod tests {
         let saved = next.observations([1; 32], now);
         assert_eq!(saved.len(), 2);
         assert_eq!(saved[0].sampled_at_unix_ms, Some(earlier + 1_000));
-        assert_eq!(saved[1].sampled_at_unix_ms, Some(earlier));
+        assert_eq!(saved[1].sampled_at_unix_ms, Some(earlier + 2_000));
         assert_eq!(saved[1].meter.remaining, weekly.remaining);
         use liftgate_types::provider::{ProviderDriverKind, ProviderId, ProviderProfileConfig};
         let profile = ProviderProfileConfig::builtin(
@@ -338,7 +344,7 @@ mod tests {
         );
         let quota = |data| super::super::observed_quota(&profile, String::new(), None, data);
         let dashboard = quota(saved.clone());
-        assert_eq!(dashboard.fetched_at_unix_ms, earlier + 1_000);
+        assert_eq!(dashboard.fetched_at_unix_ms, earlier + 2_000);
         let live = dashboard.snapshot.unwrap();
         assert!(live.blocked);
         assert_eq!(live.groups[0].meters.len(), 2);

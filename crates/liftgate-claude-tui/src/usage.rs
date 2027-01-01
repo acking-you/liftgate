@@ -212,8 +212,14 @@ impl Transcript {
 
     // A slow transcript read can outlive the caller. Keep the delta for
     // the next suspension or Stop without replaying the transcript.
-    pub fn undelivered(&mut self, usage: PromptUsage) {
-        if let Some(batch) = &mut self.pending {
+    pub fn deliver(
+        &mut self,
+        tx: tokio::sync::oneshot::Sender<Option<Sample>>,
+        sample: Option<Sample>,
+    ) {
+        if let Err(Some(Sample::New(usage))) = tx.send(sample)
+            && let Some(batch) = &mut self.pending
+        {
             batch.undelivered = usage.total;
         }
     }
@@ -500,4 +506,48 @@ fn read(
         });
     }
     Ok((next, batch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_tool_receiver_defers_spend_without_inflating_client_context() {
+        let mut transcript = Transcript::new(Path::new("."), "fixture", 0, None);
+        let mut batch = Batch {
+            tool_ready: true,
+            last_tool: Some("tool".into()),
+            ..Default::default()
+        };
+        batch.messages.insert(
+            "tool".into(),
+            Usage {
+                output_tokens: 2,
+                ..Default::default()
+            },
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let sampled = batch.drain(false);
+        transcript.pending = Some(batch);
+        drop(rx);
+        transcript.deliver(tx, sampled);
+        let mut batch = transcript.pending.take().unwrap();
+        batch.terminal = Some("reply".into());
+        batch.messages.insert(
+            "reply".into(),
+            Usage {
+                output_tokens: 3,
+                ..Default::default()
+            },
+        );
+        let Some(Sample::New(usage)) = batch.drain(true) else {
+            panic!("missing final usage")
+        };
+        assert_eq!(
+            (usage.total.output_tokens, usage.last.output_tokens),
+            (5, 3)
+        );
+        assert!(batch.drain(true).is_none());
+    }
 }

@@ -222,37 +222,27 @@ impl Login {
             }
         }
         let observed = installation.owner(id).await;
-        let unchanged = self.state().last.as_ref().is_some_and(|last| {
-            !last.revoked()
-                && last.owner().is_some()
-                && observed.as_ref().is_ok_and(|s| *s == last.0.subscription)
-        });
-        let version = if !unchanged && observed.is_ok() {
-            Some(installation.version().await)
-        } else {
-            None
-        };
-        let mut state = self.state();
-        if state.retired {
-            return Err(Error::SignInChanged);
-        }
-        state.checks = state.checks.wrapping_add(1);
-        if let Some(last) = state.last.take() {
-            if unchanged && !last.revoked() {
-                state.last = Some(last.clone());
-                return Ok(last);
-            }
-            last.revoke();
-            drop(state);
-            on_change();
-            state = self.state();
+        let previous = {
+            let mut state = self.state();
             if state.retired {
                 return Err(Error::SignInChanged);
             }
+            state.checks = state.checks.wrapping_add(1);
+            if let Some(last) = &state.last
+                && !last.revoked()
+                && last.owner().is_some()
+                && observed.as_ref().is_ok_and(|s| *s == last.0.subscription)
+            {
+                return Ok(last.clone());
+            }
+            state.last.take()
+        };
+        if let Some(last) = previous {
+            last.revoke();
+            on_change();
         }
         let sign_in = SignIn::new(observed?);
-        let version = version.ok_or(Error::SignInChanged)??;
-        drop(state);
+        let version = installation.version().await?;
         on_login(CatalogSupport {
             current_pair: version.patch >= PAIR_56_PATCH,
             includes_fable: sign_in.includes_fable(),

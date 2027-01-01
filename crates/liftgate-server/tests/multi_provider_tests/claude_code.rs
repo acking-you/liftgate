@@ -607,6 +607,23 @@ impl Fixture {
         .await;
         assert_eq!(status, StatusCode::OK, "{plain} {}", self.failure());
         assert_eq!(plain["output"][0]["content"][0]["text"], "seen");
+        // A new account must not silently switch the older CLI to 5.6.
+        let switched = self.tmp.path().join("switched");
+        std::fs::write(&switched, []).unwrap();
+        let mut request = body(media.clone(), &Value::Null);
+        request["model"] = json!("sonnet");
+        let (status, response) = api(
+            &self.router,
+            "POST",
+            "/p/claude-plain/v1/responses",
+            None,
+            Some(request),
+        )
+        .await;
+        std::fs::remove_file(switched).unwrap();
+        assert_eq!(status, StatusCode::OK, "{response} {}", self.failure());
+        let old = ProviderId::try_new("claude-plain").unwrap();
+        assert_eq!(registry.catalog_for(&old).unwrap()[0].id, "claude-opus-5-5");
         registry.stateful_pool().evict_all();
         // A failed bookmark write must not break the live process either.
         std::fs::write(&ledger, b"[").unwrap();
@@ -1326,18 +1343,36 @@ impl Fixture {
             status: MeterStatus::Exhausted,
             note: None,
         };
-        let exhausted = QuotaSnapshot {
+        let exhausted = |window| QuotaSnapshot {
             blocked: true,
             groups: vec![QuotaGroup {
                 id: "claude-subscription".into(),
                 label: "Claude Code".into(),
                 models: None,
-                meters: vec![meter("five_hour", 300_000), meter("seven_day", 600_000)],
+                meters: vec![window],
             }],
             ..Default::default()
         };
         let prior = cache.observed("claude-code");
-        cache.observe("claude-code", exhausted, now);
+        cache.observe("claude-code", QuotaSnapshot::default(), now);
+        {
+            let barrier = &std::sync::Barrier::new(2);
+            std::thread::scope(|threads| {
+                for window in [meter("five_hour", 300_000), meter("seven_day", 600_000)] {
+                    let snapshot = exhausted(window);
+                    threads.spawn(move || {
+                        barrier.wait();
+                        cache.observe_claude("claude-code", snapshot, now);
+                    });
+                }
+            });
+        }
+        assert_eq!(
+            cache.observed("claude-code").unwrap().snapshot.groups[0]
+                .meters
+                .len(),
+            2
+        );
         let h = format!(
             "{auth}x-lg-handoff: {}\r\n",
             link(&"2".repeat(32), "verified")

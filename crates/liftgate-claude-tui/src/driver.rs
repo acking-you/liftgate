@@ -572,9 +572,7 @@ impl Session {
                     } else {
                         None
                     };
-                    if let Err(Some(crate::UsageSample::New(usage))) = reply.tx.send(sample) {
-                        self.transcript.undelivered(usage);
-                    }
+                    self.transcript.deliver(reply.tx, sample);
                 }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Submit {text,images}) if !active => {

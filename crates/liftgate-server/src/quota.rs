@@ -139,28 +139,10 @@ pub(crate) fn observe_claude(
     if let Some(owner) = login.owner() {
         registry.claude_windows.merge(owner, &mut meters, now);
     }
-    if let Some(last) = registry.quota_cache().observed(provider_id) {
-        for group in last.snapshot.groups {
-            if group.id == "claude-subscription" {
-                for meter in group.meters {
-                    if meter.status == MeterStatus::Exhausted {
-                        meters.retain(|new| {
-                            new.id != meter.id
-                                || new.resets_at_unix_ms > meter.resets_at_unix_ms
-                                    && new.status == MeterStatus::Exhausted
-                        });
-                    }
-                    if !meters.iter().any(|new| new.id == meter.id) {
-                        meters.push(meter);
-                    }
-                }
-            }
-        }
-    }
     record_quota_samples(telemetry, registry, [(provider_id, &reported, now)]);
     registry
         .quota_cache()
-        .observe(provider_id, claude_snapshot(meters), now);
+        .observe_claude(provider_id, claude_snapshot(meters), now);
 }
 
 fn claude_snapshot(meters: Vec<liftgate_types::quota::QuotaMeter>) -> QuotaSnapshot {
