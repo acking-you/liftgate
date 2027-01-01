@@ -9,7 +9,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
-use liftgate_pending_calls::{PendingCalls, Reclaim, Untaken};
+use liftgate_pending_calls::{PendingCalls, Untaken};
 use liftgate_resource_budget::{WorkerGate, WorkerPermit};
 use liftgate_types::{
     acp::{
@@ -495,32 +495,7 @@ struct RpcCounters {
     notifications_received: AtomicU64,
 }
 
-/// Closes a session that `session/new` opened for a caller that has gone. Nobody else knows its id,
-/// so its process would stay until the whole generation ends. The queue therefore never refuses one.
-/// It holds no more ids than `agy` has sessions open, and each of those costs far more than its id.
-struct CloseUnclaimedSession {
-    unclaimed_tx: mpsc::UnboundedSender<SessionId>,
-}
-
-impl Reclaim for CloseUnclaimedSession {
-    type Reply = Result<Box<RawValue>, JsonRpcErrorPayload>;
-
-    fn reclaim(&self, reply: Self::Reply) {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Created {
-            session_id: SessionId,
-        }
-
-        if let Ok(result) = reply
-            && let Ok(created) = serde_json::from_str::<Created>(result.get())
-        {
-            let _ = self.unclaimed_tx.send(created.session_id);
-        }
-    }
-}
-
-type PendingRequests = PendingCalls<CloseUnclaimedSession>;
+type RpcReply = Result<Box<RawValue>, JsonRpcErrorPayload>;
 
 #[derive(Default)]
 pub struct PromptTools {
@@ -672,7 +647,7 @@ struct LiveAcpInner {
     next_id: AtomicU64,
     stdin_tx: mpsc::Sender<Bytes>,
     abort_tx: mpsc::Sender<AbortCommand>,
-    pending: Arc<PendingRequests>,
+    pending: Arc<PendingCalls<RpcReply>>,
     session_streams: Arc<SessionStreamMap>,
     child_pid: Option<u32>,
     binary_path: Arc<str>,

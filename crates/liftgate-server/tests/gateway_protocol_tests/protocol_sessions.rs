@@ -1374,9 +1374,12 @@ for line in sys.stdin:
 
         let live = client.create_session("").await.unwrap();
         assert_eq!(live.session_id.as_str(), "live");
-        for closed in ["queued", "abandoned"] {
-            assert_eq!(events.next_line().await.unwrap().as_deref(), Some(closed));
-        }
+        let mut closed = [
+            events.next_line().await.unwrap().unwrap(),
+            events.next_line().await.unwrap().unwrap(),
+        ];
+        closed.sort();
+        assert_eq!(closed, ["abandoned", "queued"]);
         client.close_session(&live.session_id).await.unwrap();
         assert_eq!(events.next_line().await.unwrap().as_deref(), Some("live"));
         // The unanswered create is nobody's work, so the idle process can go.

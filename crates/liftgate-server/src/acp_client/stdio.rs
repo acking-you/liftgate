@@ -13,13 +13,21 @@ impl LiveAcpInner {
         self.call(method, params, Untaken::Discard).await
     }
 
-    /// Opens a session, and closes it again if this future is dropped before it returns the id.
-    /// `session/resume` has no such cleanup: another turn may use the id it names.
+    /// Opens a session. If this future is dropped before it returns the id, [`run_abort_worker`]
+    /// closes the session again. `session/resume` has no such cleanup: another turn may use the id
+    /// it names.
     pub(super) async fn new_session(
         &self,
         params: SessionNewParams<'_>,
     ) -> Result<SessionNewResult, AcpError> {
-        self.call("session/new", params, Untaken::Reclaim).await
+        // Closing a late session takes at most a few seconds, so this wait ends even when `agy`
+        // does not answer.
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
+            () = self.pending.room() => {}
+        }
+        self.call("session/new", params, Untaken::Keep).await
     }
 
     async fn call<P, R>(
@@ -191,7 +199,7 @@ impl SessionStreamMap {
 pub(super) async fn run_stdout_reader(
     stdout: tokio::process::ChildStdout,
     max_line_bytes: usize,
-    pending: Arc<PendingRequests>,
+    pending: Arc<PendingCalls<RpcReply>>,
     session_streams: Arc<SessionStreamMap>,
     rpc_stats: Arc<RpcCounters>,
     replies: mpsc::Sender<Bytes>,
@@ -299,18 +307,41 @@ pub(super) async fn run_stdout_reader(
     pending.close();
 }
 
+/// The next session that `session/new` opened for a caller that has gone. Nobody else knows its id,
+/// so its process would stay until the whole generation ends. Cancel safe.
+async fn unclaimed_session(pending: &PendingCalls<RpcReply>) -> SessionId {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Created {
+        session_id: SessionId,
+    }
+
+    loop {
+        if let Ok(result) = pending.next_untaken().await
+            && let Ok(created) = serde_json::from_str::<Created>(result.get())
+        {
+            return created.session_id;
+        }
+    }
+}
+
 pub(super) async fn run_abort_worker(
     inner: Arc<LiveAcpInner>,
     mut abort_rx: mpsc::Receiver<AbortCommand>,
-    mut unclaimed_rx: mpsc::UnboundedReceiver<SessionId>,
     cancel: CancellationToken,
 ) {
     loop {
+        // Takes turns at random, so that neither source can hold up the other.
+        let next = async {
+            tokio::select! {
+                cmd = abort_rx.recv() => cmd,
+                sid = unclaimed_session(&inner.pending) => Some(AbortCommand::CancelAndClose(sid)),
+            }
+        };
         let cmd = tokio::select! {
             biased;
             () = cancel.cancelled() => break,
-            cmd = abort_rx.recv() => cmd,
-            Some(sid) = unclaimed_rx.recv() => Some(AbortCommand::CancelAndClose(sid)),
+            cmd = next => cmd,
         };
         let Some(cmd) = cmd else {
             break;

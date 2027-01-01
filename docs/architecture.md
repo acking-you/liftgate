@@ -595,7 +595,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (session-scoped names for agy) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-failures` | tool-output failure classification, stable diagnostic categories, and bounded owner-only `tool-failures.jsonl` ledger |
 | `crates/liftgate-usage-ledger` | per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`) |
-| `crates/liftgate-pending-calls` | the calls a JSON-RPC connection waits for, and the cleanup of a reply whose caller has gone; no runtime or I/O |
+| `crates/liftgate-pending-calls` | the calls a JSON-RPC connection waits for, and the replies that come after their caller has gone; no I/O |
 | `crates/liftgate-quota-groups` | which models draw on which plan-quota group, and the share left and reset time of one model's group; no async runtime or I/O |
 | `crates/liftgate-quota-ledger` | plan-quota samples per instance meter (`quota-samples.json`) and the USD size of each quota window estimated from them against priced usage |
 | `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
