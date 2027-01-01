@@ -1,6 +1,7 @@
 use crate::disk::Disk;
 use crate::history::{Delivery, History};
 use crate::model::*;
+use liftgate_types::canonical::{CanonicalPart, normalize_tool_call_stem};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -529,10 +530,17 @@ async fn blocking<T: Send + 'static>(
 /// cannot strand a permanently protected record.
 pub struct Session {
     reader: crate::Reader,
-    completed: Mutex<BTreeSet<[u8; 32]>>,
+    completed: Mutex<Completed>,
     store: Store,
     id: String,
     finished: bool,
+}
+
+#[derive(Default)]
+struct Completed {
+    ids: BTreeSet<String>,
+    current: BTreeSet<[u8; 32]>,
+    earlier: BTreeSet<[u8; 32]>,
 }
 
 fn call_fingerprint(name: &str, arguments: &str) -> [u8; 32] {
@@ -597,12 +605,17 @@ impl Session {
 
     /// Applies to this imported turn only, never an unrelated user request.
     /// The lookup happens after tool alias resolution and schema validation.
-    pub fn already_completed(&self, name: &str, arguments: &str) -> bool {
-        if lock(&self.completed).is_empty() {
+    pub fn already_completed(&self, name: &str, arguments: &str, native_id: Option<&str>) -> bool {
+        let completed = lock(&self.completed);
+        if completed.ids.is_empty() {
             return false;
         }
+        if native_id.is_some_and(|id| completed.ids.contains(normalize_tool_call_stem(id))) {
+            return true;
+        }
         let key = call_fingerprint(name, arguments);
-        lock(&self.completed).contains(&key)
+        completed.current.contains(&key)
+            || (native_id.is_none() && completed.earlier.contains(&key))
     }
 
     pub fn id(&self) -> &str {
@@ -645,28 +658,32 @@ impl Session {
     }
 
     fn remember_tools(&self, history: &History<'_>) {
-        use liftgate_types::canonical::{CanonicalPart, CanonicalRole};
-        // A new user instruction starts a new operation, even when it asks
-        // for the same read. Tool results alone continue the old operation.
-        let fingerprints = history
-            .messages
-            .iter()
-            .rev()
-            .take_while(|m| {
-                !(m.role == CanonicalRole::User
-                    && m.parts
-                        .iter()
-                        .any(|p| matches!(p, CanonicalPart::Text(t) if !t.trim().is_empty())))
-            })
-            .flat_map(|m| &m.parts)
-            .filter_map(|part| match part {
-                liftgate_types::canonical::CanonicalPart::ToolCall {
-                    name, arguments, ..
-                } => Some(call_fingerprint(name, arguments)),
-                _ => None,
-            })
-            .collect();
-        *lock(&self.completed) = fingerprints;
+        // Only a completed assistant reply followed by a new user turn
+        // separates operations. A note appended to a result does not.
+        let boundary = crate::reply_boundary(history.messages).unwrap_or(0);
+        let mut completed = Completed::default();
+        for (index, message) in history.messages.iter().enumerate() {
+            for part in &message.parts {
+                if let CanonicalPart::ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                    ..
+                } = part
+                {
+                    completed
+                        .ids
+                        .insert(normalize_tool_call_stem(call_id).to_owned());
+                    let calls = if index < boundary {
+                        &mut completed.earlier
+                    } else {
+                        &mut completed.current
+                    };
+                    calls.insert(call_fingerprint(name, arguments));
+                }
+            }
+        }
+        *lock(&self.completed) = completed;
     }
 
     pub async fn fork(

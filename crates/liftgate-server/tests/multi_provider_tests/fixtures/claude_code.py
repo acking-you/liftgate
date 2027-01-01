@@ -384,8 +384,8 @@ if forked and "soft threshold" in origin["messages"][0]["content"][0]["text"]:
     for part in replies:
         number=part["id"].rsplit("_",1)[1]
         check(part["output"]=="a\n"*1330+"end"+number,"lost or reordered result")
-    emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="replay")
-    params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":"replay"})
+    emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id=calls[0]["id"])
+    params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":calls[0]["id"]})
     replay=post(url,dict(jsonrpc="2.0",id=73,method="tools/call",params=params),mcp["headers"])
     check(replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"executed imported lookup")
     (root/"harness-sid").write_text(sid)
@@ -450,8 +450,8 @@ if "read_lg_import" in first:
               calls[0]["id"]==replies[0]["id"] and replies[-1]["output"].endswith("end63"),"history truncated")
     check("long-delivery" in data["messages"][0]["content"][0]["text"],"missing start")
     if name:
-        emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id="replay")
-        params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":"replay"})
+        emit("PreToolUse",tool_name="mcp__lg__"+name,tool_use_id=calls[0]["id"])
+        params=dict(name=name,arguments={"n":1},_meta={"claudecode/toolUseId":calls[0]["id"]})
         replay=post(url,dict(jsonrpc="2.0",id=73,method="tools/call",params=params),mcp["headers"])
         check(replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"replayed completed tool")
     (root/"harness-sid").write_text(sid)

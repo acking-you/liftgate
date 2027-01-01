@@ -324,25 +324,35 @@ async fn cursor_is_one_use_scoped_and_reading_pins_history_until_the_final_ack()
     assert!(store.admit(&claim).is_some());
     let mut req = client();
     {
-        use liftgate_types::canonical::CanonicalPart;
+        use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
         let mut again = client();
-        again
-            .messages
-            .last_mut()
-            .unwrap()
-            .parts
-            .push(CanonicalPart::Text("Read the value again".into()));
+        for (role, text) in [
+            (CanonicalRole::Assistant, "The value was 7."),
+            (CanonicalRole::User, "Read the value again."),
+        ] {
+            again.messages.push(CanonicalMessage {
+                role,
+                parts: vec![CanonicalPart::Text(text.into())],
+            });
+        }
         let (session, history) = turn(&store, &again);
         session.import(history).await.unwrap();
-        assert!(!session.already_completed("lookup", r#"{"n":7,"password":"hidden-token"}"#));
+        let args = r#"{"n":7,"password":"hidden-token"}"#;
+        assert!(session.already_completed("lookup", args, Some("toolu_7")));
+        assert!(session.already_completed("lookup", args, None));
+        assert!(!session.already_completed("lookup", args, Some("toolu_fresh")));
     }
     req.messages[0].parts[0] = liftgate_types::canonical::CanonicalPart::Text("润".repeat(133_333));
     let mut inputs = Vec::new();
     for _ in 0..2 {
         let (session, history) = turn(&store, &req);
         let import = session.import(history).await.unwrap();
-        assert!(session.already_completed("lookup", r#"{"n":7, "password":"hidden-token"}"#));
-        assert!(!session.already_completed("lookup", r#"{"n":10}"#));
+        assert!(session.already_completed(
+            "lookup",
+            r#"{"n":7, "password":"hidden-token"}"#,
+            Some("fresh")
+        ));
+        assert!(!session.already_completed("lookup", r#"{"n":10}"#, None));
         let short = session.activate_reader(import.text).unwrap();
         assert!(short.len() < 1024);
         session.accepted().await;

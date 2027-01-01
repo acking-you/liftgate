@@ -1378,7 +1378,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                             patch_repaired,
                             reply_tx,
                         } => {
-                            if recovery.as_ref().is_some_and(|r| r.already_completed(&client_name,&arguments)){
+                            if recovery.as_ref().is_some_and(|r| r.already_completed(&client_name,&arguments,native_usage_id.as_deref())){
                                 let _=reply_tx.send(McpToolCallReply{
                                     content:vec![McpContentItem::Text{text:"This call already completed in the imported history. Use its existing result. No new execution was requested.".into()}],
                                     is_error:true,
