@@ -4,8 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.71] - 2027-01-02
+
+### Added
+
+- Claude Code can continue from completed tool results and large conversations. The recovery view shows how each turn resumed, which client tools are waiting and when idle sessions were released. [#195](https://github.com/acking-you/liftgate/pull/195)
+
 ### Fixed
 
+- Claude Code now lists models for the installed CLI and signed-in plan. Switching accounts refreshes the list and isolates prior sessions. Five-hour and weekly limits keep separate reset times. [#195](https://github.com/acking-you/liftgate/pull/195)
+- Usage reports price Claude cache writes by duration and show token counts per request. Tool calls that share a Claude reply count its usage once, even when the transcript arrives late. [#194](https://github.com/acking-you/liftgate/pull/194) [#195](https://github.com/acking-you/liftgate/pull/195)
+- Antigravity preserves long conversations after idle cleanup and can release idle workers after an unanswered session request. [#199](https://github.com/acking-you/liftgate/pull/199) [#202](https://github.com/acking-you/liftgate/pull/202)
 - Switching models with `/model` in `lg cc` no longer cuts GPT and Grok to a 200K context window. They now keep the window Liftgate advertises, as they do when you start with them. The model you start with also keeps its window when Claude Fable, Opus, Sonnet and Haiku 5.x are all on the menu, and Claude models listed per account (`model@instance`) no longer take the window of the model you start with. After a switch, these models use the same default effort as a direct start. [#196](https://github.com/acking-you/liftgate/issues/196)
 - After an idle cleanup, an update or a restart, an Antigravity conversation of up to about 128 KB of text no longer shows the model tool calls under the old MCP server name. The model could repeat that name, and `agy` refuses it. Liftgate now starts a new session from the client's history, so the first turn costs more uncached input. A longer conversation is still restored in full and only told the new name. [#198](https://github.com/acking-you/liftgate/pull/198)
 - Claude Code no longer leaves an extra `agy` process behind each time it refreshes the progress label of a background agent. A session that `agy` opens after its request was cancelled is closed too. A cancelled request that `agy` never answers no longer counts as activity, so the idle process can still be released. [#200](https://github.com/acking-you/liftgate/pull/200)
