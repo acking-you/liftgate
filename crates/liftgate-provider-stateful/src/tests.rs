@@ -104,7 +104,7 @@ async fn codex_app_server_dialect_streams_reasoning_text_and_usage() {
     for event in &events {
         usage.record(event);
     }
-    let sample = usage.codex_context().expect("legacy last-only usage");
+    let sample = usage.context();
     assert_eq!(sample, usage.total());
     assert_eq!(sample.input_tokens, 20);
     assert_eq!(sample.cached_read_tokens, 80);

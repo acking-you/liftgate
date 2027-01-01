@@ -460,7 +460,7 @@ impl<'a> RunStream<'a> {
                     return Ok(true);
                 };
                 if let Some(usage) = message.get("usage").and_then(parse_pi_usage) {
-                    self.send(StatefulStreamEvent::Usage(usage)).await;
+                    self.send(StatefulStreamEvent::model_call(usage)).await;
                 }
                 self.failure = None;
                 self.stop_reason = "end_turn";
@@ -488,7 +488,11 @@ impl<'a> RunStream<'a> {
                     .and_then(|result| result.get("usage"))
                     .and_then(parse_pi_usage)
                 {
-                    self.send(StatefulStreamEvent::Usage(usage)).await;
+                    self.send(StatefulStreamEvent::Usage {
+                        spent: usage,
+                        context: None,
+                    })
+                    .await;
                 }
             }
             _ => return Ok(false),

@@ -51,7 +51,7 @@ pub enum Command {
 pub enum Event {
     Submitted,
     Text(String),
-    Usage(crate::Usage),
+    Usage(crate::PromptUsage),
     Complete,
 }
 

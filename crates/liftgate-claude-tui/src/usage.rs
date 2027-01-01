@@ -11,7 +11,7 @@ use tokio::time::{Duration, Instant, sleep_until};
 const MAX_READ: u64 = 8 * 1024 * 1024;
 const MAX_MESSAGES: usize = 8192;
 
-#[derive(Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Usage {
     pub input_tokens: u64,
@@ -19,6 +19,14 @@ pub struct Usage {
     pub cache_creation_input_tokens: u64,
     pub cache_creation: liftgate_types::acp::CacheCreation,
     pub output_tokens: u64,
+}
+
+/// What one prompt used: its model calls together, and the last of them alone. Each call sends the
+/// conversation again, so only the last one shows how long the conversation is.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub struct PromptUsage {
+    pub total: Usage,
+    pub last: Usage,
 }
 
 #[derive(Deserialize)]
@@ -118,7 +126,7 @@ impl Transcript {
 
     /// The last record can be written after Stop. Advance only to complete
     /// lines and associate each sample with its own UserPromptSubmit id.
-    pub async fn usage(&mut self, prompt: &str) -> Option<Usage> {
+    pub async fn usage(&mut self, prompt: &str) -> Option<PromptUsage> {
         let mut batch = Batch::default();
         let deadline = Instant::now() + Duration::from_millis(550);
         let mut delay = Duration::from_millis(25);
@@ -138,7 +146,7 @@ impl Transcript {
             self.offset = next;
             if batch.terminal {
                 self.seal = batch.seal.take();
-                return batch.total();
+                return batch.usage();
             }
             if Instant::now() >= deadline {
                 return None;
@@ -154,11 +162,12 @@ struct Batch {
     in_prompt: bool,
     terminal: bool,
     messages: HashMap<String, Usage>,
+    last: Usage,
     seal: Option<Seal>,
 }
 
 impl Batch {
-    fn total(self) -> Option<Usage> {
+    fn usage(self) -> Option<PromptUsage> {
         let mut total = Usage::default();
         for usage in self.messages.into_values() {
             total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
@@ -166,16 +175,15 @@ impl Batch {
             total.cache_read_input_tokens = total
                 .cache_read_input_tokens
                 .saturating_add(usage.cache_read_input_tokens);
-            total.cache_creation = total.cache_creation.saturating_add(
-                usage
-                    .cache_creation
-                    .bounded(usage.cache_creation_input_tokens),
-            );
+            total.cache_creation = total.cache_creation.saturating_add(usage.cache_creation);
             total.cache_creation_input_tokens = total
                 .cache_creation_input_tokens
                 .saturating_add(usage.cache_creation_input_tokens);
         }
-        (total != Usage::default()).then_some(total)
+        (total != Usage::default()).then_some(PromptUsage {
+            total,
+            last: self.last,
+        })
     }
 }
 
@@ -263,7 +271,14 @@ fn read(
             stop_reason,
             Some("end_turn" | "stop_sequence" | "max_tokens")
         );
+        let usage = Usage {
+            cache_creation: usage
+                .cache_creation
+                .bounded(usage.cache_creation_input_tokens),
+            ..usage
+        };
         batch.messages.insert(key.to_owned(), usage);
+        batch.last = usage;
     }
     if batch.terminal
         && let Some(project) = path

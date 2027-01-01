@@ -871,12 +871,22 @@ impl Fixture {
         let (status, last) = api(&self.router, "POST", uri, None, Some(changed)).await;
         assert_eq!(status, StatusCode::OK, "{last} {}", self.failure());
         assert_eq!(last["content"][0]["text"], "78");
-        assert_eq!(last["usage"]["output_tokens"], 5, "{last}");
-        assert_eq!(last["usage"]["cache_read_input_tokens"], 20);
-        assert_eq!(last["usage"]["cache_creation_input_tokens"], 8);
+        // The prompt took two model calls. The client gets the last one, which fills its window.
+        assert_eq!(last["usage"]["output_tokens"], 3, "{last}");
+        assert_eq!(last["usage"]["cache_read_input_tokens"], 10);
+        assert_eq!(last["usage"]["cache_creation_input_tokens"], 4);
         assert_eq!(
             last["usage"]["cache_creation"],
-            json!({"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":6})
+            json!({"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":3})
+        );
+        // Accounting keeps both calls.
+        assert!(
+            self.telemetry
+                .snapshot_tasks()
+                .3
+                .iter()
+                .filter_map(|task| task.usage)
+                .any(|spent| spent.output_tokens == 5 && spent.cached_read_tokens == 20)
         );
         registry.stateful_pool().evict_all();
 

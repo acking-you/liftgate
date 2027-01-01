@@ -2,6 +2,7 @@
 //! never JSONL. The peer owns the pump and the process admission lease.
 
 use liftgate_claude_tui::{Command, Error, Event, Image, Launch, Session};
+use liftgate_types::acp::AcpUsage;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, watch};
@@ -18,7 +19,7 @@ use crate::stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, UpstreamFailu
 enum Notice {
     Submitted,
     Text(String),
-    Usage(liftgate_claude_tui::Usage),
+    Usage(liftgate_claude_tui::PromptUsage),
     Complete,
     Failed(UpstreamFailure, String),
 }
@@ -229,6 +230,23 @@ impl FollowUp {
     }
 }
 
+fn acp_usage(usage: liftgate_claude_tui::Usage) -> AcpUsage {
+    let usage = AcpUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cached_read_tokens: usage.cache_read_input_tokens,
+        cached_write_tokens: usage.cache_creation_input_tokens,
+        cache_creation: usage.cache_creation,
+        ..Default::default()
+    };
+    AcpUsage {
+        total_tokens: usage
+            .total_prompt_tokens()
+            .saturating_add(usage.output_tokens),
+        ..usage
+    }
+}
+
 pub(crate) async fn pump(
     peer: &StdioRpcPeer,
     queued: &mut FollowUp,
@@ -258,20 +276,10 @@ pub(crate) async fn pump(
             }
             Notice::Submitted => continue,
             Notice::Text(text) => StatefulStreamEvent::TextDelta(text),
-            Notice::Usage(u) => {
-                let mut usage = liftgate_types::acp::AcpUsage {
-                    input_tokens: u.input_tokens,
-                    output_tokens: u.output_tokens,
-                    cached_read_tokens: u.cache_read_input_tokens,
-                    cached_write_tokens: u.cache_creation_input_tokens,
-                    cache_creation: u.cache_creation,
-                    ..Default::default()
-                };
-                usage.total_tokens = usage
-                    .total_prompt_tokens()
-                    .saturating_add(usage.output_tokens);
-                StatefulStreamEvent::Usage(usage)
-            }
+            Notice::Usage(prompt) => StatefulStreamEvent::Usage {
+                spent: acp_usage(prompt.total),
+                context: Some(acp_usage(prompt.last)),
+            },
             Notice::Complete => {
                 if !queued.text.is_empty() || !queued.images.is_empty() {
                     let follow_up = std::mem::take(queued);
