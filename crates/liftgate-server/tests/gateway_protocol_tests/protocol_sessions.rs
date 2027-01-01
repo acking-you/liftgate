@@ -1293,10 +1293,11 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
 
 #[cfg(unix)]
 #[tokio::test]
-async fn cancelled_create_retires_only_the_late_worker() {
+async fn cancelled_creates_close_late_sessions_and_let_the_worker_park() {
     use liftgate_server::acp_client::{LiveAcpClient, LiveAcpConfig};
+    use liftgate_types::config::SessionId;
     use std::os::unix::fs::PermissionsExt;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     let dir = TestDir::new().unwrap();
     let peer = dir.0.join("peer.py");
@@ -1307,9 +1308,12 @@ async fn cancelled_create_retires_only_the_late_worker() {
 import json, socket, sys
 events = socket.socket(socket.AF_UNIX)
 events.connect("events")
+def event(name):
+    events.sendall((name + "\n").encode())
 def answer(mid, **result):
     print(json.dumps(dict(jsonrpc="2.0", id=mid, result=result)), flush=True)
-pending = None
+creates = []
+held = None
 for line in sys.stdin:
     call = json.loads(line)
     method = call["method"]
@@ -1317,52 +1321,73 @@ for line in sys.stdin:
     if method == "initialize":
         answer(mid, protocolVersion=1)
     elif method == "session/new":
-        if pending is None:
-            pending = mid
-            events.sendall(b"N")
+        creates.append(mid)
+        if len(creates) < 3:
+            event("new")
         else:
-            answer(pending, sessionId="abandoned")
+            # The first create never gets an answer. The second one gets it while a close is
+            # under way and another one fills the queue.
+            answer(creates[1], sessionId="abandoned")
             answer(mid, sessionId="live")
+            answer(held)
     elif method == "session/close":
-        events.sendall((call["params"]["sessionId"] + "\n").encode())
-        answer(mid)
+        event(call["params"]["sessionId"])
+        if call["params"]["sessionId"] == "held":
+            held = mid
+        else:
+            answer(mid)
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Two cancelled creates are more than a queue of one remembers. Neither may hold up the third.
+    let limits = GatewayLimits::try_new(16 * 1024 * 1024, 12 * 1024 * 1024, 1, 16, 64, 30).unwrap();
     let client = Arc::new(LiveAcpClient::standby(LiveAcpConfig {
         binary_path: peer,
         extra_args: vec![],
         client_workspace: false,
         session_cwd: dir.0.clone(),
         spill_dir: None,
-        limits: GatewayLimits::default(),
+        limits,
         agy_proxy: None,
         auto_update_enabled: false,
         home: None,
         folder: None,
     }));
-    // The peer releases the first reply only after the caller has dropped
-    // its future and the next request has reached the same generation.
     let run = async {
         let mut events = tokio::select! {
             result = client.create_session("") => panic!("unexpected early result: {result:?}"),
             ready = async {
-                let (mut events, _) = listener.accept().await.unwrap();
-                assert_eq!(events.read_u8().await.unwrap(), b'N');
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut events = BufReader::new(stream).lines();
+                assert_eq!(events.next_line().await.unwrap().as_deref(), Some("new"));
                 events
             } => ready,
         };
+        tokio::select! {
+            result = client.create_session("") => panic!("unexpected early result: {result:?}"),
+            sent = events.next_line() => assert_eq!(sent.unwrap().as_deref(), Some("new")),
+        }
+        client.abort_session_nonblocking(&SessionId::try_new("held").unwrap());
+        assert_eq!(events.next_line().await.unwrap().as_deref(), Some("held"));
+        client.abort_session_nonblocking(&SessionId::try_new("queued").unwrap());
+
         let live = client.create_session("").await.unwrap();
         assert_eq!(live.session_id.as_str(), "live");
-        let mut closed = [0; 10];
-        events.read_exact(&mut closed).await.unwrap();
-        assert_eq!(&closed, b"abandoned\n");
+        let mut closed = [
+            events.next_line().await.unwrap().unwrap(),
+            events.next_line().await.unwrap().unwrap(),
+        ];
+        closed.sort();
+        assert_eq!(closed, ["abandoned", "queued"]);
         client.close_session(&live.session_id).await.unwrap();
-        events.read_exact(&mut closed[..5]).await.unwrap();
-        assert_eq!(&closed[..5], b"live\n");
+        assert_eq!(events.next_line().await.unwrap().as_deref(), Some("live"));
+        // The unanswered create is nobody's work, so the idle process can go.
+        assert_eq!(client.active_activity_counts(), (0, 0));
+        client.park_if_idle(|| {}).await;
+        assert!(client.process_telemetry("", "").standby);
     };
     let result = tokio::time::timeout(std::time::Duration::from_secs(15), run).await;
     client.shutdown().await;
-    result.expect("fake peer never received the abandoned session close");
+    result.expect("a cancelled create held up the worker or was never closed");
 }

@@ -141,40 +141,8 @@ where
                 }
             }
             "thread/tokenUsage/updated" | "turn/tokenUsage/updated" => {
-                // A rate-limit refresh can repeat the previous call's last snapshot.
-                // Gate both counters on a fresh delta when totals are available.
-                let token_usage = msg.params.get("tokenUsage");
-                let last = token_usage
-                    .and_then(|u| u.get("last"))
-                    .and_then(parse_codex_token_usage);
-                let current = token_usage
-                    .and_then(|u| u.get("total"))
-                    .and_then(parse_codex_token_usage);
-                let delta = match current {
-                    Some(total) => {
-                        // A reset need not include a zero notification. When the new
-                        // counter is the last sample itself, start a fresh baseline.
-                        let reset =
-                            total.total_tokens < usage_baseline.total_tokens && last == Some(total);
-                        let delta = if reset {
-                            (total.total_tokens > 0).then_some(total)
-                        } else {
-                            codex_usage_delta(total, *usage_baseline)
-                        };
-                        *usage_baseline = total;
-                        delta
-                    }
-                    None => {
-                        last.or_else(|| msg.params.get("usage").and_then(parse_codex_token_usage))
-                    }
-                };
-                if let Some(delta) = delta {
-                    let context = last
-                        .filter(|u| u.total_prompt_tokens() > 0)
-                        .unwrap_or(delta);
-                    let _ = events_tx
-                        .send(Ok(StatefulStreamEvent::CodexUsage { delta, context }))
-                        .await;
+                if let Some(usage) = codex_usage(&msg.params, usage_baseline) {
+                    let _ = events_tx.send(Ok(usage)).await;
                 }
             }
             "turn/completed" => {
@@ -400,41 +368,51 @@ where
 
 /// Parses a Codex `TokenUsageBreakdown` (`inputTokens` includes `cachedInputTokens`).
 fn parse_codex_token_usage(usage_obj: &Value) -> Option<AcpUsage> {
-    let field = |k: &str| usage_obj.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let raw_input = match usage_obj.get("inputTokens").and_then(Value::as_u64) {
-        Some(n) => n,
-        None if field("outputTokens") > 0 => 0,
-        None => return None,
-    };
-    let cached_read = field("cachedInputTokens").min(raw_input);
-    let output_tokens = field("outputTokens");
+    let count = |key: &str| usage_obj.get(key).and_then(Value::as_u64);
+    let (input, output) = (count("inputTokens"), count("outputTokens"));
+    input.or(output)?;
+    let raw_input = input.unwrap_or(0);
+    let output_tokens = output.unwrap_or(0);
+    let cached_read = count("cachedInputTokens").unwrap_or(0).min(raw_input);
     Some(AcpUsage {
         total_tokens: raw_input.saturating_add(output_tokens),
         input_tokens: raw_input.saturating_sub(cached_read),
         output_tokens,
-        thought_tokens: field("reasoningOutputTokens"),
+        thought_tokens: count("reasoningOutputTokens").unwrap_or(0),
         cached_read_tokens: cached_read,
         cached_write_tokens: 0,
         cache_creation: Default::default(),
     })
 }
 
-/// Component-wise `total - baseline`; `None` when nothing new was billed.
-fn codex_usage_delta(total: AcpUsage, baseline: AcpUsage) -> Option<AcpUsage> {
-    let delta = AcpUsage {
-        total_tokens: total.total_tokens.saturating_sub(baseline.total_tokens),
-        input_tokens: total.input_tokens.saturating_sub(baseline.input_tokens),
-        output_tokens: total.output_tokens.saturating_sub(baseline.output_tokens),
-        thought_tokens: total.thought_tokens.saturating_sub(baseline.thought_tokens),
-        cached_read_tokens: total
-            .cached_read_tokens
-            .saturating_sub(baseline.cached_read_tokens),
-        cached_write_tokens: total
-            .cached_write_tokens
-            .saturating_sub(baseline.cached_write_tokens),
-        cache_creation: total.cache_creation.saturating_sub(baseline.cache_creation),
-    };
-    (delta.total_tokens > 0 || delta.output_tokens > 0).then_some(delta)
+/// Reads a Codex token report: what the thread spent since `baseline`, the cumulative `total` of
+/// the report before, and its latest model call, `last`.
+///
+/// Codex repeats a report when rate limits refresh, and one report can cover several calls. So the
+/// spending comes from `total`, and a report that adds nothing to it is dropped. An app server that
+/// sends only `last` or `usage` reports each call once.
+fn codex_usage(params: &Value, baseline: &mut AcpUsage) -> Option<StatefulStreamEvent> {
+    let report = params.get("tokenUsage");
+    let breakdown = |key: &str| report?.get(key).and_then(parse_codex_token_usage);
+    let last = breakdown("last");
+    let spent = match breakdown("total") {
+        Some(total) => {
+            let before = std::mem::replace(baseline, total);
+            // A lower total is a counter that started again from zero.
+            let restarted = total.total_tokens < before.total_tokens;
+            Some(if restarted {
+                total
+            } else {
+                total.saturating_sub(before)
+            })
+        }
+        None => last.or_else(|| params.get("usage").and_then(parse_codex_token_usage)),
+    }
+    .filter(|spent| spent.total_tokens > 0)?;
+    Some(StatefulStreamEvent::Usage {
+        spent,
+        context: last.or(Some(spent)),
+    })
 }
 
 /// Parses a Messages-style per-call usage object (`input_tokens` uncached).
@@ -727,7 +705,7 @@ async fn forward_acp_notification(
                 // CodeBuddy may report one model call more than once: keep its latest snapshot.
                 let event = match crate::codebuddy::usage_message_id(upd, params) {
                     Some(call_id) => StatefulStreamEvent::CallUsage { call_id, usage },
-                    None => StatefulStreamEvent::Usage(usage),
+                    None => StatefulStreamEvent::model_call(usage),
                 };
                 let _ = events_tx.send(Ok(event)).await;
             }
@@ -780,7 +758,9 @@ async fn forward_acp_notification(
         // (`input_tokens` already excludes cache reads and cache creation).
         "response_completed" => {
             if let Some(usage) = upd.get("usage").and_then(parse_response_usage) {
-                let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
+                let _ = events_tx
+                    .send(Ok(StatefulStreamEvent::model_call(usage)))
+                    .await;
             }
         }
         _ => {}

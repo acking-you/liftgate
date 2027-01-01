@@ -131,13 +131,12 @@ pub enum StatefulStreamEvent {
     HostedWeb(HostedWebActivity, Report),
     /// Lifecycle information only. Never forward to the caller as a client tool.
     ProviderTool(Activity),
-    /// Usage of one model call (or one turn delta); consumers sum these per HTTP turn.
-    Usage(AcpUsage),
-    /// Codex may sample several times before yielding to the client. Only the
-    /// most recent sample describes the window, while all deltas count as work.
-    CodexUsage {
-        delta: AcpUsage,
-        context: AcpUsage,
+    /// Tokens spent since the last report; consumers sum these per HTTP turn. `context` is the
+    /// usage of the latest model call alone, which shows how full the context window is. `None`
+    /// for work beside the conversation, such as summing it up.
+    Usage {
+        spent: AcpUsage,
+        context: Option<AcpUsage>,
     },
     /// A snapshot of one model call's usage under the call's id (CodeBuddy's message id). A
     /// call may report more than once; its latest snapshot stands, and distinct calls add up.
@@ -160,14 +159,30 @@ pub enum StatefulStreamEvent {
     },
 }
 
-/// Token usage of one HTTP turn. Unkeyed [`StatefulStreamEvent::Usage`] deltas add up, a
-/// [`StatefulStreamEvent::CallUsage`] snapshot replaces the earlier one for its call, and
-/// [`StatefulStreamEvent::PromptUsageTotals`] stands in only when neither arrived.
+impl StatefulStreamEvent {
+    /// The usage of one model call of the conversation.
+    pub(crate) const fn model_call(usage: AcpUsage) -> Self {
+        Self::Usage {
+            spent: usage,
+            context: Some(usage),
+        }
+    }
+}
+
+/// Token usage of one HTTP turn, which can span several model calls. [`Self::total`] is what they
+/// spent together, for accounting. [`Self::context`] is the latest call alone, for the client:
+/// each call sends the conversation again, so a client that decides from a sum when to compact
+/// does it too early.
+///
+/// Unkeyed [`StatefulStreamEvent::Usage`] adds up, a [`StatefulStreamEvent::CallUsage`] snapshot
+/// replaces the earlier one for its call, and [`StatefulStreamEvent::PromptUsageTotals`] stands in
+/// only when neither arrived.
 #[derive(Clone, Debug, Default)]
 pub struct TurnUsage {
     summed: AcpUsage,
-    codex_context: Option<AcpUsage>,
     by_call: HashMap<String, AcpUsage>,
+    newest_call_id: Option<String>,
+    latest: Option<AcpUsage>,
     saw_call_usage: bool,
 }
 
@@ -175,20 +190,17 @@ impl TurnUsage {
     /// Folds one event in. Returns `false` for an event that carries no token usage.
     pub fn record(&mut self, event: &StatefulStreamEvent) -> bool {
         match event {
-            StatefulStreamEvent::CodexUsage { delta, context } => {
-                self.summed = self.summed.saturating_add(*delta);
-                self.saw_call_usage = true;
-                if context.total_prompt_tokens() > 0 {
-                    self.codex_context = Some(*context);
-                }
-            }
-            StatefulStreamEvent::Usage(usage) => {
-                self.summed = self.summed.saturating_add(*usage);
-                self.saw_call_usage = true;
+            StatefulStreamEvent::Usage { spent, context } => {
+                self.summed = self.summed.saturating_add(*spent);
+                self.record_call(*context);
             }
             StatefulStreamEvent::CallUsage { call_id, usage } => {
-                self.by_call.insert(call_id.clone(), *usage);
-                self.saw_call_usage = true;
+                if self.by_call.insert(call_id.clone(), *usage).is_none() {
+                    self.newest_call_id = Some(call_id.clone());
+                }
+                // An earlier call may report again after a newer one.
+                let newest = self.newest_call_id.as_ref() == Some(call_id);
+                self.record_call(newest.then_some(*usage));
             }
             StatefulStreamEvent::PromptUsageTotals(usage) => {
                 // Earlier HTTP turns already accounted for a prompt with per-call usage.
@@ -201,10 +213,12 @@ impl TurnUsage {
         true
     }
 
-    /// Single-call window for clients that decide when to compact from response usage.
-    #[must_use]
-    pub const fn codex_context(&self) -> Option<AcpUsage> {
-        self.codex_context
+    fn record_call(&mut self, call: Option<AcpUsage>) {
+        self.saw_call_usage = true;
+        // A report without a prompt says nothing about the window.
+        if let Some(call) = call.filter(|call| call.total_prompt_tokens() > 0) {
+            self.latest = Some(call);
+        }
     }
 
     /// The turn's usage: summed deltas plus the latest snapshot of each call.
@@ -213,6 +227,12 @@ impl TurnUsage {
         self.by_call
             .values()
             .fold(self.summed, |sum, usage| sum.saturating_add(*usage))
+    }
+
+    /// The usage of the latest model call, or the total when the provider reports nothing finer.
+    #[must_use]
+    pub fn context(&self) -> AcpUsage {
+        self.latest.unwrap_or_else(|| self.total())
     }
 }
 

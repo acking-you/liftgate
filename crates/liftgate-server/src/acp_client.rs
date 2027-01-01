@@ -9,6 +9,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
+use liftgate_pending_calls::{PendingCalls, Untaken};
 use liftgate_resource_budget::{WorkerGate, WorkerPermit};
 use liftgate_types::{
     acp::{
@@ -31,7 +32,7 @@ use serde_json::value::RawValue;
 use tokio::{
     io::AsyncWriteExt,
     process::Command,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, watch},
     task::JoinSet,
 };
 use tokio_stream::StreamExt;
@@ -494,35 +495,7 @@ struct RpcCounters {
     notifications_received: AtomicU64,
 }
 
-type PendingResponseMap = Mutex<HashMap<u64, PendingRequest>>;
-
-struct PendingRequest {
-    tx: oneshot::Sender<Result<RpcReply, JsonRpcErrorPayload>>,
-    unclaimed: Option<mpsc::OwnedPermit<SessionId>>,
-}
-
-// Carry cleanup ownership through both sides of the oneshot. A caller can
-// disappear before the reply arrives or after delivery but before polling it.
-struct RpcReply {
-    value: Box<RawValue>,
-    unclaimed: Option<mpsc::OwnedPermit<SessionId>>,
-}
-
-impl Drop for RpcReply {
-    fn drop(&mut self) {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Created {
-            session_id: SessionId,
-        }
-
-        if let Some(slot) = self.unclaimed.take()
-            && let Ok(created) = serde_json::from_str::<Created>(self.value.get())
-        {
-            slot.send(created.session_id);
-        }
-    }
-}
+type RpcReply = Result<Box<RawValue>, JsonRpcErrorPayload>;
 
 #[derive(Default)]
 pub struct PromptTools {
@@ -674,8 +647,7 @@ struct LiveAcpInner {
     next_id: AtomicU64,
     stdin_tx: mpsc::Sender<Bytes>,
     abort_tx: mpsc::Sender<AbortCommand>,
-    unclaimed_tx: mpsc::Sender<SessionId>,
-    pending: Arc<PendingResponseMap>,
+    pending: Arc<PendingCalls<RpcReply>>,
     session_streams: Arc<SessionStreamMap>,
     child_pid: Option<u32>,
     binary_path: Arc<str>,
@@ -705,28 +677,6 @@ impl Drop for StreamSlotGuard {
             }
             Err(poisoned) => {
                 let _ = poisoned.into_inner().remove(&self.session_id);
-            }
-        }
-    }
-}
-
-struct PendingSlotGuard {
-    keep_until_reply: bool,
-    map: Arc<PendingResponseMap>,
-    id: u64,
-}
-
-impl Drop for PendingSlotGuard {
-    fn drop(&mut self) {
-        if self.keep_until_reply {
-            return;
-        }
-        match self.map.lock() {
-            Ok(mut guard) => {
-                let _ = guard.remove(&self.id);
-            }
-            Err(poisoned) => {
-                let _ = poisoned.into_inner().remove(&self.id);
             }
         }
     }

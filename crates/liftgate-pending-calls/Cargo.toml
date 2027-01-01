@@ -1,0 +1,11 @@
+[package]
+name = "liftgate-pending-calls"
+description = "The calls an RPC connection waits for, and replies that come after their caller has gone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["sync"] }

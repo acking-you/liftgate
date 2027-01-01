@@ -11,7 +11,7 @@ mod launch;
 mod resume;
 pub use resume::{Checkpoint, ResumeKey};
 mod usage;
-pub use usage::Usage;
+pub use usage::{PromptUsage, Usage};
 
 pub use driver::{Command, Event, Image, Launch, Session};
 pub use guard::run_hook_helper;
