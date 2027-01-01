@@ -17,7 +17,7 @@ pub use resume::{Checkpoint, ResumeKey};
 mod public_output;
 mod usage;
 pub use liftgate_recovery::BodySource;
-pub use usage::{Sample as UsageSample, Usage, UsageTap};
+pub use usage::{PromptUsage, Sample as UsageSample, Usage, UsageTap};
 
 pub use driver::{Command, Event, Image, Launch, Prepared, Session};
 pub use guard::run_hook_helper;

@@ -428,6 +428,8 @@ pub(super) async fn execute_stateless_http_turn(
         let mut step0_ready_tx = Some(step0_ready_tx);
         let turn_deadline = Instant::now() + Duration::from_secs(timeout_secs);
         let mut total_usage = AcpUsage::default();
+        // The latest model call alone: what fills the client's context window.
+        let mut context_usage = AcpUsage::default();
         let mut continuations: usize = 0;
         let mut last_breakpoints: usize = 0;
         let mut final_stop_reason = "end_turn".to_owned();
@@ -671,6 +673,7 @@ pub(super) async fn execute_stateless_http_turn(
                             }
                             NativeStreamEvent::Usage(u) => {
                                 total_usage = total_usage.saturating_add(u);
+                                context_usage = u;
                             }
                             NativeStreamEvent::AnswerComplete => {
                                 let _ = events_tx.send(TurnEvent::AnswerComplete).await;
@@ -1072,7 +1075,7 @@ pub(super) async fn execute_stateless_http_turn(
         task_guard.complete_with_diagnostics(final_stop_reason.clone(), total_usage, Some(diag));
         let _ = events_tx
             .send(TurnEvent::Completed {
-                usage: total_usage,
+                usage: context_usage,
                 stop_reason: final_stop_reason,
             })
             .await;

@@ -1541,7 +1541,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 }
                                 web.record(&task_guard, &events_tx, &resp_stem, activity, report, None).await;
                             }
-                            ev @ (StatefulStreamEvent::Usage(_)
+                            ev @ (StatefulStreamEvent::Usage { .. }
                             | StatefulStreamEvent::CallUsage { .. }
                             | StatefulStreamEvent::PromptUsageTotals(_)) => {
                                 turn_usage.record(&ev);
@@ -1662,7 +1662,7 @@ pub(super) async fn execute_stateful_dialect_turn(
             };
             match sample {
                 Some(liftgate_claude_tui::UsageSample::New(usage)) => {
-                    turn_usage.record(&StatefulStreamEvent::Usage(usage));
+                    turn_usage.record(&StatefulStreamEvent::Usage { spent: usage.total, context: Some(usage.last) });
                 }
                 Some(liftgate_claude_tui::UsageSample::Shared(usage)) => shared_usage = Some(usage),
                 Some(liftgate_claude_tui::UsageSample::Pending(rx)) => {
@@ -2061,7 +2061,10 @@ pub(super) async fn execute_stateful_dialect_turn(
             });
         }
         let _ = events_tx
-            .send(TurnEvent::Completed { usage, stop_reason })
+            .send(TurnEvent::Completed {
+                usage: turn_usage.context(),
+                stop_reason,
+            })
             .await;
     });
 

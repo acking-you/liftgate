@@ -117,7 +117,7 @@ impl LiveAcpGeneration {
         let cap = cfg.limits.channel_capacity().get();
         let (stdin_tx, stdin_rx) = mpsc::channel::<Bytes>(cap);
         let (abort_tx, abort_rx) = mpsc::channel::<AbortCommand>(cap);
-        let pending: Arc<PendingResponseMap> = Arc::new(Mutex::new(HashMap::new()));
+        let pending = Arc::new(PendingCalls::new(cfg.limits.channel_capacity()));
         let session_streams = Arc::new(SessionStreamMap {
             prompts: Mutex::new(HashMap::new()),
             commands: tokio::sync::broadcast::channel(8).0,
@@ -327,14 +327,11 @@ impl LiveAcpGeneration {
         };
         let res: SessionNewResult = self
             .inner
-            .call_rpc(
-                "session/new",
-                SessionNewParams {
-                    cwd: &self.inner.session_cwd,
-                    mcp_servers,
-                    meta,
-                },
-            )
+            .new_session(SessionNewParams {
+                cwd: &self.inner.session_cwd,
+                mcp_servers,
+                meta,
+            })
             .await?;
 
         if !res.models.available_models.is_empty() {

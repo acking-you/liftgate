@@ -52,7 +52,7 @@ pub enum Event {
     Summary(String),
     FinalSummary(String),
     Text(String, crate::BodySource),
-    Usage(crate::Usage),
+    Usage(crate::PromptUsage),
     Complete,
 }
 
@@ -572,7 +572,9 @@ impl Session {
                     } else {
                         None
                     };
-                    let _ = reply.tx.send(sample);
+                    if let Err(Some(crate::UsageSample::New(usage))) = reply.tx.send(sample) {
+                        self.transcript.undelivered(usage);
+                    }
                 }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Submit {text,images}) if !active => {
@@ -680,11 +682,7 @@ impl Session {
                     if !suffix.is_empty() { send(&events, Event::Text(suffix,source))?; }
                     if let Some(prompt) = prompt
                         && let Some(crate::UsageSample::New(u)) = self.transcript.sample(&prompt, true).await {
-                        send(&events,Event::Usage(crate::Usage{
-                            input_tokens:u.input_tokens,output_tokens:u.output_tokens,
-                            cache_read_input_tokens:u.cached_read_tokens,cache_creation_input_tokens:u.cached_write_tokens,
-                            cache_creation:u.cache_creation,
-                        }))?;
+                        send(&events, Event::Usage(u))?;
                     }
                     if !cancel.is_cancelled()
                         && let Some(summary) = std::mem::take(&mut output).final_summary(&finished).await

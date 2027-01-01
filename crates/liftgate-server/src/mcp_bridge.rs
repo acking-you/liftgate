@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroUsize;
 use std::sync::{
     Arc, Mutex, OnceLock, RwLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -167,6 +167,7 @@ struct RegisteredMcpSession {
     spill_reader: bool,
     wire_tools: Arc<[McpWireTool]>,
     call_tx: mpsc::Sender<IncomingMcpToolCall>,
+    called: Arc<AtomicBool>,
     peer: McpPeer,
 }
 
@@ -200,6 +201,7 @@ pub struct McpSessionHandle {
     registry: Arc<SessionRegistryMap>,
     bridge_rules: OnceLock<Box<str>>,
     live_context: Mutex<SentLiveContext>,
+    called: Arc<AtomicBool>,
 }
 
 const LIVE_CONTEXT_UNCHANGED: &str = "(Blocks that did not change are left out.)";
@@ -614,6 +616,11 @@ impl McpSessionHandle {
         }
     }
 
+    /// Whether a tool call arrived here, also one that the gateway answers itself or drops.
+    pub(crate) fn was_called(&self) -> bool {
+        self.called.load(Ordering::Relaxed)
+    }
+
     /// Resolves an incoming loopback MCP `tools/call` against the live routing table, handling
     /// `search_client_tools`, Hub unwrapping, and required-parameter preflight locally.
     #[must_use]
@@ -883,11 +890,13 @@ impl LoopbackMcpServer {
         } else {
             None
         };
+        let called = Arc::new(AtomicBool::new(false));
         let registered = Arc::new(RegisteredMcpSession {
             secret_hex,
             spill_reader: catalog.has_context_spill_reader,
             wire_tools,
             call_tx,
+            called: Arc::clone(&called),
             peer,
         });
         {
@@ -921,6 +930,7 @@ impl LoopbackMcpServer {
             registry: Arc::clone(&self.registry),
             bridge_rules: OnceLock::new(),
             live_context: Mutex::default(),
+            called,
         })
     }
 }
@@ -1406,6 +1416,7 @@ async fn handle_mcp_post(
                 }
             };
             tokio::pin!(expired);
+            session.called.store(true, Ordering::Relaxed);
             let sent = tokio::select! {
                 biased;
                 () = &mut expired => return json_rpc_error_response(&req_id, -32000, "Turn expired"),

@@ -251,6 +251,17 @@ tools changed, or `session/set_model` if effort/model changed). Local `/compact`
 summarization turns match the warm coding session via a dialogue hash and retire
 it cleanly afterward.
 
+After an idle reap or restart, agy's saved tool calls still name the old
+MCP server. The restart ledger records whether the session called a tool
+there. If it did, an optimized turn with client tools opens a new ACP session
+from the client's history, as long as that holds at most about 128 KB of
+text. This costs a cold prompt but keeps the old name out of the model's tool
+history. Like any replay it sums up earlier patches and omits older images.
+A longer history could lose most of its early turns, so it still uses
+`session/resume`, and the prompt names the live server. So do sessions
+without calls. Passthrough, compaction and scoped Pi branches keep their own
+recovery paths.
+
 Grok Bot, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi find a session
 by a separate hash of the history, kept in memory only. It covers tool results
 and images in full and drops clocks and counters from message text. The
@@ -365,7 +376,9 @@ Model metadata and generated client settings use empirically verified context
 and auto-compact limits: Gemini `500k / 425k`, Claude `200k / 170k`, and GPT-OSS
 `128k / 110k`. Codex uses per-model catalog entries, and Claude Code uses
 per-model `autoCompactWindow` settings. Canonical Claude aliases shared by
-several gateway models take the smallest limit. Upstream `agy acp` enforces an
+Claude models or the launch model take the smallest limit. Claude Code caps that
+setting at the window of the profile a model borrows, so third-party models that
+compact past 200k never borrow a 200k profile. Upstream `agy acp` enforces an
 internal post-turn auto-compaction cliff at `524,288` tokens (`50%` of the
 `1,048,576`-token `usage_update` window) on Gemini sessions; keeping the
 client window at `500k / 425k` triggers client `/compact` cleanly on the warm
@@ -582,6 +595,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (session-scoped names for agy) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-failures` | tool-output failure classification, stable diagnostic categories, and bounded owner-only `tool-failures.jsonl` ledger |
 | `crates/liftgate-usage-ledger` | per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`) |
+| `crates/liftgate-pending-calls` | the calls a JSON-RPC connection waits for, and the replies that come after their caller has gone; no I/O |
 | `crates/liftgate-quota-groups` | which models draw on which plan-quota group, and the share left and reset time of one model's group; no async runtime or I/O |
 | `crates/liftgate-quota-ledger` | plan-quota samples per instance meter (`quota-samples.json`) and the USD size of each quota window estimated from them against priced usage |
 | `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
@@ -730,7 +744,7 @@ liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
                               liftgate-prompt-compact, liftgate-codemode-js,
                               liftgate-codex-output, liftgate-request-context
-liftgate-server            -> liftgate-request-context
+liftgate-server            -> liftgate-request-context, liftgate-pending-calls
 ```
 
 Leaf crates compile in parallel; heavy dependencies (`axum`, `clap`,

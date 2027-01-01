@@ -290,7 +290,7 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
     assert!(
         !events
             .iter()
-            .any(|ev| matches!(ev, StatefulStreamEvent::Usage(_)))
+            .any(|ev| matches!(ev, StatefulStreamEvent::Usage { .. }))
     );
 
     let first_seen = seen.lock().expect("log").clone();

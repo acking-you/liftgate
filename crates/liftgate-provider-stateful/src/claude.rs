@@ -20,7 +20,7 @@ enum Notice {
     Summary(String),
     FinalSummary(String),
     Text(String, liftgate_claude_tui::BodySource),
-    Usage(liftgate_claude_tui::Usage),
+    Usage(liftgate_claude_tui::PromptUsage),
     Complete,
     Failed(UpstreamFailure, String),
 }
@@ -273,20 +273,10 @@ pub(crate) async fn pump(
             Notice::Text(text, source) => StatefulStreamEvent::ClaudeText(text, source),
             Notice::Summary(summary) => StatefulStreamEvent::ReasoningDelta(summary),
             Notice::FinalSummary(summary) => StatefulStreamEvent::ClaudeFinalSummary(summary),
-            Notice::Usage(u) => {
-                let mut usage = liftgate_types::acp::AcpUsage {
-                    input_tokens: u.input_tokens,
-                    output_tokens: u.output_tokens,
-                    cached_read_tokens: u.cache_read_input_tokens,
-                    cached_write_tokens: u.cache_creation_input_tokens,
-                    cache_creation: u.cache_creation,
-                    ..Default::default()
-                };
-                usage.total_tokens = usage
-                    .total_prompt_tokens()
-                    .saturating_add(usage.output_tokens);
-                StatefulStreamEvent::Usage(usage)
-            }
+            Notice::Usage(u) => StatefulStreamEvent::Usage {
+                spent: u.total,
+                context: Some(u.last),
+            },
             Notice::Complete => {
                 if !queued.text.is_empty() || !queued.images.is_empty() {
                     let follow_up = std::mem::take(queued);

@@ -105,6 +105,7 @@ impl<'a> ColdSessionPlan<'a> {
             tool_virtualization: optimization.tool_virtualization,
             code_mode_enhancements: optimization.code_mode_enhancements,
             enable_context_spill_reader: spill_store.is_some(),
+            called_mcp_tools: false,
         };
         let mut mcp_session_handle: Option<Arc<McpSessionHandle>> = None;
         let (system_append, initial_tools_spill) = if let Some((mcp_srv, protocol)) = bridge {

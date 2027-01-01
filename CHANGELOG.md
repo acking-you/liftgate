@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching models with `/model` in `lg cc` no longer cuts GPT and Grok to a 200K context window. They now keep the window Liftgate advertises, as they do when you start with them. The model you start with also keeps its window when Claude Fable, Opus, Sonnet and Haiku 5.x are all on the menu, and Claude models listed per account (`model@instance`) no longer take the window of the model you start with. After a switch, these models use the same default effort as a direct start. [#196](https://github.com/acking-you/liftgate/issues/196)
+- After an idle cleanup, an update or a restart, an Antigravity conversation of up to about 128 KB of text no longer shows the model tool calls under the old MCP server name. The model could repeat that name, and `agy` refuses it. Liftgate now starts a new session from the client's history, so the first turn costs more uncached input. A longer conversation is still restored in full and only told the new name. [#198](https://github.com/acking-you/liftgate/pull/198)
+- Claude Code no longer leaves an extra `agy` process behind each time it refreshes the progress label of a background agent. A session that `agy` opens after its request was cancelled is closed too. A cancelled request that `agy` never answers no longer counts as activity, so the idle process can still be released. [#200](https://github.com/acking-you/liftgate/pull/200)
+- Clients no longer compact a conversation too early when one response takes several model calls. Codex, Claude Code, Grok, CodeBuddy, Pi, Oh My Pi and API providers now report the latest call, which shows how full the context window is. The dashboard and the usage ledger still count every call. [#201](https://github.com/acking-you/liftgate/pull/201)
+
 ## [0.3.70] - 2026-12-29
 
 ### Fixed

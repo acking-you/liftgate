@@ -9,6 +9,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
+use liftgate_pending_calls::{PendingCalls, Untaken};
 use liftgate_resource_budget::{WorkerGate, WorkerPermit};
 use liftgate_types::{
     acp::{
@@ -31,7 +32,7 @@ use serde_json::value::RawValue;
 use tokio::{
     io::AsyncWriteExt,
     process::Command,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, watch},
     task::JoinSet,
 };
 use tokio_stream::StreamExt;
@@ -494,8 +495,8 @@ struct RpcCounters {
     notifications_received: AtomicU64,
 }
 
-type PendingResponseMap =
-    Mutex<HashMap<u64, oneshot::Sender<Result<Box<RawValue>, JsonRpcErrorPayload>>>>;
+type RpcReply = Result<Box<RawValue>, JsonRpcErrorPayload>;
+
 #[derive(Default)]
 pub struct PromptTools {
     pub(crate) deny_all: bool,
@@ -646,7 +647,7 @@ struct LiveAcpInner {
     next_id: AtomicU64,
     stdin_tx: mpsc::Sender<Bytes>,
     abort_tx: mpsc::Sender<AbortCommand>,
-    pending: Arc<PendingResponseMap>,
+    pending: Arc<PendingCalls<RpcReply>>,
     session_streams: Arc<SessionStreamMap>,
     child_pid: Option<u32>,
     binary_path: Arc<str>,
@@ -676,24 +677,6 @@ impl Drop for StreamSlotGuard {
             }
             Err(poisoned) => {
                 let _ = poisoned.into_inner().remove(&self.session_id);
-            }
-        }
-    }
-}
-
-struct PendingSlotGuard {
-    map: Arc<PendingResponseMap>,
-    id: u64,
-}
-
-impl Drop for PendingSlotGuard {
-    fn drop(&mut self) {
-        match self.map.lock() {
-            Ok(mut guard) => {
-                let _ = guard.remove(&self.id);
-            }
-            Err(poisoned) => {
-                let _ = poisoned.into_inner().remove(&self.id);
             }
         }
     }

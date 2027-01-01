@@ -9,7 +9,8 @@ fn claude_settings_merge_and_uninstall_preserve_unrelated_user_keys() {
         "alwaysThinkingEnabled": true,
         "modelSettings": {
             "gemini-4-carbon-high": { "effortLevel": "high" },
-            "unrelated-model": { "autoCompactWindow": 450000, "effortLevel": "low" }
+            "unrelated-model": { "autoCompactWindow": 450000, "effortLevel": "low" },
+            "gpt-6.3-astra": { "autoCompactWindow": 300000 }
         },
         "env": {
             "CUSTOM_USER_VAR": "keep-me",
@@ -26,13 +27,27 @@ fn claude_settings_merge_and_uninstall_preserve_unrelated_user_keys() {
         fast_model: "gemini-3.8-flash-low".to_owned(),
         no_bypass: false,
         no_code_mode: false,
-        discovered_models: vec![DiscoveredModel {
-            id: "gemini-4-carbon-high".to_owned(),
-            display_name: "Gemini 4 Carbon (High)".to_owned(),
-            context_window: 500_000,
-            auto_compact_token_limit: 425_000,
-            ..Default::default()
-        }],
+        discovered_models: vec![
+            DiscoveredModel {
+                id: "gemini-4-carbon-high".to_owned(),
+                display_name: "Gemini 4 Carbon (High)".to_owned(),
+                context_window: 500_000,
+                auto_compact_token_limit: 425_000,
+                ..Default::default()
+            },
+            DiscoveredModel {
+                id: "gpt-6.3-astra@work".to_owned(),
+                context_window: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                ..Default::default()
+            },
+            DiscoveredModel {
+                id: "claude-opus-5-5@work".to_owned(),
+                context_window: 200_000,
+                auto_compact_token_limit: 170_000,
+                ..Default::default()
+            },
+        ],
     };
 
     merged_claude_settings_into(&mut existing, &params);
@@ -94,6 +109,11 @@ fn claude_settings_merge_and_uninstall_preserve_unrelated_user_keys() {
         existing["modelSettings"]["unrelated-model"]["autoCompactWindow"],
         450000
     );
+    assert_eq!(
+        existing["modelSettings"]["gpt-6.3-astra"]["autoCompactWindow"],
+        300000
+    );
+    assert!(existing["modelSettings"].get("claude-opus-5-5").is_none());
     assert!(existing.get("autoCompactWindow").is_none());
 }
 

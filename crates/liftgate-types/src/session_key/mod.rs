@@ -27,7 +27,7 @@ pub use codemode::{
 pub use prompt_plan::{
     MAX_ACP_PROMPT_TEXT_BYTES, build_acp_prompt_blocks, build_acp_prompt_blocks_with_spill,
     build_acp_prompt_plan, build_acp_prompt_plan_with_options, build_acp_prompt_plan_with_spill,
-    compute_waterfill_cap, is_conversational_user_message,
+    compute_waterfill_cap, full_history_fits_one_prompt, is_conversational_user_message,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use spill::MemorySpillSink;

@@ -1045,6 +1045,18 @@ pub fn detect_auxiliary_task(
         return None;
     }
 
+    // Claude Code (2.1.358) asks for a new label whenever a background agent makes progress, in a
+    // one-shot request whose instructions can follow a separate header block.
+    if !enable_native_web_search
+        && messages.iter().all(|msg| msg.role == CanonicalRole::User)
+        && sys.lines().any(|line| {
+            line.trim_start()
+                .starts_with("You write a 3-5 word progress label for a background agent")
+        })
+    {
+        return Some(AuxiliaryTaskKind::AwayRecapOrSuggestion);
+    }
+
     // OpenCode built-in hidden `summary` agent (`PROMPT_SUMMARY`), which summarizes multi-turn
     // sessions (`conv_len > 2`) with `client_tools` denied (`*`: `deny`).
     if !enable_native_web_search

@@ -954,8 +954,8 @@ type CheckoutSetupTuple<B> = (
 /// Attempts to transparently rehydrate a persisted ACP session from disk via `session/resume`
 /// when the in-memory `SessionPool` missed (e.g. after a 45-minute idle reap, `agy` update,
 /// or gateway/host restart). `stored_pi_branch` is a record that its Pi proof already matched to
-/// this transcript. Returns `Ok(None)` on any mismatch or RPC error so the caller cleanly falls
-/// back to `ColdSessionPlan`.
+/// this transcript. Returns `Ok(None)` on any mismatch, RPC error or earlier tool calls that are
+/// better replayed, so the caller cleanly falls back to `ColdSessionPlan`.
 #[expect(
     clippy::too_many_arguments,
     reason = "rehydrates a persisted ACP session using the same checkout inputs as warm continuation"
@@ -1051,6 +1051,27 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     let Some((mut record, matched_hash, delta_start, is_compaction_resume)) = matched else {
         return Ok(None);
     };
+
+    // agy restores earlier calls with the old MCP server name. Even with the
+    // new name in caller_workspace, the model can copy a stale call. Rebuild
+    // from the client's history before sending a prompt. A scoped Pi branch
+    // may omit messages, so only use a matched transcript prefix. A replay
+    // cuts a history that is too long for one prompt, and losing most of a
+    // long conversation is worse than a refused call, so that one is restored.
+    if matched_hash.is_some()
+        && !is_compaction_resume
+        && record.config.mcp_enabled
+        && record.config.called_mcp_tools
+        && !record.config.passthrough
+        && !req.client_tools.is_empty()
+        && full_history_fits_one_prompt(&req.messages)
+    {
+        tracing::info!(
+            session_id = %record.session_id,
+            "rebuilding ACP session from client history to discard stale MCP tool calls"
+        );
+        return Ok(None);
+    }
 
     let (mcp_handle, tools_spill) = if record.config.mcp_enabled {
         let Some(server) = cfg.mcp_server.as_deref() else {

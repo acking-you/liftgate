@@ -10,6 +10,36 @@ impl LiveAcpInner {
         P: Serialize,
         R: DeserializeOwned,
     {
+        self.call(method, params, Untaken::Discard).await
+    }
+
+    /// Opens a session. If this future is dropped before it returns the id, [`run_abort_worker`]
+    /// closes the session again. `session/resume` has no such cleanup: another turn may use the id
+    /// it names.
+    pub(super) async fn new_session(
+        &self,
+        params: SessionNewParams<'_>,
+    ) -> Result<SessionNewResult, AcpError> {
+        // Closing a late session takes at most a few seconds, so this wait ends even when `agy`
+        // does not answer.
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
+            () = self.pending.room() => {}
+        }
+        self.call("session/new", params, Untaken::Keep).await
+    }
+
+    async fn call<P, R>(
+        &self,
+        method: &'static str,
+        params: P,
+        untaken: Untaken,
+    ) -> Result<R, AcpError>
+    where
+        P: Serialize,
+        R: DeserializeOwned,
+    {
         if self.closed.is_cancelled() {
             return Err(AcpError::TransportClosed);
         }
@@ -19,38 +49,27 @@ impl LiveAcpInner {
             serde_json::to_vec(&req).map_err(|source| AcpError::EncodeJson { source })?;
         encoded.push(b'\n');
 
-        let (tx, rx) = oneshot::channel();
-        {
-            match self.pending.lock() {
-                Ok(mut guard) => {
-                    guard.insert(id, tx);
-                }
-                Err(poisoned) => {
-                    poisoned.into_inner().insert(id, tx);
-                }
-            }
-        }
-        let _pending_guard = PendingSlotGuard {
-            map: Arc::clone(&self.pending),
-            id,
-        };
-
-        self.rpc_stats.requests_sent.fetch_add(1, Ordering::Relaxed);
-        tokio::select! {
+        // Registered and sent without an await between, so an abandoned call was always sent.
+        let slot = tokio::select! {
             biased;
             () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
-            sent = self.stdin_tx.send(Bytes::from(encoded)) => sent.map_err(|_| AcpError::TransportClosed)?,
-        }
+            slot = self.stdin_tx.reserve() => slot.map_err(|_| AcpError::TransportClosed)?,
+        };
+        let mut pending = self.pending.register(id, untaken);
+        slot.send(Bytes::from(encoded));
+        self.rpc_stats.requests_sent.fetch_add(1, Ordering::Relaxed);
 
         // EOF can race registration or arrive immediately after a valid reply.
-        let raw_res = tokio::select! {
+        let reply = tokio::select! {
             biased;
-            reply = rx => reply.map_err(|_| AcpError::TransportClosed)?,
+            reply = pending.reply() => reply.ok_or(AcpError::TransportClosed)?,
             () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
         };
-        match raw_res {
-            Ok(raw_val) => serde_json::from_str(raw_val.get())
-                .map_err(|source| AcpError::DecodeJson { method, source }),
+        match reply {
+            Ok(result) => serde_json::from_str(result.get()).map_err(|source| {
+                pending.give_back(Ok(result));
+                AcpError::DecodeJson { method, source }
+            }),
             Err(rpc_err) => Err(AcpError::Rpc {
                 method,
                 code: rpc_err.code,
@@ -180,7 +199,7 @@ impl SessionStreamMap {
 pub(super) async fn run_stdout_reader(
     stdout: tokio::process::ChildStdout,
     max_line_bytes: usize,
-    pending: Arc<PendingResponseMap>,
+    pending: Arc<PendingCalls<RpcReply>>,
     session_streams: Arc<SessionStreamMap>,
     rpc_stats: Arc<RpcCounters>,
     replies: mpsc::Sender<Bytes>,
@@ -270,18 +289,12 @@ pub(super) async fn run_stdout_reader(
             (Some(id_raw), None) => {
                 rpc_stats.responses_received.fetch_add(1, Ordering::Relaxed);
                 if let Ok(numeric_id) = serde_json::from_str::<u64>(id_raw.get()) {
-                    let waiter = match pending.lock() {
-                        Ok(mut guard) => guard.remove(&numeric_id),
-                        Err(poisoned) => poisoned.into_inner().remove(&numeric_id),
-                    };
-                    if let Some(tx) = waiter {
-                        if let Some(err_obj) = frame.error {
-                            let _ = tx.send(Err(err_obj));
-                        } else if let Some(res_raw) = frame.result {
-                            let _ = tx.send(Ok(res_raw.to_owned()));
-                        } else if let Ok(null_raw) = RawValue::from_string("null".to_owned()) {
-                            let _ = tx.send(Ok(null_raw));
-                        }
+                    if let Some(err_obj) = frame.error {
+                        pending.resolve(numeric_id, Err(err_obj));
+                    } else if let Some(res_raw) = frame.result {
+                        pending.resolve(numeric_id, Ok(res_raw.to_owned()));
+                    } else if let Ok(null_raw) = RawValue::from_string("null".to_owned()) {
+                        pending.resolve(numeric_id, Ok(null_raw));
                     }
                 }
             }
@@ -291,11 +304,25 @@ pub(super) async fn run_stdout_reader(
 
     cancel.cancel();
     // Fail any remaining pending requests immediately on EOF/shutdown
-    let drained: Vec<_> = match pending.lock() {
-        Ok(mut guard) => guard.drain().map(|(_, tx)| tx).collect(),
-        Err(poisoned) => poisoned.into_inner().drain().map(|(_, tx)| tx).collect(),
-    };
-    drop(drained);
+    pending.close();
+}
+
+/// The next session that `session/new` opened for a caller that has gone. Nobody else knows its id,
+/// so its process would stay until the whole generation ends. Cancel safe.
+async fn unclaimed_session(pending: &PendingCalls<RpcReply>) -> SessionId {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Created {
+        session_id: SessionId,
+    }
+
+    loop {
+        if let Ok(result) = pending.next_untaken().await
+            && let Ok(created) = serde_json::from_str::<Created>(result.get())
+        {
+            return created.session_id;
+        }
+    }
 }
 
 pub(super) async fn run_abort_worker(
@@ -304,10 +331,17 @@ pub(super) async fn run_abort_worker(
     cancel: CancellationToken,
 ) {
     loop {
+        // Takes turns at random, so that neither source can hold up the other.
+        let next = async {
+            tokio::select! {
+                cmd = abort_rx.recv() => cmd,
+                sid = unclaimed_session(&inner.pending) => Some(AbortCommand::CancelAndClose(sid)),
+            }
+        };
         let cmd = tokio::select! {
             biased;
             () = cancel.cancelled() => break,
-            cmd = abort_rx.recv() => cmd,
+            cmd = next => cmd,
         };
         let Some(cmd) = cmd else {
             break;

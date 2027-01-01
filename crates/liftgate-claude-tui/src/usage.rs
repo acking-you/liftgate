@@ -20,7 +20,7 @@ const MAX_MESSAGES: usize = 8192;
 /// A second MCP request can belong to the same native assistant message.
 /// Shared samples are for display only. They never enter the usage ledger.
 pub enum Sample {
-    New(AcpUsage),
+    New(PromptUsage),
     Shared(AcpUsage),
     /// A later MCP suspension or Stop may be the first point at which the
     /// official transcript exposes the completed native message.
@@ -59,6 +59,14 @@ pub struct Usage {
     pub cache_creation_input_tokens: u64,
     pub cache_creation: liftgate_types::acp::CacheCreation,
     pub output_tokens: u64,
+}
+
+/// What one prompt used: its model calls together, and the last of them alone. Each call sends the
+/// conversation again, so only the last one shows how long the conversation is.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub struct PromptUsage {
+    pub total: AcpUsage,
+    pub last: AcpUsage,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +210,14 @@ impl Transcript {
         self.path = path;
     }
 
+    // A slow transcript read can outlive the caller. Keep the delta for
+    // the next suspension or Stop without replaying the transcript.
+    pub fn undelivered(&mut self, usage: PromptUsage) {
+        if let Some(batch) = &mut self.pending {
+            batch.undelivered = usage.total;
+        }
+    }
+
     pub async fn tool_sample(&mut self, prompt: &str, ids: Vec<String>) -> Option<Sample> {
         let sample = self.sample(prompt, false).await;
         if ids.is_empty() || matches!(sample, Some(Sample::New(_))) {
@@ -263,6 +279,7 @@ struct Batch {
     terminal: Option<String>,
     replay: Option<Arc<Replay>>,
     messages: HashMap<String, Usage>,
+    undelivered: AcpUsage,
     charged: HashMap<String, AcpUsage>,
     links: links::Links,
     last_tool: Option<String>,
@@ -291,7 +308,7 @@ impl Batch {
             return None;
         }
         self.tool_ready = false;
-        let mut sum = AcpUsage::default();
+        let mut sum = std::mem::take(&mut self.undelivered);
         for (id, u) in &self.messages {
             let current = AcpUsage::from(*u);
             let charged = self.charged.entry(id.clone()).or_default();
@@ -307,7 +324,13 @@ impl Batch {
         }
         self.links.notify(&self.charged);
         if sum.total_tokens > 0 {
-            return Some(Sample::New(sum));
+            let key = self.terminal.as_ref().or(self.last_tool.as_ref());
+            let last = key
+                .and_then(|k| self.messages.get(k))
+                .copied()
+                .map(AcpUsage::from)
+                .unwrap_or(sum);
+            return Some(Sample::New(PromptUsage { total: sum, last }));
         }
         if !final_turn {
             let usage = self.charged.get(self.last_tool.as_ref()?)?;

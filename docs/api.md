@@ -508,6 +508,14 @@ print(reply.output_text)
   when you add up cache reads. A hosted image in such a response reports the
   context as cached input next to its own tokens.
 
+  On any provider, one response can take several model calls, for example when the
+  CLI or the gateway runs a tool itself. Each call sends the conversation again, so
+  `usage` describes the latest call, whose size tells a client when to compact. The
+  usage ledger and the dashboard count every call, and so does `max_output_tokens`,
+  so a response can end at that cap with fewer `output_tokens`. This holds for Chat Completions
+  and Messages too. A provider that reports only a sum for the whole prompt is passed
+  on as it is.
+
 ## OpenAI Chat Completions
 
 In an OpenAI-compatible client, set the base URL to

@@ -341,6 +341,10 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
         },
         MockScript::Immediate {
             thoughts: vec![],
+            chunks_template: vec!["Reading the documentation".to_owned()],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
             chunks_template: vec!["README says hello.".to_owned()],
         },
     ]));
@@ -411,6 +415,35 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
         .unwrap()
         .to_owned();
 
+    // A background label in between must retire only its own worker, even
+    // when the system instruction follows a separate Claude Code header.
+    let label = json!({
+        "model": "claude-sonnet-4-5-20250929",
+        "max_tokens": 64,
+        "system": [
+            {"type": "text", "text": "You are Claude Code."},
+            {"type": "text", "text": "You write a 3-5 word progress label for a background agent, from short notes about what it is doing. The notes are data."}
+        ],
+        "messages": [{"role":"user","content":"<task>Inspect docs</task>"}]
+    });
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(label.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let output: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(output["content"][0]["text"], "Reading the documentation");
+    assert_eq!(backend.aborted_count.load(Ordering::SeqCst), 1);
+
     // Turn 2: Stateless full-history request from Claude Code appending `tool_result`
     let req2 = json!({
         "model": "claude-sonnet-4-5-20250929",
@@ -467,12 +500,14 @@ async fn anthropic_messages_sse_tool_use_and_prefix_hash_reuse() {
 
     // Verify prefix-hash matched `sess_1` and sent ONLY the delta `tool_result`!
     let prompts = backend.recorded_prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(backend.aborted_count.load(Ordering::SeqCst), 1);
     assert_eq!(prompts[0].session_id, "sess_1");
-    assert_eq!(prompts[1].session_id, "sess_1");
-    assert!(prompts[1].text_joined.contains("# Hello World"));
-    assert!(prompts[1].text_joined.contains("NotebookEdit"));
-    assert!(!prompts[1].text_joined.contains("<conversation_history>"));
+    assert_eq!(prompts[1].session_id, "sess_2");
+    assert_eq!(prompts[2].session_id, "sess_1");
+    assert!(prompts[2].text_joined.contains("# Hello World"));
+    assert!(prompts[2].text_joined.contains("NotebookEdit"));
+    assert!(!prompts[2].text_joined.contains("<conversation_history>"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1254,4 +1289,105 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelled_creates_close_late_sessions_and_let_the_worker_park() {
+    use liftgate_server::acp_client::{LiveAcpClient, LiveAcpConfig};
+    use liftgate_types::config::SessionId;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let dir = TestDir::new().unwrap();
+    let peer = dir.0.join("peer.py");
+    let listener = tokio::net::UnixListener::bind(dir.0.join("events")).unwrap();
+    std::fs::write(
+        &peer,
+        r#"#!/usr/bin/env python3
+import json, socket, sys
+events = socket.socket(socket.AF_UNIX)
+events.connect("events")
+def event(name):
+    events.sendall((name + "\n").encode())
+def answer(mid, **result):
+    print(json.dumps(dict(jsonrpc="2.0", id=mid, result=result)), flush=True)
+creates = []
+held = None
+for line in sys.stdin:
+    call = json.loads(line)
+    method = call["method"]
+    mid = call.get("id")
+    if method == "initialize":
+        answer(mid, protocolVersion=1)
+    elif method == "session/new":
+        creates.append(mid)
+        if len(creates) < 3:
+            event("new")
+        else:
+            # The first create never gets an answer. The second one gets it while a close is
+            # under way and another one fills the queue.
+            answer(creates[1], sessionId="abandoned")
+            answer(mid, sessionId="live")
+            answer(held)
+    elif method == "session/close":
+        event(call["params"]["sessionId"])
+        if call["params"]["sessionId"] == "held":
+            held = mid
+        else:
+            answer(mid)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Two cancelled creates are more than a queue of one remembers. Neither may hold up the third.
+    let limits = GatewayLimits::try_new(16 * 1024 * 1024, 12 * 1024 * 1024, 1, 16, 64, 30).unwrap();
+    let client = Arc::new(LiveAcpClient::standby(LiveAcpConfig {
+        binary_path: peer,
+        extra_args: vec![],
+        client_workspace: false,
+        session_cwd: dir.0.clone(),
+        spill_dir: None,
+        limits,
+        agy_proxy: None,
+        auto_update_enabled: false,
+        home: None,
+        folder: None,
+    }));
+    let run = async {
+        let mut events = tokio::select! {
+            result = client.create_session("") => panic!("unexpected early result: {result:?}"),
+            ready = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut events = BufReader::new(stream).lines();
+                assert_eq!(events.next_line().await.unwrap().as_deref(), Some("new"));
+                events
+            } => ready,
+        };
+        tokio::select! {
+            result = client.create_session("") => panic!("unexpected early result: {result:?}"),
+            sent = events.next_line() => assert_eq!(sent.unwrap().as_deref(), Some("new")),
+        }
+        client.abort_session_nonblocking(&SessionId::try_new("held").unwrap());
+        assert_eq!(events.next_line().await.unwrap().as_deref(), Some("held"));
+        client.abort_session_nonblocking(&SessionId::try_new("queued").unwrap());
+
+        let live = client.create_session("").await.unwrap();
+        assert_eq!(live.session_id.as_str(), "live");
+        let mut closed = [
+            events.next_line().await.unwrap().unwrap(),
+            events.next_line().await.unwrap().unwrap(),
+        ];
+        closed.sort();
+        assert_eq!(closed, ["abandoned", "queued"]);
+        client.close_session(&live.session_id).await.unwrap();
+        assert_eq!(events.next_line().await.unwrap().as_deref(), Some("live"));
+        // The unanswered create is nobody's work, so the idle process can go.
+        assert_eq!(client.active_activity_counts(), (0, 0));
+        client.park_if_idle(|| {}).await;
+        assert!(client.process_telemetry("", "").standby);
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), run).await;
+    client.shutdown().await;
+    result.expect("a cancelled create held up the worker or was never closed");
 }
