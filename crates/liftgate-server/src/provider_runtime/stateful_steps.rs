@@ -1616,10 +1616,14 @@ where
                     });
                 }
                 before_submission()?;
-                if let Some(claim) = retired_claim.take()
-                    && !pool.consume_retired(claim)
-                {
-                    return Err(reject_import(Failure::InvalidBatch));
+                if let Some(claim) = retired_claim.take() {
+                    let source = pool
+                        .consume_retired(claim)
+                        .ok_or_else(|| reject_import(Failure::InvalidBatch))?;
+                    task.receive_client_batch(
+                        crate::tool_calls::VerifiedWait::Retired(&source),
+                        conv_msgs,
+                    );
                 }
                 execute_session_turn_step(
                     &peer,

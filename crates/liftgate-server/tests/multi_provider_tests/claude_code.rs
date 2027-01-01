@@ -1479,6 +1479,8 @@ impl Fixture {
         let held = pool.reserve_claude("claude-code").await.unwrap();
         let busy = send(9, "6", &body).await;
         assert!(busy.contains("Claude Code is busy"), "{busy}");
+        assert_eq!(record().status, ToolCallStatus::Abandoned);
+        assert_eq!(record().result_task_id, None);
         drop(held);
         pool.configure_claude(5, 60);
         let restored = send(3, "6", &body).await;
@@ -1506,7 +1508,10 @@ impl Fixture {
         let received = record();
         assert_eq!(received.status, ToolCallStatus::Ok);
         assert!(received.client_wait.unwrap().released_at_unix_ms.is_some());
-        assert!(received.result_task_id.is_some());
+        assert_eq!(
+            received.result_task_id.as_deref(),
+            Some(self.telemetry.snapshot_tasks().3[0].task_id.as_str())
+        );
         assert!(send(4, "6", &body).await.starts_with("HTTP/1.1 400"));
         assert_eq!(record(), received);
 

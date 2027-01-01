@@ -348,7 +348,7 @@ impl ActiveTaskGuard {
     ) {
         let now = unix_timestamp_ms();
         let mut guard = self.hub.lock_inner();
-        // Checkout itself may have released an expired PTY and consumed
+        // Checkout itself may have released an expired PTY and reserved
         // its one-shot binding, without an intervening dashboard read.
         guard.tool_calls.sweep_stale(now);
         guard

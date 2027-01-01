@@ -865,30 +865,17 @@ pub(super) async fn execute_stateful_dialect_turn(
             })
             .await
     };
-    // A bare call ID is not evidence of a reply. Checkout has now verified
-    // the entire batch, scope, history and model, including late handoffs.
-    if is_claude {
-        let batch = match &checkout {
-            StatefulCheckout::ResumedSuspended { session, .. } => session
-                .attached_state
-                .as_ref()
-                .and_then(|a| a.downcast_ref::<AttachedGrokMcpState>())
-                .and_then(|a| a.client_wait.as_ref())
-                .map(VerifiedWait::Live),
-            StatefulCheckout::ExpiredToolHistory(_) => req
-                .recovery
-                .as_ref()
-                .and_then(|link| link.source_usage_id.as_deref())
-                .map(VerifiedWait::Retired),
-            StatefulCheckout::ColdNew
-            | StatefulCheckout::ExternalToolHistory
-            | StatefulCheckout::WarmIdle { .. }
-            | StatefulCheckout::Ambiguous
-            | StatefulCheckout::Rejected(_) => None,
-        };
-        if let Some(batch) = batch {
-            task_guard.receive_client_batch(batch, &conv_msgs);
-        }
+    // Live replies belong to the checked-out PTY. A retired batch only
+    // transfers ownership once the cold path consumes its reservation.
+    if is_claude
+        && let StatefulCheckout::ResumedSuspended { session, .. } = &checkout
+        && let Some(wait) = session
+            .attached_state
+            .as_ref()
+            .and_then(|a| a.downcast_ref::<AttachedGrokMcpState>())
+            .and_then(|a| a.client_wait.as_ref())
+    {
+        task_guard.receive_client_batch(VerifiedWait::Live(wait), &conv_msgs);
     }
     let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
     // A process belongs to one sign-in. Its sessions keep the conversations of that account apart.

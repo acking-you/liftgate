@@ -222,7 +222,7 @@ impl Retired {
 }
 
 impl super::StatefulSessionPool {
-    pub fn consume_retired(&self, claim: Claim) -> bool {
+    pub fn consume_retired(&self, claim: Claim) -> Option<String> {
         let mut pool = self
             .inner
             .lock()
@@ -233,6 +233,6 @@ impl super::StatefulSessionPool {
         rows.iter()
             .position(|b| b.claim.ptr_eq(&key))
             .and_then(|i| rows.remove(i))
-            .is_some()
+            .map(|binding| binding.previous_usage)
     }
 }
