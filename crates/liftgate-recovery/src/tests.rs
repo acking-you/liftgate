@@ -323,6 +323,19 @@ async fn cursor_is_one_use_scoped_and_reading_pins_history_until_the_final_ack()
     drop(first_claim);
     assert!(store.admit(&claim).is_some());
     let mut req = client();
+    {
+        use liftgate_types::canonical::CanonicalPart;
+        let mut again = client();
+        again
+            .messages
+            .last_mut()
+            .unwrap()
+            .parts
+            .push(CanonicalPart::Text("Read the value again".into()));
+        let (session, history) = turn(&store, &again);
+        session.import(history).await.unwrap();
+        assert!(!session.already_completed("lookup", r#"{"n":7,"password":"hidden-token"}"#));
+    }
     req.messages[0].parts[0] = liftgate_types::canonical::CanonicalPart::Text("润".repeat(133_333));
     let mut inputs = Vec::new();
     for _ in 0..2 {

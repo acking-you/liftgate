@@ -88,16 +88,31 @@ impl ProviderRuntimeRegistry {
                 resolved.effective_proxy.as_ref().map(ProxyUrl::as_str),
             )?;
             let login = login
-                .verify(&installation, profile.id.as_str(), || {
-                    // A sign-in outside Liftgate has no reload notification. Do not
-                    // display the old account's mode or rank by its quota.
-                    if self.catalog_generation(&profile.id) == resolved.catalog_generation {
-                        self.set_claude_session(&profile.id, resolved.catalog_generation, None);
-                        self.publish_catalog(&profile.id, resolved.catalog_generation, Vec::new());
-                        self.quota_cache().signed_in(profile.id.as_str());
-                        self.routing().signed_in(&profile.id);
-                    }
-                })
+                .verify(
+                    &installation,
+                    profile.id.as_str(),
+                    || {
+                        // A sign-in outside Liftgate has no reload notification. Do not
+                        // display the old account's mode or rank by its quota.
+                        if self.catalog_generation(&profile.id) == resolved.catalog_generation {
+                            self.set_claude_session(&profile.id, resolved.catalog_generation, None);
+                            self.publish_catalog(
+                                &profile.id,
+                                resolved.catalog_generation,
+                                Vec::new(),
+                            );
+                            self.quota_cache().signed_in(profile.id.as_str());
+                            self.routing().signed_in(&profile.id);
+                        }
+                    },
+                    |support| {
+                        let models = liftgate_types::provider::claude_code_models(
+                            support.current_pair,
+                            support.includes_fable,
+                        );
+                        self.publish_catalog(&profile.id, resolved.catalog_generation, models);
+                    },
+                )
                 .await?;
             if self.catalog_generation(&profile.id) != resolved.catalog_generation
                 || login.revoked()
@@ -860,7 +875,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                 .and_then(|a| a.downcast_ref::<AttachedGrokMcpState>())
                 .and_then(|a| a.client_wait.as_ref())
                 .map(VerifiedWait::Live),
-            StatefulCheckout::ExpiredToolHistory => req
+            StatefulCheckout::ExpiredToolHistory(_) => req
                 .recovery
                 .as_ref()
                 .and_then(|link| link.source_usage_id.as_deref())
@@ -921,7 +936,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
         StatefulCheckout::ColdNew
         | StatefulCheckout::ExternalToolHistory
-        | StatefulCheckout::ExpiredToolHistory
+        | StatefulCheckout::ExpiredToolHistory(_)
         | StatefulCheckout::Ambiguous
         | StatefulCheckout::Rejected(_) => (sess_label.clone(), false, 1u64, 0),
     };
@@ -1662,7 +1677,10 @@ pub(super) async fn execute_stateful_dialect_turn(
             };
             match sample {
                 Some(liftgate_claude_tui::UsageSample::New(usage)) => {
-                    turn_usage.record(&StatefulStreamEvent::Usage { spent: usage.total, context: Some(usage.last) });
+                    turn_usage.record(&StatefulStreamEvent::Usage {
+                        spent: usage.total,
+                        context: Some(usage.last),
+                    });
                 }
                 Some(liftgate_claude_tui::UsageSample::Shared(usage)) => shared_usage = Some(usage),
                 Some(liftgate_claude_tui::UsageSample::Pending(rx)) => {

@@ -176,7 +176,7 @@ pub enum StatefulCheckout {
     /// a fresh Claude session without delivering replies to an MCP waiter.
     ExternalToolHistory,
     /// A verified return after our own idle timer fired. Import history only.
-    ExpiredToolHistory,
+    ExpiredToolHistory(retired::Claim),
     /// Multiple Claude UUIDs match. A new session must skip native resume.
     Ambiguous,
 }
@@ -185,7 +185,10 @@ impl StatefulCheckout {
     pub fn is_cold(&self) -> bool {
         matches!(
             self,
-            Self::ColdNew | Self::ExternalToolHistory | Self::ExpiredToolHistory | Self::Ambiguous
+            Self::ColdNew
+                | Self::ExternalToolHistory
+                | Self::ExpiredToolHistory(_)
+                | Self::Ambiguous
         )
     }
 
@@ -202,7 +205,7 @@ impl StatefulCheckout {
             }
             Self::ColdNew
             | Self::ExternalToolHistory
-            | Self::ExpiredToolHistory
+            | Self::ExpiredToolHistory(_)
             | Self::Ambiguous
             | Self::Rejected(_) => {}
         }
@@ -478,11 +481,12 @@ impl StatefulSessionPool {
                         if !native {
                             return StatefulCheckout::ExternalToolHistory;
                         }
-                        if guard
-                            .retired
-                            .claim(&lookup, conv_hashes, &supplied, compact.as_ref())
+                        if let Some(claim) =
+                            guard
+                                .retired
+                                .claim(&lookup, conv_hashes, &supplied, compact.as_ref())
                         {
-                            return StatefulCheckout::ExpiredToolHistory;
+                            return StatefulCheckout::ExpiredToolHistory(claim);
                         }
                     }
                     return StatefulCheckout::Rejected(

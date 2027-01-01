@@ -205,6 +205,7 @@ impl Login {
         installation: &Installation,
         id: &str,
         on_change: impl FnOnce(),
+        on_login: impl FnOnce(CatalogSupport),
     ) -> Result<SignIn, Error> {
         let checks = self.state().checks;
         let _checking = self.checking.lock().await;
@@ -221,18 +222,23 @@ impl Login {
             }
         }
         let observed = installation.owner(id).await;
+        let unchanged = self.state().last.as_ref().is_some_and(|last| {
+            !last.revoked()
+                && last.owner().is_some()
+                && observed.as_ref().is_ok_and(|s| *s == last.0.subscription)
+        });
+        let version = if !unchanged && observed.is_ok() {
+            Some(installation.version().await)
+        } else {
+            None
+        };
         let mut state = self.state();
         if state.retired {
             return Err(Error::SignInChanged);
         }
         state.checks = state.checks.wrapping_add(1);
         if let Some(last) = state.last.take() {
-            if !last.revoked()
-                && last.owner().is_some()
-                && observed
-                    .as_ref()
-                    .is_ok_and(|subscription| *subscription == last.0.subscription)
-            {
+            if unchanged && !last.revoked() {
                 state.last = Some(last.clone());
                 return Ok(last);
             }
@@ -245,6 +251,16 @@ impl Login {
             }
         }
         let sign_in = SignIn::new(observed?);
+        let version = version.ok_or(Error::SignInChanged)??;
+        drop(state);
+        on_login(CatalogSupport {
+            current_pair: version.patch >= PAIR_56_PATCH,
+            includes_fable: sign_in.includes_fable(),
+        });
+        let mut state = self.state();
+        if state.retired {
+            return Err(Error::SignInChanged);
+        }
         state.last = Some(sign_in.clone());
         Ok(sign_in)
     }

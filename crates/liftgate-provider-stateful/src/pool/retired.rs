@@ -17,7 +17,12 @@ const LIFETIME: Duration = Duration::from_secs(30 * 60);
 #[derive(Default)]
 pub(super) struct Retired(VecDeque<Binding>);
 
+/// A weak reservation leaves the original expiry and revocation in the pool.
+/// Dropping the sole strong reference releases an unsubmitted batch.
+pub struct Claim(Arc<()>);
+
 struct Binding {
+    claim: std::sync::Weak<()>,
     until: Instant,
     instance: String,
     generation: u64,
@@ -164,6 +169,7 @@ impl Retired {
             self.0.pop_front();
         }
         self.0.push_back(Binding {
+            claim: Default::default(),
             until: Instant::now() + LIFETIME,
             instance: session.provider_id.clone(),
             generation: session.account_generation,
@@ -183,16 +189,12 @@ impl Retired {
         hashes: &ConversationHashes,
         supplied: &HashSet<&str>,
         compact: Option<&Compact<'_>>,
-    ) -> bool {
+    ) -> Option<Claim> {
         self.prune();
-        let Some(link) = &lookup.request.recovery else {
-            return false;
-        };
-        let Some(parent) = link.source_usage_id.as_deref() else {
-            return false;
-        };
+        let link = lookup.request.recovery.as_ref()?;
+        let parent = link.source_usage_id.as_deref()?;
         if link.source != "liftgate" || link.ownership != "verified" || link.usage_id == parent {
-            return false;
+            return None;
         }
         let mut matches = self.0.iter().enumerate().filter(|(_, b)| {
             parent == b.previous_usage
@@ -209,12 +211,28 @@ impl Retired {
                     .iter()
                     .all(|id| supplied.contains(normalize_tool_call_stem(id)))
         });
-        let Some((i, _)) = matches.next() else {
-            return false;
-        };
-        if matches.next().is_some() {
-            return false;
+        let (i, binding) = matches.next()?;
+        if binding.claim.strong_count() != 0 || matches.next().is_some() {
+            return None;
         }
-        self.0.remove(i).is_some()
+        let claim = Claim(Arc::new(()));
+        self.0.get_mut(i)?.claim = Arc::downgrade(&claim.0);
+        Some(claim)
+    }
+}
+
+impl super::StatefulSessionPool {
+    pub fn consume_retired(&self, claim: Claim) -> bool {
+        let mut pool = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.retired.prune();
+        let key = Arc::downgrade(&claim.0);
+        let rows = &mut pool.retired.0;
+        rows.iter()
+            .position(|b| b.claim.ptr_eq(&key))
+            .and_then(|i| rows.remove(i))
+            .is_some()
     }
 }

@@ -1440,6 +1440,12 @@ impl Fixture {
         changed["messages"][0]["content"] = json!("altered");
         assert!(send(2, "6", &changed).await.starts_with("HTTP/1.1 400"));
         assert_eq!(record().status, ToolCallStatus::Abandoned);
+        pool.configure_claude(1, 60);
+        let held = pool.reserve_claude("claude-code").await.unwrap();
+        let busy = send(9, "6", &body).await;
+        assert!(busy.contains("Claude Code is busy"), "{busy}");
+        drop(held);
+        pool.configure_claude(5, 60);
         let restored = send(3, "6", &body).await;
         assert!(
             restored.starts_with("HTTP/1.1 200"),

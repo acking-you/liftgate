@@ -658,7 +658,7 @@ where
             refusal: None,
         }
     };
-    let expired = matches!(checkout, StatefulCheckout::ExpiredToolHistory);
+    let expired = matches!(checkout, StatefulCheckout::ExpiredToolHistory(_));
     let importing = expired || matches!(checkout, StatefulCheckout::ExternalToolHistory);
     let auxiliary_history = importing && req.auxiliary_task.is_some();
     let ambiguous = matches!(checkout, StatefulCheckout::Ambiguous);
@@ -667,7 +667,7 @@ where
         match checkout {
             StatefulCheckout::ResumedSuspended { .. } => session.classify(Stage::P0),
             StatefulCheckout::WarmIdle { .. } => session.classify(Stage::P1),
-            StatefulCheckout::ExternalToolHistory | StatefulCheckout::ExpiredToolHistory => {
+            StatefulCheckout::ExternalToolHistory | StatefulCheckout::ExpiredToolHistory(_) => {
                 session.classify(Stage::P2)
             }
             StatefulCheckout::Rejected(_) => session.fail(Failure::InvalidBatch),
@@ -677,6 +677,7 @@ where
     if !checkout.is_cold() {
         before_submission()?;
     }
+    let mut retired_claim = None;
     match checkout {
         StatefulCheckout::Rejected(reason) => {
             return Err(StatefulRpcError::Upstream {
@@ -1041,8 +1042,8 @@ where
         }
         StatefulCheckout::ColdNew
         | StatefulCheckout::ExternalToolHistory
-        | StatefulCheckout::ExpiredToolHistory
         | StatefulCheckout::Ambiguous => {}
+        StatefulCheckout::ExpiredToolHistory(claim) => retired_claim = Some(claim),
     }
 
     // A completed foreign batch cannot match an outstanding native tool.
@@ -1615,6 +1616,11 @@ where
                     });
                 }
                 before_submission()?;
+                if let Some(claim) = retired_claim.take()
+                    && !pool.consume_retired(claim)
+                {
+                    return Err(reject_import(Failure::InvalidBatch));
+                }
                 execute_session_turn_step(
                     &peer,
                     &mut handle,

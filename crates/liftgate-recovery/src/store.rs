@@ -645,9 +645,19 @@ impl Session {
     }
 
     fn remember_tools(&self, history: &History<'_>) {
+        use liftgate_types::canonical::{CanonicalPart, CanonicalRole};
+        // A new user instruction starts a new operation, even when it asks
+        // for the same read. Tool results alone continue the old operation.
         let fingerprints = history
             .messages
             .iter()
+            .rev()
+            .take_while(|m| {
+                !(m.role == CanonicalRole::User
+                    && m.parts
+                        .iter()
+                        .any(|p| matches!(p, CanonicalPart::Text(t) if !t.trim().is_empty())))
+            })
             .flat_map(|m| &m.parts)
             .filter_map(|part| match part {
                 liftgate_types::canonical::CanonicalPart::ToolCall {
