@@ -1295,8 +1295,9 @@ async fn openai_responses_sse_xml_tools_only_recover_complete_objects_at_clean_e
 #[tokio::test]
 async fn cancelled_creates_close_late_sessions_and_let_the_worker_park() {
     use liftgate_server::acp_client::{LiveAcpClient, LiveAcpConfig};
+    use liftgate_types::config::SessionId;
     use std::os::unix::fs::PermissionsExt;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     let dir = TestDir::new().unwrap();
     let peer = dir.0.join("peer.py");
@@ -1307,9 +1308,12 @@ async fn cancelled_creates_close_late_sessions_and_let_the_worker_park() {
 import json, socket, sys
 events = socket.socket(socket.AF_UNIX)
 events.connect("events")
+def event(name):
+    events.sendall((name + "\n").encode())
 def answer(mid, **result):
     print(json.dumps(dict(jsonrpc="2.0", id=mid, result=result)), flush=True)
 creates = []
+held = None
 for line in sys.stdin:
     call = json.loads(line)
     method = call["method"]
@@ -1319,14 +1323,19 @@ for line in sys.stdin:
     elif method == "session/new":
         creates.append(mid)
         if len(creates) < 3:
-            events.sendall(b"N")
+            event("new")
         else:
-            # The first create never gets an answer.
+            # The first create never gets an answer. The second one gets it while a close is
+            # under way and another one fills the queue.
             answer(creates[1], sessionId="abandoned")
             answer(mid, sessionId="live")
+            answer(held)
     elif method == "session/close":
-        events.sendall((call["params"]["sessionId"] + "\n").encode())
-        answer(mid)
+        event(call["params"]["sessionId"])
+        if call["params"]["sessionId"] == "held":
+            held = mid
+        else:
+            answer(mid)
 "#,
     )
     .unwrap();
@@ -1345,29 +1354,31 @@ for line in sys.stdin:
         home: None,
         folder: None,
     }));
-    // The peer answers the second create only after its caller has dropped the future and the
-    // next request has reached the same generation.
     let run = async {
         let mut events = tokio::select! {
             result = client.create_session("") => panic!("unexpected early result: {result:?}"),
             ready = async {
-                let (mut events, _) = listener.accept().await.unwrap();
-                assert_eq!(events.read_u8().await.unwrap(), b'N');
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut events = BufReader::new(stream).lines();
+                assert_eq!(events.next_line().await.unwrap().as_deref(), Some("new"));
                 events
             } => ready,
         };
         tokio::select! {
             result = client.create_session("") => panic!("unexpected early result: {result:?}"),
-            sent = events.read_u8() => assert_eq!(sent.unwrap(), b'N'),
+            sent = events.next_line() => assert_eq!(sent.unwrap().as_deref(), Some("new")),
         }
+        client.abort_session_nonblocking(&SessionId::try_new("held").unwrap());
+        assert_eq!(events.next_line().await.unwrap().as_deref(), Some("held"));
+        client.abort_session_nonblocking(&SessionId::try_new("queued").unwrap());
+
         let live = client.create_session("").await.unwrap();
         assert_eq!(live.session_id.as_str(), "live");
-        let mut closed = [0; 10];
-        events.read_exact(&mut closed).await.unwrap();
-        assert_eq!(&closed, b"abandoned\n");
+        for closed in ["queued", "abandoned"] {
+            assert_eq!(events.next_line().await.unwrap().as_deref(), Some(closed));
+        }
         client.close_session(&live.session_id).await.unwrap();
-        events.read_exact(&mut closed[..5]).await.unwrap();
-        assert_eq!(&closed[..5], b"live\n");
+        assert_eq!(events.next_line().await.unwrap().as_deref(), Some("live"));
         // The unanswered create is nobody's work, so the idle process can go.
         assert_eq!(client.active_activity_counts(), (0, 0));
         client.park_if_idle(|| {}).await;

@@ -496,9 +496,10 @@ struct RpcCounters {
 }
 
 /// Closes a session that `session/new` opened for a caller that has gone. Nobody else knows its id,
-/// so its process would stay until the whole generation ends.
+/// so its process would stay until the whole generation ends. The queue therefore never refuses one.
+/// It holds no more ids than `agy` has sessions open, and each of those costs far more than its id.
 struct CloseUnclaimedSession {
-    abort_tx: mpsc::Sender<AbortCommand>,
+    unclaimed_tx: mpsc::UnboundedSender<SessionId>,
 }
 
 impl Reclaim for CloseUnclaimedSession {
@@ -511,15 +512,10 @@ impl Reclaim for CloseUnclaimedSession {
             session_id: SessionId,
         }
 
-        let Some(created) = reply
-            .ok()
-            .and_then(|created| serde_json::from_str::<Created>(created.get()).ok())
-        else {
-            return;
-        };
-        let close = AbortCommand::CancelAndClose(created.session_id);
-        if let Err(mpsc::error::TrySendError::Full(_)) = self.abort_tx.try_send(close) {
-            tracing::warn!("too many closes are queued to end an abandoned Antigravity session");
+        if let Ok(result) = reply
+            && let Ok(created) = serde_json::from_str::<Created>(result.get())
+        {
+            let _ = self.unclaimed_tx.send(created.session_id);
         }
     }
 }

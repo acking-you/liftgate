@@ -117,11 +117,10 @@ impl LiveAcpGeneration {
         let cap = cfg.limits.channel_capacity().get();
         let (stdin_tx, stdin_rx) = mpsc::channel::<Bytes>(cap);
         let (abort_tx, abort_rx) = mpsc::channel::<AbortCommand>(cap);
+        let (unclaimed_tx, unclaimed_rx) = mpsc::unbounded_channel();
         let pending = Arc::new(PendingRequests::new(
             cfg.limits.channel_capacity(),
-            CloseUnclaimedSession {
-                abort_tx: abort_tx.clone(),
-            },
+            CloseUnclaimedSession { unclaimed_tx },
         ));
         let session_streams = Arc::new(SessionStreamMap {
             prompts: Mutex::new(HashMap::new()),
@@ -224,7 +223,12 @@ impl LiveAcpGeneration {
         {
             let abort_inner = Arc::clone(&inner);
             let abort_cancel = cancel.clone();
-            tasks.spawn(run_abort_worker(abort_inner, abort_rx, abort_cancel));
+            tasks.spawn(run_abort_worker(
+                abort_inner,
+                abort_rx,
+                unclaimed_rx,
+                abort_cancel,
+            ));
         }
 
         #[cfg(target_os = "linux")]

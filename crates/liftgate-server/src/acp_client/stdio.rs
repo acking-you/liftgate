@@ -41,14 +41,15 @@ impl LiveAcpInner {
             serde_json::to_vec(&req).map_err(|source| AcpError::EncodeJson { source })?;
         encoded.push(b'\n');
 
-        let mut pending = self.pending.register(id, untaken);
-
-        self.rpc_stats.requests_sent.fetch_add(1, Ordering::Relaxed);
-        tokio::select! {
+        // Registered and sent without an await between, so an abandoned call was always sent.
+        let slot = tokio::select! {
             biased;
             () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
-            sent = self.stdin_tx.send(Bytes::from(encoded)) => sent.map_err(|_| AcpError::TransportClosed)?,
-        }
+            slot = self.stdin_tx.reserve() => slot.map_err(|_| AcpError::TransportClosed)?,
+        };
+        let mut pending = self.pending.register(id, untaken);
+        slot.send(Bytes::from(encoded));
+        self.rpc_stats.requests_sent.fetch_add(1, Ordering::Relaxed);
 
         // EOF can race registration or arrive immediately after a valid reply.
         let reply = tokio::select! {
@@ -301,6 +302,7 @@ pub(super) async fn run_stdout_reader(
 pub(super) async fn run_abort_worker(
     inner: Arc<LiveAcpInner>,
     mut abort_rx: mpsc::Receiver<AbortCommand>,
+    mut unclaimed_rx: mpsc::UnboundedReceiver<SessionId>,
     cancel: CancellationToken,
 ) {
     loop {
@@ -308,6 +310,7 @@ pub(super) async fn run_abort_worker(
             biased;
             () = cancel.cancelled() => break,
             cmd = abort_rx.recv() => cmd,
+            Some(sid) = unclaimed_rx.recv() => Some(AbortCommand::CancelAndClose(sid)),
         };
         let Some(cmd) = cmd else {
             break;

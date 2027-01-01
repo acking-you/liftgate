@@ -478,7 +478,8 @@ print(reply.output_text)
   On any provider, one response can take several model calls, for example when the
   CLI or the gateway runs a tool itself. Each call sends the conversation again, so
   `usage` describes the latest call, whose size tells a client when to compact. The
-  usage ledger and the dashboard count every call. This holds for Chat Completions
+  usage ledger and the dashboard count every call, and so does `max_output_tokens`,
+  so a response can end at that cap with fewer `output_tokens`. This holds for Chat Completions
   and Messages too. A provider that reports only a sum for the whole prompt is passed
   on as it is.
 

@@ -181,6 +181,7 @@ impl StatefulStreamEvent {
 pub struct TurnUsage {
     summed: AcpUsage,
     by_call: HashMap<String, AcpUsage>,
+    newest_call_id: Option<String>,
     latest: Option<AcpUsage>,
     saw_call_usage: bool,
 }
@@ -194,8 +195,12 @@ impl TurnUsage {
                 self.record_call(*context);
             }
             StatefulStreamEvent::CallUsage { call_id, usage } => {
-                self.by_call.insert(call_id.clone(), *usage);
-                self.record_call(Some(*usage));
+                if self.by_call.insert(call_id.clone(), *usage).is_none() {
+                    self.newest_call_id = Some(call_id.clone());
+                }
+                // An earlier call may report again after a newer one.
+                let newest = self.newest_call_id.as_ref() == Some(call_id);
+                self.record_call(newest.then_some(*usage));
             }
             StatefulStreamEvent::PromptUsageTotals(usage) => {
                 // Earlier HTTP turns already accounted for a prompt with per-call usage.

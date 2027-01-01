@@ -54,7 +54,8 @@ impl<R: Reclaim> PendingCalls<R> {
         }
     }
 
-    /// Registers a call before its request is sent. Ids must be unique and rise.
+    /// Registers a call just before its request is sent. Ids must be unique and rise. Wait for room
+    /// to send first: a call dropped unsent would be remembered in place of one that was sent.
     pub fn register(&self, id: u64, untaken: Untaken) -> PendingCall<'_, R> {
         let (tx, rx) = oneshot::channel();
         self.lock().waiting.insert(id, tx);
