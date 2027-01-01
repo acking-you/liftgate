@@ -3,6 +3,7 @@ use crate::host_prompt_trace::{
     CodeBuddyTurn, CodexTurn, GrokTurn, PiTurn, codebuddy_trace, codex_trace, grok_trace,
     omp_trace, pi_trace,
 };
+use crate::tool_calls::{ClientWaitLease, VerifiedWait};
 
 /// One winner between dispatching a TUI submission and abandoning a
 /// slow start. The old worker may still be alive when routing times out.
@@ -344,6 +345,13 @@ pub(super) async fn execute_stateful_dialect_turn(
         ));
     }
 
+    let raw_tool_count = req.client_tools.len();
+    let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
+    let detected_harness = req
+        .detected_harness
+        .or_else(|| detect_harness_by_tools(&req.client_tools));
+    let auxiliary_history = claude.is_some() && claude_input::auxiliary_history(&mut req);
+
     // Claude Code's WebSearch / WebFetch are deferred tools a running Codex thread cannot load;
     // give `codex app-server` its own live web search (which also opens pages) instead.
     let (caller_search, caller_fetch) =
@@ -419,12 +427,6 @@ pub(super) async fn execute_stateful_dialect_turn(
     task_guard.set_provider_and_optimization(&provider_id_str, resolved.route, opt_mode);
     let sess_label = format!("stateful:{}:{}", provider_id_str, resolved_model.as_str());
     task_guard.bind_session(&sess_label, false, resolved_model.as_str());
-
-    let raw_tool_count = req.client_tools.len();
-    let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
-    let detected_harness = req
-        .detected_harness
-        .or_else(|| detect_harness_by_tools(&req.client_tools));
 
     let rendered = req.render_messages_for_outbound(0, None);
     let (mut sys_blocks, conv_msgs, indices) = split_system_and_conversation_messages(
@@ -822,15 +824,11 @@ pub(super) async fn execute_stateful_dialect_turn(
             .or(dynamic_catalog.as_ref())
             .is_some_and(|c| c.has_virtualized_dispatch);
     // An auxiliary turn neither continues a session nor keeps one.
-    let (checkout, mut conv_hashes) = if is_claude
-        && req.auxiliary_task.is_some()
-        && conv_msgs
-            .iter()
-            .flat_map(|m| &m.parts)
-            .any(|p| matches!(p, CanonicalPart::ToolResult { .. }))
-    {
+    let (checkout, mut conv_hashes) = if auxiliary_history {
+        // P2 validates the entire call/result history as data. A recap can
+        // neither claim the parent's pending handles nor mark them received.
         (
-            StatefulCheckout::Rejected("An auxiliary Claude request cannot resume tools"),
+            StatefulCheckout::ExternalToolHistory,
             ConversationHashes::default(),
         )
     } else if req.auxiliary_task.is_some() || scope == HistoryScope::Unverified {
@@ -852,6 +850,31 @@ pub(super) async fn execute_stateful_dialect_turn(
             })
             .await
     };
+    // A bare call ID is not evidence of a reply. Checkout has now verified
+    // the entire batch, scope, history and model, including late handoffs.
+    if is_claude {
+        let batch = match &checkout {
+            StatefulCheckout::ResumedSuspended { session, .. } => session
+                .attached_state
+                .as_ref()
+                .and_then(|a| a.downcast_ref::<AttachedGrokMcpState>())
+                .and_then(|a| a.client_wait.as_ref())
+                .map(VerifiedWait::Live),
+            StatefulCheckout::ExpiredToolHistory => req
+                .recovery
+                .as_ref()
+                .and_then(|link| link.source_usage_id.as_deref())
+                .map(VerifiedWait::Retired),
+            StatefulCheckout::ColdNew
+            | StatefulCheckout::ExternalToolHistory
+            | StatefulCheckout::WarmIdle { .. }
+            | StatefulCheckout::Ambiguous
+            | StatefulCheckout::Rejected(_) => None,
+        };
+        if let Some(batch) = batch {
+            task_guard.receive_client_batch(batch, &conv_msgs);
+        }
+    }
     let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
     // A process belongs to one sign-in. Its sessions keep the conversations of that account apart.
     let shared_process = (dialect == StatefulDialect::CodexAppServer
@@ -1216,31 +1239,40 @@ pub(super) async fn execute_stateful_dialect_turn(
         // Both loopback MCP and native dynamic tools can translate a small
         // model input into a much larger client script. Identify the tool
         // after routing, preserving both inputs for the inspector.
-        let record_call = |id: &str,
-                           wire_name: String,
-                           wire_arguments: String,
-                           name: &str,
-                           args: &str,
-                           custom: bool,
-                           repaired: bool| {
+        let mut client_wait = None;
+        let mut record_call = |id: &str,
+                               wire_name: String,
+                               wire_arguments: String,
+                               name: &str,
+                               args: &str,
+                               custom: bool,
+                               repaired: bool| {
             let spec = req.client_tools.iter().find(|tool| tool.name == name);
             let is_orchestrator = spec.is_some_and(is_code_mode_orchestrator_tool);
             task_guard.record_client_tool(name);
-            task_guard.begin_tool_call(ToolCallStart {
-                call_id: id.to_owned(),
-                route: ToolCallRoute::ClientRoundtrip,
-                wire_tool_name: wire_name,
-                client_tool_name: Some(name.to_owned()),
-                is_orchestrator,
-                code_language: if is_orchestrator {
-                    crate::tool_calls::script_language(custom, args)
-                } else {
-                    None
+            if is_claude && client_wait.is_none() {
+                client_wait = Some(ClientWaitLease::new(
+                    req.recovery.as_ref().map(|link| link.usage_id.as_str()),
+                ));
+            }
+            task_guard.begin_bound_call(
+                ToolCallStart {
+                    call_id: id.to_owned(),
+                    route: ToolCallRoute::ClientRoundtrip,
+                    wire_tool_name: wire_name,
+                    client_tool_name: Some(name.to_owned()),
+                    is_orchestrator,
+                    code_language: if is_orchestrator {
+                        crate::tool_calls::script_language(custom, args)
+                    } else {
+                        None
+                    },
+                    client_arguments: (wire_arguments != args).then(|| args.to_owned()),
+                    wire_arguments,
+                    v4a_auto_repaired: repaired,
                 },
-                client_arguments: (wire_arguments != args).then(|| args.to_owned()),
-                wire_arguments,
-                v4a_auto_repaired: repaired,
-            });
+                client_wait.as_ref(),
+            );
             spec.is_some_and(|tool| req.is_codex_cell_tool(tool))
         };
 
@@ -1862,10 +1894,20 @@ pub(super) async fn execute_stateful_dialect_turn(
                 {
                     tools.client_progress(tokio::time::Instant::now());
                 }
+                if let Some(lease) = &client_wait {
+                    task_guard.park_client_calls(
+                        lease,
+                        &pending_ids,
+                        &fin.session.session_label,
+                        final_turn_index,
+                        stateful_pool.stateful_pool().claude_tool_wait(),
+                    );
+                }
                 Box::new(AttachedGrokMcpState {
                     handle,
                     parked_calls: parked_mcp_calls,
                     waiting,
+                    client_wait,
                     serial,
                 }) as Box<dyn std::any::Any + Send + Sync>
             });
@@ -1892,7 +1934,8 @@ pub(super) async fn execute_stateful_dialect_turn(
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
             (fin.session.conversation_len, fin.session.conversation_hash) = conv_hashes.resent();
-            fin.session.remember_image_history(req.recovery.as_ref());
+            fin.session
+                .remember_pending_history(req.recovery.as_ref(), reply.as_ref());
 
             let registry = telemetry_for_worker.provider_registry();
             if req.auxiliary_task.is_none()

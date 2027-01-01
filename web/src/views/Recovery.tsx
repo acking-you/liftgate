@@ -115,6 +115,7 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
     ambiguous: l("分支不唯一", "Ambiguous branch"),
     foreign_results: l("工具来自其他上游", "External tool results"),
     expired_tool_results: l("热会话已释放，已核验迟到的工具结果", "Verified tool results after idle release"),
+    auxiliary_history: l("旁路任务只读历史，主会话保留", "Read-only side task, main session untouched"),
     no_text_boundary: l("没有已完成的文字回复", "No completed text reply"),
     large_delta: l("新增内容超过直贴阈值", "Delta above paste threshold"),
   };
@@ -150,6 +151,10 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
       ...(log ? [
         [l("准备 / 粘贴", "Prepare / paste"), log.prepare_ms + " ms / " + log.paste_ms + " ms"],
         [l("已粘贴", "Pasted"), text(log.pasted_bytes)],
+        ...(log.hook_text_bytes != null && log.first_difference_byte != null ? [
+          [l("回执文本", "Hook text"), text(log.hook_text_bytes)],
+          [l("首个差异字节偏移", "First difference offset"), text(log.first_difference_byte)],
+        ] : []),
         [l("尾部可见 / 回车", "End visible / Enter"), flag(log.suffix_visible) + " / " + flag(log.enter_sent)],
         [l("回调 / 确认", "Hook / ACK"), flag(log.hook_received) + " / " + (log.ack_ms == null ? "—" : log.ack_ms + " ms")],
         ...(log.issue ? [[l("交付异常", "Delivery issue"), issue[log.issue] ?? log.issue]] : []),

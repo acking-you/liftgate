@@ -30,7 +30,7 @@ function summarize(task: TaskSnapshot, records: readonly ToolCallRecord[]) {
     const query = hosted ? activityPreview(record.input_preview) : "";
     // Separate searches with different queries or outcomes. A failed search
     // should not color every successful lookup in the same turn red.
-    const key = hosted ? JSON.stringify([name, record.status, query]) : "local:" + name;
+    const key = hosted || record?.client_wait ? JSON.stringify([name, record.status, query, record.route]) : "local:" + name;
     const group = groups.get(key) ?? {
       name, key, query, count: 0, record, failed: false, pending: false,
       orchestrator: record?.is_orchestrator ?? classifyTool(name) === "orchestrator",
@@ -100,7 +100,9 @@ export function ToolTrail({ task, includeHosted = true }: { task: TaskSnapshot; 
           {query && <span className="min-w-0 truncate font-normal">{query}</span>}
         </>;
         const state = record?.status;
-        const status = !state ? "" : state === "error" ? errorKindLabel(record?.error_kind)
+        const status = record?.client_wait && state === "pending" ? m.tools.clientWait.waiting
+          : record?.client_wait && unfinished ? m.tools.clientWait.missing
+          : !state ? "" : state === "error" ? errorKindLabel(record?.error_kind)
           : state === "preflight_rejected" ? m.tools.status.preflight : m.tools.status[state];
         const title = [name, query, status].filter(Boolean).join(" · ");
         return record ? (

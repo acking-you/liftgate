@@ -27,7 +27,7 @@ fn safe_label(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_./:- +@".contains(&b))
 }
 
-fn valid_usage_id(value: &str) -> bool {
+pub fn valid_usage_id(value: &str) -> bool {
     let Some(value) = value.strip_prefix("llm-usage-") else {
         return false;
     };
@@ -252,6 +252,12 @@ pub struct Terminal {
     pub prepare_ms: u64,
     pub paste_ms: u64,
     pub pasted_bytes: usize,
+    /// Size of the text acknowledged by the hook, excluding recognized
+    /// image labels. Only a mismatch needs this diagnostic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_text_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_difference_byte: Option<usize>,
     pub suffix_visible: bool,
     pub enter_sent: bool,
     pub hook_received: bool,
@@ -306,6 +312,7 @@ pub enum Reuse {
     Ambiguous,
     ForeignResults,
     ExpiredToolResults,
+    AuxiliaryHistory,
     NoTextBoundary,
     LargeDelta,
 }

@@ -15,6 +15,7 @@ import { ProseBlock } from "@/components/CodeBlock";
 import { LiveOutput } from "@/components/LiveOutput";
 import { SegmentedBar } from "@/components/charts";
 import { ToolTrail } from "@/components/ToolTrail";
+import { ClientToolWait } from "@/components/ClientToolWait";
 import { ProviderActivity } from "@/components/ProviderActivity";
 import { useGateway } from "@/hooks/gateway";
 import { Sheet } from "@/components/ui/dialog";
@@ -147,19 +148,28 @@ export function ToolOutcome({ counts }: { counts: ToolOutcomeCounts | undefined 
           {o.failed(counts.failed)}
         </Pill>
       )}
-      {counts.incomplete > 0 && (
+      {counts.incomplete > counts.released && (
         <Pill tone="warn" title={m.tools.status.abandonedHint}>
-          {m.tools.status.abandoned} {counts.incomplete}
+          {m.tools.status.abandoned} {counts.incomplete - counts.released}
         </Pill>
       )}
+      {counts.released > 0 && <Pill tone="warn" title={m.tools.clientWait.missing}>
+        {m.tools.clientWait.released} {counts.released}
+      </Pill>}
+      {counts.late > 0 && <Pill title={m.tools.clientWait.lateHint}>
+        {m.tools.clientWait.late} {counts.late}
+      </Pill>}
       {counts.rejected > 0 && (
         <Pill tone="warn" title={o.rejectedHint}>
           {o.rejected(counts.rejected)}
         </Pill>
       )}
-      {counts.waiting > 0 && (
+      {counts.clientWaiting > 0 && <Pill tone="accent" title={m.tools.clientWait.hint}>
+        {m.tools.clientWait.pending} {counts.clientWaiting}
+      </Pill>}
+      {counts.waiting > counts.clientWaiting && (
         <Pill tone="accent" title={o.waitingHint}>
-          {o.waiting(counts.waiting)}
+          {o.waiting(counts.waiting - counts.clientWaiting)}
         </Pill>
       )}
     </>
@@ -235,6 +245,8 @@ export function TaskSheet({
   const reported = task?.shared_usage ?? usage;
   const toolOnly = task?.stop_reason === "tool_use" && task.output_chars === 0 && task.client_tool_calls.length > 0;
   const { callsByTask } = useGateway();
+  // Parallel MCP calls share a single wait and are returned as one batch.
+  const clientBatch = task && callsByTask.get(task.task_id)?.find(call => call.client_wait);
   const live = task !== null && task.finished_at_unix_ms === null;
   const toolCallCount = task ? taskToolCount(task, toolOutcome?.total ?? callsByTask.get(task.task_id)?.length) : 0;
   const spilledCount = task?.spilled_tool_results ?? 0;
@@ -365,7 +377,8 @@ export function TaskSheet({
             <Figure label={t.cost} value={<TaskCharge task={task} />} />
           </div>
 
-          {toolOnly && <p className="lg-hint"><strong className="text-fg">{t.toolResponse(task.client_tool_calls.length)}</strong> · {t.toolResponseHint}</p>}
+          {clientBatch ? <ClientToolWait record={clientBatch} /> :
+            toolOnly && <p className="lg-hint"><strong className="text-fg">{t.toolResponse(task.client_tool_calls.length)}</strong> · {t.toolResponseHint}</p>}
           {task.shared_usage ? (
             <section>
               <h3 className="lg-section-title">{t.sharedUsage}</h3>

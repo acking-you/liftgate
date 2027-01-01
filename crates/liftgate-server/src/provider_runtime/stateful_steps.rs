@@ -234,6 +234,7 @@ pub(super) struct AttachedGrokMcpState {
     pub(super) handle: Arc<McpSessionHandle>,
     pub(super) parked_calls: Vec<ParkedMcpCall>,
     pub(super) waiting: Option<liftgate_recovery::Waiting>,
+    pub(super) client_wait: Option<crate::tool_calls::ClientWaitLease>,
     pub(super) serial: bool,
 }
 
@@ -659,6 +660,7 @@ where
     };
     let expired = matches!(checkout, StatefulCheckout::ExpiredToolHistory);
     let importing = expired || matches!(checkout, StatefulCheckout::ExternalToolHistory);
+    let auxiliary_history = importing && req.auxiliary_task.is_some();
     let ambiguous = matches!(checkout, StatefulCheckout::Ambiguous);
     let skip_resume = importing || ambiguous;
     if let Some(session) = recovery {
@@ -1059,7 +1061,9 @@ where
         },
     );
     transfer.paste_limit = paste_limit;
-    transfer.reuse = if expired {
+    transfer.reuse = if auxiliary_history {
+        Reuse::AuxiliaryHistory
+    } else if expired {
         Reuse::ExpiredToolResults
     } else if importing {
         Reuse::ForeignResults
@@ -1305,7 +1309,21 @@ where
                 })
                 .await
                 .map_err(|e| claude::failure(e.into()))?;
-                let resume = req.auxiliary_task.is_none().then(|| {
+                let resume = (req.auxiliary_task.is_none() || auxiliary_history).then(|| {
+                    if auxiliary_history {
+                        // Allow an isolated transcript fork, with no lookup
+                        // prefix, previous-response alias or index publication.
+                        return liftgate_claude_tui::ResumeKey::new(
+                            provider_id,
+                            None,
+                            tools_fp,
+                            None,
+                            None,
+                            claude_prompt(),
+                            true,
+                        )
+                        .scoped(req.recovery.as_ref().map(|r| r.scope.as_str()));
+                    }
                     let prefix = match req.messages.split_last() {
                         Some((last, prior))
                             if last.role == CanonicalRole::User
@@ -1432,7 +1450,7 @@ where
                 let can_split = plan.is_some();
                 let eligible = prior_turns == 0
                     && access.login.owner().is_some()
-                    && req.auxiliary_task.is_none();
+                    && (req.auxiliary_task.is_none() || auxiliary_history);
                 let restore = prior_turns == 0
                     && (importing || large || (eligible && can_split && session.can_export()));
                 if restore {
@@ -1502,7 +1520,9 @@ where
                                 };
                             }
                             transfer.method = RecoveryMethod::Reader;
-                            transfer.reuse = if expired {
+                            transfer.reuse = if auxiliary_history {
+                                Reuse::AuxiliaryHistory
+                            } else if expired {
                                 Reuse::ExpiredToolResults
                             } else if can_split {
                                 Reuse::LargeDelta

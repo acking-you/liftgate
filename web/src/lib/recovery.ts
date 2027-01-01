@@ -31,6 +31,8 @@ export interface RecoveryTransfer {
     prepare_ms: number;
     paste_ms: number;
     pasted_bytes: number;
+    hook_text_bytes?: number;
+    first_difference_byte?: number;
     suffix_visible: boolean;
     enter_sent: boolean;
     hook_received: boolean;

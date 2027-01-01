@@ -80,12 +80,15 @@ pub async fn open(
     let active_model = launch.model.clone();
     let stop = launch.stop.clone();
     let session = Session::start(prepared).await?;
+    let bridge_closed = stop.child_token();
+    let on_exit = bridge_closed.clone().drop_guard();
     let handle = DialectSessionHandle::ClaudeCode {
         session_id: session.id().to_owned(),
         mode: session.mode(),
         version: session.version(),
         active_model,
         stop,
+        bridge_closed,
         queued: FollowUp::default(),
         checkpoint: session.checkpoint(),
         monitor: session.monitor(),
@@ -95,6 +98,7 @@ pub async fn open(
     let (reader, writer) = tokio::io::split(rpc);
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
+        let _on_exit = on_exit;
         let _lease = lease;
         bridge_session(session, bridge).await;
     });

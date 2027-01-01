@@ -15,10 +15,11 @@ import {
   Wrench,
 } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
+import { ClientToolWait } from "@/components/ClientToolWait";
 import { ToolResultComparison } from "@/components/ToolResultComparison";
 import { RouteFlow, ToolGlyph, ToolInputView } from "@/components/ToolExchange";
 import { Button, Figure, HarnessBadge, Latency, Note, Pill, Segmented } from "@/components/ui";
-import { useGateway } from "@/hooks/gateway";
+import { useGateway, useGatewayClock } from "@/hooks/gateway";
 import { useRevisionResource } from "@/hooks/useResource";
 import { byteLength, formatBytes, formatDurationMs, formatNumber, formatSmartTime, shortId } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -52,10 +53,11 @@ export function StatusPill({ record }: { record: ToolCallRecord }): React.JSX.El
     case "pending":
       return (
         <Pill tone="accent" icon={<LoaderCircle className="lg-spin" />}>
-          {s.pending}
+          {record.client_wait ? m.tools.clientWait.pending : s.pending}
         </Pill>
       );
     case "abandoned":
+      if (record.client_wait) return <Pill tone="warn" title={m.tools.clientWait.missing}>{m.tools.clientWait.released}</Pill>;
       return (
         <Pill tone="warn" title={record.route === "provider_hosted" ? m.tools.hosted.unfinished : s.abandonedHint}>
           {s.abandoned}
@@ -158,19 +160,8 @@ export function ToolCallInput({
 
 // Local timer for the selected pending record. Never poll the provider.
 function WaitingClock({ start }: { start: number }) {
-  const { snapshot } = useGateway();
-  const [base] = useState(() => ({
-    at: performance.now(),
-    elapsed: Math.max(0, (snapshot?.generated_at_unix_ms ?? Date.now()) - start),
-  }));
-  const [elapsed, setElapsed] = useState(base.elapsed);
-  React.useEffect(() => {
-    const timer = window.setInterval(() => {
-      setElapsed(base.elapsed + performance.now() - base.at);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [base]);
-  return <span className="lg-num">{formatDurationMs(elapsed)}</span>;
+  const now = useGatewayClock(true);
+  return <span className="lg-num">{formatDurationMs(Math.max(0, now - start))}</span>;
 }
 
 /**
@@ -256,7 +247,8 @@ export function ToolCallInspector({
           sub={missing ? undefined : `≈ ${formatNumber(record.output_tokens_est)} tokens`}
         />
       </div>
-      {roundTrip && pending && <p className="lg-hint">{t.awaitingHint}</p>}
+      {record.client_wait ? <ClientToolWait record={record} /> :
+        roundTrip && pending && <p className="lg-hint">{t.awaitingHint}</p>}
       {(record.v4a_auto_repaired || record.output_sanitized || record.output_spilled) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">

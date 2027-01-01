@@ -134,6 +134,9 @@ export interface ToolOutcomeCounts {
   rejected: number;
   /** Still waiting for the client's result. */
   waiting: number;
+  clientWaiting: number;
+  released: number;
+  late: number;
 }
 
 export function toolOutcomesByTask(
@@ -141,12 +144,20 @@ export function toolOutcomesByTask(
 ): ReadonlyMap<string, ToolOutcomeCounts> {
   const out = new Map<string, ToolOutcomeCounts>();
   for (const rec of records) {
-    const counts = out.get(rec.task_id) ?? { total: 0, failed: 0, incomplete: 0, rejected: 0, waiting: 0 };
+    const counts = out.get(rec.task_id) ?? {
+      total: 0, failed: 0, incomplete: 0, rejected: 0, waiting: 0,
+      clientWaiting: 0, released: 0, late: 0,
+    };
     counts.total += 1;
     if (rec.status === "error") counts.failed += 1;
     else if (rec.status === "abandoned") counts.incomplete += 1;
     else if (rec.status === "preflight_rejected") counts.rejected += 1;
     else if (rec.status === "pending") counts.waiting += 1;
+    if (rec.client_wait) {
+      if (rec.status === "pending") counts.clientWaiting += 1;
+      else if (rec.status === "abandoned") counts.released += 1;
+      else if (rec.client_wait.released_at_unix_ms != null && rec.result_task_id) counts.late += 1;
+    }
     out.set(rec.task_id, counts);
   }
   return out;

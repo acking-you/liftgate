@@ -2,9 +2,10 @@
 //! A proof can admit an entire, independently validated history to P2.
 //! It cannot revive a dead MCP channel, authorize a tool or deliver a result.
 use super::{
-    ConversationHashes, DialectSessionHandle, PooledDialectSession, StatefulLookup,
-    normalize_tool_call_stem,
+    CanonicalPart, CanonicalRole, ConversationHashes, DialectSessionHandle, PooledDialectSession,
+    StatefulLookup, normalize_tool_call_stem,
 };
+use liftgate_types::session_key::{ConversationHash, pending_tool_digest};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +26,94 @@ struct Binding {
     thread: Arc<str>,
     previous_usage: String,
     prefix: (usize, u64),
+    batch: Option<ConversationHash>,
     ids: Vec<String>,
+}
+
+/// Claude Code may compact while a tool is running. The marker identifies
+/// the shape only. Ownership requires the authenticated handoff, a shorter
+/// prefix and an independent digest of the original assistant calls.
+pub(super) struct Compact<'a> {
+    parent: &'a str,
+    scope: &'a str,
+    batch: ConversationHash,
+    delta: usize,
+    results_only: bool,
+}
+
+impl<'a> Compact<'a> {
+    // Run before locking the pool. Never parse tool JSON under its mutex.
+    pub(super) fn inspect(lookup: &StatefulLookup<'a>) -> Option<Self> {
+        let req = lookup.request;
+        let link = req.recovery.as_ref()?;
+        let parent = link.source_usage_id.as_deref()?;
+        if link.source != "liftgate"
+            || link.ownership != "verified"
+            || link.usage_id == parent
+            || req.previous_response_id.is_some()
+            || req.auxiliary_task.is_some()
+            || req.referenced_scope.is_some()
+        {
+            return None;
+        }
+        let all = lookup.conv_msgs;
+        let last = all
+            .iter()
+            .rposition(|m| m.role == CanonicalRole::Assistant)?;
+        let delta = last + 1;
+        if delta >= all.len() || !all[..last].iter().take(3).any(|m| {
+            m.role == CanonicalRole::User && m.parts.iter().any(|p| {
+                matches!(p, CanonicalPart::Text(t)
+                    if t.starts_with("This session is being continued from a previous conversation that ran out of context")
+                        && t.as_bytes().windows(8).take(1024).any(|w| w == b"Summary:"))
+            })
+        }) {
+            return None;
+        }
+        let results_only = all[delta..].iter().all(|m| {
+            m.role == CanonicalRole::User
+                && m.parts.iter().all(|p| {
+                    matches!(
+                        p,
+                        CanonicalPart::ToolResult { .. }
+                            | CanonicalPart::ImageBase64 {
+                                in_tool_result: true,
+                                ..
+                            }
+                    )
+                })
+        });
+        Some(Self {
+            parent,
+            scope: &link.scope,
+            batch: pending_tool_digest(&all[last])?,
+            delta,
+            results_only,
+        })
+    }
+
+    fn matches(
+        &self,
+        hashes: &ConversationHashes,
+        len: usize,
+        batch: Option<ConversationHash>,
+    ) -> bool {
+        hashes.len() < len && batch == Some(self.batch)
+    }
+
+    // The live path already checked provider, generation, effective model,
+    // instructions and thread. It may only deliver the results themselves.
+    pub(super) fn live(
+        &self,
+        hashes: &ConversationHashes,
+        entry: &PooledDialectSession,
+    ) -> Option<usize> {
+        (self.results_only
+            && entry.waiting_usage.as_deref() == Some(self.parent)
+            && entry.codex_thread.as_deref()?.strip_prefix("lg-service/")? == self.scope
+            && self.matches(hashes, entry.conversation_len, entry.waiting_batch))
+        .then_some(self.delta)
+    }
 }
 
 impl Retired {
@@ -43,15 +131,25 @@ impl Retired {
     // Called under the same lock as the eviction. Removal for revocation,
     // manual cleanup, cancellation or a disconnected peer never comes here.
     pub fn expire(&mut self, session: &PooledDialectSession) {
-        let (Some(thread), Some(usage), DialectSessionHandle::ClaudeCode { stop, .. }) = (
+        let (
+            Some(thread),
+            Some(usage),
+            DialectSessionHandle::ClaudeCode {
+                stop,
+                bridge_closed,
+                ..
+            },
+        ) = (
             &session.codex_thread,
             &session.waiting_usage,
             &session.handle,
-        ) else {
+        )
+        else {
             return;
         };
         let ids = &session.pending_tool_call_ids;
         if stop.is_cancelled()
+            || bridge_closed.is_cancelled()
             || session.peer.is_closed()
             || !session.is_suspended()
             || !thread.starts_with("lg-service/")
@@ -74,6 +172,7 @@ impl Retired {
             thread: thread.clone(),
             previous_usage: usage.clone(),
             prefix: (session.conversation_len, session.conversation_hash),
+            batch: session.waiting_batch,
             ids: ids.clone(),
         });
     }
@@ -83,6 +182,7 @@ impl Retired {
         lookup: &StatefulLookup<'_>,
         hashes: &ConversationHashes,
         supplied: &HashSet<&str>,
+        compact: Option<&Compact<'_>>,
     ) -> bool {
         self.prune();
         let Some(link) = &lookup.request.recovery else {
@@ -102,7 +202,8 @@ impl Retired {
                 && b.system == lookup.system_fingerprint
                 && lookup.request.codex_thread.as_ref() == Some(&b.thread)
                 && b.thread.strip_prefix("lg-service/") == Some(link.scope.as_str())
-                && hashes.after(b.prefix.0, b.prefix.1).is_some()
+                && (hashes.after(b.prefix.0, b.prefix.1).is_some()
+                    || compact.is_some_and(|c| c.matches(hashes, b.prefix.0, b.batch)))
                 && b.ids.len() == supplied.len()
                 && b.ids
                     .iter()

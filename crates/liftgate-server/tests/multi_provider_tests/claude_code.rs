@@ -240,6 +240,28 @@ impl Fixture {
         assert_eq!(one["name"], "lookup");
         assert_eq!(two["name"], "lookup");
         assert_ne!(one["call_id"], two["call_id"]);
+        let batch = || {
+            [one, two].map(|call| {
+                self.telemetry
+                    .tool_call_detail(call["call_id"].as_str().unwrap())
+                    .unwrap()
+                    .record
+            })
+        };
+        let waiting = batch();
+        assert!(
+            waiting
+                .iter()
+                .all(|r| r.status.as_str() == "pending" && r.client_wait.is_some())
+        );
+        assert_eq!(waiting[0].session_id, waiting[1].session_id);
+        assert!(
+            !waiting[0]
+                .session_id
+                .as_deref()
+                .unwrap()
+                .starts_with("stateful:")
+        );
         let reply = |call: &Value| {
             let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
             json!({"type":"function_call_output","call_id":call["call_id"],"output":if args["n"]==1 {"31"} else {"47"}})
@@ -254,10 +276,20 @@ impl Fixture {
         )
         .await;
         assert!(status.is_client_error(), "{status} {partial}");
+        assert_eq!(
+            batch(),
+            waiting,
+            "a partial batch must not update the ledger"
+        );
         let mut different_model = resume(json!([reply(one), reply(two)]));
         different_model["model"] = json!("claude-sonnet-4-6");
         let (status, _) = api(&self.router, "POST", uri, None, Some(different_model)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            batch(),
+            waiting,
+            "a rejected branch must not update the ledger"
+        );
         // A provider edit elsewhere must leave these two in-flight tool
         // requests attached to the same CLI, with their original call IDs.
         let (status, _) = api(
@@ -283,6 +315,11 @@ impl Fixture {
         .await;
         assert_eq!(status, StatusCode::OK, "{second} {}", self.failure());
         assert_eq!(second["output"][0]["content"][0]["text"], "78");
+        let returned = batch();
+        assert!(returned.iter().all(|r| r.status.as_str() == "ok"
+            && r.result_task_id.is_some()
+            && r.client_wait.unwrap().released_at_unix_ms.is_none()));
+        assert_eq!(returned[0].result_task_id, returned[1].result_task_id);
         assert_eq!(second["usage"]["output_tokens"], 3, "{second}");
         let (status, third) = api(
             &self.router,
@@ -924,12 +961,30 @@ impl Fixture {
                     Some(liftgate_recovery::DeliveryIssue::TextMismatch)
                 );
                 assert!(proof.ack_ms.is_none() && row.transfer.submitted_ms.is_none());
+                assert_eq!(proof.hook_text_bytes, Some(prompt.len() + 1));
+                assert_eq!(proof.first_difference_byte, Some(prompt.len()));
             }
         }
         assert_eq!(
             std::fs::read_to_string(self.tmp.path().join("attempts")).unwrap(),
             "signed-out\nslow-before\nslow-after\nmismatch\nforbidden\nlimited\n"
         );
+        registry.stateful_pool().evict_all();
+        let text = format!(
+            "overlap-guard\n<user>\n{}\n</user>\n<user>\n\n🤖\n</user>",
+            "多行e\u{301} /tmp/demo.txt\n".repeat(100)
+        );
+        let (status, value) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(Self::shared_body(json!(text))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value} {}", self.failure());
+        assert_eq!(value["output"][0]["content"][0]["text"], "intact");
+        registry.stateful_pool().evict_all();
     }
 
     async fn slow_start(&self) {
@@ -1161,6 +1216,36 @@ impl Fixture {
         assert!(!receipt.contains("external value") && !receipt.contains("scope"));
         assert_eq!(row.usage_id.as_deref(), Some(usage));
         assert!(response.contains("continued"));
+        let batch = "/api/recovery/usage";
+        let mismatched = format!("{usage}-9");
+        let keys = json!([[id, usage], [id, mismatched]]).to_string();
+        for headers in ["", &format!("{auth}Origin: http://localhost\r\n")] {
+            assert!(
+                request("POST", batch, headers, &keys)
+                    .await
+                    .starts_with("HTTP/1.1 403")
+            );
+        }
+        for invalid in [
+            json!([]),
+            json!([[id, "other"]]),
+            json!(vec![(&id, usage); 129]),
+        ] {
+            assert!(
+                request("POST", batch, auth, &invalid.to_string())
+                    .await
+                    .starts_with("HTTP/1.1 400")
+            );
+        }
+        let counters = request("POST", batch, auth, &keys).await;
+        assert!(
+            counters.starts_with("HTTP/1.1 200") && counters.contains("cache-control: no-store"),
+            "{counters}"
+        );
+        assert_eq!(
+            counters.split_once("\r\n\r\n").unwrap().1,
+            json!([[id, usage, false, 4, 110, 9, 14]]).to_string()
+        );
         let replay = request("POST", endpoint, &headers, &messages.to_string()).await;
         assert!(replay.starts_with("HTTP/1.1 409"));
         for (index, why) in ["mixed", "conflict"].iter().enumerate() {
@@ -1289,10 +1374,10 @@ impl Fixture {
         let send = async |id: usize, scope: &str, body: &Value| {
             let mut link = json!({"usage_id":usage(id),"id":format!("{:032x}",id+200),
                 "scope":scope.repeat(64),"ownership":"self_contained","source":"client","requested_model":"claude-opus-5-6"});
-            if id > 0 {
+            if !id.is_multiple_of(10) {
                 link["ownership"] = json!("verified");
                 link["source"] = json!("liftgate");
-                link["source_usage_id"] = json!(usage(0));
+                link["source_usage_id"] = json!(usage(id / 10 * 10));
             }
             let headers = format!("Authorization: Bearer fixture-only\r\nx-lg-handoff: {link}\r\n");
             request(
@@ -1311,18 +1396,50 @@ impl Fixture {
         );
         let pending: Value =
             serde_json::from_str(original.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let call_id = pending["content"][0]["id"].as_str().unwrap();
+        let record = || self.telemetry.tool_call_detail(call_id).unwrap().record;
+        use liftgate_types::telemetry::ToolCallStatus;
+        assert_eq!(record().status, ToolCallStatus::Pending);
+        let parked = record().client_wait.unwrap();
+        assert_eq!(parked.deadline_unix_ms - parked.parked_at_unix_ms, 60_000);
         let messages = body["messages"].as_array_mut().unwrap();
         messages.push(json!({"role":"assistant","content":pending["content"]}));
         messages.push(json!({"role":"user","content":[{"type":"tool_result",
             "tool_use_id":pending["content"][0]["id"],"content":"late-value-72"}]}));
+        // A forked recap and CC's text-only compaction both contain the
+        // same completed history. Neither owns the parent's parked call.
+        for (index, task) in [
+            "The user stepped away and is coming back. Recap in one sentence. side-history-probe",
+            "CRITICAL: Respond with text only. Do not call any tools. Your task is to create a detailed summary of the conversation so far. <summary>side-history-probe</summary>",
+        ].iter().enumerate() {
+            let mut copy = body.clone();
+            if index == 0 {
+                copy["model"] = json!("claude-haiku-5-5");
+                copy["tools"] = json!([]);
+            }
+            copy["messages"][2]["content"].as_array_mut().unwrap().push(json!({"type":"text","text":task}));
+            let response = send(5+index, "6", &copy).await;
+            assert!(response.starts_with("HTTP/1.1 200") && response.contains("read only recap"),"{response} {}",self.failure());
+            assert!(response.contains("\"reuse\":\"auxiliary_history\""));
+            assert_eq!(record().status, ToolCallStatus::Pending);
+            assert_eq!(record().result_task_id,None);
+            copy["messages"][2]["content"][0]["tool_use_id"] = json!("unmatched");
+            let malformed = send(7+index, "6", &copy).await;
+            assert!(malformed.starts_with("HTTP/1.1 400"),"{malformed}");
+            assert_eq!(record().status, ToolCallStatus::Pending);
+        }
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(61)).await;
         pool.evict_expired();
         tokio::time::resume();
+        assert_eq!(record().status, ToolCallStatus::Abandoned);
+        assert!(record().client_wait.unwrap().released_at_unix_ms.is_some());
+        assert_eq!(record().result_task_id, None);
         assert!(send(1, "7", &body).await.starts_with("HTTP/1.1 400"));
         let mut changed = body.clone();
         changed["messages"][0]["content"] = json!("altered");
         assert!(send(2, "6", &changed).await.starts_with("HTTP/1.1 400"));
+        assert_eq!(record().status, ToolCallStatus::Abandoned);
         let restored = send(3, "6", &body).await;
         assert!(
             restored.starts_with("HTTP/1.1 200"),
@@ -1345,7 +1462,114 @@ impl Fixture {
             serde_json::from_str::<Value>(raw).unwrap()["content"][0]["text"],
             "continued"
         );
+        let received = record();
+        assert_eq!(received.status, ToolCallStatus::Ok);
+        assert!(received.client_wait.unwrap().released_at_unix_ms.is_some());
+        assert!(received.result_task_id.is_some());
         assert!(send(4, "6", &body).await.starts_with("HTTP/1.1 400"));
+        assert_eq!(record(), received);
+
+        // CC can send a compacted conversation while the original MCP
+        // call is waiting, or just after its PTY was reaped. A marker
+        // without the exact original batch must never consume either.
+        for (base, expired) in [(10, false), (20, true)] {
+            let mut old: Vec<_> = (0..12)
+                .map(|i| json!({"role":"user","content":format!("prior context {base} step {i}")}))
+                .collect();
+            old.push(json!({"role":"user","content":"late client tool before compact"}));
+            body["messages"] = json!(old);
+            let start = send(base, "6", &body).await;
+            assert!(
+                start.starts_with("HTTP/1.1 200"),
+                "{start} {}",
+                self.failure()
+            );
+            let native: Value =
+                serde_json::from_str(start.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let id = native["content"][0]["id"].as_str().unwrap();
+            let status = || self.telemetry.tool_call_detail(id).unwrap().record.status;
+            assert_eq!(status(), ToolCallStatus::Pending);
+            if expired {
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(69)).await;
+                pool.evict_expired();
+                tokio::time::resume();
+                assert_eq!(status(), ToolCallStatus::Abandoned);
+            }
+            body["messages"] = json!([
+                {"role":"user","content":"This session is being continued from a previous conversation that ran out of context.\nSummary: late client tool"},
+                {"role":"assistant","content":native["content"]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"late-value-72"}]}
+            ]);
+            if expired {
+                body["messages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"role":"user","content":"continue from the completed result"}));
+            }
+            let mut tampered = body.clone();
+            tampered["messages"][1]["content"][0]["input"]["n"] = json!(73);
+            assert!(
+                send(base + 1, "6", &tampered)
+                    .await
+                    .starts_with("HTTP/1.1 400")
+            );
+            assert!(send(base + 2, "7", &body).await.starts_with("HTTP/1.1 400"));
+            let mut foreign = body.clone();
+            foreign["messages"][0]["content"] = json!("unrelated branch");
+            assert!(
+                send(base + 3, "6", &foreign)
+                    .await
+                    .starts_with("HTTP/1.1 400")
+            );
+            let response = send(base + 4, "6", &body).await;
+            assert!(
+                response.starts_with("HTTP/1.1 200") && response.contains("continued"),
+                "{response} {}",
+                self.failure()
+            );
+            assert!(response.contains(if expired {
+                "\"stage\":\"P2\""
+            } else {
+                "\"stage\":\"P0\""
+            }));
+            assert_eq!(status(), ToolCallStatus::Ok);
+            assert!(send(base + 5, "6", &body).await.starts_with("HTTP/1.1 400"));
+        }
+
+        // An unexpected PTY exit ends the wait even if no more requests or
+        // scheduler ticks arrive. It never constitutes a normal idle expiry.
+        body["messages"] = json!([{"role":"user","content":"late client tool exiting client"}]);
+        let (status, outgoing) = api(
+            &self.router,
+            "POST",
+            "/p/claude-code/v1/messages",
+            None,
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{outgoing} {}", self.failure());
+        let disconnected_id = outgoing["content"][0]["id"].as_str().unwrap();
+        let disconnected = || {
+            self.telemetry
+                .tool_call_detail(disconnected_id)
+                .unwrap()
+                .record
+        };
+        assert_eq!(disconnected().status, ToolCallStatus::Pending);
+        std::fs::write(self.tmp.path().join("exit-parked"), []).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            while disconnected().status == ToolCallStatus::Pending {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("parked tool outlived the dead PTY");
+        let closed = disconnected();
+        assert_eq!(closed.status, ToolCallStatus::Abandoned);
+        assert_eq!(closed.result_task_id, None);
+        let wait = closed.client_wait.unwrap();
+        assert!(wait.released_at_unix_ms.unwrap() < wait.deadline_unix_ms);
         pool.configure_claude(0, 0);
     }
 
@@ -1560,10 +1784,13 @@ impl Fixture {
         self.finish_serial_calls(request).await;
         assert_eq!(launches(), before + 2);
         self.recovery_receipts(good).await;
-        assert_eq!(launches(), before + 6);
+        // The disconnect case and two isolated recap sessions each start
+        // an independent PTY. Malformed recaps never launch one.
+        // Two tools with compacted histories, one requiring a new PTY.
+        assert_eq!(launches(), before + 12);
         let registry = self.telemetry.provider_registry();
         let page = registry.recovery().page("P2", 0, 10);
-        assert_eq!(page.stats.successful, imported + 5);
+        assert_eq!(page.stats.successful, imported + 8);
         assert!(page.stats.stages.get("P0").copied().unwrap_or(0) >= 2);
         assert!(page.stats.stages.get("P1").copied().unwrap_or(0) >= 1);
         assert_eq!(page.stats.disk_bytes, 0);
@@ -2213,6 +2440,14 @@ impl Fixture {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{pending} {}", self.failure());
+        let waiting = self.telemetry.tool_calls(None);
+        let parked: Vec<_> = waiting
+            .records
+            .iter()
+            .filter(|r| r.status.as_str() == "pending" && r.client_wait.is_some())
+            .map(|r| r.seq)
+            .collect();
+        assert_eq!(parked.len(), 2);
         let mut leases = Vec::new();
         for _ in 0..4 {
             leases.push(pool.reserve_claude("claude-plain").await.unwrap());
@@ -2221,6 +2456,12 @@ impl Fixture {
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(59)).await;
         assert!(pool.reserve_claude("claude-plain").await.is_none());
+        assert!(
+            self.telemetry
+                .tool_calls(Some(waiting.summary.revision))
+                .records
+                .is_empty()
+        );
         // Tokio rounds sleep deadlines up to a timer tick.
         tokio::time::advance(std::time::Duration::from_millis(1002)).await;
         for _ in 0..16 {
@@ -2228,6 +2469,26 @@ impl Fixture {
         }
         // No new HTTP request or periodic admin refresh is needed to retire the PTY.
         assert_eq!(pool.evict_provider("claude-plain"), 0);
+        let released = self.telemetry.tool_calls(Some(waiting.summary.revision));
+        assert_eq!(
+            released.records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            parked
+        );
+        assert!(
+            released
+                .records
+                .iter()
+                .all(|r| r.status.as_str() == "abandoned"
+                    && r.duration_ms.is_none()
+                    && r.result_task_id.is_none()
+                    && r.client_wait.unwrap().released_at_unix_ms.is_some())
+        );
+        assert!(
+            self.telemetry
+                .tool_calls(Some(released.summary.revision))
+                .records
+                .is_empty()
+        );
         tokio::time::resume();
         assert!(pool.reserve_claude("claude-plain").await.is_some());
         drop(leases);

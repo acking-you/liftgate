@@ -20,12 +20,19 @@ pub(super) struct Pending {
 impl PooledDialectSession {
     /// Forget the old binding at each check-in, including on completion.
     /// A detached checkpoint must never stand in for a pending MCP call.
-    pub fn remember_image_history(&mut self, link: Option<&RecoveryLink>) {
+    pub fn remember_pending_history(
+        &mut self,
+        link: Option<&RecoveryLink>,
+        reply: Option<&CanonicalMessage>,
+    ) {
         self.pruned_prefix_images = 0;
         self.image_history = None;
         self.waiting_usage = link
             .filter(|_| self.is_suspended())
             .map(|l| l.usage_id.clone());
+        self.waiting_batch = reply
+            .filter(|_| self.dialect == StatefulDialect::ClaudeCode && self.waiting_usage.is_some())
+            .and_then(liftgate_types::session_key::pending_tool_digest);
         if self.dialect == StatefulDialect::ClaudeCode
             && self.is_suspended()
             && !self.pending_tool_call_ids.is_empty()

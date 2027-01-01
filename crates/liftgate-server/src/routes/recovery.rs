@@ -202,6 +202,52 @@ pub(super) async fn detail<B: AcpBackend>(
     StatusCode::NOT_FOUND.into_response()
 }
 
+/// A stream's headers precede the MCP suspension and the final usage
+/// sample. Collect only the counters for exact, service-issued pairs.
+/// This read never refreshes a lease or touches the CLI or the ledger.
+pub(super) async fn usage<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    if !service(&state, &req) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(body) = axum::body::to_bytes(req.into_body(), 16 * 1024).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let Ok(keys) = serde_json::from_slice::<Vec<(&str, &str)>>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !(1..=128).contains(&keys.len())
+        || keys
+            .iter()
+            .any(|(id, usage)| !valid_id(id) || !liftgate_recovery::valid_usage_id(usage))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let registry = state.telemetry.provider_registry();
+    let rows: Vec<_> = keys
+        .into_iter()
+        .filter_map(|(id, usage)| {
+            let row = registry.recovery().detail(id)?;
+            if row.usage_id.as_deref() != Some(usage) || row.instance != "claude-code" {
+                return None;
+            }
+            let sample = row.transfer.native_usage?;
+            (sample.total_tokens > 0).then_some((
+                id,
+                usage,
+                row.transfer.usage_shared,
+                sample.input_tokens,
+                sample.cached_read_tokens,
+                sample.cached_write_tokens,
+                sample.output_tokens,
+            ))
+        })
+        .collect();
+    ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
+}
+
 fn result<T: serde::Serialize>(outcome: Result<T, Failure>) -> Response {
     match outcome {
         Ok(value) => Json(value).into_response(),

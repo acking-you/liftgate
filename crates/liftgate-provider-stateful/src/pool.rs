@@ -53,6 +53,7 @@ pub struct PooledDialectSession {
     pub conversation_hash: u64,
     image_history: Option<image_history::Pending>,
     waiting_usage: Option<String>,
+    waiting_batch: Option<liftgate_types::session_key::ConversationHash>,
     pruned_prefix_images: usize,
     pub turn_count: u64,
     pub last_response_id: Option<String>,
@@ -117,6 +118,7 @@ impl PooledDialectSession {
             conversation_hash: 0,
             image_history: None,
             waiting_usage: None,
+            waiting_batch: None,
             pruned_prefix_images: 0,
             turn_count: 0,
             last_response_id: None,
@@ -233,8 +235,8 @@ impl PoolInner {
         let clock = tokio::time::Instant::now();
         self.entries.retain(|entry| {
             let mut ttl = idle_ttl;
-            if let DialectSessionHandle::ClaudeCode { stop, .. } = &entry.handle {
-                if stop.is_cancelled() {
+            if let DialectSessionHandle::ClaudeCode { bridge_closed, .. } = &entry.handle {
+                if bridge_closed.is_cancelled() {
                     return false;
                 }
                 if entry.claude_expiry.as_ref().is_some_and(|e| e.due(clock)) {
@@ -368,6 +370,9 @@ impl StatefulSessionPool {
         } = lookup;
         let previous_response_id = request.previous_response_id.as_deref();
         let delivery = CodexWait::delivery(request, model);
+        let compact = (dialect == StatefulDialect::ClaudeCode)
+            .then(|| retired::Compact::inspect(&lookup))
+            .flatten();
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -424,6 +429,7 @@ impl StatefulSessionPool {
                                 .any(|id| supplied.contains(normalize_tool_call_stem(id)))
                     })
                     .filter_map(|(idx, entry)| {
+                        let delta = conv_hashes.end(entry.conversation_len);
                         let removed = match previous_response_id {
                             Some(id) => {
                                 (entry.last_response_id.as_deref() == Some(id)).then_some(0)
@@ -434,17 +440,25 @@ impl StatefulSessionPool {
                             {
                                 Some(0)
                             }
-                            None => entry.image_history.as_ref()?.match_batch(
-                                request,
-                                conv_msgs,
-                                conv_hashes,
-                                entry,
-                                &supplied,
-                            ),
+                            None => {
+                                if let Some(start) =
+                                    compact.as_ref().and_then(|c| c.live(conv_hashes, entry))
+                                    && completed_batch(conv_msgs, &supplied, true)
+                                {
+                                    return Some((idx, 0, start));
+                                }
+                                entry.image_history.as_ref()?.match_batch(
+                                    request,
+                                    conv_msgs,
+                                    conv_hashes,
+                                    entry,
+                                    &supplied,
+                                )
+                            }
                         };
-                        removed.map(|n| (idx, n))
+                        removed.map(|n| (idx, n, delta))
                     });
-                let Some((idx, removed)) = candidates.next() else {
+                let Some((idx, removed, delta_start)) = candidates.next() else {
                     // A mismatched model, instance or conversation must never turn a
                     // live MCP reply into a new prompt, even across account changes.
                     let waiting = guard.entries.iter().any(|entry| {
@@ -464,7 +478,10 @@ impl StatefulSessionPool {
                         if !native {
                             return StatefulCheckout::ExternalToolHistory;
                         }
-                        if guard.retired.claim(&lookup, conv_hashes, &supplied) {
+                        if guard
+                            .retired
+                            .claim(&lookup, conv_hashes, &supplied, compact.as_ref())
+                        {
                             return StatefulCheckout::ExpiredToolHistory;
                         }
                     }
@@ -490,7 +507,7 @@ impl StatefulSessionPool {
                 if let Some(mut session) = guard.entries.remove(idx) {
                     session.pruned_prefix_images = removed;
                     return StatefulCheckout::ResumedSuspended {
-                        delta_start: conv_hashes.end(session.conversation_len),
+                        delta_start,
                         session,
                         mail_reply: None,
                     };
@@ -647,7 +664,7 @@ impl StatefulSessionPool {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        if matches!(&session.handle, DialectSessionHandle::ClaudeCode {stop,..} if stop.is_cancelled())
+        if matches!(&session.handle, DialectSessionHandle::ClaudeCode {bridge_closed,..} if bridge_closed.is_cancelled())
         {
             return;
         }

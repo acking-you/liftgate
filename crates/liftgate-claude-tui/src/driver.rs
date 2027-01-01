@@ -412,32 +412,46 @@ impl Session {
         let (labels, paths) = self.paste_images(images).await?;
         let monitor = self.monitor();
         monitor.paste();
-        let mut remaining = normalized.as_str();
+        let marker = input::repeated_end(&normalized);
+        let mut remaining = marker.unwrap_or(&normalized);
         let large = normalized.len() > 64 * 1024;
         let mut batch = String::new();
         while !remaining.is_empty() {
             let before = remaining.len();
             remaining = input::paste_batch(remaining, &mut batch, large);
             self.write_paste(&batch).await?;
-            monitor.wrote(before - remaining.len(), remaining.is_empty());
+            monitor.wrote(
+                before - remaining.len(),
+                remaining.is_empty() && marker.is_none(),
+            );
+        }
+        if let Some(pending) = marker {
+            self.wait_for_suffix(pending, None).await?;
+            self.paste(">").await?;
+            monitor.wrote(1, true);
         }
         if normalized.ends_with('\\') {
             self.paste(" ").await?;
         }
         self.drain(DRAIN).await?;
-        while !self.screen.has_suffix(&normalized) {
-            if self.screen.dialog() {
-                return Err(Error::Unexpected);
-            }
-            let output = self.pty.next_event().await;
-            self.output(output)?;
-        }
+        self.wait_for_suffix(&normalized, marker).await?;
         monitor.visible();
         Ok(input::Expected {
             text: normalized,
             labels,
             paths,
         })
+    }
+
+    async fn wait_for_suffix(&mut self, expected: &str, stale: Option<&str>) -> Result<(), Error> {
+        while !self.screen.has_suffix(expected, stale) {
+            if self.screen.dialog() {
+                return Err(Error::Unexpected);
+            }
+            let output = self.pty.next_event().await;
+            self.output(output)?;
+        }
+        Ok(())
     }
 
     async fn paste_images(&mut self, images: Vec<Image>) -> Result<(String, String), Error> {

@@ -31,6 +31,16 @@ pub(crate) struct Expected {
 }
 
 impl Expected {
+    pub(crate) fn strip_images<'a>(&self, prompt: &'a str) -> Option<&'a str> {
+        prompt.strip_prefix(&self.labels).or_else(|| {
+            if self.paths.is_empty() {
+                None
+            } else {
+                prompt.strip_prefix(&self.paths)
+            }
+        })
+    }
+
     pub fn matches(&self, prompt: &str) -> bool {
         prompt.strip_prefix(&self.labels) == Some(&self.text)
             || (!self.paths.is_empty() && prompt.strip_prefix(&self.paths) == Some(&self.text))
@@ -110,6 +120,28 @@ pub(crate) fn normalize(text: &str) -> Result<String, Error> {
         return Err(Error::Input);
     }
     Ok(result)
+}
+
+/// An earlier </user> can be visible for several redraws after the last
+/// PTY write. For repeated markup wait for a distinct penultimate frame,
+/// then append the original final byte. Do not inject sentinel text.
+pub(crate) fn repeated_end(text: &str) -> Option<&str> {
+    let (prior, end) = text.rsplit_once('\n')?;
+    let tag = end.strip_prefix("</")?.strip_suffix('>')?;
+    if tag.is_empty()
+        || tag.len() > 12
+        || !tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return None;
+    }
+    let incomplete = end.strip_suffix('>')?;
+    if prior.lines().any(|s| s.ends_with(end))
+        && !prior.lines().any(|s| s.trim_end().ends_with(incomplete))
+    {
+        text.strip_suffix('>')
+    } else {
+        None
+    }
 }
 
 /// Split at scalar boundaries and count UTF-16 units as the CLI does. Limit
@@ -289,8 +321,9 @@ impl Screen {
         None
     }
 
-    pub fn has_suffix(&self, prompt: &str) -> bool {
+    pub fn has_suffix(&self, prompt: &str, stale: Option<&str>) -> bool {
         let suffix = prompt.trim_end().lines().next_back().unwrap_or("");
+        let stale = stale.and_then(|s| s.lines().next_back());
         let len = suffix.char_indices().rev().nth(15).map_or(0, |(i, _)| i);
         let suffix = suffix.get(len..).unwrap_or(suffix);
         let screen = self.0.screen();
@@ -301,6 +334,11 @@ impl Screen {
         let mut rows = text.trim_end().lines().rev().take(6).peekable();
         while let Some(row) = rows.next() {
             let row = row.trim_end();
+            // Prefer the newest row. Older copies of the same closing tag
+            // may still be in view below the usual line-wrap boundary.
+            if stale.is_some_and(|s| row.ends_with(s)) {
+                return false;
+            }
             if row.ends_with(suffix) {
                 return true;
             }
@@ -337,6 +375,23 @@ impl Screen {
 #[cfg(test)]
 mod limits {
     use super::*;
+
+    #[test]
+    fn repeated_tags_wait_for_two_distinct_terminal_frames() {
+        let text = "<user>\n第一段\n</user>\n<user>\n\n🤖\n</user>";
+        let before = repeated_end(text).unwrap();
+        assert_eq!(format!("{before}>"), text);
+        assert_eq!(repeated_end("user\n</user>"), None);
+        assert_eq!(repeated_end("a\n</user\n</user>\n</user>"), None);
+        let mut screen = Screen::new();
+        let _ = screen.process(b"\x1b[?2004h\r\n</user>\r\n");
+        assert!(!screen.has_suffix(before, None));
+        let _ = screen.process(b"</user");
+        assert!(screen.has_suffix(before, None));
+        assert!(!screen.has_suffix(text, Some(before)));
+        let _ = screen.process(b">");
+        assert!(screen.has_suffix(text, Some(before)));
+    }
 
     #[test]
     fn measures_the_actual_normalized_paste_including_tab_and_prefix_at_the_boundary() {

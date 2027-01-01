@@ -208,6 +208,9 @@ pub enum DialectSessionHandle {
     ClaudeCode {
         session_id: String,
         stop: tokio_util::sync::CancellationToken,
+        /// Ends with the bridge or its parent login, without cancelling a
+        /// checked-out turn before it can read the bridge's final error.
+        bridge_closed: tokio_util::sync::CancellationToken,
         mode: liftgate_claude_tui::Mode,
         version: String,
         active_model: String,

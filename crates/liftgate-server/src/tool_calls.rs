@@ -63,7 +63,7 @@ pub const DEFAULT_MAX_TOOL_CALL_RECORDS: usize = 2_000;
 pub const DEFAULT_MAX_TOOL_CALL_FIELD_BYTES: usize = 128 * 1024;
 /// Default cap on the bytes retained across the whole buffer.
 pub const DEFAULT_MAX_TOOL_CALL_TOTAL_BYTES: usize = 64 * 1024 * 1024;
-/// A call still pending after this long is reported as abandoned.
+/// Fallback for calls without a live session lease.
 pub const PENDING_TOOL_CALL_TTL_MS: u64 = 30 * 60 * 1000;
 
 const PREVIEW_CHARS: usize = 240;
@@ -251,6 +251,9 @@ impl ToolCallOutcome {
 
 mod diagnostics;
 pub use diagnostics::*;
+
+mod client_wait;
+pub(crate) use client_wait::{ClientWaitLease, VerifiedWait};
 
 mod store;
 pub use store::*;

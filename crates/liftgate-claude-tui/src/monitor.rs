@@ -101,6 +101,17 @@ impl Monitor {
     pub(crate) fn received(&self) {
         self.change(false, |v, _| v.hook_received = true);
     }
+    pub(crate) fn mismatch(&self, received: &str, expected: &str) {
+        let equal_prefix = received
+            .bytes()
+            .zip(expected.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.change(false, |v, _| {
+            v.hook_text_bytes = Some(received.len());
+            v.first_difference_byte = Some(equal_prefix);
+        });
+    }
     pub(crate) fn refused(&self, issue: DeliveryIssue) {
         self.change(true, |v, _| {
             v.issue.get_or_insert(issue);

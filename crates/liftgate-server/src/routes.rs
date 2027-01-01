@@ -632,6 +632,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             post(handle_changeset_save_as::<B>),
         )
         .route("/api/recovery", get(recovery::list::<B>))
+        .route("/api/recovery/usage", post(recovery::usage::<B>))
         .route("/api/recovery/policy", put(recovery::policy::<B>))
         .route("/api/recovery/gc", post(recovery::collect::<B>))
         .route("/api/recovery/{id}", get(recovery::detail::<B>))

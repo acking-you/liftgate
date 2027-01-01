@@ -422,13 +422,11 @@ impl Ingress {
                     return Err(self.reject(&mut gate, DeliveryIssue::MissingExpectation));
                 };
                 if !expected.matches(prompt) {
-                    let issue = if !expected.labels.is_empty()
-                        && !prompt.starts_with(&expected.labels)
-                        && (expected.paths.is_empty() || !prompt.starts_with(&expected.paths))
-                    {
-                        DeliveryIssue::ImagePrefix
-                    } else {
+                    let issue = if let Some(actual) = expected.strip_images(prompt) {
+                        self.0.monitor.mismatch(actual, &expected.text);
                         DeliveryIssue::TextMismatch
+                    } else {
+                        DeliveryIssue::ImagePrefix
                     };
                     return Err(self.reject(&mut gate, issue));
                 }

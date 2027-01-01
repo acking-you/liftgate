@@ -1151,6 +1151,12 @@ export interface ToolCallRecord {
   output_sanitized?: boolean;
   output_spilled?: boolean;
   started_at_unix_ms: number;
+  /** Owned by a parked MCP session. Kept on verified late results. */
+  client_wait?: {
+    parked_at_unix_ms: number;
+    deadline_unix_ms: number;
+    released_at_unix_ms?: number | null;
+  } | null;
   duration_ms: number | null;
   input_bytes: number;
   output_bytes: number;

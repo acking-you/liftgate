@@ -1,6 +1,6 @@
 //! Limits on resident Claude PTYs. Checked-out turns are deliberately
 //! outside the idle queue, including while a long response is streaming.
-use super::{PooledDialectSession, StatefulSessionPool};
+use super::{DialectSessionHandle, PooledDialectSession, StatefulSessionPool};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -86,6 +86,16 @@ impl StatefulSessionPool {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .claude_budget = budget;
     }
+
+    /// The same bound used by the PTY timer, including per-deployment overrides.
+    #[must_use]
+    pub fn claude_tool_wait(&self) -> Duration {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .claude_budget
+            .tool_wait(self.idle_ttl)
+    }
 }
 
 pub(super) struct Expiry {
@@ -100,31 +110,50 @@ impl Expiry {
 }
 
 impl Budget {
+    fn tool_wait(self, idle_ttl: Duration) -> Duration {
+        self.idle
+            .unwrap_or(idle_ttl)
+            .min(idle_ttl)
+            .min(liftgate_claude_tui::CLIENT_TOOL_TTL)
+    }
+
     pub fn schedule(
         self,
         pool: &StatefulSessionPool,
         session: &PooledDialectSession,
     ) -> Option<Expiry> {
-        let mut delay = self.idle?.min(pool.idle_ttl);
-        if session.is_suspended() {
-            delay = delay.min(liftgate_claude_tui::CLIENT_TOOL_TTL);
-        }
+        // A suspended channel has a hard MCP deadline even when there is no
+        // idle override. Release it on time without relying on another checkout.
+        let delay = if session.is_suspended() {
+            self.tool_wait(pool.idle_ttl)
+        } else {
+            self.idle?.min(pool.idle_ttl)
+        };
         let deadline = Instant::now().checked_add(delay)?;
+        let DialectSessionHandle::ClaudeCode { bridge_closed, .. } = &session.handle else {
+            return None;
+        };
+        let closed = bridge_closed.clone();
         let inner = Arc::downgrade(&pool.inner);
         let slot = session.slot_id;
         let timer = tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
+            // End a parked wait when the bridge dies even with no traffic.
+            // A disconnect must never mint an expired-tool recovery proof.
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => {},
+                () = closed.cancelled() => {},
+            }
             if let Some(inner) = inner.upgrade() {
                 let mut guard = inner
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                // A checkout removes the entry, and a new check-in has a later
-                // deadline. An old timer can never cancel the new turn.
+                // A checkout removes the entry. A later check-in may use a
+                // shorter idle override. Match this exact parking deadline.
                 if let Some(index) = guard.entries.iter().position(|e| {
                     e.slot_id == slot
                         && e.claude_expiry
                             .as_ref()
-                            .is_some_and(|expiry| expiry.due(deadline))
+                            .is_some_and(|expiry| expiry.deadline == deadline)
                 }) {
                     let retired = guard.entries.remove(index);
                     if let Some(session) = &retired {

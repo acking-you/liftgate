@@ -616,12 +616,16 @@ impl TelemetryHub {
     /// Tool calls changed after `since` (all retained calls when `None`), oldest first.
     #[must_use]
     pub fn tool_calls(&self, since: Option<u64>) -> ToolCallsResponse {
-        self.lock_inner().tool_calls.list(since)
+        let mut guard = self.lock_inner();
+        guard.tool_calls.sweep_stale(unix_timestamp_ms());
+        guard.tool_calls.list(since)
     }
 
     #[must_use]
     pub fn tool_call_detail(&self, call_id: &str) -> Option<ToolCallDetail> {
-        self.lock_inner().tool_calls.detail(call_id)
+        let mut guard = self.lock_inner();
+        guard.tool_calls.sweep_stale(unix_timestamp_ms());
+        guard.tool_calls.detail(call_id)
     }
 
     /// Durable failed tool-call records retained in `tool-failures.jsonl`, newest first.

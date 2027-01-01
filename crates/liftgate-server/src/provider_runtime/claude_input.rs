@@ -3,9 +3,67 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use liftgate_claude_tui::{MAX_IMAGE_BYTES, MAX_IMAGES, MAX_INPUT};
 use liftgate_recovery::{Failure, Transfer, Trigger};
-use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
+use liftgate_types::canonical::{
+    AuxiliaryTaskKind, CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest,
+};
 use std::borrow::Cow;
 use std::io::{Read, Write};
+
+/// Some Claude Code compactions retain the caller's tool catalogue and
+/// append a text-only task to an already delivered result. Only a trailing
+/// user instruction counts. Never classify by inspecting tool output.
+pub(super) fn auxiliary_history(req: &mut NormalizedTurnRequest) -> bool {
+    if !req
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .any(|p| matches!(p, CanonicalPart::ToolResult { .. }))
+    {
+        return false;
+    }
+    if req.auxiliary_task.is_none() {
+        let compaction = req
+            .messages
+            .iter()
+            .rev()
+            .take_while(|m| m.role == CanonicalRole::User)
+            .flat_map(|m| &m.parts)
+            .any(|p| {
+                let CanonicalPart::Text(text) = p else {
+                    return false;
+                };
+                if text.len() > 64 * 1024 {
+                    return false;
+                }
+                let lower = text.to_ascii_lowercase();
+                lower.contains("create a detailed summary of the conversation so far")
+                    && lower.contains("respond with text only")
+                    && lower.contains("do not call any tools")
+                    && lower.contains("<summary>")
+            });
+        if !compaction
+            || req
+                .tool_constraints
+                .as_deref()
+                .is_some_and(|c| c.requires_call())
+        {
+            return false;
+        }
+        // Routing has already selected the model. This only makes the
+        // remaining transport a one-shot with no shared session lookup.
+        req.auxiliary_task = Some(AuxiliaryTaskKind::AwayRecapOrSuggestion);
+    }
+    req.client_tools.clear();
+    req.retain_response_history = false;
+    req.tool_constraints = None;
+    req.enable_native_web_search = false;
+    req.enable_native_web_fetch = false;
+    req.force_native_web_search = false;
+    req.force_native_web_fetch = false;
+    req.gateway_web_search_injected = false;
+    req.gateway_web_fetch_injected = false;
+    true
+}
 
 pub(super) fn plan(messages: &[CanonicalMessage], trigger: Trigger) -> Transfer {
     let mut stats = Transfer {
