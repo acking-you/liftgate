@@ -935,6 +935,17 @@ pub fn detect_auxiliary_task(
             "Summarize what was done in this conversation. Write like a pull request description.",
         )
         || sys.contains("Summarize conversation changes as a pull request description.")
+        // Claude Code 2.1.358 refreshes each background agent's label with a
+        // new one-shot Messages request. Billing headers can precede this block.
+        || (client_tools.is_empty()
+            && !enable_native_web_search
+            && !enable_native_web_fetch
+            && sys.lines().any(|line| {
+                line.trim_start().starts_with(
+                    "You write a 3-5 word progress label for a background agent, from short notes about what it is doing.",
+                )
+            })
+            && !messages.iter().any(|msg| msg.role == CanonicalRole::Assistant))
         || sys.starts_with("You design the live status widget of a coding agent's background job")
         || sys.contains("Never restate the stated purpose or name the shell")
     {

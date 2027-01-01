@@ -19,18 +19,26 @@ impl LiveAcpInner {
             serde_json::to_vec(&req).map_err(|source| AcpError::EncodeJson { source })?;
         encoded.push(b'\n');
 
+        // A newly allocated ID is private to this request. Never apply this to
+        // session/resume, where a late close could retire a shared, reused ID.
+        let creating = method == "session/new";
+        let unclaimed = if creating {
+            Some(tokio::select! {
+                biased;
+                () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
+                slot = self.unclaimed_tx.clone().reserve_owned() =>
+                    slot.map_err(|_| AcpError::TransportClosed)?,
+            })
+        } else {
+            None
+        };
         let (tx, rx) = oneshot::channel();
-        {
-            match self.pending.lock() {
-                Ok(mut guard) => {
-                    guard.insert(id, tx);
-                }
-                Err(poisoned) => {
-                    poisoned.into_inner().insert(id, tx);
-                }
-            }
-        }
-        let _pending_guard = PendingSlotGuard {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, PendingRequest { tx, unclaimed });
+        let mut pending_guard = PendingSlotGuard {
+            keep_until_reply: false,
             map: Arc::clone(&self.pending),
             id,
         };
@@ -42,6 +50,10 @@ impl LiveAcpInner {
             sent = self.stdin_tx.send(Bytes::from(encoded)) => sent.map_err(|_| AcpError::TransportClosed)?,
         }
 
+        // Once sent, the reader owns cleanup even if checkout is cancelled.
+        // Entries are bounded by the dedicated permits and drained on EOF.
+        pending_guard.keep_until_reply = creating;
+
         // EOF can race registration or arrive immediately after a valid reply.
         let raw_res = tokio::select! {
             biased;
@@ -49,8 +61,12 @@ impl LiveAcpInner {
             () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
         };
         match raw_res {
-            Ok(raw_val) => serde_json::from_str(raw_val.get())
-                .map_err(|source| AcpError::DecodeJson { method, source }),
+            Ok(mut reply) => {
+                let value = serde_json::from_str(reply.value.get())
+                    .map_err(|source| AcpError::DecodeJson { method, source })?;
+                reply.unclaimed = None;
+                Ok(value)
+            }
             Err(rpc_err) => Err(AcpError::Rpc {
                 method,
                 code: rpc_err.code,
@@ -274,13 +290,19 @@ pub(super) async fn run_stdout_reader(
                         Ok(mut guard) => guard.remove(&numeric_id),
                         Err(poisoned) => poisoned.into_inner().remove(&numeric_id),
                     };
-                    if let Some(tx) = waiter {
+                    if let Some(PendingRequest { tx, unclaimed }) = waiter {
                         if let Some(err_obj) = frame.error {
                             let _ = tx.send(Err(err_obj));
                         } else if let Some(res_raw) = frame.result {
-                            let _ = tx.send(Ok(res_raw.to_owned()));
+                            let _ = tx.send(Ok(RpcReply {
+                                value: res_raw.to_owned(),
+                                unclaimed,
+                            }));
                         } else if let Ok(null_raw) = RawValue::from_string("null".to_owned()) {
-                            let _ = tx.send(Ok(null_raw));
+                            let _ = tx.send(Ok(RpcReply {
+                                value: null_raw,
+                                unclaimed,
+                            }));
                         }
                     }
                 }
@@ -301,12 +323,14 @@ pub(super) async fn run_stdout_reader(
 pub(super) async fn run_abort_worker(
     inner: Arc<LiveAcpInner>,
     mut abort_rx: mpsc::Receiver<AbortCommand>,
+    mut unclaimed_rx: mpsc::Receiver<SessionId>,
     cancel: CancellationToken,
 ) {
     loop {
         let cmd = tokio::select! {
             biased;
             () = cancel.cancelled() => break,
+            Some(sid) = unclaimed_rx.recv() => Some(AbortCommand::CancelAndClose(sid)),
             cmd = abort_rx.recv() => cmd,
         };
         let Some(cmd) = cmd else {
