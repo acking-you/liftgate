@@ -100,13 +100,15 @@ async fn codex_app_server_dialect_streams_reasoning_text_and_usage() {
     assert!(events.contains(&StatefulStreamEvent::TextDelta(
         "Hello from app-server".to_owned()
     )));
-    assert!(events.iter().any(|e| matches!(
-        e,
-        StatefulStreamEvent::Usage(u)
-            if u.input_tokens == 20
-                && u.cached_read_tokens == 80
-                && u.total_prompt_tokens() == 100
-    )));
+    let mut usage = crate::adapters::TurnUsage::default();
+    for event in &events {
+        usage.record(event);
+    }
+    let sample = usage.codex_context().expect("legacy last-only usage");
+    assert_eq!(sample, usage.total());
+    assert_eq!(sample.input_tokens, 20);
+    assert_eq!(sample.cached_read_tokens, 80);
+    assert_eq!(sample.total_prompt_tokens(), 100);
     assert!(events.contains(&StatefulStreamEvent::Completed {
         stop_reason: "end_turn".to_owned()
     }));

@@ -1298,6 +1298,7 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 web.record(&task_guard, &events_tx, &resp_stem, activity, report, None).await;
                             }
                             ev @ (StatefulStreamEvent::Usage(_)
+                            | StatefulStreamEvent::CodexUsage { .. }
                             | StatefulStreamEvent::CallUsage { .. }
                             | StatefulStreamEvent::PromptUsageTotals(_)) => {
                                 turn_usage.record(&ev);
@@ -1702,7 +1703,10 @@ pub(super) async fn execute_stateful_dialect_turn(
         };
         task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diag));
         let _ = events_tx
-            .send(TurnEvent::Completed { usage, stop_reason })
+            .send(TurnEvent::Completed {
+                usage: turn_usage.codex_context().unwrap_or(usage),
+                stop_reason,
+            })
             .await;
     });
 

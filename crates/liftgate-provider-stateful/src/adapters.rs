@@ -133,6 +133,12 @@ pub enum StatefulStreamEvent {
     ProviderTool(Activity),
     /// Usage of one model call (or one turn delta); consumers sum these per HTTP turn.
     Usage(AcpUsage),
+    /// Codex may sample several times before yielding to the client. Only the
+    /// most recent sample describes the window, while all deltas count as work.
+    CodexUsage {
+        delta: AcpUsage,
+        context: AcpUsage,
+    },
     /// A snapshot of one model call's usage under the call's id (CodeBuddy's message id). A
     /// call may report more than once; its latest snapshot stands, and distinct calls add up.
     CallUsage {
@@ -160,6 +166,7 @@ pub enum StatefulStreamEvent {
 #[derive(Clone, Debug, Default)]
 pub struct TurnUsage {
     summed: AcpUsage,
+    codex_context: Option<AcpUsage>,
     by_call: HashMap<String, AcpUsage>,
     saw_call_usage: bool,
 }
@@ -168,6 +175,13 @@ impl TurnUsage {
     /// Folds one event in. Returns `false` for an event that carries no token usage.
     pub fn record(&mut self, event: &StatefulStreamEvent) -> bool {
         match event {
+            StatefulStreamEvent::CodexUsage { delta, context } => {
+                self.summed = self.summed.saturating_add(*delta);
+                self.saw_call_usage = true;
+                if context.total_prompt_tokens() > 0 {
+                    self.codex_context = Some(*context);
+                }
+            }
             StatefulStreamEvent::Usage(usage) => {
                 self.summed = self.summed.saturating_add(*usage);
                 self.saw_call_usage = true;
@@ -185,6 +199,12 @@ impl TurnUsage {
             _ => return false,
         }
         true
+    }
+
+    /// Single-call window for clients that decide when to compact from response usage.
+    #[must_use]
+    pub const fn codex_context(&self) -> Option<AcpUsage> {
+        self.codex_context
     }
 
     /// The turn's usage: summed deltas plus the latest snapshot of each call.

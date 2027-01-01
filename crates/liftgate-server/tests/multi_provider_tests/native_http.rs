@@ -740,6 +740,16 @@ for raw in sys.stdin:
             f.write("PROMPT:" + json.dumps(prompt_txt) + "\n")
         sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"turn":{{"id":"t_mock"}}}}}}) + "\n")
         sys.stdout.flush()
+        # Several internal samples, a coalesced update, then a rate-limit refresh.
+        def report(total, last=None):
+            usage = dict(total=total, last=last)
+            print(json.dumps(dict(jsonrpc="2.0",method="thread/tokenUsage/updated",
+                params=dict(threadId="thr_mock",turnId="t_mock",tokenUsage=usage))), flush=True)
+        report(dict(inputTokens=70000,cachedInputTokens=60000,outputTokens=500))
+        total = dict(inputTokens=1188763,cachedInputTokens=1161229,outputTokens=12077)
+        last = dict(inputTokens=78000,cachedInputTokens=76000,outputTokens=300,reasoningOutputTokens=100)
+        report(total, last)
+        report(total, last)
         if "<tool_result" not in prompt_txt:
             call = {{"jsonrpc":"2.0","id":77,"method":"item/tool/call","params":{{"callId":"call_read_1","threadId":"thr_mock","turnId":"t_mock","tool":"read_file","arguments":{{"path":"README.md"}}}}}}
             sys.stdout.write(json.dumps(call) + "\n")
@@ -855,6 +865,20 @@ for raw in sys.stdin:
     let b1: Value =
         serde_json::from_slice(&to_bytes(r1.into_body(), 64 * 1024).await.unwrap()).unwrap();
     let r1_id = b1["id"].as_str().unwrap().to_owned();
+    assert_eq!(b1["usage"]["input_tokens"], 78_000);
+    assert_eq!(b1["usage"]["input_tokens_details"]["cached_tokens"], 76_000);
+    assert_eq!(b1["usage"]["output_tokens"], 300);
+    assert_eq!(b1["usage"]["total_tokens"], 78_300);
+    let spent = telemetry
+        .snapshot_tasks()
+        .3
+        .into_iter()
+        .find(|task| task.task_id == r1_id)
+        .and_then(|task| task.usage)
+        .expect("all internal calls counted once");
+    assert_eq!(spent.total_prompt_tokens(), 1_188_763);
+    assert_eq!(spent.cached_read_tokens, 1_161_229);
+    assert_eq!(spent.output_tokens, 12_077);
     let out1 = b1["output"].as_array().unwrap();
     assert!(out1.iter().any(|i| i["type"] == "function_call"
         && i["name"] == "read_file"

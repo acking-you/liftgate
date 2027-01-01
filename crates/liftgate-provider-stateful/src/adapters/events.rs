@@ -141,25 +141,40 @@ where
                 }
             }
             "thread/tokenUsage/updated" | "turn/tokenUsage/updated" => {
-                // Codex re-sends `TokenCount` when rate limits refresh (carrying the previous
-                // call's `last`), so diff the cumulative `total` instead of summing `last`.
+                // A rate-limit refresh can repeat the previous call's last snapshot.
+                // Gate both counters on a fresh delta when totals are available.
                 let token_usage = msg.params.get("tokenUsage");
+                let last = token_usage
+                    .and_then(|u| u.get("last"))
+                    .and_then(parse_codex_token_usage);
                 let current = token_usage
                     .and_then(|u| u.get("total"))
                     .and_then(parse_codex_token_usage);
                 let delta = match current {
                     Some(total) => {
-                        let delta = codex_usage_delta(total, *usage_baseline);
+                        // A reset need not include a zero notification. When the new
+                        // counter is the last sample itself, start a fresh baseline.
+                        let reset =
+                            total.total_tokens < usage_baseline.total_tokens && last == Some(total);
+                        let delta = if reset {
+                            (total.total_tokens > 0).then_some(total)
+                        } else {
+                            codex_usage_delta(total, *usage_baseline)
+                        };
                         *usage_baseline = total;
                         delta
                     }
-                    None => token_usage
-                        .and_then(|u| u.get("last"))
-                        .or_else(|| msg.params.get("usage"))
-                        .and_then(parse_codex_token_usage),
+                    None => {
+                        last.or_else(|| msg.params.get("usage").and_then(parse_codex_token_usage))
+                    }
                 };
                 if let Some(delta) = delta {
-                    let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(delta))).await;
+                    let context = last
+                        .filter(|u| u.total_prompt_tokens() > 0)
+                        .unwrap_or(delta);
+                    let _ = events_tx
+                        .send(Ok(StatefulStreamEvent::CodexUsage { delta, context }))
+                        .await;
                 }
             }
             "turn/completed" => {
@@ -386,8 +401,12 @@ where
 /// Parses a Codex `TokenUsageBreakdown` (`inputTokens` includes `cachedInputTokens`).
 fn parse_codex_token_usage(usage_obj: &Value) -> Option<AcpUsage> {
     let field = |k: &str| usage_obj.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let raw_input = field("inputTokens");
-    let cached_read = field("cachedInputTokens");
+    let raw_input = match usage_obj.get("inputTokens").and_then(Value::as_u64) {
+        Some(n) => n,
+        None if field("outputTokens") > 0 => 0,
+        None => return None,
+    };
+    let cached_read = field("cachedInputTokens").min(raw_input);
     let output_tokens = field("outputTokens");
     Some(AcpUsage {
         total_tokens: raw_input.saturating_add(output_tokens),
