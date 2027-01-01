@@ -51,8 +51,8 @@ impl<T> PendingCalls<T> {
         }
     }
 
-    /// Registers a call just before its request is sent. Ids must be unique and rise. Wait for room
-    /// to send first: a call dropped unsent would be remembered in place of one that was sent.
+    /// Registers a call just before its request is sent. Ids must be unique and rise. Reserve
+    /// the place to send first: a call dropped unsent would be remembered in place of a sent one.
     pub fn register(&self, id: u64, untaken: Untaken) -> PendingCall<'_, T> {
         let (tx, rx) = oneshot::channel();
         self.lock().waiting.insert(id, tx);
@@ -83,8 +83,9 @@ impl<T> PendingCalls<T> {
     }
 
     /// Waits while `max` replies are left for [`next_untaken`](Self::next_untaken). None of them is
-    /// ever dropped, so a caller of [`Untaken::Keep`] awaits this first to bound their number. It
-    /// does not depend on the peer, only on whoever takes the replies.
+    /// ever dropped, so a caller of [`Untaken::Keep`] awaits this first. That bounds their number to
+    /// `max` and the calls already under way. The wait does not depend on the peer, only on whoever
+    /// takes the replies.
     pub async fn room(&self) {
         let max = self.max.get();
         let _ = self
