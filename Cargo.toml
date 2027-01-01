@@ -68,6 +68,7 @@ members = [
     "crates/liftgate-quota-ledger",
     "crates/liftgate-context-capture",
     "crates/liftgate-resumable-sessions",
+    "crates/liftgate-recovery",
     "crates/liftgate-response-history",
     "crates/liftgate-pi-catalog",
     "crates/liftgate-omp-catalog",
@@ -230,6 +231,7 @@ liftgate-pending-calls = { path = "crates/liftgate-pending-calls", default-featu
 liftgate-quota-ledger = { path = "crates/liftgate-quota-ledger", default-features = false }
 liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }
 liftgate-resumable-sessions = { path = "crates/liftgate-resumable-sessions", default-features = false }
+liftgate-recovery = { path = "crates/liftgate-recovery", default-features = false }
 liftgate-response-history = { path = "crates/liftgate-response-history", default-features = false }
 liftgate-pi-catalog = { path = "crates/liftgate-pi-catalog" }
 liftgate-omp-catalog = { path = "crates/liftgate-omp-catalog" }

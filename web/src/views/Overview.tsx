@@ -1,4 +1,4 @@
-import { TokenBreakdown } from "@/components/TokenBreakdown";
+import { TaskTokens, TokenBreakdown } from "@/components/TokenBreakdown";
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -56,7 +56,7 @@ import {
   formatUsd,
   protocolPath,
   shortId,
-  taskHitBps,
+  reportedHitBps,
 } from "@/lib/format";
 import { harnessMeta, sortHarnessIds } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
@@ -795,15 +795,11 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                         </div>
                         <ToolTrail task={task} />
                       </td>
-                      <td className="num" data-label={t.col.hitRate}>
-                        <HitRate bps={taskHitBps(task)} thresholdBps={thresholdBps} />
+                      <td className="num" data-label={task.shared_usage ? t.sheet.groupHitRate : t.col.hitRate} title={task.shared_usage ? t.sheet.groupHitRate : undefined}>
+                        <HitRate bps={reportedHitBps(task)} thresholdBps={thresholdBps} />
                       </td>
                       <td className="num lg-req-tokens" data-label={t.col.io}>
-                        {task.usage ? (
-                          <TokenBreakdown usage={task.usage} />
-                        ) : (
-                          <span className="text-fg-4">—</span>
-                        )}
+                        <TaskTokens task={task} />
                       </td>
                       <td className="num" data-label="TTFT" title={t.sheet.ttft}>
                         <Latency ms={task.ttft_ms} kind="ttft" />

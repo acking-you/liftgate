@@ -13,6 +13,7 @@ export const VIEW_IDS = [
   "context",
   "cache",
   "sessions",
+  "recovery",
   "updates",
   "models",
   "providers",

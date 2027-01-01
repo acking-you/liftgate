@@ -85,6 +85,17 @@ pub enum ToolCallErrorKind {
     Unknown,
 }
 
+/// Lifetime of the live client-return channel, independent of the HTTP response.
+/// A release without a result says nothing about execution on the caller's machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ClientToolWait {
+    pub parked_at_unix_ms: u64,
+    pub deadline_unix_ms: u64,
+    /// Remains set if a subsequently verified, late batch arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at_unix_ms: Option<u64>,
+}
+
 /// Lightweight row served by `GET /api/telemetry/tool-calls`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[expect(
@@ -152,6 +163,8 @@ pub struct ToolCallRecord {
     #[serde(default)]
     pub output_spilled: bool,
     pub started_at_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_wait: Option<ClientToolWait>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
     pub input_bytes: usize,

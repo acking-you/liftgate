@@ -329,6 +329,48 @@ impl QuotaCache {
             );
     }
 
+    /// A CLI status line can report either window independently. Merge
+    /// under the same lock as account invalidation and other PTY updates.
+    pub fn observe_claude(&self, provider_id: &str, mut snapshot: QuotaSnapshot, at: u64) {
+        use liftgate_types::quota::MeterStatus::Exhausted;
+        let mut seen = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = unix_now_ms();
+        let mut fetched = at;
+        if let Some(previous) = seen.get(provider_id)
+            && let [old] = previous.snapshot.groups.as_slice()
+            && let [new] = snapshot.groups.as_mut_slice()
+            && old.id == new.id
+        {
+            fetched = fetched.max(previous.fetched_at_unix_ms);
+            for m in old
+                .meters
+                .iter()
+                .filter(|m| m.resets_at_unix_ms.is_some_and(|t| t > now))
+            {
+                match new.meters.iter_mut().find(|n| n.id == m.id) {
+                    None => new.meters.push(m.clone()),
+                    Some(n)
+                        if (m.status == Exhausted
+                            && (n.status != Exhausted
+                                || m.resets_at_unix_ms > n.resets_at_unix_ms))
+                            || (n.status != Exhausted && at < previous.fetched_at_unix_ms) =>
+                    {
+                        *n = m.clone()
+                    }
+                    Some(_) => {}
+                }
+            }
+            snapshot.blocked = new.meters.iter().any(|m| m.status == Exhausted);
+        }
+        seen.insert(
+            provider_id.to_owned(),
+            LastGood {
+                snapshot,
+                fetched_at_unix_ms: fetched,
+            },
+        );
+    }
+
     /// The last quota `provider_id` reported on its own, at any age.
     #[must_use]
     pub fn observed(&self, provider_id: &str) -> Option<LastGood> {
@@ -342,9 +384,8 @@ impl QuotaCache {
             && group.id == "claude-subscription"
         {
             let now = unix_now_ms();
-            if now.saturating_sub(seen.fetched_at_unix_ms) > OBSERVED_UNTIMED_MS {
-                return None;
-            }
+            // The dashboard keeps each dated status-line reading up to
+            // its own reset. Routing still projects only live refusals.
             group
                 .meters
                 .retain(|m| m.resets_at_unix_ms.is_some_and(|t| t > now));

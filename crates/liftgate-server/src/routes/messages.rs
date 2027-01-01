@@ -6,6 +6,7 @@ use super::*;
 
 #[derive(Clone, Debug)]
 pub(super) struct AnthropicRenderOptions {
+    pub(super) placeholder_signature: bool,
     pub(super) emit_web_search: bool,
     pub(super) emit_web_fetch: bool,
     pub(super) query_hint: Option<String>,
@@ -178,10 +179,12 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         normalized.clear_injected_web_tools();
     }
     let render_opts = AnthropicRenderOptions {
+        placeholder_signature: turn.resolved.profile.driver != ProviderDriverKind::ClaudeCode,
         emit_web_search: normalized.caller_web_search(),
         emit_web_fetch: normalized.caller_web_fetch(),
         query_hint: extract_search_query_hint(&normalized.messages),
     };
+    normalized.recovery = recovery::link(&req_headers);
     let msg_id = format!("msg_{}", generate_short_nonce());
     // The turn starts its instance (an `agy` instance's own backend) as part of its attempt.
     let turn_stream = match execute_provider_aware_turn_with_affinity(
@@ -253,7 +256,11 @@ async fn collect_anthropic_messages(
                 if !thinking_text.is_empty() {
                     thinking_blocks.push(AnthropicOutputBlock::Thinking {
                         thinking: std::mem::take(&mut thinking_text),
-                        signature: ANTHROPIC_THOUGHT_SIGNATURE.to_owned(),
+                        signature: if opts.placeholder_signature {
+                            ANTHROPIC_THOUGHT_SIGNATURE.to_owned()
+                        } else {
+                            String::new()
+                        },
                     });
                 }
                 if !data.is_empty() {
@@ -385,7 +392,11 @@ async fn collect_anthropic_messages(
     if !thinking_text.is_empty() {
         thinking_blocks.push(AnthropicOutputBlock::Thinking {
             thinking: thinking_text,
-            signature: ANTHROPIC_THOUGHT_SIGNATURE.to_owned(),
+            signature: if opts.placeholder_signature {
+                ANTHROPIC_THOUGHT_SIGNATURE.to_owned()
+            } else {
+                String::new()
+            },
         });
     }
     ordered_blocks.extend(thinking_blocks);

@@ -1,5 +1,6 @@
 //! Drives unmodified interactive Claude Code sessions. No API keys or SDK transport.
-//! The terminal is for input and readiness only. Output comes from authenticated hooks.
+//! The terminal is for input and readiness only. Authenticated hooks identify
+//! the turn and its public output in the CLI's own session.
 
 mod display;
 mod driver;
@@ -7,18 +8,32 @@ mod files;
 mod guard;
 mod hooks;
 mod input;
+pub use input::{MAX_IMAGE_BYTES, MAX_IMAGES, MAX_INPUT, normalized_bytes};
 mod launch;
+mod monitor;
+pub use monitor::Monitor;
 mod resume;
 pub use resume::{Checkpoint, ResumeKey};
+mod public_output;
 mod usage;
-pub use usage::{PromptUsage, Usage};
+pub use liftgate_recovery::BodySource;
+pub use usage::{PromptUsage, Sample as UsageSample, Usage, UsageTap};
 
-pub use driver::{Command, Event, Image, Launch, Session};
+pub use driver::{Command, Event, Image, Launch, Prepared, Session};
 pub use guard::run_hook_helper;
 pub use hooks::{HookRegistry, Ingress, MAX_BODY, Observation, ToolObservations, Window};
-pub use launch::{Installation, Login, Mode, Setup, SignIn};
+pub use launch::{CatalogSupport, Installation, Login, Mode, Setup, SignIn};
 
+use std::time::Duration;
 use thiserror::Error;
+
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(600);
+// Reject stale client results before the bridge cancels the turn. Let the
+// bridge cancel before the CLI can synthesize its own timeout result.
+const MCP_TIMEOUT: Duration = Duration::from_secs(600);
+const BRIDGE_TIMEOUT: Duration = MCP_TIMEOUT.saturating_sub(Duration::from_secs(10));
+/// Upper bound on how long a suspended Claude Code session accepts tool results.
+pub const CLIENT_TOOL_TTL: Duration = BRIDGE_TIMEOUT.saturating_sub(Duration::from_secs(5));
 
 /// No terminal output, hook content, prompt text or credentials in diagnostics.
 #[derive(Debug, Error)]
@@ -63,6 +78,10 @@ pub enum Error {
     Incomplete,
     #[error("Claude Code did not confirm delivery of the exact input")]
     Delivery,
+    #[error("Claude Code input preparation timed out before Enter. The prompt was not submitted")]
+    PrepareTimeout,
+    #[error("Claude Code input confirmation timed out after Enter. Delivery is unknown")]
+    AckTimeout,
     #[error("Claude Code did not accept the pasted image. The prompt was not submitted")]
     Image,
     #[error("Claude Code input cannot be delivered safely")]
@@ -71,8 +90,16 @@ pub enum Error {
     Interrupted,
     #[error("timed out waiting for Claude Code")]
     Timeout,
-    #[error("Claude Code session exceeded a buffer limit")]
-    Overflow,
+    #[error(
+        "Claude Code {field} exceeds the pre-submit limit ({actual} > {limit}). The prompt was not submitted"
+    )]
+    InputLimit {
+        field: &'static str,
+        actual: usize,
+        limit: usize,
+    },
+    #[error("Claude Code reached the {field} limit ({limit})")]
+    BufferLimit { field: &'static str, limit: usize },
     #[error("could not generate the local callback capability")]
     Random,
     #[error("Claude Code local I/O failed")]

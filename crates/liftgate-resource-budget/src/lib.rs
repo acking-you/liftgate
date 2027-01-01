@@ -289,6 +289,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_residency_is_opt_in_and_independent_of_general_idle_time() {
+        let machine = Machine {
+            physical_mib: Some(4096),
+            cgroup_mib: Some(1536),
+            cpus: 2,
+        };
+        let resolve =
+            |saved| Report::resolve(machine, saved, Overrides::default(), Overrides::default());
+        let mut saved = Overrides {
+            idle_session_secs: Some(120),
+            max_workers: Some(5),
+            ..Default::default()
+        };
+        let defaults = resolve(saved).unwrap().effective;
+        assert_eq!((defaults.claude_idle_secs, defaults.claude_slots), (0, 0));
+        saved.set("claude_slots", Some("5")).unwrap();
+        saved.set("claude_idle_secs", Some("60")).unwrap();
+        let running = resolve(saved).unwrap().effective;
+        assert_eq!(
+            (
+                running.claude_idle_secs,
+                running.claude_slots,
+                running.idle_session_secs
+            ),
+            (60, 5, 120)
+        );
+        saved.set("claude_idle_secs", Some("2701")).unwrap();
+        assert!(resolve(saved).is_err());
+        saved.set("claude_idle_secs", None).unwrap();
+        saved.set("claude_slots", Some("17")).unwrap();
+        assert!(resolve(saved).is_err());
+        saved.set("claude_slots", None).unwrap();
+        assert_eq!(resolve(saved).unwrap().effective, defaults);
+    }
+
+    #[test]
     fn staged_edits_preserve_other_overrides_and_reset_to_service_capacity() {
         let root = std::env::temp_dir().join(format!("lg-resources-{}", uuid::Uuid::new_v4()));
         let machine = Machine {

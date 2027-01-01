@@ -1,3 +1,4 @@
+import { recoveryApi } from "./recovery";
 import { backfillReader, LiveUpdates, type UpdateWindow } from "@/lib/liveUpdates";
 import { isLoopbackPage } from "@/lib/provider";
 import type { AssistantApi } from "@/types/assistant";
@@ -173,6 +174,7 @@ interface QuotaOptions {
 }
 
 export interface GatewayClient {
+  readonly recovery?: import("./recovery").RecoveryApi;
   readonly accounts?: AccountApi;
   readonly host?: HostRequest;
   readonly assistant?: AssistantApi;
@@ -331,6 +333,9 @@ export interface UsageRange {
 const RECONNECT_DELAY_MS = 2000;
 
 export class HttpGatewayClient implements GatewayClient {
+  readonly recovery = recoveryApi((path, method, body, signal) =>
+    this.request(path, { method, body, signal, headers: { "X-Liftgate-Client": "dashboard" }, cache: "no-store", redirect: "error" }),
+  );
   readonly demo = false;
   private readonly base: string;
   private readonly key: string;

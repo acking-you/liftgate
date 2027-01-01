@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use liftgate_headless_pty::{HeadlessPtyError, HeadlessPtySession, PtyEvent};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -19,7 +19,6 @@ const START: Duration = Duration::from_secs(20);
 const BANNER: Duration = Duration::from_secs(1);
 const PASTE: Duration = Duration::from_secs(45);
 const DELIVERY: Duration = Duration::from_secs(10);
-const RESPONSE: Duration = Duration::from_secs(600);
 const DRAIN: Duration = Duration::from_millis(100);
 
 pub struct Launch {
@@ -33,7 +32,7 @@ pub struct Launch {
     pub system: String,
     pub code_mode: bool,
     pub mcp: Option<(String, ToolObservations)>,
-    pub observation: watch::Sender<Option<Observation>>,
+    pub observation: std::sync::Arc<dyn Fn(Observation) + Send + Sync>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -50,12 +49,48 @@ pub enum Command {
 
 pub enum Event {
     Submitted,
-    Text(String),
+    Summary(String),
+    FinalSummary(String),
+    Text(String, crate::BodySource),
     Usage(crate::PromptUsage),
     Complete,
 }
 
+/// The lease and login are checked before exporting any caller history.
+/// Only a fresh UUID can be paired with an external transcript.
+pub struct Prepared {
+    launch: Launch,
+    version: crate::launch::Version,
+    checkpoint: Option<crate::Checkpoint>,
+    replay: Option<liftgate_recovery::Replay>,
+}
+
+impl Prepared {
+    pub fn launch(&self) -> &Launch {
+        &self.launch
+    }
+
+    pub fn prior_turns(&self) -> u64 {
+        self.checkpoint
+            .as_ref()
+            .map_or(0, crate::Checkpoint::prior_turns)
+    }
+
+    pub fn workspace(&self) -> &std::path::Path {
+        self.launch.installation.work_root()
+    }
+
+    pub fn fork(&mut self, replay: liftgate_recovery::Replay) -> Result<(), Error> {
+        if self.checkpoint.is_none() || self.prior_turns() > 0 || self.replay.is_some() {
+            return Err(Error::Resume);
+        }
+        self.replay = Some(replay);
+        Ok(())
+    }
+}
+
 pub struct Session {
+    forked: bool,
     pty: HeadlessPtySession,
     // Release the native UUID only after the PTY has shut down.
     checkpoint: Option<crate::Checkpoint>,
@@ -71,22 +106,34 @@ pub struct Session {
     observed_model: bool,
     mode_confirmed: bool,
     started: bool,
-    observation: watch::Sender<Option<Observation>>,
     transcript: crate::usage::Transcript,
+    usage_tap: crate::UsageTap,
+    usage_rx: mpsc::Receiver<crate::usage::Reply>,
     last_turn: Option<String>,
 }
 
 impl Session {
-    pub async fn start(launch: Launch) -> Result<Self, Error> {
-        let stop = launch.stop.clone();
+    pub async fn start(prepared: Prepared) -> Result<Self, Error> {
+        let stop = prepared.launch.stop.clone();
+        let login = prepared.launch.sign_in.clone();
         tokio::select! {
             biased;
             () = stop.cancelled() => Err(Error::Interrupted),
-            result = Self::open(launch) => result,
+            () = login.exhausted() => Err(Error::RateLimit),
+            result = Self::open(prepared) => result,
         }
     }
 
-    async fn open(launch: Launch) -> Result<Self, Error> {
+    pub async fn prepare(launch: Launch) -> Result<Prepared, Error> {
+        let stop = launch.stop.clone();
+        tokio::select! {
+            biased;
+            () = stop.cancelled()=>Err(Error::Interrupted),
+            result=Self::claim(launch)=>result,
+        }
+    }
+
+    async fn claim(launch: Launch) -> Result<Prepared, Error> {
         if !launch.model.starts_with("claude-")
             || launch.model.len() > 128
             || !launch
@@ -96,9 +143,37 @@ impl Session {
         {
             return Err(Error::Model);
         }
+        if !launch.sign_in.includes_fable()
+            && liftgate_types::provider::is_claude_fable(&launch.model)
+        {
+            return Err(Error::Model);
+        }
         let version = launch.installation.version().await?;
+        if version.patch < crate::launch::PAIR_56_PATCH
+            && matches!(
+                launch.model.as_str(),
+                "claude-opus-5-6" | "claude-sonnet-5-6"
+            )
+        {
+            return Err(Error::Model);
+        }
         let checkpoint =
             crate::Checkpoint::open(&launch, launch.sign_in.owner(), version.patch).await?;
+        Ok(Prepared {
+            launch,
+            version,
+            checkpoint,
+            replay: None,
+        })
+    }
+
+    async fn open(prepared: Prepared) -> Result<Self, Error> {
+        let Prepared {
+            launch,
+            version,
+            checkpoint,
+            replay,
+        } = prepared;
         let native = checkpoint
             .as_ref()
             .map_or_else(uuid::Uuid::new_v4, crate::Checkpoint::id);
@@ -110,10 +185,24 @@ impl Session {
             mode.enabled(),
             launch.stop.clone(),
             launch.mcp.as_ref().map(|(_, obs)| obs.clone()),
+            launch.observation.clone(),
         )?;
         let files = Files::create(mode, launch.installation.work_root()).await?;
         let config = files
-            .configure(&launch, &id, version, mode, &registration, resuming)
+            .configure(
+                &launch,
+                &id,
+                version,
+                mode,
+                &registration,
+                if resuming {
+                    files::Source::Resume
+                } else if let Some(seed) = &replay {
+                    files::Source::Fork(seed.file())
+                } else {
+                    files::Source::New
+                },
+            )
             .await?;
         // A cancelled launch cannot abort spawn_blocking. Keep the lease
         // with the PTY until the returned pair is adopted or dropped.
@@ -127,9 +216,18 @@ impl Session {
         let offset = checkpoint
             .as_ref()
             .map_or(0, crate::Checkpoint::prior_offset);
+        let (usage_tx, usage_rx) = mpsc::channel(1);
         let mut session = Self {
+            usage_tap: crate::UsageTap(usage_tx),
+            usage_rx,
+            forked: replay.is_some(),
             checkpoint,
-            transcript: crate::usage::Transcript::new(&launch.installation.home, &id, offset),
+            transcript: crate::usage::Transcript::new(
+                &launch.installation.home,
+                &id,
+                offset,
+                replay,
+            ),
             pty,
             files,
             id,
@@ -143,13 +241,20 @@ impl Session {
             observed_model: false,
             mode_confirmed: false,
             started: false,
-            observation: launch.observation,
             last_turn: None,
         };
         timeout(START, session.ready())
             .await
             .map_err(|_| Error::Setup)??;
         Ok(session)
+    }
+
+    pub fn usage_tap(&self) -> crate::UsageTap {
+        self.usage_tap.clone()
+    }
+
+    pub fn monitor(&self) -> crate::Monitor {
+        self.registration.monitor()
     }
 
     pub fn checkpoint(&self) -> Option<crate::Checkpoint> {
@@ -169,12 +274,7 @@ impl Session {
 
     fn observe(&mut self, event: Callback) -> Result<Option<Hook>, Error> {
         let model = match event {
-            Callback::Status { model, limits } => {
-                if let Some(limits) = limits {
-                    self.observation.send_replace(Some(limits));
-                }
-                Some(model.id)
-            }
+            Callback::Status { model, .. } => Some(model.id),
             Callback::Hook(Hook::SessionStart {
                 model,
                 transcript_path,
@@ -185,6 +285,14 @@ impl Session {
                     .as_ref()
                     .is_some_and(|c| c.prior_turns() > 0)
                     && source.as_deref() != Some("resume")
+                {
+                    return Err(Error::Resume);
+                }
+                if self.forked
+                    && (source.as_deref() != Some("fork")
+                        || !transcript_path
+                            .as_deref()
+                            .is_some_and(|p| self.transcript.accepts(p)))
                 {
                     return Err(Error::Resume);
                 }
@@ -212,7 +320,10 @@ impl Session {
                 }
                 Ok(())
             }
-            Some(PtyEvent::OutputOverflow { .. }) => Err(Error::Overflow),
+            Some(PtyEvent::OutputOverflow { limit }) => Err(Error::BufferLimit {
+                field: "unread terminal bytes or frames",
+                limit,
+            }),
             None => Err(Error::Closed),
         }
     }
@@ -257,6 +368,10 @@ impl Session {
     /// enqueues the bytes; it is never evidence that the CLI submitted them.
     async fn paste(&mut self, text: &str) -> Result<(), Error> {
         let bytes = format!("\x1b[200~{text}\x1b[201~");
+        self.write_paste(&bytes).await
+    }
+
+    async fn write_paste(&mut self, bytes: &str) -> Result<(), Error> {
         loop {
             match self
                 .sign_in
@@ -289,29 +404,38 @@ impl Session {
         images: Vec<Image>,
     ) -> Result<input::Expected, Error> {
         self.ready().await?;
-        let (labels, paths) = self.paste_images(images).await?;
-        let normalized = if !paths.is_empty() && text.trim().is_empty() {
+        let normalized = if !images.is_empty() && text.trim().is_empty() {
             "[User attached images]".to_owned()
         } else {
             input::normalize(text)?
         };
-        let mut remaining = normalized.as_str();
+        let (labels, paths) = self.paste_images(images).await?;
+        let monitor = self.monitor();
+        monitor.paste();
+        let marker = input::repeated_end(&normalized);
+        let mut remaining = marker.unwrap_or(&normalized);
+        let large = normalized.len() > 64 * 1024;
+        let mut batch = String::new();
         while !remaining.is_empty() {
-            let (part, next) = input::chunk(remaining);
-            self.paste(part).await?;
-            remaining = next;
+            let before = remaining.len();
+            remaining = input::paste_batch(remaining, &mut batch, large);
+            self.write_paste(&batch).await?;
+            monitor.wrote(
+                before - remaining.len(),
+                remaining.is_empty() && marker.is_none(),
+            );
+        }
+        if let Some(pending) = marker {
+            self.wait_for_suffix(pending, None).await?;
+            self.paste(">").await?;
+            monitor.wrote(1, true);
         }
         if normalized.ends_with('\\') {
             self.paste(" ").await?;
         }
         self.drain(DRAIN).await?;
-        while !self.screen.has_suffix(&normalized) {
-            if self.screen.dialog() {
-                return Err(Error::Unexpected);
-            }
-            let output = self.pty.next_event().await;
-            self.output(output)?;
-        }
+        self.wait_for_suffix(&normalized, marker).await?;
+        monitor.visible();
         Ok(input::Expected {
             text: normalized,
             labels,
@@ -319,17 +443,41 @@ impl Session {
         })
     }
 
+    async fn wait_for_suffix(&mut self, expected: &str, stale: Option<&str>) -> Result<(), Error> {
+        while !self.screen.has_suffix(expected, stale) {
+            if self.screen.dialog() {
+                return Err(Error::Unexpected);
+            }
+            let output = self.pty.next_event().await;
+            self.output(output)?;
+        }
+        Ok(())
+    }
+
     async fn paste_images(&mut self, images: Vec<Image>) -> Result<(String, String), Error> {
         if images.is_empty() {
             return Ok(Default::default());
         }
-        if images.len() > 16 {
-            return Err(Error::Overflow);
+        if images.len() > input::MAX_IMAGES {
+            return Err(Error::InputLimit {
+                field: "image count",
+                actual: images.len(),
+                limit: input::MAX_IMAGES,
+            });
+        }
+        let bytes = images
+            .iter()
+            .fold(0usize, |n, img| n.saturating_add(img.data.len()));
+        if bytes > input::MAX_IMAGE_BYTES {
+            return Err(Error::InputLimit {
+                field: "encoded image bytes",
+                actual: bytes,
+                limit: input::MAX_IMAGE_BYTES,
+            });
         }
         let mut labels = String::new();
         let mut paths = String::new();
         let scratch = self.files.images().await?;
-        let mut bytes = 0;
         for image in images {
             let ext = match image.media_type.as_str() {
                 "image/png" => "png",
@@ -338,10 +486,6 @@ impl Session {
                 "image/gif" => "gif",
                 _ => return Err(Error::Input),
             };
-            bytes += image.data.len();
-            if bytes > 24 * 1024 * 1024 {
-                return Err(Error::Overflow);
-            }
             let path = scratch
                 .path()
                 .join(format!("{}.{}", uuid::Uuid::new_v4(), ext));
@@ -401,8 +545,12 @@ impl Session {
         let mut active = false;
         let mut submitted = false;
         let mut display = Display::default();
-        let mut deadline = Instant::now() + RESPONSE;
+        let mut output = crate::public_output::PublicOutput::default();
+        let mut poll = tokio::time::interval(Duration::from_millis(30));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut deadline = Instant::now() + crate::RESPONSE_TIMEOUT;
         let cancel = self.stop.clone();
+        let monitor = self.monitor();
         loop {
             let stop = display.deadline();
             tokio::select! {
@@ -417,21 +565,44 @@ impl Session {
                     if active { self.interrupt().await; }
                     return Err(Error::Interrupted);
                 }
+                Some(reply) = self.usage_rx.recv() => {
+                    let sample = if submitted && !reply.tx.is_closed()
+                        && let Some(prompt) = self.registration.output_prompt() {
+                        self.transcript.tool_sample(&prompt, reply.ids).await
+                    } else {
+                        None
+                    };
+                    self.transcript.deliver(reply.tx, sample);
+                }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Submit {text,images}) if !active => {
-                        let expected = tokio::select! {
+                        monitor.start();
+                        let login = self.sign_in.clone();
+                        let prepared = tokio::select! {
                             biased;
-                            () = cancel.cancelled() => return Err(Error::Interrupted),
-                            result = timeout(PASTE, self.prepare_input(&text, images)) => result.map_err(|_| Error::Delivery)??,
+                            () = cancel.cancelled() => {
+                                monitor.prepared(false);
+                                return Err(if self.registration.failed(){ Error::Delivery } else { Error::Interrupted });
+                            },
+                            () = login.exhausted() => {
+                                monitor.prepared(false);
+                                return Err(Error::RateLimit);
+                            },
+                            result = timeout(PASTE, self.prepare_input(&text, images)) => result,
                         };
+                        monitor.prepared(prepared.is_err());
+                        let expected=prepared.map_err(|_| Error::PrepareTimeout)??;
                         if cancel.is_cancelled() || commands.is_closed() || !commands.is_empty() || events.is_closed() {
                             return Err(Error::Closed);
                         }
                         if self.screen.dialog() { return Err(Error::Unexpected); }
                         let guard = self.checkpoint.as_ref().and_then(crate::Checkpoint::tool_guard);
+                        output=self.transcript.output(self.registration.pending_reader()).await;
+                        if cancel.is_cancelled() || commands.is_closed() || !commands.is_empty() || events.is_closed(){return Err(Error::Closed);}
                         self.registration.expect(expected, guard);
                         // One attempt. Never send a second Enter on a missing acknowledgement.
                         self.sign_in.deliver(|| self.pty.write_bytes(b"\r"))??;
+                        monitor.entered();
                         active = true;
                         deadline = Instant::now()+DELIVERY;
                     }
@@ -445,16 +616,41 @@ impl Session {
                     let Some(hook) = self.observe(event.ok_or(Error::Closed)?)? else { continue };
                     match hook {
                         Hook::UserPromptSubmit { .. } if active && !submitted => {
+                            monitor.acknowledged();
                             submitted = true;
-                            deadline = Instant::now()+RESPONSE;
+                            output.confirm(self.registration.output_prompt());
+                            poll.reset();
+                            deadline = Instant::now()+crate::RESPONSE_TIMEOUT;
                             send(&events, Event::Submitted)?;
                         }
                         Hook::MessageDisplay {turn_id, message_id,index,delta,done} if submitted => {
                             if self.last_turn.as_ref() == Some(&turn_id) { continue; }
                             let text = display.append(turn_id,message_id,index,delta,done)?;
-                            if !text.is_empty() { send(&events, Event::Text(text))?; }
+                            if !text.is_empty() {
+                                if output.before_text() {
+                                    let summary=tokio::select!{
+                                        biased;
+                                        ()=cancel.cancelled()=>continue,
+                                        cmd = commands.recv() => {
+                                            if matches!(cmd,Some(Command::Submit {..})){return Err(Error::Unexpected);}
+                                            self.interrupt().await;
+                                            return Err(Error::Interrupted);
+                                        }
+                                        summary=output.before_display()=>summary,
+                                    };
+                                    if let Some(summary)=summary && !cancel.is_cancelled(){
+                                        send(&events,Event::Summary(summary))?;
+                                    }
+                                    output.displayed();
+                                }
+                                if !cancel.is_cancelled(){send(&events, Event::Text(text,crate::BodySource::Display))?;}
+                            }
                         }
-                        Hook::PreToolUse {..} if submitted => {}
+                        Hook::PreToolUse {tool_name, ..} if submitted => {
+                            if tool_name.strip_prefix("mcp__lg__") != Some(liftgate_recovery::READ_TOOL) {
+                                output.tool();
+                            }
+                        }
                         Hook::Stop {last_assistant_message} if submitted => display.stop(last_assistant_message),
                         Hook::StopFailure {error,error_details} => return Err(failure(&error, error_details.as_deref())),
                         Hook::Interrupt => return Err(Error::Interrupted),
@@ -463,32 +659,57 @@ impl Session {
                 }
                 () = sleep_until(stop.unwrap_or(deadline)), if active => {
                     if stop.is_none() {
+                        // One CLI prompt can span many client tool exchanges.
+                        // Neither terminal output nor an unacknowledged prompt renews it.
+                        if submitted && let Some(next) = self.registration.response_extension(Instant::now()) {
+                            deadline = next;
+                            continue;
+                        }
                         self.interrupt().await;
-                        return Err(if submitted {Error::Timeout} else {Error::Delivery});
+                        if submitted {return Err(Error::Timeout);}
+                        monitor.refused(liftgate_recovery::DeliveryIssue::AckTimeout);
+                        return Err(Error::AckTimeout);
                     }
-                    let (turn, suffix) = std::mem::take(&mut display).finish()?;
+                    if let Some(summary)=output.next().await && !cancel.is_cancelled(){send(&events,Event::Summary(summary))?;}
+                    let finished = std::mem::take(&mut display);
+                    let (turn, suffix, source) = finished.finish(output.completion())?;
                     self.last_turn = turn;
                     let prompt = self.registration.finish();
                     active = false;
                     submitted = false;
-                    if !suffix.is_empty() { send(&events, Event::Text(suffix))?; }
+                    if !suffix.is_empty() { send(&events, Event::Text(suffix,source))?; }
                     if let Some(prompt) = prompt
-                        && let Some(usage) = self.transcript.usage(&prompt).await {
-                        send(&events,Event::Usage(usage))?;
+                        && let Some(crate::UsageSample::New(u)) = self.transcript.sample(&prompt, true).await {
+                        send(&events, Event::Usage(u))?;
+                    }
+                    if !cancel.is_cancelled()
+                        && let Some(summary) = std::mem::take(&mut output).final_summary(&finished).await
+                        && !cancel.is_cancelled() && commands.is_empty() && !commands.is_closed()
+                    {
+                        send(&events, Event::FinalSummary(summary))?;
                     }
                     if let Some(checkpoint) = &self.checkpoint {
                         checkpoint.completed(self.transcript.take_seal());
                     }
                     send(&events, Event::Complete)?;
                 }
-                output = self.pty.next_event() => self.output(output)?,
+                _ = poll.tick(), if submitted && output.active() => {
+                    if let Some(summary)=output.next().await && !cancel.is_cancelled(){send(&events,Event::Summary(summary))?;}
+                }
+                incoming = self.pty.next_event() => self.output(incoming)?,
             }
         }
     }
 }
 
 fn send(events: &mpsc::Sender<Event>, event: Event) -> Result<(), Error> {
-    events.try_send(event).map_err(|_| Error::Overflow)
+    events.try_send(event).map_err(|err| match err {
+        mpsc::error::TrySendError::Full(_) => Error::BufferLimit {
+            field: "pending driver events",
+            limit: events.max_capacity(),
+        },
+        mpsc::error::TrySendError::Closed(_) => Error::Closed,
+    })
 }
 
 fn failure(kind: &str, details: Option<&str>) -> Error {

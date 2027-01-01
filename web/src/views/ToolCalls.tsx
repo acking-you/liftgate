@@ -236,7 +236,7 @@ function CallRow({
             <span>{formatBytes(rec.input_bytes)}</span>
             <span className="text-fg-4"> → </span>
             <span className={rec.output_bytes > 9600 ? "font-medium text-fg" : undefined}>
-              {formatBytes(rec.output_bytes)}
+              {pending ? (rec.route === "client_roundtrip" || unwrapped ? m.tools.inspector.awaiting : "—") : rec.status === "abandoned" && !rec.output_bytes ? "—" : formatBytes(rec.output_bytes)}
             </span>
           </>
         )}
@@ -245,8 +245,10 @@ function CallRow({
         {pending ? (
           <span className="inline-flex items-center gap-1 text-accent">
             <LoaderCircle className="lg-spin h-3 w-3" />
-            {t.running}
+            {rec.client_wait ? m.tools.clientWait.pending : t.running}
           </span>
+        ) : rec.client_wait && rec.status === "abandoned" ? (
+          <span className="text-warn" title={m.tools.clientWait.missing}>{m.tools.status.abandoned}</span>
         ) : (
           <Latency ms={rec.duration_ms} kind="tool" />
         )}

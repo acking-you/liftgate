@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use liftgate_state_file::{StateFileError, read_json_bounded, update_json_private_bounded};
 use tokio_util::sync::CancellationToken;
@@ -14,12 +14,21 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use crate::Error;
 
 const MAX_PROBE_BYTES: u64 = 16 * 1024;
+pub(crate) const PAIR_56_PATCH: u32 = 354;
+
+/// Non-secret capabilities derived from the official CLI.
+#[derive(Clone, Copy)]
+pub struct CatalogSupport {
+    pub current_pair: bool,
+    pub includes_fable: bool,
+}
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(crate) struct Account {
     pub signed_in: bool,
     pub identity: Option<[u8; 32]>,
+    includes_fable: bool,
 }
 
 /// Shared by all PTYs for a particular observed login. Revocation also
@@ -27,15 +36,43 @@ pub(crate) struct Account {
 #[derive(Clone)]
 pub struct SignIn(Arc<Access>);
 
-struct Access {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Subscription {
     owner: Option<[u8; 32]>,
+    includes_fable: bool,
+}
+
+struct Access {
+    subscription: Subscription,
     stop: CancellationToken,
     submission: Mutex<()>,
+    exhausted: tokio::sync::watch::Sender<Option<(u64, liftgate_recovery::Failure)>>,
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
 }
 
 impl SignIn {
+    fn new(subscription: Subscription) -> Self {
+        Self(Arc::new(Access {
+            subscription,
+            stop: CancellationToken::new(),
+            submission: Mutex::new(()),
+            exhausted: tokio::sync::watch::channel(None).0,
+        }))
+    }
+
     pub fn owner(&self) -> Option<[u8; 32]> {
-        self.0.owner
+        self.0.subscription.owner
+    }
+
+    pub fn includes_fable(&self) -> bool {
+        self.0.subscription.includes_fable
     }
 
     pub fn child(&self) -> CancellationToken {
@@ -55,32 +92,66 @@ impl SignIn {
             () = self.0.stop.cancelled() => return Err(Error::SignInChanged),
             identity = installation.owner(id) => identity,
         };
-        if current.is_ok_and(|owner| owner == self.owner()) && !self.revoked() {
+        if current.is_ok_and(|subscription| subscription == self.0.subscription) && !self.revoked()
+        {
             return Ok(());
         }
         self.revoke();
         Err(Error::SignInChanged)
     }
 
-    /// Never hold this across an await. Only the actual handoff belongs here.
-    pub fn deliver<T>(&self, send: impl FnOnce() -> T) -> Result<T, Error> {
-        let _guard = self
-            .0
+    fn submission(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.0
             .submission
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The authenticated status hook and the actual handoff share one
+    /// ordering, even when they belong to different terminals of this login.
+    pub fn pause_submissions(&self, reset_ms: u64, reason: liftgate_recovery::Failure) {
+        let _guard = self.submission();
+        if !self.revoked() {
+            self.0.exhausted.send_if_modified(|current| {
+                if current.is_some_and(|(until, _)| until >= reset_ms) {
+                    return false;
+                }
+                *current = Some((reset_ms, reason));
+                true
+            });
+        }
+    }
+
+    pub fn blocked(&self, now_ms: u64) -> Option<(u64, liftgate_recovery::Failure)> {
+        self.0
+            .exhausted
+            .borrow()
+            .filter(|(until, _)| *until > now_ms)
+    }
+
+    // Only race this with pre-submission work. A submitted turn may still
+    // finish, including the turn which consumed the last available credit.
+    pub async fn exhausted(&self) {
+        let mut rx = self.0.exhausted.subscribe();
+        let _ = rx
+            .wait_for(|v| v.is_some_and(|(until, _)| until > unix_ms()))
+            .await;
+    }
+
+    /// Never hold this across an await. Only the actual handoff belongs here.
+    pub fn deliver<T>(&self, send: impl FnOnce() -> T) -> Result<T, Error> {
+        let _guard = self.submission();
         if self.revoked() {
             return Err(Error::SignInChanged);
+        }
+        if self.blocked(unix_ms()).is_some() {
+            return Err(Error::RateLimit);
         }
         Ok(send())
     }
 
     fn revoke(&self) {
-        let _guard = self
-            .0
-            .submission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.submission();
         self.0.stop.cancel();
     }
 }
@@ -107,6 +178,18 @@ impl Login {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Last verified identity for passive quota display only. A turn must
+    /// still call `verify` before it uses the account or session history.
+    #[must_use]
+    pub fn verified_owner(&self) -> Option<[u8; 32]> {
+        let state = self.state();
+        let last = state.last.as_ref()?;
+        if state.retired || last.revoked() {
+            return None;
+        }
+        last.owner()
+    }
+
     pub fn retire(&self) {
         let mut state = self.state();
         state.retired = true;
@@ -122,6 +205,7 @@ impl Login {
         installation: &Installation,
         id: &str,
         on_change: impl FnOnce(),
+        on_login: impl FnOnce(CatalogSupport),
     ) -> Result<SignIn, Error> {
         let checks = self.state().checks;
         let _checking = self.checking.lock().await;
@@ -138,32 +222,35 @@ impl Login {
             }
         }
         let observed = installation.owner(id).await;
+        let previous = {
+            let mut state = self.state();
+            if state.retired {
+                return Err(Error::SignInChanged);
+            }
+            state.checks = state.checks.wrapping_add(1);
+            if let Some(last) = &state.last
+                && !last.revoked()
+                && last.owner().is_some()
+                && observed.as_ref().is_ok_and(|s| *s == last.0.subscription)
+            {
+                return Ok(last.clone());
+            }
+            state.last.take()
+        };
+        if let Some(last) = previous {
+            last.revoke();
+            on_change();
+        }
+        let sign_in = SignIn::new(observed?);
+        let version = installation.version().await?;
+        on_login(CatalogSupport {
+            current_pair: version.patch >= PAIR_56_PATCH,
+            includes_fable: sign_in.includes_fable(),
+        });
         let mut state = self.state();
         if state.retired {
             return Err(Error::SignInChanged);
         }
-        state.checks = state.checks.wrapping_add(1);
-        if let Some(last) = state.last.take() {
-            if !last.revoked()
-                && last.owner().is_some()
-                && observed.as_ref().is_ok_and(|owner| *owner == last.owner())
-            {
-                state.last = Some(last.clone());
-                return Ok(last);
-            }
-            last.revoke();
-            drop(state);
-            on_change();
-            state = self.state();
-            if state.retired {
-                return Err(Error::SignInChanged);
-            }
-        }
-        let sign_in = SignIn(Arc::new(Access {
-            owner: observed?,
-            stop: CancellationToken::new(),
-            submission: Mutex::new(()),
-        }));
         state.last = Some(sign_in.clone());
         Ok(sign_in)
     }
@@ -294,6 +381,7 @@ impl Installation {
             env.push(("HTTPS_PROXY".into(), proxy.clone()));
             env.push(("HTTP_PROXY".into(), proxy.clone()));
         }
+        let tool_timeout = crate::MCP_TIMEOUT.as_millis().to_string();
         env.extend(
             [
                 ("TERM", "xterm-256color"),
@@ -310,7 +398,8 @@ impl Installation {
                 ("DISABLE_AUTO_COMPACT", "1"),
                 ("ENABLE_TOOL_SEARCH", "false"),
                 ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
-                ("MCP_TOOL_TIMEOUT", "300000"),
+                ("MCP_TOOL_TIMEOUT", tool_timeout.as_str()),
+                ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", tool_timeout.as_str()),
             ]
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
         );
@@ -347,7 +436,10 @@ impl Installation {
         timeout(PROBE_TIMEOUT, async {
             let mut bytes = Vec::new();
             if stdout.read_to_end(&mut bytes).await? > MAX_PROBE_BYTES as usize {
-                return Err(Error::Overflow);
+                return Err(Error::BufferLimit {
+                    field: "probe bytes",
+                    limit: MAX_PROBE_BYTES as usize,
+                });
             }
             Ok(child.wait().await?.success().then_some(bytes))
         })
@@ -402,20 +494,39 @@ impl Installation {
         Ok(true)
     }
 
-    async fn owner(&self, id: &str) -> Result<Option<[u8; 32]>, Error> {
+    /// The CLI reports a subscription tier, not a complete provider model list.
+    /// Unknown and seat-dependent plans use the common subscription menu.
+    pub async fn catalog_support(&self) -> Result<CatalogSupport, Error> {
+        let version = self.version().await?;
         let account = self.account().await?;
         if !account.signed_in {
             return Err(Error::Auth);
         }
-        let Some(identity) = account.identity else {
-            return Ok(None);
+        Ok(CatalogSupport {
+            current_pair: version.patch >= PAIR_56_PATCH,
+            includes_fable: account.includes_fable,
+        })
+    }
+
+    async fn owner(&self, id: &str) -> Result<Subscription, Error> {
+        let account = self.account().await?;
+        if !account.signed_in {
+            return Err(Error::Auth);
+        }
+        let owner = if let Some(identity) = account.identity {
+            Some(crate::resume::digest([
+                id.as_bytes(),
+                self.home.as_os_str().as_encoded_bytes(),
+                &self.epoch(false).await?,
+                &identity,
+            ]))
+        } else {
+            None
         };
-        Ok(Some(crate::resume::digest([
-            id.as_bytes(),
-            self.home.as_os_str().as_encoded_bytes(),
-            &self.epoch(false).await?,
-            &identity,
-        ])))
+        Ok(Subscription {
+            owner,
+            includes_fable: account.includes_fable,
+        })
     }
 
     async fn account(&self) -> Result<Account, Error> {
@@ -424,6 +535,7 @@ impl Installation {
         struct Status {
             logged_in: bool,
             auth_method: Option<String>,
+            subscription_type: Option<String>,
             config_directory: Option<PathBuf>,
             email: Option<String>,
             org_id: Option<String>,
@@ -448,9 +560,13 @@ impl Installation {
             .zip(status.org_id)
             .filter(|(email, org)| signed_in && !email.is_empty() && !org.is_empty())
             .map(|pair| crate::resume::digest([pair.0.as_bytes(), pair.1.as_bytes()]));
+        let includes_fable = status.subscription_type.as_deref().is_some_and(|plan| {
+            plan.eq_ignore_ascii_case("max") || plan.eq_ignore_ascii_case("ultra")
+        });
         Ok(Account {
             signed_in,
             identity,
+            includes_fable,
         })
     }
 

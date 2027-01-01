@@ -233,6 +233,8 @@ impl CodexReply {
 pub(super) struct AttachedGrokMcpState {
     pub(super) handle: Arc<McpSessionHandle>,
     pub(super) parked_calls: Vec<ParkedMcpCall>,
+    pub(super) waiting: Option<liftgate_recovery::Waiting>,
+    pub(super) client_wait: Option<crate::tool_calls::ClientWaitLease>,
     pub(super) serial: bool,
 }
 
@@ -303,6 +305,16 @@ fn history_error(err: liftgate_spill::HistoryError) -> StatefulRpcError {
         code: -32000,
         message: err.to_string(),
     }
+}
+
+fn import_images(images: Vec<liftgate_recovery::Image>) -> Vec<StatefulInputImage> {
+    images
+        .into_iter()
+        .map(|item| StatefulInputImage {
+            media_type: item.media_type,
+            data: item.data,
+        })
+        .collect()
 }
 
 fn render_stateful_prompt(
@@ -519,6 +531,7 @@ fn extract_resumed_tool_outputs(
 )]
 pub(super) async fn drive_stateful_session_step<F, Fut>(
     checkout: StatefulCheckout,
+    recovery: Option<&liftgate_recovery::Session>,
     pool: &StatefulSessionPool,
     shared_process: Option<&ProcessKey>,
     spawn_cfg: &StdioSpawnConfig,
@@ -627,10 +640,44 @@ where
             req.messages.last().map_or(&[], std::slice::from_ref),
         )
     };
+    use liftgate_recovery::{Failure, Method as RecoveryMethod, Reuse, Stage, Trigger};
+    let reject_import = |why: Failure| {
+        use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
+        if let Some(session) = recovery {
+            session.fail(why);
+        }
+        let (kind,message)=match why {
+            Failure::ContextLimit => (UpstreamFailure::ContextOverflow,"Claude Code transcript exceeds the model context budget (including output reserve)".into()),
+            Failure::AttachmentLimit => (UpstreamFailure::InvalidRequest,"Claude Code requires up to 16 images and 24 MiB of encoded image data. Current attachments cannot fit losslessly. The prompt was not submitted".into()),
+            Failure::InputLimit => (UpstreamFailure::InvalidRequest,"Claude Code prompt exceeds the normalized 1 MiB input limit. The prompt was not submitted".into()),
+            _ => (UpstreamFailure::InvalidRequest,format!("Claude Code could not import history ({why})")),
+        };
+        StatefulRpcError::Upstream {
+            kind,
+            message,
+            refusal: None,
+        }
+    };
+    let expired = matches!(checkout, StatefulCheckout::ExpiredToolHistory(_));
+    let importing = expired || matches!(checkout, StatefulCheckout::ExternalToolHistory);
+    let auxiliary_history = importing && req.auxiliary_task.is_some();
     let ambiguous = matches!(checkout, StatefulCheckout::Ambiguous);
+    let skip_resume = importing || ambiguous;
+    if let Some(session) = recovery {
+        match checkout {
+            StatefulCheckout::ResumedSuspended { .. } => session.classify(Stage::P0),
+            StatefulCheckout::WarmIdle { .. } => session.classify(Stage::P1),
+            StatefulCheckout::ExternalToolHistory | StatefulCheckout::ExpiredToolHistory(_) => {
+                session.classify(Stage::P2)
+            }
+            StatefulCheckout::Rejected(_) => session.fail(Failure::InvalidBatch),
+            _ => {}
+        }
+    }
     if !checkout.is_cold() {
         before_submission()?;
     }
+    let mut retired_claim = None;
     match checkout {
         StatefulCheckout::Rejected(reason) => {
             return Err(StatefulRpcError::Upstream {
@@ -650,6 +697,30 @@ where
                 || conv_msgs.get(delta_start..).unwrap_or(&[]),
                 std::slice::from_ref,
             );
+            let prepared = if let Some(trace) = recovery {
+                let mut transfer = claude_input::plan(delta_slice, Trigger::Live);
+                transfer.method = RecoveryMethod::LiveTool;
+                transfer.reuse = Reuse::AwaitingTool;
+                transfer.pruned_prefix_images = session.pruned_prefix_images();
+                transfer.matched_messages = delta_start;
+                if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    checkpoint,
+                    monitor,
+                    ..
+                } = &session.handle
+                {
+                    if let Some(c) = checkpoint {
+                        trace.bind(c.reference());
+                    }
+                    monitor.attach(trace);
+                }
+                let prepared = claude_input::prepare(delta_slice, &mut transfer).await;
+                trace.transfer(transfer);
+                prepared.map_err(reject_import)?
+            } else {
+                std::borrow::Cow::Borrowed(delta_slice)
+            };
+            let delta_slice = prepared.as_ref();
             // Grok gets each reply on its own, and each may have so many bytes.
             let own_limit = match dialect {
                 StatefulDialect::GrokAcp => Some(grok::MAX_RESULT_BYTES),
@@ -709,6 +780,7 @@ where
                 take_calls_from(Some(Arc::clone(&attached.handle)));
 
                 let parked_len = attached.parked_calls.len();
+                let mut claude_replies = Vec::new();
                 for (idx, parked) in attached.parked_calls.drain(..).enumerate() {
                     let target_stem = normalize_tool_call_stem(&parked.call_id);
                     let matched = tool_outputs
@@ -794,17 +866,39 @@ where
                             mime_type: img.media_type.clone(),
                         });
                     }
-                    let send = || parked.reply_tx.send(McpToolCallReply { content, is_error });
-                    if let Some(access) = claude {
-                        use liftgate_provider_stateful::claude::failure;
-                        access
-                            .login
-                            .deliver(send)
-                            .map_err(failure)?
-                            .map_err(|_| failure(liftgate_claude_tui::Error::Closed))?;
+                    let reply = McpToolCallReply { content, is_error };
+                    if claude.is_some() {
+                        claude_replies.push((parked.reply_tx, reply));
                     } else {
-                        let _ = send();
+                        let _ = parked.reply_tx.send(reply);
                     }
+                }
+                // A quota change must not split one batch of parallel results.
+                // Finish all async rendering before taking the handoff lock.
+                if let Some(access) = claude
+                    && !claude_replies.is_empty()
+                {
+                    use liftgate_provider_stateful::claude::failure;
+                    access
+                        .login
+                        .deliver(|| {
+                            claude_replies
+                                .into_iter()
+                                .try_for_each(|(tx, reply)| tx.send(reply).map_err(|_| ()))
+                        })
+                        .map_err(failure)?
+                        .map_err(|()| failure(liftgate_claude_tui::Error::Closed))?;
+                }
+                if parked_len != 0
+                    && let Some(tools) = &attached.handle.claude_observations
+                {
+                    tools.client_progress(tokio::time::Instant::now());
+                }
+                if let Some(mut hold) = attached.waiting.take() {
+                    hold.resumed();
+                }
+                if let Some(session) = recovery {
+                    session.accepted().await;
                 }
             }
 
@@ -867,8 +961,29 @@ where
                 checkpoint.next_prompt(claude_prompt());
             }
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
+            let mut transfer = claude_input::plan(delta_slice, Trigger::Live);
+            transfer.method = RecoveryMethod::LivePrefix;
+            transfer.reuse = Reuse::ExactPrefix;
+            transfer.matched_messages = delta_start;
+            if let (
+                Some(trace),
+                liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    checkpoint: Some(c),
+                    ..
+                },
+            ) = (recovery, &session.handle)
+            {
+                trace.bind(c.reference());
+            }
+            let delta = if let Some(trace) = recovery {
+                let prepared = claude_input::prepare(delta_slice, &mut transfer).await;
+                trace.transfer(transfer);
+                prepared.map_err(reject_import)?
+            } else {
+                std::borrow::Cow::Borrowed(delta_slice)
+            };
             let (mut delta_text, delta_images) =
-                format_stateful_prompt_slice(delta_slice, delta_start, history, false).await?;
+                format_stateful_prompt_slice(&delta, delta_start, history, false).await?;
             apply_step_choice(
                 &mut delta_text,
                 tool_choice,
@@ -876,6 +991,21 @@ where
                 handle.map(Arc::as_ref),
                 dynamic_name,
             );
+            if let Some(trace) = recovery {
+                if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                    monitor,
+                    ..
+                } = &session.handle
+                {
+                    monitor.attach(trace);
+                }
+                transfer.prompt_bytes = liftgate_claude_tui::normalized_bytes(&delta_text);
+                transfer.normalized_bytes = transfer.prompt_bytes;
+                trace.transfer(transfer);
+                if transfer.prompt_bytes > transfer.input_limit {
+                    return Err(reject_import(Failure::InputLimit));
+                }
+            }
             match execute_session_turn_step(
                 &session.peer,
                 &mut session.handle,
@@ -910,9 +1040,65 @@ where
                 }
             }
         }
-        StatefulCheckout::ColdNew | StatefulCheckout::Ambiguous => {}
+        StatefulCheckout::ColdNew
+        | StatefulCheckout::ExternalToolHistory
+        | StatefulCheckout::Ambiguous => {}
+        StatefulCheckout::ExpiredToolHistory(claim) => retired_claim = Some(claim),
     }
 
+    // A completed foreign batch cannot match an outstanding native tool.
+    // Validate it before launching a process. For ordinary cold starts, wait
+    // for the verified native checkpoint before choosing delta or full import.
+    let paste_limit = recovery.map_or(
+        liftgate_claude_tui::MAX_INPUT,
+        liftgate_recovery::Session::paste_limit,
+    );
+    let mut transfer = claude_input::plan(
+        conv_msgs,
+        if importing {
+            Trigger::ExternalTools
+        } else {
+            Trigger::Ordinary
+        },
+    );
+    transfer.paste_limit = paste_limit;
+    transfer.reuse = if auxiliary_history {
+        Reuse::AuxiliaryHistory
+    } else if expired {
+        Reuse::ExpiredToolResults
+    } else if importing {
+        Reuse::ForeignResults
+    } else if ambiguous {
+        Reuse::Ambiguous
+    } else if conv_msgs.len() > 1 {
+        Reuse::NoCheckpoint
+    } else {
+        Reuse::FirstTurn
+    };
+    let (_, safe_window) = liftgate_types::provider::context_limits_for_driver(
+        model_id.as_str(),
+        ProviderDriverKind::ClaudeCode,
+    );
+    let system_bytes = if recovery.is_some() {
+        system_instructions
+            .map_or(0, str::len)
+            .saturating_add(serde_json::to_vec(&req.client_tools).map_or(0, |v| v.len()))
+    } else {
+        0
+    };
+    let budget = liftgate_recovery::History {
+        messages: &[],
+        tools: &req.client_tools,
+        system_bytes,
+        context_tokens: safe_window,
+        // Import has an independent file and model budget. Only the short
+        // verified bootstrap goes through the terminal for large requests.
+        input_bytes: 32 * 1024 * 1024,
+        output_tokens: req.max_output_tokens.unwrap_or(8192),
+    };
+    if !importing && let Some(session) = recovery {
+        session.classify(Stage::Fresh);
+    }
     // Render cold history only when a new session will actually receive it.
     cold_attempt.store(true, Ordering::Relaxed);
     if let Some(history) = history {
@@ -932,6 +1118,21 @@ where
     let mut prior_turns = 0;
     let mut start = 0;
     let mut mcp_servers = Vec::new();
+    // The native CLI discovers tools at startup. Include the private reader
+    // only for a possible large handoff, even if the client has no tools.
+    // It has no readable data unless the P2 branch arms it after checkout.
+    let reader_candidate = if recovery.is_some() {
+        let (preview, _, _) = render_stateful_prompt(conv_msgs, true, archive_cells);
+        importing
+            || liftgate_claude_tui::normalized_bytes(&preview) >= paste_limit.saturating_sub(8192)
+    } else {
+        false
+    };
+    let fresh_mcp_catalog = if reader_candidate {
+        Some(fresh_mcp_catalog.unwrap_or_default())
+    } else {
+        fresh_mcp_catalog
+    };
     let mut awaited_catalog = None;
     let mut claude_tools = None;
     let spare_catalog = shared_process.and_then(|_| fresh_mcp_catalog.clone());
@@ -943,6 +1144,20 @@ where
                     claude_control()?,
                     cat.wire_tools.iter().map(|tool| tool.name.clone()),
                 );
+                let observations = if reader_candidate {
+                    if cat
+                        .wire_tools
+                        .iter()
+                        .any(|t| t.name == liftgate_recovery::READ_TOOL)
+                    {
+                        return Err(reject_import(Failure::ReaderUnavailable));
+                    }
+                    let trace =
+                        recovery.ok_or_else(|| reject_import(Failure::ReaderUnavailable))?;
+                    observations.with_history(trace.reader())
+                } else {
+                    observations
+                };
                 let (handle, ready) = mcp_srv.register_claude_session(cat, observations.clone());
                 awaited_catalog = Some(ready);
                 claude_tools = Some(observations);
@@ -1056,19 +1271,37 @@ where
                     .clone();
                 let access =
                     claude.ok_or_else(|| claude::failure(liftgate_claude_tui::Error::Isolation))?;
-                let reservation = pool.reserve_claude(provider_id).await.ok_or_else(|| StatefulRpcError::Upstream {
+                let stop = claude_control()?;
+                let limits = liftgate_resource_budget::limits();
+                let grace = if limits.claude_slots > 0
+                    && limits.max_active_turns > 1
+                    && limits.max_queued_turns > 0
+                {
+                    Duration::from_secs(limits.queue_timeout_secs).min(Duration::from_millis(1200))
+                } else {
+                    Duration::ZERO
+                };
+                let lease = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => return Err(claude::failure(liftgate_claude_tui::Error::Interrupted)),
+                    () = access.login.exhausted() => return Err(claude::failure(liftgate_claude_tui::Error::RateLimit)),
+                    reserved = pool.reserve_claude_until(provider_id,grace) => reserved,
+                };
+                let reservation = lease.ok_or_else(|| {
+                    if let Some(trace)=recovery {trace.fail(Failure::InstanceBusy);}
+                    StatefulRpcError::Upstream {
                     kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::Unavailable,
-                    message:"Claude Code is busy. Finish an active turn before starting another session.".into(),
+                    message:"Claude Code is busy. Running turns and pending tool results occupy the available sessions.".into(),
                     refusal:None,
-                })?;
+                }})?;
                 // Concurrent cold starts can starve each other on small hosts.
                 // Queue only admitted launches, under the turn's deadline.
                 // A waiter holds no worker slot and never blocks a warm turn.
                 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-                let stop = claude_control()?;
                 let starting = tokio::select! {
                     biased;
                     () = stop.cancelled() => return Err(claude::failure(liftgate_claude_tui::Error::Interrupted)),
+                    () = access.login.exhausted() => return Err(claude::failure(liftgate_claude_tui::Error::RateLimit)),
                     guard = STARTING.lock() => guard,
                 };
                 let worker = liftgate_resource_budget::WorkerPermit::acquire_or_reclaim(async {
@@ -1077,7 +1310,21 @@ where
                 })
                 .await
                 .map_err(|e| claude::failure(e.into()))?;
-                let resume = req.auxiliary_task.is_none().then(|| {
+                let resume = (req.auxiliary_task.is_none() || auxiliary_history).then(|| {
+                    if auxiliary_history {
+                        // Allow an isolated transcript fork, with no lookup
+                        // prefix, previous-response alias or index publication.
+                        return liftgate_claude_tui::ResumeKey::new(
+                            provider_id,
+                            None,
+                            tools_fp,
+                            None,
+                            None,
+                            claude_prompt(),
+                            true,
+                        )
+                        .scoped(req.recovery.as_ref().map(|r| r.scope.as_str()));
+                    }
                     let prefix = match req.messages.split_last() {
                         Some((last, prior))
                             if last.role == CanonicalRole::User
@@ -1104,9 +1351,14 @@ where
                         prefix,
                         req.previous_response_id.as_deref(),
                         claude_prompt(),
-                        ambiguous,
+                        skip_resume,
                     )
+                    .scoped(req.recovery.as_ref().map(|r| r.scope.as_str()))
                 });
+                let weak = telemetry.clone();
+                let provider = ProviderId::try_new(provider_id)
+                    .map_err(|_| claude::failure(liftgate_claude_tui::Error::Isolation))?;
+                let active_login = access.login.clone();
                 let launch = liftgate_claude_tui::Launch {
                     resume,
                     hooks,
@@ -1122,17 +1374,7 @@ where
                         .first()
                         .and_then(|m| m.url.clone())
                         .zip(claude_tools.clone()),
-                    observation: watch::channel(None).0,
-                };
-                let weak = telemetry.clone();
-                let provider = ProviderId::try_new(provider_id)
-                    .map_err(|_| claude::failure(liftgate_claude_tui::Error::Isolation))?;
-                let active_login = access.login.clone();
-                let (peer, handle) = claude::open(
-                    launch,
-                    spawn_cfg.max_line_bytes,
-                    (reservation, worker),
-                    move |sample| {
+                    observation: Arc::new(move |sample| {
                         if let Some(hub) = weak.upgrade() {
                             let registry = hub.provider_registry();
                             if !active_login.revoked()
@@ -1142,23 +1384,186 @@ where
                                     &hub,
                                     &registry,
                                     provider.as_str(),
+                                    &active_login,
                                     sample,
                                 );
                             }
                         }
-                    },
-                )
-                .await
-                .map_err(|err| {
-                    // Routing can explicitly retry invalid requests. A previous
-                    // tool admission rules out replay on another instance too.
-                    if matches!(err, liftgate_claude_tui::Error::ToolInterrupted)
-                        && let Some(gate) = delivery
-                    {
-                        gate.claim();
+                    }),
+                };
+                let mut prepared = liftgate_claude_tui::Session::prepare(launch)
+                    .await
+                    .map_err(|err| {
+                        // Routing can explicitly retry invalid requests. A previous
+                        // tool admission rules out replay on another instance too.
+                        if matches!(err, liftgate_claude_tui::Error::ToolInterrupted)
+                            && let Some(gate) = delivery
+                        {
+                            gate.claim();
+                        }
+                        claude::failure(err)
+                    })?;
+                let session = recovery.ok_or_else(|| reject_import(Failure::StorageUnavailable))?;
+                prior_turns = prepared.prior_turns();
+                if prior_turns > 0 {
+                    if importing {
+                        return Err(reject_import(Failure::ScopeConflict));
                     }
-                    claude::failure(err)
-                })?;
+                    session.classify(Stage::P1);
+                    start = conv_msgs.len().saturating_sub(1);
+                    cold_attempt.store(false, Ordering::Relaxed);
+                }
+                let active = shared_mcp_handle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let step = |text: &mut String| {
+                    apply_step_choice(text, tool_choice, dialect, active.as_deref(), dynamic_name)
+                };
+                let delta = conv_msgs.get(start..).unwrap_or_default();
+                if prior_turns > 0 {
+                    transfer = claude_input::plan(delta, Trigger::Resume);
+                    transfer.method = RecoveryMethod::NativeResume;
+                    transfer.reuse = Reuse::VerifiedCheckpoint;
+                    transfer.matched_messages = start;
+                }
+                let copy = claude_input::prepare(delta, &mut transfer).await;
+                session.transfer(transfer);
+                let selected = copy.map_err(reject_import)?;
+                let (mut projected, _, _) = render_stateful_prompt(
+                    &selected,
+                    history.is_some() || importing,
+                    archive_cells,
+                );
+                step(&mut projected);
+                transfer.normalized_bytes = liftgate_claude_tui::normalized_bytes(&projected);
+                session.transfer(transfer);
+                let over = transfer.normalized_bytes > transfer.input_limit;
+                let large = transfer.normalized_bytes > paste_limit;
+                if prior_turns > 0 && over {
+                    return Err(reject_import(Failure::InputLimit));
+                }
+                let full = liftgate_recovery::History {
+                    messages: &selected,
+                    ..budget
+                };
+                let plan = full.fork_plan();
+                let can_split = plan.is_some();
+                let eligible = prior_turns == 0
+                    && access.login.owner().is_some()
+                    && (req.auxiliary_task.is_none() || auxiliary_history);
+                let restore = prior_turns == 0
+                    && (importing || large || (eligible && can_split && session.can_export()));
+                if restore {
+                    if !eligible {
+                        return Err(reject_import(Failure::UnverifiedLogin));
+                    }
+                    session.classify(Stage::P2);
+                    transfer.trigger = match (importing, over, large) {
+                        (true, true, _) => Trigger::Both,
+                        (true, false, true) => Trigger::LargeToolHistory,
+                        (true, false, false) => Trigger::ExternalTools,
+                        (false, true, _) => Trigger::InputLimit,
+                        (false, false, true) => Trigger::LargeHistory,
+                        _ => Trigger::Ordinary,
+                    };
+                    session.transfer(transfer);
+                    let mut forked = false;
+                    if let Some(mut plan) = plan {
+                        let tail = plan.delta();
+                        let (mut prompt, images) = if let [only] = tail
+                            && only.role == CanonicalRole::User
+                            && only.parts.iter().all(|p| {
+                                matches!(
+                                    p,
+                                    CanonicalPart::Text(_) | CanonicalPart::ImageBase64 { .. }
+                                )
+                            }) {
+                            let (text, images, _) = render_stateful_prompt(tail, true, false);
+                            (text, images)
+                        } else {
+                            let part = plan.continuation(paste_limit).map_err(reject_import)?;
+                            (part.text, import_images(part.images))
+                        };
+                        step(&mut prompt);
+                        if liftgate_claude_tui::normalized_bytes(&prompt) <= paste_limit {
+                            transfer.method = RecoveryMethod::TranscriptFork;
+                            transfer.matched_messages = selected.len() - tail.len();
+                            transfer.delta_messages = tail.len();
+                            session.transfer(transfer);
+                            let export = session
+                                .fork(plan, model, prepared.workspace())
+                                .await
+                                .map_err(reject_import)?;
+                            transfer.archived_images = export.images;
+                            prepared.fork(export).map_err(claude::failure)?;
+                            turn_input.prompt_text = prompt;
+                            turn_input.images = images;
+                            forked = true;
+                        }
+                    }
+                    if !forked {
+                        let import = session.import(full).await.map_err(reject_import)?;
+                        let mut plain = import.text.clone();
+                        step(&mut plain);
+                        let longest = transfer
+                            .normalized_bytes
+                            .max(liftgate_claude_tui::normalized_bytes(&plain));
+                        if longest > paste_limit {
+                            if !reader_candidate || active.is_none() {
+                                return Err(reject_import(Failure::ReaderUnavailable));
+                            }
+                            if importing {
+                                transfer.trigger = if longest > transfer.input_limit {
+                                    Trigger::Both
+                                } else {
+                                    Trigger::LargeToolHistory
+                                };
+                            }
+                            transfer.method = RecoveryMethod::Reader;
+                            transfer.reuse = if auxiliary_history {
+                                Reuse::AuxiliaryHistory
+                            } else if expired {
+                                Reuse::ExpiredToolResults
+                            } else if can_split {
+                                Reuse::LargeDelta
+                            } else {
+                                Reuse::NoTextBoundary
+                            };
+                            let mut short = session
+                                .activate_reader(import.text)
+                                .map_err(reject_import)?;
+                            step(&mut short);
+                            turn_input.prompt_text = short;
+                        } else {
+                            transfer.method = RecoveryMethod::InlineHistory;
+                            turn_input.prompt_text = plain;
+                        }
+                        turn_input.images = import_images(import.images);
+                    }
+                } else {
+                    (turn_input.prompt_text, turn_input.images) =
+                        format_stateful_prompt_slice(&selected, start, history, archive_cells)
+                            .await?;
+                    step(&mut turn_input.prompt_text);
+                }
+                transfer.prompt_bytes =
+                    liftgate_claude_tui::normalized_bytes(&turn_input.prompt_text);
+                session.transfer(transfer);
+                if transfer.prompt_bytes > transfer.input_limit {
+                    return Err(reject_import(Failure::InputLimit));
+                }
+                let (peer, handle) =
+                    claude::open(prepared, spawn_cfg.max_line_bytes, (reservation, worker))
+                        .await
+                        .map_err(|err| {
+                            if transfer.method == RecoveryMethod::TranscriptFork
+                                && matches!(err, liftgate_claude_tui::Error::Resume)
+                            {
+                                session.fail(Failure::UnverifiedFork);
+                            }
+                            claude::failure(err)
+                        })?;
                 access
                     .login
                     .confirm(&access.installation, provider_id)
@@ -1166,34 +1571,16 @@ where
                     .map_err(claude::failure)?;
                 drop(starting);
                 if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
-                    checkpoint: Some(checkpoint),
+                    monitor,
+                    checkpoint,
                     ..
                 } = &handle
                 {
-                    prior_turns = checkpoint.prior_turns();
-                    if prior_turns > 0 {
-                        start = conv_msgs.len().saturating_sub(1);
-                        cold_attempt.store(false, Ordering::Relaxed);
+                    if let Some(cp) = checkpoint {
+                        session.bind(cp.reference());
                     }
+                    monitor.attach(session);
                 }
-                (turn_input.prompt_text, turn_input.images) = format_stateful_prompt_slice(
-                    conv_msgs.get(start..).unwrap_or_default(),
-                    start,
-                    history,
-                    archive_cells,
-                )
-                .await?;
-                let active = shared_mcp_handle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                apply_step_choice(
-                    &mut turn_input.prompt_text,
-                    tool_choice,
-                    dialect,
-                    active.as_deref(),
-                    dynamic_name,
-                );
                 (peer, Ok(handle))
             }
             None => {
@@ -1229,6 +1616,15 @@ where
                     });
                 }
                 before_submission()?;
+                if let Some(claim) = retired_claim.take() {
+                    let source = pool
+                        .consume_retired(claim)
+                        .ok_or_else(|| reject_import(Failure::InvalidBatch))?;
+                    task.receive_client_batch(
+                        crate::tool_calls::VerifiedWait::Retired(&source),
+                        conv_msgs,
+                    );
+                }
                 execute_session_turn_step(
                     &peer,
                     &mut handle,

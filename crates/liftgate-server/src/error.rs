@@ -843,7 +843,7 @@ impl GatewayError {
                 param,
             },
         };
-        (status, Json(body)).into_response()
+        self.with_retry_after((status, Json(body)).into_response())
     }
 
     #[must_use]
@@ -858,7 +858,18 @@ impl GatewayError {
                 message: self.anthropic_client_message(),
             },
         };
-        (status, Json(body)).into_response()
+        self.with_retry_after((status, Json(body)).into_response())
+    }
+
+    fn with_retry_after(&self, mut response: Response) -> Response {
+        if response.status() == StatusCode::TOO_MANY_REQUESTS
+            && let Some(ms) = self.retry_after_ms().filter(|ms| *ms > 0)
+        {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, ms.div_ceil(1000).into());
+        }
+        response
     }
 }
 

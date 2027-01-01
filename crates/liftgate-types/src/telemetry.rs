@@ -300,6 +300,10 @@ pub struct TaskSnapshot {
     pub stop_reason: Option<String>,
     pub error_message: Option<String>,
     pub usage: Option<AcpUsage>,
+    /// Informational only. A sibling HTTP turn has already accounted for
+    /// this native assistant message. Never add this value to totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_usage: Option<AcpUsage>,
     #[serde(default)]
     pub cache_hit_rate_bps: Option<u16>,
     /// Cost of `usage` in USD at the model's price, `None` while unknown or unpriced.

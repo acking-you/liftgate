@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 liftgate-types.workspace = true
+liftgate-recovery.workspace = true
 base64.workspace = true
 constant_time_eq.workspace = true
 getrandom.workspace = true

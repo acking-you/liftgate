@@ -1,7 +1,10 @@
 use super::*;
 use liftgate_provider_activity::{Activity, Report};
+use liftgate_types::telemetry::ClientToolWait;
+use std::sync::Arc;
 
 pub(super) struct ToolCallEntry {
+    pub(super) signal: Option<Arc<client_wait::Signal>>,
     pub(super) key: String,
     pub(super) record: ToolCallRecord,
     pub(super) wire_arguments: String,
@@ -361,6 +364,17 @@ impl ToolCallStore {
         start: ToolCallStart,
         now_ms: u64,
     ) {
+        self.begin_with_wait(ctx, step_index, start, now_ms, None);
+    }
+
+    pub(crate) fn begin_with_wait(
+        &mut self,
+        ctx: &ToolCallTaskContext,
+        step_index: u32,
+        start: ToolCallStart,
+        now_ms: u64,
+        wait: Option<&ClientWaitLease>,
+    ) {
         if !self.is_enabled() {
             return;
         }
@@ -402,6 +416,7 @@ impl ToolCallStore {
         self.next_seq = self.next_seq.saturating_add(1);
         let revision = self.bump();
         let mut entry = ToolCallEntry {
+            signal: wait.map(|lease| Arc::clone(&lease.0)),
             key: key.clone(),
             record: ToolCallRecord {
                 call_id: cap_label(call_id),
@@ -440,6 +455,7 @@ impl ToolCallStore {
                 output_sanitized: false,
                 output_spilled: false,
                 started_at_unix_ms: now_ms,
+                client_wait: None,
                 duration_ms: None,
                 input_bytes,
                 output_bytes: 0,
@@ -469,9 +485,44 @@ impl ToolCallStore {
         {
             // A reused call id supersedes the earlier pending record.
             old.record.status = ToolCallStatus::Abandoned;
+            old.record.revision = revision;
             self.pending = self.pending.saturating_sub(1);
         }
         self.entries.push_back(entry);
+        self.evict_over_budget();
+    }
+
+    /// Replace the provisional, model-wide label with the actual session
+    /// identity once the turn returns its PTY to the pool.
+    pub(crate) fn park(
+        &mut self,
+        lease: &ClientWaitLease,
+        ids: &[String],
+        session: &str,
+        turn: u64,
+        wait: ClientToolWait,
+    ) {
+        for id in ids {
+            let revision = self.revision.saturating_add(1);
+            let Some(entry) = self.entry_mut(call_key(id)) else {
+                continue;
+            };
+            if !lease.owns(entry) || entry.record.status != ToolCallStatus::Pending {
+                continue;
+            }
+            let before = entry.retained_bytes;
+            entry.record.session_id = Some(capped_label(session));
+            entry.record.turn_index = turn;
+            entry.record.client_wait = Some(wait);
+            entry.record.revision = revision;
+            entry.measure();
+            let after = entry.retained_bytes;
+            self.stored_bytes = self
+                .stored_bytes
+                .saturating_sub(before)
+                .saturating_add(after);
+            self.revision = revision;
+        }
         self.evict_over_budget();
     }
 
@@ -751,11 +802,12 @@ impl ToolCallStore {
         true
     }
 
-    /// `Some(true)` while a client call awaits its result, `Some(false)` once finished, `None` if unknown.
+    /// Only unbound calls can be finished by ID alone. Bound MCP replies
+    /// are observed by the checkout path, never by an unrelated runner.
     #[must_use]
     pub fn is_pending(&self, call_id: &str) -> Option<bool> {
         self.entry(call_key(call_id))
-            .filter(|e| e.record.route != ToolCallRoute::ProviderHosted)
+            .filter(|e| e.signal.is_none() && e.record.route != ToolCallRoute::ProviderHosted)
             .map(|e| e.record.status == ToolCallStatus::Pending)
     }
 
@@ -885,22 +937,32 @@ impl ToolCallStore {
         }
     }
 
-    /// Abandons calls that stayed pending longer than [`PENDING_TOOL_CALL_TTL_MS`].
+    /// Project actual releases before every read, including incremental
+    /// reads. Only unbound calls use the generic telemetry safety timeout.
     pub fn sweep_stale(&mut self, now_ms: u64) {
         if self.pending == 0 {
             return;
         }
         let cutoff = now_ms.saturating_sub(PENDING_TOOL_CALL_TTL_MS);
-        let stale: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|e| {
-                e.record.status == ToolCallStatus::Pending && e.record.started_at_unix_ms < cutoff
-            })
-            .map(|e| e.key.clone())
-            .collect();
-        if !stale.is_empty() {
-            self.abandon(&stale);
+        for entry in &mut self.entries {
+            let record = &mut entry.record;
+            if record.status != ToolCallStatus::Pending {
+                continue;
+            }
+            if let Some(signal) = &entry.signal {
+                let Some(at) = signal.released_ms() else {
+                    continue;
+                };
+                if let Some(wait) = &mut record.client_wait {
+                    wait.released_at_unix_ms = Some(at.max(wait.parked_at_unix_ms));
+                }
+            } else if record.started_at_unix_ms >= cutoff {
+                continue;
+            }
+            self.revision = self.revision.saturating_add(1);
+            record.revision = self.revision;
+            record.status = ToolCallStatus::Abandoned;
+            self.pending = self.pending.saturating_sub(1);
         }
     }
 
@@ -914,9 +976,30 @@ impl ToolCallStore {
         if self.pending == 0 {
             return 0;
         }
+        self.complete_batch(result_task_id, messages, now_ms, None)
+    }
+
+    pub(crate) fn complete_batch(
+        &mut self,
+        result_task_id: &str,
+        messages: &[CanonicalMessage],
+        now_ms: u64,
+        verified: Option<VerifiedWait<'_>>,
+    ) -> usize {
         let mut completed = 0usize;
         for observed in trailing_tool_results(messages) {
-            if self.is_pending(observed.call_id) != Some(true) {
+            let Some(entry) = self.entry(call_key(observed.call_id)) else {
+                continue;
+            };
+            let matched = match &verified {
+                Some(batch) => batch.matches(entry),
+                None => {
+                    entry.signal.is_none()
+                        && entry.record.route != ToolCallRoute::ProviderHosted
+                        && entry.record.status == ToolCallStatus::Pending
+                }
+            };
+            if !matched {
                 continue;
             }
             let mut outcome = ToolCallOutcome::from_client(observed.output, observed.is_error);

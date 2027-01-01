@@ -100,6 +100,12 @@ export function taskHitBps(task: TaskSnapshot): number | null {
   return Math.round((Math.min(task.usage.cachedReadTokens, prompt) * 10000) / prompt);
 }
 
+/** Row and inspector only. Charts and totals count each native reply once. */
+export function reportedHitBps(task: TaskSnapshot): number | null {
+  if (!task.shared_usage) return taskHitBps(task);
+  return taskHitBps({ ...task, usage: task.shared_usage, cache_hit_rate_bps: null });
+}
+
 export function percentile(sorted: number[], p: number): number | null {
   if (sorted.length === 0) return null;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));

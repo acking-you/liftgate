@@ -3,6 +3,7 @@ use crate::host_prompt_trace::{
     CodeBuddyTurn, CodexTurn, GrokTurn, PiTurn, codebuddy_trace, codex_trace, grok_trace,
     omp_trace, pi_trace,
 };
+use crate::tool_calls::{ClientWaitLease, VerifiedWait};
 
 /// One winner between dispatching a TUI submission and abandoning a
 /// slow start. The old worker may still be alive when routing times out.
@@ -32,6 +33,37 @@ impl ClaudeAccess {
 }
 
 impl ProviderRuntimeRegistry {
+    /// A cold dashboard may match a private status-line snapshot to this
+    /// instance via the CLI's existing auth check. No turn or PTY is opened.
+    pub(crate) async fn claude_quota_owner(
+        &self,
+        id: &ProviderId,
+        cache_only: bool,
+        refresh: bool,
+    ) -> Option<[u8; 32]> {
+        let generation = self.catalog_generation(id);
+        let login = self.stateful_pool.claude_login(id.as_str(), generation)?;
+        let previous = login.verified_owner();
+        if cache_only || (previous.is_some() && !refresh) {
+            return previous;
+        }
+        let resolved = self
+            .core
+            .resolve_instance(
+                id,
+                liftgate_types::provider::ProviderRouteSource::Session,
+                None,
+                None,
+            )
+            .ok()?;
+        if resolved.catalog_generation != generation
+            || resolved.profile.driver != liftgate_types::provider::ProviderDriverKind::ClaudeCode
+        {
+            return None;
+        }
+        self.claude_access(&resolved).await.ok()?.login.owner()
+    }
+
     /// Validate the selected account before hydrating gateway-held history,
     /// matching an idle process or resuming a pending tool operation.
     async fn claude_access(
@@ -56,15 +88,31 @@ impl ProviderRuntimeRegistry {
                 resolved.effective_proxy.as_ref().map(ProxyUrl::as_str),
             )?;
             let login = login
-                .verify(&installation, profile.id.as_str(), || {
-                    // A sign-in outside Liftgate has no reload notification. Do not
-                    // display the old account's mode or rank by its quota.
-                    if self.catalog_generation(&profile.id) == resolved.catalog_generation {
-                        self.set_claude_session(&profile.id, resolved.catalog_generation, None);
-                        self.quota_cache().signed_in(profile.id.as_str());
-                        self.routing().signed_in(&profile.id);
-                    }
-                })
+                .verify(
+                    &installation,
+                    profile.id.as_str(),
+                    || {
+                        // A sign-in outside Liftgate has no reload notification. Do not
+                        // display the old account's mode or rank by its quota.
+                        if self.catalog_generation(&profile.id) == resolved.catalog_generation {
+                            self.set_claude_session(&profile.id, resolved.catalog_generation, None);
+                            self.publish_catalog(
+                                &profile.id,
+                                resolved.catalog_generation,
+                                Vec::new(),
+                            );
+                            self.quota_cache().signed_in(profile.id.as_str());
+                            self.routing().signed_in(&profile.id);
+                        }
+                    },
+                    |support| {
+                        let models = liftgate_types::provider::claude_code_models(
+                            support.current_pair,
+                            support.includes_fable,
+                        );
+                        self.publish_catalog(&profile.id, resolved.catalog_generation, models);
+                    },
+                )
                 .await?;
             if self.catalog_generation(&profile.id) != resolved.catalog_generation
                 || login.revoked()
@@ -135,9 +183,94 @@ pub(super) async fn execute_stateful_dialect_turn(
     } else {
         None
     };
+    use liftgate_recovery::Failure;
+    let mut recovery = if claude.is_some() {
+        let model = req
+            .requested_model
+            .as_deref()
+            .filter(|s| {
+                s.len() <= 128
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._ +/:@".contains(&b))
+            })
+            .unwrap_or_else(|| resolved.profile.default_model.as_str());
+        let turn = liftgate_recovery::Turn {
+            link: req.recovery.as_ref(),
+            request: &req,
+            instance: resolved.profile.id.as_str(),
+            model,
+            protocol: match protocol {
+                TaskProtocol::AnthropicMessages => "anthropic_messages",
+                TaskProtocol::OpenaiResponses => "openai_responses",
+            },
+        };
+        Some(
+            telemetry
+                .provider_registry()
+                .recovery()
+                .begin(turn)
+                .map_err(|_| GatewayError::gateway_busy())?,
+        )
+    } else {
+        None
+    };
     let scope = claude.as_ref().map_or(HistoryScope::Shared, |access| {
-        access.scope(&resolved.profile.id)
+        liftgate_recovery::scope_account(access.scope(&resolved.profile.id), req.recovery.as_ref())
     });
+    if let (Some(link), Some(trace)) = (&req.recovery, recovery.as_ref()) {
+        let conflict = match link.ownership.as_str() {
+            "mixed" => Some(Failure::MixedSource),
+            "conflict" => Some(Failure::ScopeConflict),
+            _ if scope == HistoryScope::Unverified => Some(Failure::UnverifiedLogin),
+            _ => None,
+        };
+        if let Some(reason) = conflict {
+            trace.fail(reason);
+            return Err(reject_before_task(
+                telemetry,
+                &resolved,
+                protocol,
+                &req,
+                &response_id,
+                GatewayError::Acp {
+                    source: AcpError::UpstreamFailed {
+                        class: ErrorClass::InvalidRequest,
+                        detail: format!("Claude Code history ownership rejected ({reason})"),
+                    },
+                },
+            ));
+        }
+        // This digest also partitions idle pool lookup and the native
+        // recovery index. Never trust a client's bare conversation ID.
+        req.codex_thread = Some(Arc::from(format!("lg-service/{}", link.scope)));
+    }
+    if let Some(trace) = &recovery
+        && let Some((delay, limit)) = crate::quota::claude_retry_after_ms(
+            &telemetry.provider_registry(),
+            resolved.profile.id.as_str(),
+            claude.as_ref().map(|a| &a.login),
+        )
+    {
+        trace.fail_with_reset(
+            limit,
+            Some(crate::telemetry::unix_timestamp_ms().saturating_add(delay)),
+        );
+        return Err(reject_before_task(
+            telemetry,
+            &resolved,
+            protocol,
+            &req,
+            &response_id,
+            GatewayError::Acp {
+                source: AcpError::UpstreamRateLimited {
+                    model: resolved.profile.default_model.as_str().to_owned(),
+                    detail: "Claude Code subscription window exhausted before submission".into(),
+                    retry_after_ms: Some(delay),
+                    model_only: false,
+                },
+            },
+        ));
+    }
     prepare_driver_request(
         telemetry,
         &resolved,
@@ -145,8 +278,23 @@ pub(super) async fn execute_stateful_dialect_turn(
         &mut req,
         &response_id,
         &scope,
-    )?;
-    if scope == HistoryScope::Unverified && !req.client_tools.is_empty() {
+    )
+    .inspect_err(|_| {
+        if let Some(trace) = &recovery {
+            trace.fail(Failure::InvalidReference);
+        }
+    })?;
+    if scope == HistoryScope::Unverified
+        && (!req.client_tools.is_empty()
+            || req
+                .messages
+                .iter()
+                .flat_map(|m| &m.parts)
+                .any(|p| matches!(p, CanonicalPart::ToolResult { .. })))
+    {
+        if let Some(trace) = &recovery {
+            trace.fail(Failure::UnverifiedLogin);
+        }
         let err = GatewayError::Acp {
             source: AcpError::UpstreamFailed {
                 class: ErrorClass::InvalidRequest,
@@ -212,6 +360,13 @@ pub(super) async fn execute_stateful_dialect_turn(
         ));
     }
 
+    let raw_tool_count = req.client_tools.len();
+    let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
+    let detected_harness = req
+        .detected_harness
+        .or_else(|| detect_harness_by_tools(&req.client_tools));
+    let auxiliary_history = claude.is_some() && claude_input::auxiliary_history(&mut req);
+
     // Claude Code's WebSearch / WebFetch are deferred tools a running Codex thread cannot load;
     // give `codex app-server` its own live web search (which also opens pages) instead.
     let (caller_search, caller_fetch) =
@@ -245,6 +400,29 @@ pub(super) async fn execute_stateful_dialect_turn(
         .catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
         resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.as_deref(), &req);
+    if claude
+        .as_ref()
+        .is_some_and(|access| !access.login.includes_fable())
+        && liftgate_types::provider::is_claude_fable(resolved_model.as_str())
+    {
+        let err = GatewayError::Acp {
+            source: AcpError::UpstreamFailed {
+                class: ErrorClass::InvalidRequest,
+                detail: "Fable is not included in this Claude Code subscription. Select a model from the instance catalog.".into(),
+            },
+        };
+        return Err(reject_before_task(
+            telemetry,
+            &resolved,
+            protocol,
+            &req,
+            &response_id,
+            err,
+        ));
+    }
+    if let Some(trace) = &recovery {
+        trace.target(resolved_model.as_str());
+    }
     let requested_label = req
         .requested_model
         .clone()
@@ -264,12 +442,6 @@ pub(super) async fn execute_stateful_dialect_turn(
     task_guard.set_provider_and_optimization(&provider_id_str, resolved.route, opt_mode);
     let sess_label = format!("stateful:{}:{}", provider_id_str, resolved_model.as_str());
     task_guard.bind_session(&sess_label, false, resolved_model.as_str());
-
-    let raw_tool_count = req.client_tools.len();
-    let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
-    let detected_harness = req
-        .detected_harness
-        .or_else(|| detect_harness_by_tools(&req.client_tools));
 
     let rendered = req.render_messages_for_outbound(0, None);
     let (mut sys_blocks, conv_msgs, indices) = split_system_and_conversation_messages(
@@ -650,6 +822,9 @@ pub(super) async fn execute_stateful_dialect_turn(
             .as_ref()
             .and_then(|access| access.login.owner())
             .hash(&mut identity);
+        if let Some(link) = &req.recovery {
+            link.scope.hash(&mut identity);
+        }
         resolved.profile.native_code_mode().hash(&mut identity);
         resolved_effort.map(|e| e.as_suffix()).hash(&mut identity);
         let mut catalog = std::hash::DefaultHasher::new();
@@ -664,26 +839,44 @@ pub(super) async fn execute_stateful_dialect_turn(
             .or(dynamic_catalog.as_ref())
             .is_some_and(|c| c.has_virtualized_dispatch);
     // An auxiliary turn neither continues a session nor keeps one.
-    let (checkout, mut conv_hashes) =
-        if req.auxiliary_task.is_some() || scope == HistoryScope::Unverified {
-            (StatefulCheckout::ColdNew, ConversationHashes::default())
-        } else {
-            telemetry
-                .provider_registry()
-                .stateful_pool()
-                .checkout(StatefulLookup {
-                    provider_id: &provider_id_str,
-                    account_generation: resolved.catalog_generation,
-                    dialect,
-                    model: resolved_model.as_str(),
-                    request: &req,
-                    conv_msgs: &conv_msgs,
-                    system_fingerprint: system_fp,
-                    tools_fingerprint: tools_fp,
-                    tools_fixed,
-                })
-                .await
-        };
+    let (checkout, mut conv_hashes) = if auxiliary_history {
+        // P2 validates the entire call/result history as data. A recap can
+        // neither claim the parent's pending handles nor mark them received.
+        (
+            StatefulCheckout::ExternalToolHistory,
+            ConversationHashes::default(),
+        )
+    } else if req.auxiliary_task.is_some() || scope == HistoryScope::Unverified {
+        (StatefulCheckout::ColdNew, ConversationHashes::default())
+    } else {
+        telemetry
+            .provider_registry()
+            .stateful_pool()
+            .checkout(StatefulLookup {
+                provider_id: &provider_id_str,
+                account_generation: resolved.catalog_generation,
+                dialect,
+                model: resolved_model.as_str(),
+                request: &req,
+                conv_msgs: &conv_msgs,
+                system_fingerprint: system_fp,
+                tools_fingerprint: tools_fp,
+                tools_fixed,
+            })
+            .await
+    };
+    // Live replies belong to the checked-out PTY. A retired batch only
+    // transfers ownership once the cold path consumes its reservation.
+    if is_claude
+        && let StatefulCheckout::ResumedSuspended { session, .. } = &checkout
+        && let Some(wait) = session
+            .attached_state
+            .as_ref()
+            .and_then(|a| a.downcast_ref::<AttachedGrokMcpState>())
+            .and_then(|a| a.client_wait.as_ref())
+    {
+        task_guard.receive_client_batch(VerifiedWait::Live(wait), &conv_msgs);
+    }
     let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
     // A process belongs to one sign-in. Its sessions keep the conversations of that account apart.
     let shared_process = (dialect == StatefulDialect::CodexAppServer
@@ -728,9 +921,11 @@ pub(super) async fn execute_stateful_dialect_turn(
                 *delta_start,
             )
         }
-        StatefulCheckout::ColdNew | StatefulCheckout::Ambiguous | StatefulCheckout::Rejected(_) => {
-            (sess_label.clone(), false, 1u64, 0)
-        }
+        StatefulCheckout::ColdNew
+        | StatefulCheckout::ExternalToolHistory
+        | StatefulCheckout::ExpiredToolHistory(_)
+        | StatefulCheckout::Ambiguous
+        | StatefulCheckout::Rejected(_) => (sess_label.clone(), false, 1u64, 0),
     };
     task_guard.bind_session(&initial_label, initial_reused, resolved_model.as_str());
     task_guard.set_tool_context(harness_id, orch_mode, initial_turn_idx);
@@ -863,8 +1058,12 @@ pub(super) async fn execute_stateful_dialect_turn(
         let dyn_heals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dyn_searches_c = Arc::clone(&dyn_searches);
         let dyn_heals_c = Arc::clone(&dyn_heals);
-        let conv_msgs_for_run =
-            retain_outbound_media(std::borrow::Cow::Owned(conv_msgs), &resolved.optimization);
+        let conv_msgs_for_run = if is_claude {
+            // Select attachments only after deciding which delta this CLI needs.
+            std::borrow::Cow::Owned(conv_msgs)
+        } else {
+            retain_outbound_media(std::borrow::Cow::Owned(conv_msgs), &resolved.optimization)
+        };
         let reads = std::sync::atomic::AtomicUsize::new(0);
         let cold_attempt = std::sync::atomic::AtomicBool::new(!initial_reused);
         let provider_id_for_run = provider_id_str.clone();
@@ -951,6 +1150,7 @@ pub(super) async fn execute_stateful_dialect_turn(
 
             let drive = drive_stateful_session_step(
                 checkout,
+                recovery.as_ref(),
                 stateful_pool.stateful_pool(),
                 shared_process.as_ref(),
                 &spawn_cfg,
@@ -1021,10 +1221,12 @@ pub(super) async fn execute_stateful_dialect_turn(
         let mut stop_reason = "end_turn".to_owned();
         let mut rpc_err: Option<StatefulRpcError> = None;
         let mut assistant_reasoning = String::new();
+        let mut saw_claude_text = false;
         let mut assistant_text = String::new();
         let mut final_parts = Vec::new();
         let mut assistant_tool_calls: Vec<CanonicalPart> = Vec::new();
         let mut parked_mcp_calls: Vec<ParkedMcpCall> = Vec::new();
+        let mut native_usage_ids = Vec::new();
         let mut mcp_coalesce_deadline: Option<tokio::time::Instant> = None;
         // A Claude turn can issue MCP calls before its preceding text has arrived.
         // Once sealed, leave any later requests on this session's channel.
@@ -1039,31 +1241,40 @@ pub(super) async fn execute_stateful_dialect_turn(
         // Both loopback MCP and native dynamic tools can translate a small
         // model input into a much larger client script. Identify the tool
         // after routing, preserving both inputs for the inspector.
-        let record_call = |id: &str,
-                           wire_name: String,
-                           wire_arguments: String,
-                           name: &str,
-                           args: &str,
-                           custom: bool,
-                           repaired: bool| {
+        let mut client_wait = None;
+        let mut record_call = |id: &str,
+                               wire_name: String,
+                               wire_arguments: String,
+                               name: &str,
+                               args: &str,
+                               custom: bool,
+                               repaired: bool| {
             let spec = req.client_tools.iter().find(|tool| tool.name == name);
             let is_orchestrator = spec.is_some_and(is_code_mode_orchestrator_tool);
             task_guard.record_client_tool(name);
-            task_guard.begin_tool_call(ToolCallStart {
-                call_id: id.to_owned(),
-                route: ToolCallRoute::ClientRoundtrip,
-                wire_tool_name: wire_name,
-                client_tool_name: Some(name.to_owned()),
-                is_orchestrator,
-                code_language: if is_orchestrator {
-                    crate::tool_calls::script_language(custom, args)
-                } else {
-                    None
+            if is_claude && client_wait.is_none() {
+                client_wait = Some(ClientWaitLease::new(
+                    req.recovery.as_ref().map(|link| link.usage_id.as_str()),
+                ));
+            }
+            task_guard.begin_bound_call(
+                ToolCallStart {
+                    call_id: id.to_owned(),
+                    route: ToolCallRoute::ClientRoundtrip,
+                    wire_tool_name: wire_name,
+                    client_tool_name: Some(name.to_owned()),
+                    is_orchestrator,
+                    code_language: if is_orchestrator {
+                        crate::tool_calls::script_language(custom, args)
+                    } else {
+                        None
+                    },
+                    client_arguments: (wire_arguments != args).then(|| args.to_owned()),
+                    wire_arguments,
+                    v4a_auto_repaired: repaired,
                 },
-                client_arguments: (wire_arguments != args).then(|| args.to_owned()),
-                wire_arguments,
-                v4a_auto_repaired: repaired,
-            });
+                client_wait.as_ref(),
+            );
             spec.is_some_and(|tool| req.is_codex_cell_tool(tool))
         };
 
@@ -1117,8 +1328,9 @@ pub(super) async fn execute_stateful_dialect_turn(
                 // A dead peer may replace a still-referenced handle. Refresh
                 // the receiver on every new registration, including retries.
                 Ok(()) = mcp_gen_rx.changed(), if !run_done => {}
-                Some(incoming) = mcp_recv_fut, if has_mcp => {
+                Some(mut incoming) = mcp_recv_fut, if has_mcp => {
                     let Some(ref handle) = cur_mcp_handle else { continue };
+                    let native_usage_id = incoming.claude_usage_id.take();
                     match handle.resolve_incoming_call(incoming, &req.client_tools) {
                         ResolvedMcpIncoming::ImmediateLocalReply { reply_tx, mut reply, kind } => {
                             zero_rtt_count = zero_rtt_count.saturating_add(1);
@@ -1153,6 +1365,16 @@ pub(super) async fn execute_stateful_dialect_turn(
                             patch_repaired,
                             reply_tx,
                         } => {
+                            if recovery.as_ref().is_some_and(|r| r.already_completed(&client_name,&arguments,native_usage_id.as_deref())){
+                                let _=reply_tx.send(McpToolCallReply{
+                                    content:vec![McpContentItem::Text{text:"This call already completed in the imported history. Use its existing result. No new execution was requested.".into()}],
+                                    is_error:true,
+                                });
+                                continue;
+                            }
+                            if let Some(id) = native_usage_id {
+                                native_usage_ids.push(id);
+                            }
                             any_client_event_emitted.store(true, Ordering::Release);
                             mcp_call_seq = mcp_call_seq.saturating_add(1);
                             let call_id = format!("call_{resp_stem}_{mcp_call_seq}");
@@ -1195,12 +1417,28 @@ pub(super) async fn execute_stateful_dialect_turn(
                 maybe_ev = st_rx.recv() => {
                     match maybe_ev {
                         Some(Ok(ev)) => match ev {
-                            StatefulStreamEvent::ReasoningDelta(d) => {
+                            StatefulStreamEvent::ClaudeSubmitted => {
+                                if let Some(trace)=&recovery {trace.accepted().await;}
+                            }
+                            StatefulStreamEvent::ReasoningDelta(_) | StatefulStreamEvent::ClaudeFinalSummary(_) | StatefulStreamEvent::TextDelta(_) | StatefulStreamEvent::ClaudeText(..)
+                                if recovery.as_ref().is_some_and(|r|r.pending_read()) => {},
+                            ev @ (StatefulStreamEvent::ReasoningDelta(_) | StatefulStreamEvent::ClaudeFinalSummary(_)) => {
+                                let (d,after_answer) = match ev {
+                                    StatefulStreamEvent::ReasoningDelta(d) => (d,false),
+                                    StatefulStreamEvent::ClaudeFinalSummary(d) => (d,true),
+                                    _ => unreachable!("matched reasoning event"),
+                                };
+                                if after_answer {
+                                    // Keep the visible answer final, not commentary. A late
+                                    // summary has its own block and never splits body text.
+                                    let _ = events_tx.send(TurnEvent::AnswerComplete).await;
+                                }
+                                if !d.is_empty() && assistant_reasoning.is_empty() && let Some(trace)=&recovery {trace.first_output(None);}
                                 any_client_event_emitted.store(true, Ordering::Release);
                                 // Responses closes the current commentary item on a
                                 // thought. Codex replays each item as a separate text
                                 // part. Keep those boundaries in the committed prefix.
-                                if req.stream && matches!(protocol, TaskProtocol::OpenaiResponses)
+                                if !after_answer && req.stream && matches!(protocol, TaskProtocol::OpenaiResponses)
                                     && !d.is_empty() && !assistant_text.trim().is_empty()
                                 {
                                     final_parts.push(CanonicalPart::Text(std::mem::take(&mut assistant_text)));
@@ -1209,7 +1447,15 @@ pub(super) async fn execute_stateful_dialect_turn(
                                 task_guard.record_thought(&d);
                                 let _ = events_tx.send(TurnEvent::ThoughtDelta(d)).await;
                             }
-                            StatefulStreamEvent::TextDelta(d) => {
+                            event @ (StatefulStreamEvent::TextDelta(_) | StatefulStreamEvent::ClaudeText(..)) => {
+                                let d=match event {
+                                    StatefulStreamEvent::ClaudeText(d,source)=>{
+                                        if !saw_claude_text && !d.is_empty() && let Some(trace)=&recovery {trace.first_output(Some(source));saw_claude_text=true;}
+                                        d
+                                    }
+                                    StatefulStreamEvent::TextDelta(d)=>d,
+                                    _=>unreachable!("matched text event"),
+                                };
                                 if let Some(limit) = batch_limit && !sealed {
                                     mcp_coalesce_deadline = Some((tokio::time::Instant::now() + Duration::from_millis(220)).min(limit));
                                 }
@@ -1346,6 +1592,16 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
 
         drop(run_fut);
+        let missing_read = recovery
+            .as_ref()
+            .is_some_and(|r| r.pending_read() && !r.acknowledged());
+        if missing_read {
+            rpc_err.get_or_insert_with(|| StatefulRpcError::Upstream {
+                kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::InvalidRequest,
+                message: "Claude Code did not confirm all history fragments".into(),
+                refusal: None,
+            });
+        }
         if claude.as_ref().is_some_and(|access| {
             access.login.revoked()
                 || telemetry_for_worker
@@ -1386,6 +1642,40 @@ pub(super) async fn execute_stateful_dialect_turn(
         if credits_milli > 0 {
             task_guard.set_credits_milli(credits_milli);
         }
+        // The MCP reply goes back to the client before the CLI's Stop hook.
+        // Read the same prompt cursor here, before parking or retiring the PTY.
+        let mut shared_usage = None;
+        let mut late_usage = None;
+        if rpc_err.is_none()
+            && let Some(fin) = run_outcome.as_ref()
+            && matches!(fin.outcome, DialectTurnOutcome::SuspendedClaude)
+            && let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
+                usage_tap,
+                ..
+            } = &fin.session.handle
+        {
+            if native_usage_ids.len() != parked_mcp_calls.len() {
+                native_usage_ids.clear();
+            }
+            let sample = tokio::select! {
+                biased;
+                () = cancel_child.cancelled() => return,
+                sample = usage_tap.for_tools(native_usage_ids) => sample,
+            };
+            match sample {
+                Some(liftgate_claude_tui::UsageSample::New(usage)) => {
+                    turn_usage.record(&StatefulStreamEvent::Usage {
+                        spent: usage.total,
+                        context: Some(usage.last),
+                    });
+                }
+                Some(liftgate_claude_tui::UsageSample::Shared(usage)) => shared_usage = Some(usage),
+                Some(liftgate_claude_tui::UsageSample::Pending(rx)) => {
+                    late_usage = Some((rx, recovery.as_ref().map(|trace| trace.reporter())));
+                }
+                None => {}
+            }
+        }
         let usage = turn_usage.total();
 
         let local_reads = reads.load(Ordering::Relaxed);
@@ -1394,13 +1684,20 @@ pub(super) async fn execute_stateful_dialect_turn(
         }
         zero_rtt_count = zero_rtt_count.saturating_add(local_reads);
         if let Some(err) = rpc_err {
+            let refused_model = matches!(
+                &err,
+                StatefulRpcError::Upstream {
+                    kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::ModelUnavailable,
+                    ..
+                }
+            );
             for _ in 0..dyn_searches.load(Ordering::Relaxed) {
                 task_guard.record_zero_rtt_search();
             }
             for _ in 0..dyn_heals.load(Ordering::Relaxed) {
                 task_guard.record_zero_rtt_preflight_heal();
             }
-            let acp_err = match err {
+            let mut acp_err = match err {
                 StatefulRpcError::RateLimited { message, .. } => AcpError::UpstreamRateLimited {
                     model: resolved_model_worker.as_str().to_owned(),
                     detail: message,
@@ -1437,6 +1734,31 @@ pub(super) async fn execute_stateful_dialect_turn(
                     message: other.to_string(),
                 },
             };
+            if let Some(trace) = &recovery {
+                let mut reset = None;
+                let reason = if let AcpError::UpstreamRateLimited {
+                    retry_after_ms,
+                    model_only: false,
+                    ..
+                } = &mut acp_err
+                    && let Some(access) = &claude
+                    && let Some((delay, limit)) = crate::quota::claude_retry_after_ms(
+                        &telemetry_for_worker.provider_registry(),
+                        &provider_id_for_run,
+                        Some(&access.login),
+                    ) {
+                    *retry_after_ms = Some(delay);
+                    reset = Some(crate::telemetry::unix_timestamp_ms().saturating_add(delay));
+                    limit
+                } else if refused_model || trace.acknowledged() {
+                    Failure::Upstream
+                } else if missing_read {
+                    Failure::IncompleteRead
+                } else {
+                    Failure::NotAcknowledged
+                };
+                trace.fail_with_reset(reason, reset);
+            }
             // A dead peer can force a cold replay before the first event.
             let cold = cold_attempt.load(Ordering::Relaxed);
             if cold && initial_reused {
@@ -1563,10 +1885,34 @@ pub(super) async fn execute_stateful_dialect_turn(
                 Ok(g) => g.clone(),
                 Err(p) => p.into_inner().clone(),
             };
+            let waiting = recovery.take().and_then(|trace| {
+                trace.finish_accounted(
+                    !pending_ids.is_empty() && current,
+                    (usage.total_tokens > 0).then_some(usage),
+                    shared_usage,
+                )
+            });
             fin.session.attached_state = active_mcp.map(|handle| {
+                if current
+                    && !parked_mcp_calls.is_empty()
+                    && let Some(tools) = &handle.claude_observations
+                {
+                    tools.client_progress(tokio::time::Instant::now());
+                }
+                if let Some(lease) = &client_wait {
+                    task_guard.park_client_calls(
+                        lease,
+                        &pending_ids,
+                        &fin.session.session_label,
+                        final_turn_index,
+                        stateful_pool.stateful_pool().claude_tool_wait(),
+                    );
+                }
                 Box::new(AttachedGrokMcpState {
                     handle,
                     parked_calls: parked_mcp_calls,
+                    waiting,
+                    client_wait,
                     serial,
                 }) as Box<dyn std::any::Any + Send + Sync>
             });
@@ -1593,6 +1939,8 @@ pub(super) async fn execute_stateful_dialect_turn(
             fin.session.pending_tool_call_ids = pending_ids;
             fin.session.suspension = fin.outcome;
             (fin.session.conversation_len, fin.session.conversation_hash) = conv_hashes.resent();
+            fin.session
+                .remember_pending_history(req.recovery.as_ref(), reply.as_ref());
 
             let registry = telemetry_for_worker.provider_registry();
             if req.auxiliary_task.is_none()
@@ -1700,7 +2048,23 @@ pub(super) async fn execute_stateful_dialect_turn(
             distill_harness: req.distillation_harness(),
             developer_slots: &req.developer_slots,
         };
-        task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diag));
+        let billable = (!is_claude || usage != Default::default()).then_some(usage);
+        let pending = late_usage
+            .filter(|_| billable.is_none())
+            .map(|(rx, reporter)| (rx, reporter, task_guard.shared_projection()));
+        task_guard.complete_accounted(stop_reason.clone(), billable, shared_usage, Some(diag));
+        if let Some((rx, reporter, project)) = pending {
+            // This leg is complete. A later, matched native reading may only
+            // annotate the row, never send more wire events or bill it again.
+            tokio::spawn(async move {
+                if let Ok(Ok(usage)) = tokio::time::timeout(Duration::from_secs(600), rx).await {
+                    if let Some(reporter) = reporter {
+                        reporter.shared_usage(usage);
+                    }
+                    project(usage);
+                }
+            });
+        }
         let _ = events_tx
             .send(TurnEvent::Completed {
                 usage: turn_usage.context(),

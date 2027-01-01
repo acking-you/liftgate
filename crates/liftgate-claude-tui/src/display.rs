@@ -1,6 +1,6 @@
 //! MessageDisplay and Stop travel on independent HTTP requests.
 
-use crate::Error;
+use crate::{BodySource, Error};
 use std::collections::{BTreeMap, HashSet};
 use tokio::time::{Duration, Instant};
 
@@ -64,8 +64,23 @@ impl Display {
         }
         self.bytes += delta.len();
         self.batches += 1;
-        if self.bytes > MAX_DISPLAY_BYTES || self.batches > MAX_BATCHES || msg.pending.len() >= 64 {
-            return Err(Error::Overflow);
+        if self.bytes > MAX_DISPLAY_BYTES {
+            return Err(Error::BufferLimit {
+                field: "display bytes",
+                limit: MAX_DISPLAY_BYTES,
+            });
+        }
+        if self.batches > MAX_BATCHES {
+            return Err(Error::BufferLimit {
+                field: "display batches",
+                limit: MAX_BATCHES,
+            });
+        }
+        if msg.pending.len() >= 64 && index != msg.next {
+            return Err(Error::BufferLimit {
+                field: "out-of-order display batches",
+                limit: 64,
+            });
         }
         msg.pending.insert(index, (delta, done));
         let mut emit = String::new();
@@ -94,9 +109,31 @@ impl Display {
         }
     }
 
+    pub fn confirms(&self, text: &str) -> bool {
+        match &self.stop {
+            Some((_, Some(full))) => full == text,
+            Some((_, None)) => self.current.complete && self.current.text == text,
+            None => false,
+        }
+    }
+
     /// Only a verified suffix may be added to text that already left the gateway.
-    pub fn finish(self) -> Result<(Option<String>, String), Error> {
-        let (_, text) = self.stop.ok_or(Error::Incomplete)?;
+    pub fn finish(
+        &self,
+        backup: Option<(&str, &str)>,
+    ) -> Result<(Option<String>, String, BodySource), Error> {
+        let (_, stop) = self.stop.as_ref().ok_or(Error::Incomplete)?;
+        let mut text = stop.as_deref();
+        let mut source = BodySource::Stop;
+        if text.is_none()
+            && !self.current.complete
+            && let Some((id, complete)) = backup
+            && (self.current.id.is_empty() || self.current.id == id)
+            && complete.starts_with(&self.current.text)
+        {
+            source = BodySource::Transcript;
+            text = Some(complete);
+        }
         let suffix = match text {
             Some(full) => full
                 .strip_prefix(&self.current.text)
@@ -105,6 +142,6 @@ impl Display {
             None if self.current.complete => String::new(),
             None => return Err(Error::Incomplete),
         };
-        Ok((self.turn, suffix))
+        Ok((self.turn.clone(), suffix, source))
     }
 }

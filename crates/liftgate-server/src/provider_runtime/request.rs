@@ -76,6 +76,7 @@ pub(super) fn resolve_non_agy_model_and_effort(
         Some(liftgate_types::harness_prompt::DetectedHarness::Codex)
     );
     let (model, effort) = select_driver_model(profile, models, req, codex);
+    let model = claude_alias(profile, models, model.as_str()).unwrap_or(model);
     // Titles, fast paths, legacy aliases and fallback turns can all change
     // the target. Negotiate against the model that will actually run.
     let Some(requested) = effort.filter(|_| codex) else {
@@ -88,6 +89,20 @@ pub(super) fn resolve_non_agy_model_and_effort(
         .supported(requested.as_suffix())
         .and_then(ReasoningEffort::from_effort_str);
     (model, supported)
+}
+
+fn claude_alias(
+    profile: &ProviderProfileConfig,
+    models: &[ProviderModelEntry],
+    raw: &str,
+) -> Option<ModelId> {
+    let current = match profile.driver {
+        ProviderDriverKind::ClaudeCode => models.iter().any(|m| m.id == "claude-opus-5-6"),
+        ProviderDriverKind::AnthropicMessages => true,
+        _ => return None,
+    };
+    let canonical = liftgate_types::provider::claude_model_alias(raw, current)?;
+    ModelId::try_new(canonical).ok()
 }
 
 fn select_driver_model(
@@ -124,6 +139,9 @@ fn select_driver_model(
         }
         let (clean_base, suffix_effort) = strip_model_effort_and_window_tags(raw_req);
         let effective_effort = req.reasoning_effort.or(suffix_effort);
+        if let Some(id) = claude_alias(profile, models, clean_base.as_ref()) {
+            return (id, effective_effort);
+        }
         if models.iter().any(|m| {
             m.id.eq_ignore_ascii_case(raw_req)
                 || liftgate_types::model::strip_known_effort_suffix(&m.id)
@@ -188,6 +206,12 @@ fn select_driver_model(
             return (custom_id, effective_effort);
         }
         return (profile.default_model.clone(), effective_effort);
+    }
+    if profile.driver == ProviderDriverKind::ClaudeCode
+        && let Some(entry) = models.first()
+        && let Ok(id) = ModelId::try_new(&entry.id)
+    {
+        return (id, req.reasoning_effort);
     }
     (profile.default_model.clone(), req.reasoning_effort)
 }

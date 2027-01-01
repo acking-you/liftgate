@@ -280,6 +280,17 @@ For a second account run `lg provider login cc-work --driver claude-code`.
 The `claude` alias still selects the `anthropic` API provider. `lg cc` still launches
 the downstream client.
 
+The instance menu is a curated list based on the installed CLI and the plan
+reported by `claude auth status`. Starting with
+[2.1.354](https://code.claude.com/docs/en/changelog#2-1-354), it offers Opus 5.6,
+Sonnet 5.6 and Haiku 5.5. Earlier supported CLIs use Opus and Sonnet 5.5.
+`opus` follows the installed generation. `Opus5.6`, `claude-opus-5.6` and
+`claude-opus-5-6` all request the same explicit version. After changing the
+subscription or CLI, run `lg provider test claude-code` to refresh the list.
+Only an identified Max or Ultra plan adds Fable. The driver skips
+[separately billed Fable usage](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan)
+on Pro and declines direct requests for it before starting a session.
+
 Codex may request cached web search by default. This route does not provide that service.
 If Codex reports a cached search error, set `web_search = "disabled"` in the active
 Codex configuration or pass `-c 'web_search="disabled"'` to Codex for this run.
@@ -308,9 +319,79 @@ the calling client over loopback MCP. To receive one call at a time, set
 `parallel_tool_calls` to `false` in Responses or `disable_parallel_tool_use` to `true`
 in Messages tool choice. Return one result per call ID
 in the current batch, in any order. A partial batch can be corrected while the original
-session is waiting. Finish within four minutes to leave time for delivery. A cancelled
+session is waiting. Each batch can wait up to 9 minutes 45 seconds. Aim for nine
+minutes or less to leave time for delivery. A new client tool batch and its matched
+results each renew the response timer. Keepalives do not. A cancelled
 or disconnected turn is discarded. Keep the conversation history for cold starts.
 A restart loses pending calls and REPL state.
+
+If another provider requested the tools, send the original user request, the
+assistant's tool calls and one result for each call. Omit `previous_response_id`.
+Messages and Responses can continue this completed batch in a fresh Claude Code
+session. Liftgate passes the results as conversation history. It never dispatches
+those calls again. New calls still go through the client's normal tool channel.
+The last batch may contain up to 128 distinct calls. Missing, duplicate or
+ambiguous replies and stale Liftgate MCP IDs still fail.
+
+**Session recovery** distinguishes live tool results (P0), a matching live
+prefix or verified native checkpoint (P1), a new session with imported history
+(P2) and safe fallback (P3). The prefix belongs to the caller's normalized
+messages and returned answer. It includes tool identities and results. Neither
+an attachment placeholder nor a transport prompt becomes the caller's history.
+A live or resumed session receives only the change.
+
+On a cold start, Liftgate can split at a completed text answer followed by a
+user message. It saves the older conversation and images as an archive block
+and the actual last answer as the second record in a private JSONL export.
+The official CLI opens the export using [`--resume <file> --fork-session`](https://code.claude.com/docs/en/cli-reference).
+Liftgate checks the new session ID, project path and fork hook before submitting
+the remaining messages. The archive retains the full catalog. The CLI discovers
+active tools over MCP, so the pasted suffix carries calls and results without a
+second copy of the tool schemas. The CLI owns its transcripts. A tool call,
+a partial tool batch or reasoning without a final answer is not a boundary.
+
+Long tool exchanges can make even this suffix slow to display. When the
+structured suffix exceeds 32 KiB or the configured paste threshold, Liftgate
+can put argument and result strings of at least 512 bytes in a data table in
+the same archived user message. The submitted messages keep the user's text,
+call IDs, error flags, attachments and order. Each reference names a table
+entry by number, call ID and field. The data is already in the CLI context.
+This step requires no file tool, extra model turn or new permission. The
+original conversation still determines reuse and replay protection. The full
+data and reference overhead count toward the context limit.
+
+The default direct paste threshold is 128 KiB (adjustable from 16 to 1024 KiB).
+The hard terminal limit is 1 MiB. If no safe boundary fits the threshold, a
+short external tool history can be sent inline. Large histories without such
+a boundary use a private read-only MCP reader with a one-use acknowledgement
+after every fragment. Client tools stay locked until the final acknowledgement.
+Reader steps stay private. Public summaries can resume only after the CLI records
+the confirmed final cursor, its matching tool call and the successful receipt
+in the same prompt. A missing receipt leaves transcript summaries off.
+A scope mismatch, missing confirmation or insufficient model context stops
+delivery. Only typed tool definitions, arguments, results and errors accompany
+the messages. Authentication and opaque reasoning state are excluded.
+
+The receipt shows the session reference, prefix and delta sizes, input bytes,
+paste timings, Enter, visible suffix, exact hook acknowledgement and reader
+calls. Missing confirmation never triggers another Enter. For the current
+verified prompt, Liftgate enables public thinking summaries, forwards visible
+summaries when available and streams body text from MessageDisplay. Stop or a
+matching completed message can fill a missing suffix. Empty or opaque blocks
+do not produce summaries. A summary may arrive as one block. The dashboard
+retains sources and first-event timings, never the summary or answer.
+
+Claude Code accepts up to 16 images and 24 MiB of encoded image data per turn.
+Only its outgoing copy receives placeholders for older images, oldest first.
+Required current attachments are preserved or rejected explicitly if lossless
+repacking cannot bring them within budget. Later routes keep the original input.
+
+Import files are private and deleted after acknowledgement. The dashboard shows
+metadata and related Usage IDs. Operators can configure capacity and retention,
+run collection or retire an inactive session. Loading, running and waiting
+sessions remain protected during manual and automatic cleanup. By default,
+idle sessions retire after 30 minutes. Failed files remain for 5 minutes and
+retired metadata for 7 days.
 
 Liftgate checks the CLI's sign-in before each turn, including tool results. A stored
 response or item reference belongs to one instance, account and sign-in. After a
@@ -323,13 +404,18 @@ item references. After an interrupted launch, Liftgate can try to resume again i
 native transcript still matches the last completed turn. When continuing a saved response,
 repeating a request whose tool may have run returns 400. Check the tool's actual result
 before sending a different follow-up. The recovery index (`liftgate-claude-resume.json`)
-holds up to 64 bookmarks and replay markers in total, for at most 24 hours each.
+keeps three separate lists of up to 64 entries for 24 hours each. Ordinary first
+turns, imported or multi-turn conversations, and tool replay guards have independent
+limits. A burst of new requests cannot evict a restored conversation. On a fork,
+the CLI may attach the same prompt ID to the archived user and the new input.
+The gateway excludes the exact archived answer ID and waits for the live final
+answer before sealing the checkpoint. A public summary alone cannot seal it.
 Once a record expires or is lost, Liftgate cannot use it to detect a duplicate.
 Closing a terminal or changing accounts does not delete conversation text. The gateway's
 `continuations.json` keeps response history under its own size limit. Manage the CLI's
 [local transcript retention](https://code.claude.com/docs/en/data-usage) separately.
 The CLI manages sign-in and transcripts under the instance's `CLAUDE_CONFIG_DIR`
-(`config`). Liftgate reads usage only for matching sessions and prompts. It can use
+(`config`). Liftgate reads usage and public output only for matching sessions and prompts. It can use
 `--resume` for a completed conversation once the original terminal has closed. A
 session with an outstanding tool call must finish in its original terminal.
 Quota windows appear when the status line reports them. An absent or stale window

@@ -23,6 +23,10 @@ use crate::adapters::{
 use crate::shared::{ProcessKey, Processes};
 use crate::stdio_rpc::StdioRpcPeer;
 
+mod claude;
+mod image_history;
+mod retired;
+
 /// Default cap on resident non-`agy` stateful sessions across providers.
 pub const DEFAULT_MAX_POOLED_STATEFUL_SESSIONS: usize = 16;
 /// Default idle TTL (`45 minutes`) before an untouched stateful session is reaped.
@@ -47,6 +51,10 @@ pub struct PooledDialectSession {
     /// How many messages the session holds, as [`ConversationHashes`] counts them.
     pub conversation_len: usize,
     pub conversation_hash: u64,
+    image_history: Option<image_history::Pending>,
+    waiting_usage: Option<String>,
+    waiting_batch: Option<liftgate_types::session_key::ConversationHash>,
+    pruned_prefix_images: usize,
     pub turn_count: u64,
     pub last_response_id: Option<String>,
     pub pending_tool_call_ids: Vec<String>,
@@ -60,6 +68,7 @@ pub struct PooledDialectSession {
     pub attached_state: Option<Box<dyn Any + Send + Sync>>,
     pub created_at: Instant,
     pub last_active: Instant,
+    claude_expiry: Option<claude::Expiry>,
 }
 
 impl PooledDialectSession {
@@ -107,6 +116,10 @@ impl PooledDialectSession {
             custom_tool_names,
             conversation_len: 0,
             conversation_hash: 0,
+            image_history: None,
+            waiting_usage: None,
+            waiting_batch: None,
+            pruned_prefix_images: 0,
             turn_count: 0,
             last_response_id: None,
             pending_tool_call_ids: Vec::new(),
@@ -117,6 +130,7 @@ impl PooledDialectSession {
             attached_state,
             created_at: now,
             last_active: now,
+            claude_expiry: None,
         }
     }
 
@@ -158,13 +172,24 @@ pub enum StatefulCheckout {
     Rejected(&'static str),
     /// No matching warm session exists; caller should spawn and initialize a new session.
     ColdNew,
+    /// Complete caller-supplied tool history from another provider. Start
+    /// a fresh Claude session without delivering replies to an MCP waiter.
+    ExternalToolHistory,
+    /// A verified return after our own idle timer fired. Import history only.
+    ExpiredToolHistory(retired::Claim),
     /// Multiple Claude UUIDs match. A new session must skip native resume.
     Ambiguous,
 }
 
 impl StatefulCheckout {
     pub fn is_cold(&self) -> bool {
-        matches!(self, Self::ColdNew | Self::Ambiguous)
+        matches!(
+            self,
+            Self::ColdNew
+                | Self::ExternalToolHistory
+                | Self::ExpiredToolHistory(_)
+                | Self::Ambiguous
+        )
     }
 
     /// The same stop signal stays with the PTY across pooled HTTP turns.
@@ -178,7 +203,11 @@ impl StatefulCheckout {
                     return stop.clone();
                 }
             }
-            Self::ColdNew | Self::Ambiguous | Self::Rejected(_) => {}
+            Self::ColdNew
+            | Self::ExternalToolHistory
+            | Self::ExpiredToolHistory(_)
+            | Self::Ambiguous
+            | Self::Rejected(_) => {}
         }
         login.child()
     }
@@ -186,9 +215,11 @@ impl StatefulCheckout {
 
 #[derive(Default)]
 struct PoolInner {
+    retired: retired::Retired,
     entries: VecDeque<Box<PooledDialectSession>>,
     processes: Processes,
     claude: Vec<(String, std::sync::Weak<ClaudeLease>)>,
+    claude_budget: claude::Budget,
     logins: HashMap<String, (u64, Arc<liftgate_claude_tui::Login>)>,
 }
 
@@ -204,14 +235,19 @@ impl Drop for ClaudeLease {
 impl PoolInner {
     /// Ends the sessions whose process is gone or that nobody used for `idle_ttl`.
     fn evict_expired(&mut self, now: Instant, idle_ttl: Duration) {
+        let clock = tokio::time::Instant::now();
         self.entries.retain(|entry| {
             let mut ttl = idle_ttl;
-            if let DialectSessionHandle::ClaudeCode { stop, .. } = &entry.handle {
-                if stop.is_cancelled() {
+            if let DialectSessionHandle::ClaudeCode { bridge_closed, .. } = &entry.handle {
+                if bridge_closed.is_cancelled() {
+                    return false;
+                }
+                if entry.claude_expiry.as_ref().is_some_and(|e| e.due(clock)) {
+                    self.retired.expire(entry);
                     return false;
                 }
                 if entry.is_suspended() {
-                    ttl = ttl.min(Duration::from_secs(285));
+                    ttl = ttl.min(liftgate_claude_tui::CLIENT_TOOL_TTL);
                 }
             }
             !entry.peer.is_closed() && now.saturating_duration_since(entry.last_active) <= ttl
@@ -241,6 +277,7 @@ impl PoolInner {
 pub struct StatefulSessionPool {
     inner: Arc<Mutex<PoolInner>>,
     claude_release: tokio::sync::watch::Sender<()>,
+    claude_wait: Arc<tokio::sync::Semaphore>,
     max_sessions: usize,
     idle_ttl: Duration,
 }
@@ -273,6 +310,7 @@ impl StatefulSessionPool {
         Self {
             inner: Arc::new(Mutex::new(PoolInner::default())),
             claude_release: tokio::sync::watch::channel(()).0,
+            claude_wait: Arc::new(tokio::sync::Semaphore::new(1)),
             max_sessions: max_sessions.max(1),
             idle_ttl,
         }
@@ -335,6 +373,9 @@ impl StatefulSessionPool {
         } = lookup;
         let previous_response_id = request.previous_response_id.as_deref();
         let delivery = CodexWait::delivery(request, model);
+        let compact = (dialect == StatefulDialect::ClaudeCode)
+            .then(|| retired::Compact::inspect(&lookup))
+            .flatten();
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -375,26 +416,79 @@ impl StatefulSessionPool {
                         return StatefulCheckout::Rejected("Duplicate Claude Code tool result");
                     }
                 }
-                let mut candidates = guard.entries.iter().enumerate().filter(|(_, entry)| {
-                    same_provider(entry)
-                        && entry.is_suspended()
-                        && entry.codex_thread == request.codex_thread
-                        && entry.handle.active_model() == model
-                        && entry.system_fingerprint == system_fingerprint
-                        && previous_response_id.map_or_else(
-                            || {
-                                conv_hashes
-                                    .after(entry.conversation_len, entry.conversation_hash)
-                                    .is_some()
-                            },
-                            |id| entry.last_response_id.as_deref() == Some(id),
-                        )
-                        && entry
-                            .pending_tool_call_ids
-                            .iter()
-                            .any(|id| supplied.contains(normalize_tool_call_stem(id)))
-                });
-                let Some((idx, _)) = candidates.next() else {
+                let mut candidates = guard
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| {
+                        same_provider(entry)
+                            && entry.is_suspended()
+                            && entry.codex_thread == request.codex_thread
+                            && entry.handle.active_model() == model
+                            && entry.system_fingerprint == system_fingerprint
+                            && entry
+                                .pending_tool_call_ids
+                                .iter()
+                                .any(|id| supplied.contains(normalize_tool_call_stem(id)))
+                    })
+                    .filter_map(|(idx, entry)| {
+                        let delta = conv_hashes.end(entry.conversation_len);
+                        let removed = match previous_response_id {
+                            Some(id) => {
+                                (entry.last_response_id.as_deref() == Some(id)).then_some(0)
+                            }
+                            None if conv_hashes
+                                .after(entry.conversation_len, entry.conversation_hash)
+                                .is_some() =>
+                            {
+                                Some(0)
+                            }
+                            None => {
+                                if let Some(start) =
+                                    compact.as_ref().and_then(|c| c.live(conv_hashes, entry))
+                                    && completed_batch(conv_msgs, &supplied, true)
+                                {
+                                    return Some((idx, 0, start));
+                                }
+                                entry.image_history.as_ref()?.match_batch(
+                                    request,
+                                    conv_msgs,
+                                    conv_hashes,
+                                    entry,
+                                    &supplied,
+                                )
+                            }
+                        };
+                        removed.map(|n| (idx, n, delta))
+                    });
+                let Some((idx, removed, delta_start)) = candidates.next() else {
+                    // A mismatched model, instance or conversation must never turn a
+                    // live MCP reply into a new prompt, even across account changes.
+                    let waiting = guard.entries.iter().any(|entry| {
+                        entry.dialect == StatefulDialect::ClaudeCode
+                            && entry.is_suspended()
+                            && entry
+                                .pending_tool_call_ids
+                                .iter()
+                                .any(|id| supplied.contains(normalize_tool_call_stem(id)))
+                    });
+                    let eligible = !waiting
+                        && previous_response_id.is_none()
+                        && request.auxiliary_task.is_none()
+                        && request.referenced_scope.is_none();
+                    let native = supplied.iter().all(|id| gateway_mcp_id(id));
+                    if eligible && completed_batch(conv_msgs, &supplied, native) {
+                        if !native {
+                            return StatefulCheckout::ExternalToolHistory;
+                        }
+                        if let Some(claim) =
+                            guard
+                                .retired
+                                .claim(&lookup, conv_hashes, &supplied, compact.as_ref())
+                        {
+                            return StatefulCheckout::ExpiredToolHistory(claim);
+                        }
+                    }
                     return StatefulCheckout::Rejected(
                         "Claude Code tool result has no matching live turn. Check the instance, conversation, model and call IDs",
                     );
@@ -414,9 +508,10 @@ impl StatefulSessionPool {
                         "Send exactly one result for every outstanding Claude Code tool call in this batch. The original turn is still waiting",
                     );
                 }
-                if let Some(session) = guard.entries.remove(idx) {
+                if let Some(mut session) = guard.entries.remove(idx) {
+                    session.pruned_prefix_images = removed;
                     return StatefulCheckout::ResumedSuspended {
-                        delta_start: conv_hashes.end(session.conversation_len),
+                        delta_start,
                         session,
                         mail_reply: None,
                     };
@@ -525,8 +620,6 @@ impl StatefulSessionPool {
     /// Reserve space before spawning, including checked-out and suspended PTYs.
     /// The lease lives in the pump so cancelling a launch also releases it.
     pub async fn reserve_claude(&self, id: &str) -> Option<Arc<ClaudeLease>> {
-        const PER_INSTANCE: usize = 2;
-        const GLOBAL: usize = 4;
         for attempt in 0..2 {
             let mut released = {
                 let mut guard = self
@@ -534,13 +627,14 @@ impl StatefulSessionPool {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.claude.retain(|(_, lease)| lease.strong_count() > 0);
+                let limits = guard.claude_budget;
                 let full = guard
                     .claude
                     .iter()
                     .filter(|(provider, _)| provider == id)
                     .count()
-                    >= PER_INSTANCE;
-                if !full && guard.claude.len() < GLOBAL.min(self.max_sessions) {
+                    >= limits.per_instance;
+                if !full && guard.claude.len() < limits.global.min(self.max_sessions) {
                     let lease = Arc::new(ClaudeLease(self.claude_release.clone()));
                     guard.claude.push((id.to_owned(), Arc::downgrade(&lease)));
                     return Some(lease);
@@ -574,7 +668,7 @@ impl StatefulSessionPool {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        if matches!(&session.handle, DialectSessionHandle::ClaudeCode {stop,..} if stop.is_cancelled())
+        if matches!(&session.handle, DialectSessionHandle::ClaudeCode {bridge_closed,..} if bridge_closed.is_cancelled())
         {
             return;
         }
@@ -594,7 +688,16 @@ impl StatefulSessionPool {
                 return;
             }
         }
+        let reusable = session.dialect == StatefulDialect::ClaudeCode && !session.is_suspended();
+        if session.dialect == StatefulDialect::ClaudeCode {
+            session.claude_expiry = guard.claude_budget.schedule(self, &session);
+        }
         guard.entries.push_back(session);
+        drop(guard);
+        if reusable {
+            // A completed turn can now yield its idle PTY to a cold start.
+            self.claude_release.send_replace(());
+        }
     }
 
     /// Hand a small machine's idle CLI capacity to the next provider, and return how many
@@ -651,6 +754,7 @@ impl StatefulSessionPool {
             login.retire();
         }
         guard.processes.evict_provider(provider_id);
+        guard.retired.forget(provider_id);
         before.saturating_sub(guard.entries.len())
     }
 
@@ -665,9 +769,95 @@ impl StatefulSessionPool {
             login.retire();
         }
         guard.entries.clear();
+        guard.retired = retired::Retired::default();
         guard.processes.clear();
         count
     }
+}
+
+/// A provider switch can land here after the client has already run every
+/// tool. Only import a self-contained transcript. Never infer a missing call
+/// from its result or mix native and foreign IDs. A gateway-issued batch
+/// additionally requires its own expiring service binding.
+fn completed_batch(messages: &[CanonicalMessage], results: &HashSet<&str>, native: bool) -> bool {
+    if results.is_empty() || results.len() > 128 {
+        return false;
+    }
+    let Some(last) = messages
+        .iter()
+        .rposition(|m| m.role == CanonicalRole::Assistant)
+    else {
+        return false;
+    };
+    // Responses can encode parallel function calls as consecutive assistant
+    // items and their outputs as separate user messages.
+    let (prior, outputs) = messages.split_at(last + 1);
+    let Some(user) = prior.iter().rposition(|m| m.role == CanonicalRole::User) else {
+        return false;
+    };
+    let (history, calls) = prior.split_at(user + 1);
+    let mut has_task = false;
+    for message in history {
+        for part in &message.parts {
+            match part {
+                CanonicalPart::Text(text) if message.role == CanonicalRole::User => {
+                    has_task |= !text.trim().is_empty();
+                }
+                CanonicalPart::ImageBase64 {
+                    in_tool_result: false,
+                    ..
+                } if message.role == CanonicalRole::User => has_task = true,
+                CanonicalPart::ToolCall { call_id, .. }
+                | CanonicalPart::ToolResult { call_id, .. }
+                    if results.contains(normalize_tool_call_stem(call_id)) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !has_task
+        || outputs
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|part| matches!(part, CanonicalPart::ToolCall { .. }))
+    {
+        return false;
+    }
+    let mut paired = HashSet::with_capacity(results.len());
+    for part in calls.iter().flat_map(|m| &m.parts) {
+        match part {
+            CanonicalPart::ToolCall { call_id, name, .. } => {
+                let stem = normalize_tool_call_stem(call_id);
+                if name.trim().is_empty()
+                    || stem.is_empty()
+                    || stem.len() > 512
+                    || stem.chars().any(char::is_control)
+                    || gateway_mcp_id(stem) != native
+                    || !results.contains(stem)
+                    || !paired.insert(stem)
+                {
+                    return false;
+                }
+            }
+            CanonicalPart::ToolResult { .. } => return false,
+            _ => {}
+        }
+    }
+    paired.len() == results.len()
+}
+
+/// The loopback bridge issues call_<12 hex response nonce>_<sequence>.
+/// Messages spells the same ID with toolu_. Reserve that namespace even
+/// after the originating process has been evicted or restarted.
+fn gateway_mcp_id(stem: &str) -> bool {
+    stem.split_once('_').is_some_and(|(nonce, seq)| {
+        nonce.len() == 12
+            && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+            && !seq.is_empty()
+            && seq.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn matches_suspended_entry(

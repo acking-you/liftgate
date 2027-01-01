@@ -15,9 +15,15 @@ use liftgate_resource_budget::{self as budget, Permit};
 use liftgate_types::{
     config::ProxyUrl,
     provider::{ApiKeySource, ProviderDriverKind, ProviderId, ProviderProfileConfig},
-    quota::{ProviderQuota, QuotaFailure, QuotaFailureKind, QuotaReport, QuotaSnapshot},
+    quota::{
+        ProviderQuota, QuotaFailure, QuotaFailureKind, QuotaReport, QuotaSnapshot,
+        QuotaWindowObservation,
+    },
 };
 use tokio::time::Instant;
+
+mod claude_windows;
+pub(crate) use claude_windows::ClaudeWindows;
 
 use crate::{
     acp_client::{AcpBackend, AgyLaunch, LiveAcpClient, acp_quota_failure},
@@ -33,7 +39,9 @@ pub fn current_answers(report: &QuotaReport) -> impl Iterator<Item = (&str, &Quo
     report
         .providers
         .iter()
-        .filter(|quota| quota.error.is_none())
+        // Status-line samples were recorded at receipt, per window. A
+        // dashboard read must never manufacture a more recent measurement.
+        .filter(|quota| quota.error.is_none() && quota.driver != ProviderDriverKind::ClaudeCode)
         .filter_map(|quota| {
             let snapshot = quota.snapshot.as_ref()?;
             Some((
@@ -83,11 +91,12 @@ pub(crate) fn observe_claude(
     telemetry: &TelemetryHub,
     registry: &ProviderRuntimeRegistry,
     provider_id: &str,
+    login: &liftgate_claude_tui::SignIn,
     observation: liftgate_claude_tui::Observation,
 ) {
-    use liftgate_types::quota::{MeterStatus, QuotaGroup, QuotaMeter, RemainingFraction};
+    use liftgate_types::quota::{MeterStatus, QuotaMeter, RemainingFraction};
     let now = crate::telemetry::unix_timestamp_ms();
-    let meters: Vec<_> = [
+    let mut meters: Vec<_> = [
         ("five_hour", 300, observation.five_hour),
         ("seven_day", 10080, observation.seven_day),
     ]
@@ -95,7 +104,10 @@ pub(crate) fn observe_claude(
     .filter_map(|(id, minutes, window)| {
         let window = window?;
         let resets = window.resets_at.checked_mul(1000)?;
-        if resets <= now || !(0.0..=100.0).contains(&window.used_percentage) {
+        if resets <= now
+            || resets - now > u64::from(minutes) * 60_000 + 60_000
+            || !(0.0..=100.0).contains(&window.used_percentage)
+        {
             return None;
         }
         Some(QuotaMeter {
@@ -116,7 +128,26 @@ pub(crate) fn observe_claude(
     if meters.is_empty() {
         return;
     }
-    let snapshot = QuotaSnapshot {
+    // Stop queued submissions first. The cache and durable record also
+    // serve later requests, including after a process restart.
+    if let Some((until, reason)) = meters.iter().filter_map(claude_limit).max_by_key(|v| v.0) {
+        login.pause_submissions(until, reason);
+    }
+    // Only the windows actually reported can advance the USD ledger.
+    // The durable state merges refusals, including a missing older window.
+    let reported = claude_snapshot(meters.clone());
+    if let Some(owner) = login.owner() {
+        registry.claude_windows.merge(owner, &mut meters, now);
+    }
+    record_quota_samples(telemetry, registry, [(provider_id, &reported, now)]);
+    registry
+        .quota_cache()
+        .observe_claude(provider_id, claude_snapshot(meters), now);
+}
+
+fn claude_snapshot(meters: Vec<liftgate_types::quota::QuotaMeter>) -> QuotaSnapshot {
+    use liftgate_types::quota::{MeterStatus, QuotaGroup};
+    QuotaSnapshot {
         blocked: meters.iter().any(|m| m.status == MeterStatus::Exhausted),
         groups: vec![QuotaGroup {
             id: "claude-subscription".into(),
@@ -125,9 +156,51 @@ pub(crate) fn observe_claude(
             meters,
         }],
         ..Default::default()
+    }
+}
+
+fn claude_limit(
+    m: &liftgate_types::quota::QuotaMeter,
+) -> Option<(u64, liftgate_recovery::Failure)> {
+    if m.status != liftgate_types::quota::MeterStatus::Exhausted {
+        return None;
+    }
+    let window = match m.id.as_str() {
+        "five_hour" => liftgate_recovery::Failure::FiveHourLimit,
+        "seven_day" => liftgate_recovery::Failure::SevenDayLimit,
+        _ => return None,
     };
-    record_quota_samples(telemetry, registry, [(provider_id, &snapshot, now)]);
-    registry.quota_cache().observe(provider_id, snapshot, now);
+    Some((m.resets_at_unix_ms?, window))
+}
+
+/// A fixed /p/ route does not participate in provider ranking. Honor the
+/// actual signed-in instance's status line here too, before a PTY checkout.
+pub(crate) fn claude_retry_after_ms(
+    registry: &ProviderRuntimeRegistry,
+    id: &str,
+    login: Option<&liftgate_claude_tui::SignIn>,
+) -> Option<(u64, liftgate_recovery::Failure)> {
+    let now = crate::telemetry::unix_timestamp_ms();
+    let seen = registry.quota_cache().observed(id);
+    let current = seen
+        .iter()
+        .flat_map(|v| {
+            v.snapshot
+                .groups
+                .iter()
+                .filter(|g| g.id == "claude-subscription")
+                .flat_map(|g| &g.meters)
+        })
+        .filter_map(claude_limit)
+        .chain(login.and_then(|l| l.blocked(now)))
+        .chain(
+            login
+                .and_then(|l| l.owner())
+                .and_then(|o| registry.claude_windows.blocked(o, now)),
+        )
+        .filter(|(t, _)| *t > now)
+        .max_by_key(|(t, _)| *t)?;
+    Some((current.0 - now, current.1))
 }
 
 /// What a quota read needs from the running gateway besides the registry.
@@ -498,14 +571,9 @@ pub(crate) async fn read_with_backends<B: AcpBackend>(
         ) {
             let mut revision = launch_revision(&profile, proxy.as_ref());
             let generation = registry.stamp_account(profile.id.as_str(), &mut revision);
-            let seen = registry.quota_cache().observed(profile.id.as_str());
-            // Nothing cached: a cache-only request lists only what is known.
-            if mode == QuotaRead::CacheOnly && seen.is_none() {
-                continue;
-            }
             pending.push((
                 generation,
-                Pending::Ready(observed_quota(&profile, revision, seen)),
+                Pending::Observed(Box::new(profile), revision, mode),
             ));
             continue;
         }
@@ -549,12 +617,40 @@ pub(crate) async fn read_with_backends<B: AcpBackend>(
 
     // The reads already run on the cache's tasks: awaiting them in order costs no time.
     let mut providers = Vec::with_capacity(pending.len());
+    let deadline = Instant::now() + ctx.limits.timeout;
     for (generation, entry) in pending {
         let result = match entry {
             Pending::Read(profile, revision, background, read) => {
                 provider_quota(&profile, revision, background, read.wait().await)
             }
-            Pending::Ready(quota) => quota,
+            Pending::Observed(profile, revision, mode) => {
+                let windows = if profile.driver == ProviderDriverKind::ClaudeCode
+                    && registry.claude_windows.has_rows()
+                {
+                    let owner = registry.claude_quota_owner(
+                        &profile.id,
+                        mode == QuotaRead::CacheOnly,
+                        mode == QuotaRead::Force && !background,
+                    );
+                    tokio::time::timeout_at(deadline, owner)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|owner| {
+                            registry
+                                .claude_windows
+                                .observations(owner, crate::telemetry::unix_timestamp_ms())
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let seen = registry.quota_cache().observed(profile.id.as_str());
+                if mode == QuotaRead::CacheOnly && seen.is_none() && windows.is_empty() {
+                    continue;
+                }
+                observed_quota(&profile, revision, seen, windows)
+            }
         };
         providers.push((generation, result));
     }
@@ -579,22 +675,41 @@ enum Pending {
         Option<bool>,
         liftgate_provider_quota::PendingQuota,
     ),
-    Ready(ProviderQuota),
+    Observed(Box<ProviderProfileConfig>, String, QuotaRead),
 }
 
-/// A CodeBuddy instance's quota: its balance can't be read (`unsupported`), and the last quota
-/// a refused request reported, when one did, is the snapshot, dated when it came.
+/// A refusal from CodeBuddy or the last independent status-line readings
+/// from Claude Code. Only unexpired meters belong in the live snapshot.
 fn observed_quota(
     profile: &ProviderProfileConfig,
     launch_revision: String,
     seen: Option<LastGood>,
+    last_windows: Vec<QuotaWindowObservation>,
 ) -> ProviderQuota {
-    let (snapshot, fetched_at_unix_ms) = match seen {
-        Some(LastGood {
-            snapshot,
-            fetched_at_unix_ms,
-        }) => (Some(snapshot), fetched_at_unix_ms),
-        None => (None, crate::telemetry::unix_timestamp_ms()),
+    let now = crate::telemetry::unix_timestamp_ms();
+    let (snapshot, fetched_at_unix_ms) = if last_windows.is_empty() {
+        match seen {
+            Some(LastGood {
+                snapshot,
+                fetched_at_unix_ms,
+            }) => (Some(snapshot), fetched_at_unix_ms),
+            None => (None, now),
+        }
+    } else {
+        let meters: Vec<_> = last_windows
+            .iter()
+            .filter(|v| v.meter.resets_at_unix_ms.is_some_and(|t| t > now))
+            .map(|v| v.meter.clone())
+            .collect();
+        let fetched = last_windows
+            .iter()
+            .filter_map(|v| v.sampled_at_unix_ms)
+            .max()
+            .unwrap_or_default();
+        (
+            (!meters.is_empty()).then(|| claude_snapshot(meters)),
+            fetched,
+        )
     };
     ProviderQuota {
         provider_id: profile.id.as_str().to_owned(),
@@ -609,7 +724,7 @@ fn observed_quota(
         cached: true,
         background_refresh: None,
         error: if profile.driver == ProviderDriverKind::ClaudeCode {
-            snapshot.is_none().then(|| QuotaFailure {
+            (snapshot.is_none() && last_windows.is_empty()).then(|| QuotaFailure {
                 kind: QuotaFailureKind::Unsupported,
                 message: "No recent usage windows reported by Claude Code. The next turn can refresh them.".into(),
             })
@@ -620,6 +735,7 @@ fn observed_quota(
             })
         },
         snapshot,
+        last_windows,
     }
 }
 
@@ -657,6 +773,7 @@ fn provider_quota(
         fetched_at_unix_ms,
         cached: reading.cached,
         background_refresh,
+        last_windows: Vec::new(),
         snapshot,
         error,
     }

@@ -563,6 +563,42 @@ impl std::fmt::Debug for HistoryScope {
     }
 }
 
+/// Ingress evidence from the trusted gateway, before its per-key media
+/// policy. This must stay out of Debug, receipts, transcripts and storage.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageHistory {
+    pub full: String,
+    pub parent: Option<String>,
+    pub messages: usize,
+    pub input: usize,
+    pub retained: usize,
+}
+
+/// Correlation for a protected gateway handoff. Scope is a one-way digest of
+/// the calling gateway tenant, key, conversation and project. Never log it.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryLink {
+    pub image_history: Option<ImageHistory>,
+    pub id: String,
+    pub usage_id: String,
+    pub scope: String,
+    pub source: String,
+    pub source_model: Option<String>,
+    pub source_usage_id: Option<String>,
+    pub requested_model: String,
+    pub ownership: String,
+}
+
+impl std::fmt::Debug for RecoveryLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryLink")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Protocol-agnostic normalized turn request ready for ACP session routing.
 #[derive(Clone, Debug)]
 #[expect(
@@ -570,6 +606,8 @@ impl std::fmt::Debug for HistoryScope {
     reason = "explicit orthogonal protocol capability flags normalized from OpenAI & Anthropic wire formats"
 )]
 pub struct NormalizedTurnRequest {
+    /// Internal, authenticated gateway context. Never accepted in a model request body.
+    pub recovery: Option<RecoveryLink>,
     /// This turn owns a hosted Responses image call. An ordinary function of
     /// the same name must stay a caller tool.
     pub hosted_image_tool: bool,

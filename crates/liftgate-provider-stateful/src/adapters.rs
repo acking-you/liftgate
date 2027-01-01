@@ -118,6 +118,11 @@ pub struct StatefulTurnInput {
 /// Streaming event emitted by a stateful stdio session turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatefulStreamEvent {
+    /// The authenticated CLI hook matched the full prompt and attachments.
+    ClaudeSubmitted,
+    ClaudeText(String, liftgate_claude_tui::BodySource),
+    /// A public summary committed with the exact, already delivered final answer.
+    ClaudeFinalSummary(String),
     ReasoningDelta(String),
     TextDelta(String),
     ToolCall {

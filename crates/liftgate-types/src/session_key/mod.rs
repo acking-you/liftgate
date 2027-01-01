@@ -50,6 +50,39 @@ pub use system_append::{
 
 pub type ConversationHash = [u8; 32];
 
+/// A compacted conversation can lose every prefix message. Bind its last
+/// assistant batch to the actual emitted names, IDs and JSON arguments,
+/// without keeping another copy of the arguments in the session pool.
+#[must_use]
+pub fn pending_tool_digest(message: &CanonicalMessage) -> Option<ConversationHash> {
+    if message.role != CanonicalRole::Assistant {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"lg/pending-tools/v1");
+    let mut any = false;
+    for part in &message.parts {
+        if let CanonicalPart::ToolCall {
+            call_id,
+            name,
+            arguments,
+            is_custom,
+        } = part
+        {
+            any = true;
+            let id = crate::canonical::normalize_tool_call_stem(call_id);
+            // No tool-specific argument elision in an ownership proof.
+            let canonical = canonicalize_tool_call_for_hash("", arguments);
+            hasher.update([u8::from(*is_custom)]);
+            for field in [id, name.as_str(), canonical.as_str()] {
+                hasher.update(u64::try_from(field.len()).ok()?.to_le_bytes());
+                hasher.update(field.as_bytes());
+            }
+        }
+    }
+    any.then(|| hasher.finalize().into())
+}
+
 /// Formats a 32-byte [`ConversationHash`] as a lowercase 64-character hex string for telemetry.
 #[must_use]
 pub fn format_conversation_hash_hex(hash: &ConversationHash) -> String {

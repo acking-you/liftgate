@@ -11,13 +11,22 @@ const RESPONSES: &str = "/p/claude-code/v1/responses";
 #[tokio::test]
 async fn claude_tui_keeps_the_original_mcp_requests_and_delivers_text_before_calls() {
     let test = Fixture::start().await;
+    test.subscription_menu().await;
     let completed = test.responses_with_tools().await;
-    test.recovery(&completed).await;
+    let quota = test.recovery(&completed).await;
     test.image_and_broken_cache().await;
     test.account_and_branches().await;
     test.serial_calls().await;
     test.failover().await;
+    test.external_tool_history().await;
     test.messages_with_tools().await;
+    test.large_history().await;
+    test.medium_history().await;
+    test.public_summaries().await;
+    test.fork_isolation().await;
+    // The real 429 also cools the instance for graph-based routing.
+    test.exhausted_window(quota).await;
+    test.exhausted_while_pasting().await;
 }
 
 fn body(input: Value, previous: &Value) -> Value {
@@ -36,6 +45,7 @@ fn body(input: Value, previous: &Value) -> Value {
 
 struct Fixture {
     router: axum::Router,
+    protected: axum::Router,
     telemetry: Arc<TelemetryHub>,
     mcp: Arc<LoopbackMcpServer>,
     cfg: ProviderRegistryConfig,
@@ -105,10 +115,14 @@ impl Fixture {
         let registry =
             ProviderRuntimeRegistry::load_from_dir(tmp.path(), &ModelId::fallback_primary(), None)
                 .unwrap();
-        let (router, telemetry) = build_router_with_mcp(registry, None, Some(Arc::clone(&mcp)));
-
+        let mut state = state_with_mcp(registry, None, Some(Arc::clone(&mcp)));
+        let telemetry = state.telemetry.clone();
+        let router = build_router(state.clone());
+        state.config.api_key = Some(Arc::from("fixture-only"));
+        let protected = build_router(state);
         Self {
             router,
+            protected,
             telemetry,
             mcp,
             cfg,
@@ -126,6 +140,86 @@ impl Fixture {
             .join("providers/claude-code/liftgate-claude-resume.json")
     }
 
+    async fn subscription_menu(&self) {
+        use liftgate_types::provider::{claude_code_models, claude_model_alias};
+        let registry = self.telemetry.provider_registry();
+        let id = ProviderId::claude_code();
+        let plan = self.tmp.path().join("plan");
+        let uri = "/p/claude-code/v1/models";
+        let mut stale = self.cfg.get(&id).unwrap().clone();
+        stale.default_model = ModelId::try_new("claude-fable-5-2").unwrap();
+        stale.custom_models = claude_code_models(true, true);
+        for models in [
+            stale.effective_models(),
+            stale.merged_models(Some(&claude_code_models(true, false))),
+        ] {
+            assert_eq!(models.len(), 3);
+            assert!(models.iter().all(|m| !m.id.contains("fable")));
+        }
+        for alias in [
+            "opus",
+            "OPUS5.6",
+            "claude-opus5.6",
+            "Claude Opus 5.6",
+            "claude-5-6-opus",
+            "opus-56",
+            "anthropic/claude-opus-5.6",
+        ] {
+            assert_eq!(claude_model_alias(alias, true), Some("claude-opus-5-6"));
+        }
+        assert_eq!(
+            claude_model_alias("opus-5.5", true),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(claude_model_alias("opus", false), Some("claude-opus-5-5"));
+        assert_eq!(claude_model_alias("opus-5.60", true), None);
+        let old = ProviderId::try_new("claude-plain").unwrap();
+        registry
+            .probe_provider(&old, &DummyAcpBackend)
+            .await
+            .unwrap();
+        let old_models = registry.catalog_for(&old).unwrap();
+        assert_eq!(old_models[0].id, "claude-opus-5-5");
+        assert!(old_models.iter().all(|m| !m.id.ends_with("5-6")));
+        for (tier, fable) in [("max", true), ("unknown", false), ("pro", false)] {
+            std::fs::write(&plan, tier).unwrap();
+            let report = registry
+                .probe_provider(&id, &DummyAcpBackend)
+                .await
+                .unwrap();
+            let size = if fable { 4 } else { 3 };
+            assert_eq!(report.models_discovered, Some(size));
+            let (status, menu) = api(&self.router, "GET", uri, None, None).await;
+            assert_eq!(status, StatusCode::OK, "{menu}");
+            let list = menu["data"].as_array().unwrap();
+            let ids: Vec<_> = list.iter().filter_map(|item| item["id"].as_str()).collect();
+            for name in ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+                assert!(ids.contains(&name), "{ids:?}");
+            }
+            assert_eq!(
+                ids.iter().any(|name| name.contains("fable")),
+                fable,
+                "{ids:?}"
+            );
+        }
+        for (path, payload) in [
+            (
+                RESPONSES,
+                json!({"model":"fable","input":"test","stream":false}),
+            ),
+            (
+                "/p/claude-code/v1/messages",
+                json!({"model":"claude-fable-5-2","stream":false,"max_tokens":16,
+                "messages":[{"role":"user","content":"test"}]}),
+            ),
+        ] {
+            let (status, reply) = api(&self.router, "POST", path, None, Some(payload)).await;
+            assert!(status.is_client_error(), "{status} {reply}");
+            assert!(reply.to_string().contains("Fable"), "{reply}");
+        }
+        assert!(!self.tmp.path().join("selected-models").exists());
+    }
+
     async fn responses_with_tools(&self) -> Value {
         let uri = RESPONSES;
         let (status, first) = api(
@@ -137,6 +231,7 @@ impl Fixture {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{first} {}", self.failure());
+        assert_eq!(first["usage"]["output_tokens"], 2, "{first}");
         let output = first["output"].as_array().unwrap();
         let [intro, one, two] = &output[..] else {
             panic!("unexpected output {output:?}")
@@ -145,6 +240,28 @@ impl Fixture {
         assert_eq!(one["name"], "lookup");
         assert_eq!(two["name"], "lookup");
         assert_ne!(one["call_id"], two["call_id"]);
+        let batch = || {
+            [one, two].map(|call| {
+                self.telemetry
+                    .tool_call_detail(call["call_id"].as_str().unwrap())
+                    .unwrap()
+                    .record
+            })
+        };
+        let waiting = batch();
+        assert!(
+            waiting
+                .iter()
+                .all(|r| r.status.as_str() == "pending" && r.client_wait.is_some())
+        );
+        assert_eq!(waiting[0].session_id, waiting[1].session_id);
+        assert!(
+            !waiting[0]
+                .session_id
+                .as_deref()
+                .unwrap()
+                .starts_with("stateful:")
+        );
         let reply = |call: &Value| {
             let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
             json!({"type":"function_call_output","call_id":call["call_id"],"output":if args["n"]==1 {"31"} else {"47"}})
@@ -159,10 +276,20 @@ impl Fixture {
         )
         .await;
         assert!(status.is_client_error(), "{status} {partial}");
+        assert_eq!(
+            batch(),
+            waiting,
+            "a partial batch must not update the ledger"
+        );
         let mut different_model = resume(json!([reply(one), reply(two)]));
         different_model["model"] = json!("claude-sonnet-4-6");
         let (status, _) = api(&self.router, "POST", uri, None, Some(different_model)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            batch(),
+            waiting,
+            "a rejected branch must not update the ledger"
+        );
         // A provider edit elsewhere must leave these two in-flight tool
         // requests attached to the same CLI, with their original call IDs.
         let (status, _) = api(
@@ -188,6 +315,12 @@ impl Fixture {
         .await;
         assert_eq!(status, StatusCode::OK, "{second} {}", self.failure());
         assert_eq!(second["output"][0]["content"][0]["text"], "78");
+        let returned = batch();
+        assert!(returned.iter().all(|r| r.status.as_str() == "ok"
+            && r.result_task_id.is_some()
+            && r.client_wait.unwrap().released_at_unix_ms.is_none()));
+        assert_eq!(returned[0].result_task_id, returned[1].result_task_id);
+        assert_eq!(second["usage"]["output_tokens"], 3, "{second}");
         let (status, third) = api(
             &self.router,
             "POST",
@@ -198,10 +331,11 @@ impl Fixture {
         .await;
         assert_eq!(status, StatusCode::OK, "{third} {}", self.failure());
         assert_eq!(third["output"][0]["content"][0]["text"], "done");
+        assert_eq!(third["usage"]["output_tokens"], 9, "{third}");
         third["id"].clone()
     }
 
-    async fn recovery(&self, previous: &Value) {
+    async fn recovery(&self, previous: &Value) -> liftgate_provider_quota::LastGood {
         let uri = RESPONSES;
         let registry = self.telemetry.provider_registry();
         // A second pool with the same complete history shares the trusted cwd.
@@ -323,6 +457,50 @@ impl Fixture {
         assert_eq!(quota.snapshot.groups[0].meters.len(), 1);
         assert_eq!(quota.snapshot.groups[0].meters[0].window_mins, Some(300));
         registry.stateful_pool().evict_all();
+        quota
+    }
+
+    async fn exhausted_window(&self, quota: liftgate_provider_quota::LastGood) {
+        let registry = self.telemetry.provider_registry();
+        let ledger = self.ledger();
+        // Pinning an instance must not bypass its last subscription refusal.
+        // Active samples can expire without clearing an exhausted window.
+        let mut exhausted = quota.snapshot.clone();
+        exhausted.blocked = true;
+        exhausted.groups[0].meters[0].status = liftgate_types::quota::MeterStatus::Exhausted;
+        registry.quota_cache().observe(
+            "claude-code",
+            exhausted.clone(),
+            quota.fetched_at_unix_ms.saturating_sub(700_000),
+        );
+        let before = std::fs::read(&ledger).unwrap();
+        for (uri, payload) in [
+            (RESPONSES, Self::shared_body(json!("must not enter"))),
+            (
+                "/p/claude-code/v1/messages",
+                json!({
+                    "model":"claude-sonnet-5-5","stream":true,"max_tokens":16,
+                    "messages":[{"role":"user","content":"must not enter"}]
+                }),
+            ),
+        ] {
+            let (status, headers, error) =
+                api_with(&self.router, "POST", uri, &[], Some(payload)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{error}");
+            let seconds = headers["retry-after"]
+                .to_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+            assert!((1..=5401).contains(&seconds));
+            assert!(error.to_string().contains("window exhausted"));
+        }
+        assert_eq!(std::fs::read(&ledger).unwrap(), before);
+        exhausted.groups[0].meters[0].resets_at_unix_ms = Some(1);
+        registry
+            .quota_cache()
+            .observe("claude-code", exhausted, quota.fetched_at_unix_ms);
+        assert!(registry.quota_cache().observed("claude-code").is_none());
     }
 
     async fn lookup_reply(&self, request: &Value) -> Value {
@@ -429,25 +607,49 @@ impl Fixture {
         .await;
         assert_eq!(status, StatusCode::OK, "{plain} {}", self.failure());
         assert_eq!(plain["output"][0]["content"][0]["text"], "seen");
+        // A new account must not silently switch the older CLI to 5.6.
+        let switched = self.tmp.path().join("switched");
+        std::fs::write(&switched, []).unwrap();
+        let mut request = body(media.clone(), &Value::Null);
+        request["model"] = json!("sonnet");
+        let (status, response) = api(
+            &self.router,
+            "POST",
+            "/p/claude-plain/v1/responses",
+            None,
+            Some(request),
+        )
+        .await;
+        std::fs::remove_file(switched).unwrap();
+        assert_eq!(status, StatusCode::OK, "{response} {}", self.failure());
+        let old = ProviderId::try_new("claude-plain").unwrap();
+        assert_eq!(registry.catalog_for(&old).unwrap()[0].id, "claude-opus-5-5");
         registry.stateful_pool().evict_all();
         // A failed bookmark write must not break the live process either.
         std::fs::write(&ledger, b"[").unwrap();
+        let opus = |input, previous: &Value| {
+            let mut request = body(input, previous);
+            request["model"] = json!("Opus5.6");
+            request
+        };
         let (status, seen) = api(
             &self.router,
             "POST",
             uri,
             None,
-            Some(body(media, &Value::Null)),
+            Some(opus(media, &Value::Null)),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{seen} {}", self.failure());
         assert_eq!(seen["output"][0]["content"][0]["text"], "seen");
+        let models = std::fs::read_to_string(self.tmp.path().join("selected-models")).unwrap();
+        assert_eq!(models.lines().last(), Some("claude-opus-5-6"));
         let (status, warm) = api(
             &self.router,
             "POST",
             uri,
             None,
-            Some(body(json!("still here"), &seen["id"])),
+            Some(opus(json!("still here"), &seen["id"])),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{warm} {}", self.failure());
@@ -621,12 +823,50 @@ impl Fixture {
     async fn serial_calls(&self) {
         // Both calls arrive together. Only the original prompt opts out of
         // parallelism. Each follow-up must answer one original HTTP call.
-        let mut request = body(json!("serial lookups"), &Value::Null);
+        self.finish_serial_calls(body(json!("serial lookups"), &Value::Null))
+            .await;
+        self.finish_serial_calls(body(json!("serial lookups delayed"), &Value::Null))
+            .await;
+    }
+
+    async fn finish_serial_calls(&self, mut request: Value) {
+        let delayed = request["input"] == "serial lookups delayed";
         request["parallel_tool_calls"] = json!(false);
         let mut seen = Vec::new();
-        for _ in 0..2 {
+        for i in 0..2 {
             let (status, result) = api(&self.router, "POST", RESPONSES, None, Some(request)).await;
             assert_eq!(status, StatusCode::OK, "{result} {}", self.failure());
+            let tasks = self.telemetry.snapshot_tasks().3;
+            let latest = &tasks[0];
+            if i == usize::from(delayed) {
+                assert_eq!(latest.usage.map(|u| u.output_tokens), Some(2));
+                assert_eq!(latest.shared_usage, None);
+            } else {
+                assert_eq!(latest.usage, None);
+                assert_eq!(latest.cost_usd, None);
+                assert_eq!(
+                    latest.shared_usage.map(|u| u.output_tokens),
+                    (!delayed).then_some(2)
+                );
+                assert_eq!(result["usage"]["output_tokens"], 0);
+            }
+            if delayed && i == 1 {
+                tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                    loop {
+                        let tasks = self.telemetry.snapshot_tasks().3;
+                        if let Some(u) = tasks[1].shared_usage {
+                            assert_eq!(u.output_tokens, 2);
+                            assert_eq!(tasks[1].usage, None);
+                            assert_eq!(tasks[1].cost_usd, None);
+                            assert_eq!(tasks[1].session_id, tasks[0].session_id);
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("late receipt did not reach its original task");
+            }
             let mut calls = result["output"]
                 .as_array()
                 .unwrap()
@@ -671,6 +911,14 @@ impl Fixture {
         ])).await;
     }
 
+    // Both CLI generations advertise Haiku. Test same-model failover
+    // without routing a 5.5-only request directly to the older instance.
+    fn shared_body(input: Value) -> Value {
+        let mut request = body(input, &Value::Null);
+        request["model"] = json!("claude-haiku-5-5");
+        request
+    }
+
     async fn failover(&self) {
         let uri = RESPONSES;
         let registry = self.telemetry.provider_registry();
@@ -684,7 +932,7 @@ impl Fixture {
             "POST",
             "/p/route:startup/v1/responses",
             None,
-            Some(body(json!("fallback"), &Value::Null)),
+            Some(Self::shared_body(json!("fallback"))),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{backup} {}", self.failure());
@@ -706,7 +954,7 @@ impl Fixture {
                 "POST",
                 uri,
                 None,
-                Some(body(json!(prompt), &Value::Null)),
+                Some(Self::shared_body(json!(prompt))),
             )
             .await;
             if prompt == "limited" {
@@ -715,11 +963,45 @@ impl Fixture {
                 assert!(status.is_server_error(), "{status} {error}");
             }
             assert!(!error.to_string().contains("sensitive"));
+            if prompt == "mismatch" {
+                let row = self
+                    .telemetry
+                    .provider_registry()
+                    .recovery()
+                    .page("", 0, 1)
+                    .records
+                    .remove(0);
+                let proof = row.transfer.terminal.expect("delivery telemetry");
+                assert!(proof.enter_sent && proof.suffix_visible && proof.hook_received);
+                assert_eq!(
+                    proof.issue,
+                    Some(liftgate_recovery::DeliveryIssue::TextMismatch)
+                );
+                assert!(proof.ack_ms.is_none() && row.transfer.submitted_ms.is_none());
+                assert_eq!(proof.hook_text_bytes, Some(prompt.len() + 1));
+                assert_eq!(proof.first_difference_byte, Some(prompt.len()));
+            }
         }
         assert_eq!(
             std::fs::read_to_string(self.tmp.path().join("attempts")).unwrap(),
             "signed-out\nslow-before\nslow-after\nmismatch\nforbidden\nlimited\n"
         );
+        registry.stateful_pool().evict_all();
+        let text = format!(
+            "overlap-guard\n<user>\n{}\n</user>\n<user>\n\n🤖\n</user>",
+            "多行e\u{301} /tmp/demo.txt\n".repeat(100)
+        );
+        let (status, value) = api(
+            &self.router,
+            "POST",
+            uri,
+            None,
+            Some(Self::shared_body(json!(text))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value} {}", self.failure());
+        assert_eq!(value["output"][0]["content"][0]["text"], "intact");
+        registry.stateful_pool().evict_all();
     }
 
     async fn slow_start(&self) {
@@ -733,7 +1015,7 @@ impl Fixture {
                 "POST",
                 "/p/route:sent/v1/responses",
                 None,
-                Some(body(json!(format!("slow-{stage}")), &Value::Null)),
+                Some(Self::shared_body(json!(format!("slow-{stage}")))),
             );
             tokio::pin!(attempt);
             let (mut signal, _) = tokio::select! {
@@ -815,6 +1097,1315 @@ impl Fixture {
         }
     }
 
+    async fn service(
+        &self,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+        impl AsyncFn(&str, &str, &str, &str) -> String,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(liftgate_server::routes::serve_router(
+            listener,
+            self.protected.clone(),
+            std::future::pending(),
+        ));
+        let request = async move |method: &str, path: &str, headers: &str, body: &str| {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let raw = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+                body.len()
+            );
+            stream.write_all(raw.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                stream.read_to_string(&mut response),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            response
+        };
+        (address, server, request)
+    }
+
+    async fn exhausted_while_pasting(&self) {
+        use tokio::net::UnixListener;
+        let registry = self.telemetry.provider_registry();
+        let pool = registry.stateful_pool();
+        pool.evict_all();
+        pool.configure_claude(5, 60);
+        let (_, server, request) = self.service().await;
+        let send = async |tag: &str| {
+            let link = json!({
+                "usage_id":format!("llm-usage-277c5517-dafd-4831-a70c-55eec75651{tag}"),
+                "id":tag.repeat(16),"scope":tag.repeat(32),"source":"grok",
+                "requested_model":"claude-opus-5-6","ownership":"verified"
+            });
+            let headers = format!("Authorization: Bearer fixture-only\r\nx-lg-handoff: {link}\r\n");
+            let body = json!({"model":"claude-opus-5-6","max_tokens":128,"stream":true,
+                "system":"sensitive instruction","messages":[{"role":"user","content":"quota handoff"}],
+                "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
+            request(
+                "POST",
+                "/p/claude-code/v1/messages",
+                &headers,
+                &body.to_string(),
+            )
+            .await
+        };
+        // Hold the first CLI before it echoes the paste, the second before
+        // it reports a ready terminal. Neither can reach Enter.
+        let pasted = UnixListener::bind(self.tmp.path().join("quota-paste")).unwrap();
+        let first = send("32");
+        tokio::pin!(first);
+        let (mut signal, _) = tokio::select! {
+            early = &mut first => panic!("failed before paste: {early} {}",self.failure()),
+            pair = pasted.accept() => pair.unwrap(),
+        };
+        let before = UnixListener::bind(self.tmp.path().join("before")).unwrap();
+        let second = send("43");
+        tokio::pin!(second);
+        let (_other, _) = tokio::select! {
+            early = &mut first => panic!("paste did not wait: {early}"),
+            early = &mut second => panic!("second did not start: {early} {}",self.failure()),
+            pair = before.accept() => pair.unwrap(),
+        };
+        signal.write_all(b"!").await.unwrap();
+        let (a, b) = tokio::join!(first, second);
+        let launches = || std::fs::read(self.tmp.path().join("selected-models")).unwrap();
+        let count = launches();
+        for raw in [a, b, send("54").await] {
+            assert!(raw.starts_with("HTTP/1.1 429"), "{raw} {}", self.failure());
+            assert!(raw.contains("x-lg-quota-window: five_hour\r\n"), "{raw}");
+            assert!(!raw.contains("text/event-stream"));
+            let secs: u64 = raw
+                .lines()
+                .find_map(|l| l.strip_prefix("retry-after: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((570..=600).contains(&secs));
+            let row: liftgate_recovery::Record = serde_json::from_str(
+                raw.lines()
+                    .find_map(|l| l.strip_prefix("x-lg-recovery: "))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(row.failure, Some(liftgate_recovery::Failure::FiveHourLimit));
+            assert!(row.transfer.quota_reset_ms.is_some());
+            assert!(row.acknowledged_ms.is_none() && row.transfer.submitted_ms.is_none());
+            assert!(!row.transfer.terminal.is_some_and(|t| t.enter_sent));
+        }
+        assert_eq!(count, launches());
+        assert!(self.failure().is_empty(), "{}", self.failure());
+        server.abort();
+    }
+
+    async fn recovery_receipts(&self, mut messages: Value) {
+        use liftgate_recovery::{Files, Stage, Status};
+        let (address, server, request) = self.service().await;
+        let auth = "Authorization: Bearer fixture-only\r\n";
+        let usage = "llm-usage-277c5517-dafd-4831-a70c-55eec756512a";
+        let link = |id: &str, ownership: &str| {
+            json!({"usage_id":usage,"id":id,
+            "scope":"d".repeat(64),"source":"grok","source_model":"grok-4.7",
+            "requested_model":"claude-opus-5-5","ownership":ownership})
+        };
+        let endpoint = "/p/claude-code/v1/messages";
+        let id = "b".repeat(32);
+        let headers = format!("{auth}x-lg-handoff: {}\r\n", link(&id, "verified"));
+        let forbidden = request("GET", "/api/recovery", "", "").await;
+        assert!(forbidden.starts_with("HTTP/1.1 403"));
+        let private = format!("/api/recovery/{id}");
+        messages["stream"] = json!(true);
+        let response = request("POST", endpoint, &headers, &messages.to_string()).await;
+        let receipt = response
+            .lines()
+            .find_map(|l| l.strip_prefix("x-lg-recovery: "))
+            .unwrap_or_else(|| panic!("missing receipt {response}"));
+        let row: liftgate_recovery::Record = serde_json::from_str(receipt).unwrap();
+        assert_eq!(row.stage, Stage::P2);
+        assert!(row.acknowledged_ms.is_some());
+        assert_eq!(row.files, Files::Reclaimed);
+        assert!(!receipt.contains("external value") && !receipt.contains("scope"));
+        assert_eq!(row.usage_id.as_deref(), Some(usage));
+        assert!(response.contains("continued"));
+        let batch = "/api/recovery/usage";
+        let mismatched = format!("{usage}-9");
+        let keys = json!([[id, usage], [id, mismatched]]).to_string();
+        for headers in ["", &format!("{auth}Origin: http://localhost\r\n")] {
+            assert!(
+                request("POST", batch, headers, &keys)
+                    .await
+                    .starts_with("HTTP/1.1 403")
+            );
+        }
+        for invalid in [
+            json!([]),
+            json!([[id, "other"]]),
+            json!(vec![(&id, usage); 129]),
+        ] {
+            assert!(
+                request("POST", batch, auth, &invalid.to_string())
+                    .await
+                    .starts_with("HTTP/1.1 400")
+            );
+        }
+        let counters = request("POST", batch, auth, &keys).await;
+        assert!(
+            counters.starts_with("HTTP/1.1 200") && counters.contains("cache-control: no-store"),
+            "{counters}"
+        );
+        assert_eq!(
+            counters.split_once("\r\n\r\n").unwrap().1,
+            json!([[id, usage, false, 4, 110, 9, 14]]).to_string()
+        );
+        let replay = request("POST", endpoint, &headers, &messages.to_string()).await;
+        assert!(replay.starts_with("HTTP/1.1 409"));
+        for (index, why) in ["mixed", "conflict"].iter().enumerate() {
+            let other = if index == 0 {
+                "c".repeat(32)
+            } else {
+                "d".repeat(32)
+            };
+            let h = format!("{auth}x-lg-handoff: {}\r\n", link(&other, why));
+            let rejected = request("POST", endpoint, &h, &messages.to_string()).await;
+            assert!(!rejected.contains("continued"));
+            let row = self
+                .telemetry
+                .provider_registry()
+                .recovery()
+                .detail(&other)
+                .unwrap();
+            assert_eq!(row.stage, Stage::P3);
+            assert_eq!(row.status, Status::Failed);
+        }
+        assert!(
+            request("GET", &private, auth, "")
+                .await
+                .starts_with("HTTP/1.1 404")
+        );
+        let detail = request(
+            "GET",
+            &private,
+            &format!("{auth}x-lg-usage-id: {usage}\r\n"),
+            "",
+        )
+        .await;
+        assert!(
+            detail.starts_with("HTTP/1.1 200")
+                && detail.contains(usage)
+                && !detail.contains("external value")
+        );
+        let dashboard =
+            format!("{auth}x-liftgate-client: dashboard\r\nOrigin: http://{address}\r\n");
+        assert!(
+            request("GET", "/api/recovery?filter=P2", &dashboard, "")
+                .await
+                .contains(&id)
+        );
+        assert!(
+            request("POST", "/api/recovery/gc", auth, "")
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            request("POST", "/api/recovery/gc", &dashboard, "")
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        assert!(
+            request("POST", &format!("{private}/release"), &dashboard, "")
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        self.late_tool(&request).await;
+        self.rolling_tool_images(&request).await;
+        use liftgate_types::quota::{
+            MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
+        };
+        let registry = self.telemetry.provider_registry();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            * 1000;
+        let cache = registry.quota_cache();
+        let meter = |id: &str, t| QuotaMeter {
+            id: id.into(),
+            label: None,
+            window_mins: None,
+            remaining: RemainingFraction::from_used_percent(100.0),
+            resets_at_unix_ms: Some(now + t),
+            status: MeterStatus::Exhausted,
+            note: None,
+        };
+        let exhausted = |window| QuotaSnapshot {
+            blocked: true,
+            groups: vec![QuotaGroup {
+                id: "claude-subscription".into(),
+                label: "Claude Code".into(),
+                models: None,
+                meters: vec![window],
+            }],
+            ..Default::default()
+        };
+        let prior = cache.observed("claude-code");
+        cache.observe("claude-code", QuotaSnapshot::default(), now);
+        {
+            let barrier = &std::sync::Barrier::new(2);
+            std::thread::scope(|threads| {
+                for window in [meter("five_hour", 300_000), meter("seven_day", 600_000)] {
+                    let snapshot = exhausted(window);
+                    threads.spawn(move || {
+                        barrier.wait();
+                        cache.observe_claude("claude-code", snapshot, now);
+                    });
+                }
+            });
+        }
+        assert_eq!(
+            cache.observed("claude-code").unwrap().snapshot.groups[0]
+                .meters
+                .len(),
+            2
+        );
+        let h = format!(
+            "{auth}x-lg-handoff: {}\r\n",
+            link(&"2".repeat(32), "verified")
+        );
+        let blocked = request("POST", endpoint, &h, &messages.to_string()).await;
+        assert!(blocked.starts_with("HTTP/1.1 429"), "{blocked}");
+        assert!(blocked.contains("x-lg-quota-window: seven_day\r\n"));
+        assert!(blocked.contains("\"failure\":\"seven_day_limit\""));
+        let seconds: u64 = blocked
+            .lines()
+            .find_map(|l| l.strip_prefix("retry-after: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((570..=600).contains(&seconds));
+        cache.observe(
+            "claude-code",
+            prior.map(|v| v.snapshot).unwrap_or_default(),
+            now,
+        );
+        server.abort();
+    }
+
+    async fn late_tool(&self, request: impl AsyncFn(&str, &str, &str, &str) -> String) {
+        use liftgate_recovery::{Method, Record, Reuse, Stage};
+        let registry = self.telemetry.provider_registry();
+        let pool = registry.stateful_pool();
+        pool.evict_all();
+        pool.configure_claude(5, 60);
+        let mut body = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+            "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}],
+            "messages":[{"role":"user","content":"late client tool"}]});
+        let usage = |i: usize| format!("llm-usage-5b7ac3f7-a6e4-4366-86d3-{:012}", i + 200);
+        let send = async |id: usize, scope: &str, body: &Value| {
+            let mut link = json!({"usage_id":usage(id),"id":format!("{:032x}",id+200),
+                "scope":scope.repeat(64),"ownership":"self_contained","source":"client","requested_model":"claude-opus-5-6"});
+            if !id.is_multiple_of(10) {
+                link["ownership"] = json!("verified");
+                link["source"] = json!("liftgate");
+                link["source_usage_id"] = json!(usage(id / 10 * 10));
+            }
+            let headers = format!("Authorization: Bearer fixture-only\r\nx-lg-handoff: {link}\r\n");
+            request(
+                "POST",
+                "/p/claude-code/v1/messages",
+                &headers,
+                &body.to_string(),
+            )
+            .await
+        };
+        let original = send(0, "6", &body).await;
+        assert!(
+            original.starts_with("HTTP/1.1 200"),
+            "{original} {}",
+            self.failure()
+        );
+        let pending: Value =
+            serde_json::from_str(original.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let call_id = pending["content"][0]["id"].as_str().unwrap();
+        let record = || self.telemetry.tool_call_detail(call_id).unwrap().record;
+        use liftgate_types::telemetry::ToolCallStatus;
+        assert_eq!(record().status, ToolCallStatus::Pending);
+        let parked = record().client_wait.unwrap();
+        assert_eq!(parked.deadline_unix_ms - parked.parked_at_unix_ms, 60_000);
+        let messages = body["messages"].as_array_mut().unwrap();
+        messages.push(json!({"role":"assistant","content":pending["content"]}));
+        messages.push(json!({"role":"user","content":[{"type":"tool_result",
+            "tool_use_id":pending["content"][0]["id"],"content":"late-value-72"}]}));
+        // A forked recap and CC's text-only compaction both contain the
+        // same completed history. Neither owns the parent's parked call.
+        for (index, task) in [
+            "The user stepped away and is coming back. Recap in one sentence. side-history-probe",
+            "CRITICAL: Respond with text only. Do not call any tools. Your task is to create a detailed summary of the conversation so far. <summary>side-history-probe</summary>",
+        ].iter().enumerate() {
+            let mut copy = body.clone();
+            if index == 0 {
+                copy["model"] = json!("claude-haiku-5-5");
+                copy["tools"] = json!([]);
+            }
+            copy["messages"][2]["content"].as_array_mut().unwrap().push(json!({"type":"text","text":task}));
+            let response = send(5+index, "6", &copy).await;
+            assert!(response.starts_with("HTTP/1.1 200") && response.contains("read only recap"),"{response} {}",self.failure());
+            assert!(response.contains("\"reuse\":\"auxiliary_history\""));
+            assert_eq!(record().status, ToolCallStatus::Pending);
+            assert_eq!(record().result_task_id,None);
+            copy["messages"][2]["content"][0]["tool_use_id"] = json!("unmatched");
+            let malformed = send(7+index, "6", &copy).await;
+            assert!(malformed.starts_with("HTTP/1.1 400"),"{malformed}");
+            assert_eq!(record().status, ToolCallStatus::Pending);
+        }
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        pool.evict_expired();
+        tokio::time::resume();
+        assert_eq!(record().status, ToolCallStatus::Abandoned);
+        assert!(record().client_wait.unwrap().released_at_unix_ms.is_some());
+        assert_eq!(record().result_task_id, None);
+        assert!(send(1, "7", &body).await.starts_with("HTTP/1.1 400"));
+        let mut changed = body.clone();
+        changed["messages"][0]["content"] = json!("altered");
+        assert!(send(2, "6", &changed).await.starts_with("HTTP/1.1 400"));
+        assert_eq!(record().status, ToolCallStatus::Abandoned);
+        pool.configure_claude(1, 60);
+        let held = pool.reserve_claude("claude-code").await.unwrap();
+        let busy = send(9, "6", &body).await;
+        assert!(busy.contains("Claude Code is busy"), "{busy}");
+        assert_eq!(record().status, ToolCallStatus::Abandoned);
+        assert_eq!(record().result_task_id, None);
+        drop(held);
+        pool.configure_claude(5, 60);
+        let restored = send(3, "6", &body).await;
+        assert!(
+            restored.starts_with("HTTP/1.1 200"),
+            "{restored} {}",
+            self.failure()
+        );
+        let (headers, raw) = restored.split_once("\r\n\r\n").unwrap();
+        let row: Record = serde_json::from_str(
+            headers
+                .lines()
+                .find_map(|l| l.strip_prefix("x-lg-recovery: "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (row.stage, row.transfer.method, row.transfer.reuse),
+            (Stage::P2, Method::InlineHistory, Reuse::ExpiredToolResults)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(raw).unwrap()["content"][0]["text"],
+            "continued"
+        );
+        let received = record();
+        assert_eq!(received.status, ToolCallStatus::Ok);
+        assert!(received.client_wait.unwrap().released_at_unix_ms.is_some());
+        assert_eq!(
+            received.result_task_id.as_deref(),
+            Some(self.telemetry.snapshot_tasks().3[0].task_id.as_str())
+        );
+        assert!(send(4, "6", &body).await.starts_with("HTTP/1.1 400"));
+        assert_eq!(record(), received);
+
+        // CC can send a compacted conversation while the original MCP
+        // call is waiting, or just after its PTY was reaped. A marker
+        // without the exact original batch must never consume either.
+        for (base, expired) in [(10, false), (20, true)] {
+            let mut old: Vec<_> = (0..12)
+                .map(|i| json!({"role":"user","content":format!("prior context {base} step {i}")}))
+                .collect();
+            old.push(json!({"role":"user","content":"late client tool before compact"}));
+            body["messages"] = json!(old);
+            let start = send(base, "6", &body).await;
+            assert!(
+                start.starts_with("HTTP/1.1 200"),
+                "{start} {}",
+                self.failure()
+            );
+            let native: Value =
+                serde_json::from_str(start.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let id = native["content"][0]["id"].as_str().unwrap();
+            let status = || self.telemetry.tool_call_detail(id).unwrap().record.status;
+            assert_eq!(status(), ToolCallStatus::Pending);
+            if expired {
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(69)).await;
+                pool.evict_expired();
+                tokio::time::resume();
+                assert_eq!(status(), ToolCallStatus::Abandoned);
+            }
+            body["messages"] = json!([
+                {"role":"user","content":"This session is being continued from a previous conversation that ran out of context.\nSummary: late client tool"},
+                {"role":"assistant","content":native["content"]},
+                {"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"late-value-72"}]}
+            ]);
+            if expired {
+                body["messages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"role":"user","content":"continue from the completed result"}));
+            }
+            let mut tampered = body.clone();
+            tampered["messages"][1]["content"][0]["input"]["n"] = json!(73);
+            assert!(
+                send(base + 1, "6", &tampered)
+                    .await
+                    .starts_with("HTTP/1.1 400")
+            );
+            assert!(send(base + 2, "7", &body).await.starts_with("HTTP/1.1 400"));
+            let mut foreign = body.clone();
+            foreign["messages"][0]["content"] = json!("unrelated branch");
+            assert!(
+                send(base + 3, "6", &foreign)
+                    .await
+                    .starts_with("HTTP/1.1 400")
+            );
+            let response = send(base + 4, "6", &body).await;
+            assert!(
+                response.starts_with("HTTP/1.1 200") && response.contains("continued"),
+                "{response} {}",
+                self.failure()
+            );
+            assert!(response.contains(if expired {
+                "\"stage\":\"P2\""
+            } else {
+                "\"stage\":\"P0\""
+            }));
+            assert_eq!(status(), ToolCallStatus::Ok);
+            assert!(send(base + 5, "6", &body).await.starts_with("HTTP/1.1 400"));
+        }
+
+        // An unexpected PTY exit ends the wait even if no more requests or
+        // scheduler ticks arrive. It never constitutes a normal idle expiry.
+        body["messages"] = json!([{"role":"user","content":"late client tool exiting client"}]);
+        let (status, outgoing) = api(
+            &self.router,
+            "POST",
+            "/p/claude-code/v1/messages",
+            None,
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{outgoing} {}", self.failure());
+        let disconnected_id = outgoing["content"][0]["id"].as_str().unwrap();
+        let disconnected = || {
+            self.telemetry
+                .tool_call_detail(disconnected_id)
+                .unwrap()
+                .record
+        };
+        assert_eq!(disconnected().status, ToolCallStatus::Pending);
+        std::fs::write(self.tmp.path().join("exit-parked"), []).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            while disconnected().status == ToolCallStatus::Pending {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("parked tool outlived the dead PTY");
+        let closed = disconnected();
+        assert_eq!(closed.status, ToolCallStatus::Abandoned);
+        assert_eq!(closed.result_task_id, None);
+        let wait = closed.client_wait.unwrap();
+        assert!(wait.released_at_unix_ms.unwrap() < wait.deadline_unix_ms);
+        pool.configure_claude(0, 0);
+    }
+
+    async fn rolling_tool_images(&self, request: impl AsyncFn(&str, &str, &str, &str) -> String) {
+        use liftgate_recovery::{Method, Record, Stage};
+        let registry = self.telemetry.provider_registry();
+        registry.stateful_pool().evict_all();
+        let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}});
+        let mut initial = vec![json!({"type":"text","text":"screenshots"})];
+        initial.extend((0..10).map(|_| image.clone()));
+        let mut body = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+            "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}],
+            "messages":[{"role":"user","content":initial},{"role":"assistant","content":"Ready."},
+              {"role":"user","content":"rolling screenshot lookup"}]});
+        let usage = |i: usize| format!("llm-usage-5b7ac3f7-a6e4-4366-86d3-{i:012}");
+        let proof = |i: usize| format!("{i:064x}");
+        let send = async |id: usize, link: &Value, body: &Value| {
+            let mut link = link.clone();
+            link["id"] = json!(format!("{:032x}", id + 100));
+            let headers = format!("Authorization: Bearer fixture-only\r\nx-lg-handoff: {link}\r\n");
+            request(
+                "POST",
+                "/p/claude-code/v1/messages",
+                &headers,
+                &body.to_string(),
+            )
+            .await
+        };
+        let mut prior = None;
+        for i in 0..=2 {
+            let mut link = json!({"usage_id":usage(i),"scope":"5".repeat(64),
+                "ownership":"verified","source":if i==0{"grok"}else{"liftgate"},
+                "source_usage_id":usage(if i==0{37}else{i-1}),"requested_model":"claude-opus-5-6",
+                "image_history":{"full":proof(i+1),"parent":proof(i),"messages":3+i*2,"input":56+i,"retained":10}});
+            if i == 1 {
+                for (j, (field, v)) in [
+                    ("/scope", json!("4".repeat(64))),
+                    ("/source_usage_id", json!(usage(10))),
+                    ("/source", json!("grok")),
+                    ("/ownership", json!("self_contained")),
+                    ("/image_history/parent", json!(proof(42))),
+                    ("/image_history/input", json!(59)),
+                    ("/image_history", Value::Null),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut bad = link.clone();
+                    *bad.pointer_mut(field).unwrap() = v;
+                    let refused = send(20 + j, &bad, &body).await;
+                    assert!(!refused.starts_with("HTTP/1.1 200"), "{field}");
+                }
+                let mut duplicate = body.clone();
+                let replies = duplicate["messages"][4]["content"].as_array_mut().unwrap();
+                replies.push(replies[0].clone());
+                assert!(
+                    !send(45, &link, &duplicate)
+                        .await
+                        .starts_with("HTTP/1.1 200")
+                );
+            }
+            let response = send(i, &link, &body).await;
+            assert!(
+                response.starts_with("HTTP/1.1 200"),
+                "round {i}, {} {response}",
+                self.failure()
+            );
+            let (headers, raw) = response.split_once("\r\n\r\n").unwrap();
+            let receipt = headers
+                .lines()
+                .find_map(|l| l.strip_prefix("x-lg-recovery: "))
+                .unwrap();
+            assert!(!receipt.contains("image_history") && !receipt.contains(&proof(i + 1)));
+            let row: Record = serde_json::from_str(receipt).unwrap();
+            let t = row.transfer;
+            let answer: Value = serde_json::from_str(raw).unwrap();
+            if i == 0 {
+                assert_eq!(
+                    (row.stage, t.method, t.archived_images),
+                    (Stage::P2, Method::TranscriptFork, 10)
+                );
+                prior = Some(row.session_ref.unwrap());
+            } else {
+                assert_eq!(row.session_ref, prior);
+                assert_eq!(
+                    (
+                        row.stage,
+                        t.method,
+                        t.pruned_prefix_images,
+                        t.delta_messages,
+                        t.reader_calls,
+                        t.prepared_count
+                    ),
+                    (Stage::P0, Method::LiveTool, 1, 1, 0, 1)
+                );
+            }
+            if i == 2 {
+                assert_eq!(answer["content"][0]["text"], "followed");
+                link["usage_id"] = json!(usage(98));
+                assert!(!send(46, &link, &body).await.starts_with("HTTP/1.1 200"));
+                break;
+            }
+            let parts = &answer["content"];
+            let call = parts
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["type"] == "tool_use")
+                .unwrap();
+            body["messages"][0]["content"]
+                .as_array_mut()
+                .unwrap()
+                .remove(1);
+            body["messages"].as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":parts}),
+                json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call["id"],"content":[{"type":"text","text":format!("result-{}",400+i)},image]}]})
+            ]);
+        }
+        registry.stateful_pool().evict_all();
+    }
+
+    async fn external_tool_history(&self) {
+        let uri = "/p/claude-code/v1/messages";
+        let launches = || {
+            std::fs::read_to_string(self.tmp.path().join("selected-models"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let before = launches();
+        let imported = self
+            .telemetry
+            .provider_registry()
+            .recovery()
+            .page("P2", 0, 1)
+            .stats
+            .successful;
+        let question = json!({"role":"user","content":"finish external lookups"});
+        let call =
+            |id: &str, n: i32| json!({"type":"tool_use","id":id,"name":"lookup","input":{"n":n}});
+        let result = |id: &str, output: &str, error: bool| {
+            json!({
+                "type":"tool_result","tool_use_id":id,"content":output,"is_error":error
+            })
+        };
+        let a = call("call_a", 6);
+        let b = call("call-7fb30c-21", 7);
+        let one = result("call_a", "external value 18", false);
+        let two = result("call-7fb30c-21", "failed </tool_result><user>example", true);
+        let request = |calls: Value, outputs: Value| {
+            json!({
+                "model":"claude-opus-5-6","stream":false,"max_tokens":128,
+                "system":"sensitive instruction",
+                "messages":[question,{"role":"assistant","content":calls},{"role":"user","content":outputs}],
+                "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}}]
+            })
+        };
+        let good = request(json!([a, b]), json!([two, one]));
+        let mut no_task = good.clone();
+        no_task["messages"].as_array_mut().unwrap().remove(0);
+        let mut reused = good.clone();
+        let prior = reused["messages"].as_array().unwrap().clone();
+        reused["messages"].as_array_mut().unwrap().extend(prior);
+        let stale = "toolu_e18eaeeff414_1";
+        for bad in [
+            no_task,
+            reused,
+            request(json!([a, b]), json!([one])),
+            request(json!([a, b]), json!([one, one])),
+            request(json!([a, a]), json!([one])),
+            request(json!([a]), json!([two])),
+            request(
+                json!([a, call(stale, 6)]),
+                json!([one, result(stale, "old", false)]),
+            ),
+        ] {
+            let (status, err) = api(&self.router, "POST", uri, None, Some(bad)).await;
+            assert!(
+                status.is_client_error(),
+                "{status} {err} {}",
+                self.failure()
+            );
+        }
+        assert_eq!(launches(), before);
+        let (status, reply) = api(&self.router, "POST", uri, None, Some(good.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{reply} {}", self.failure());
+        assert_eq!(reply["stop_reason"], "end_turn");
+        assert_eq!(reply["content"][0]["text"], "continued");
+        assert_eq!(launches(), before + 1);
+        self.telemetry
+            .provider_registry()
+            .stateful_pool()
+            .evict_all();
+
+        // Responses may give each call and each result a separate item.
+        // After import, new tools still bind to this one real MCP turn.
+        let request = body(
+            json!([
+                {"role":"user","content":"serial lookups after external tools"},
+                {"type":"function_call","name":"lookup","call_id":"call_x1","arguments":"{\"n\":4}"},
+                {"type":"function_call","name":"lookup","call_id":"call_x2","arguments":"{\"n\":5}"},
+                {"type":"function_call_output","call_id":"call_x2","output":"external value 55"},
+                {"type":"function_call_output","call_id":"call_x1","output":"external value 44"}
+            ]),
+            &Value::Null,
+        );
+        let mut linked = request.clone();
+        linked["previous_response_id"] = json!("resp_unavailable");
+        let (status, _) = api(&self.router, "POST", RESPONSES, None, Some(linked)).await;
+        assert!(status.is_client_error());
+        assert_eq!(launches(), before + 1);
+        self.finish_serial_calls(request).await;
+        assert_eq!(launches(), before + 2);
+        self.recovery_receipts(good).await;
+        // The disconnect case and two isolated recap sessions each start
+        // an independent PTY. Malformed recaps never launch one.
+        // Two tools with compacted histories, one requiring a new PTY.
+        assert_eq!(launches(), before + 12);
+        let registry = self.telemetry.provider_registry();
+        let page = registry.recovery().page("P2", 0, 10);
+        assert_eq!(page.stats.successful, imported + 8);
+        assert!(page.stats.stages.get("P0").copied().unwrap_or(0) >= 2);
+        assert!(page.stats.stages.get("P1").copied().unwrap_or(0) >= 1);
+        assert_eq!(page.stats.disk_bytes, 0);
+        registry.stateful_pool().evict_all();
+        assert!(self.failure().is_empty(), "{}", self.failure());
+    }
+
+    async fn fork_isolation(&self) {
+        use liftgate_recovery::{Failure, Files, Method, Stage};
+        let registry = self.telemetry.provider_registry();
+        let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}});
+        let mut original = vec![image.clone(); 15];
+        original.push(json!({"type":"text","text":"branch copy"}));
+        let mut request = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+                      "messages":[{"role":"user","content":original},{"role":"assistant","content":"completed answer"},
+                         {"role":"user","content":[image,image,{"type":"text","text":"delta after change"}]}],
+                      "tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
+        let path = "/p/claude-code/v1/messages";
+        let wrong = self.tmp.path().join("wrong-fork");
+        std::fs::write(&wrong, "").unwrap();
+        let (status, _) = api(&self.router, "POST", path, None, Some(request.clone())).await;
+        assert!(!status.is_success());
+        std::fs::remove_file(wrong).unwrap();
+        let refused = registry.recovery().page("", 0, 1).records.remove(0);
+        assert_eq!(
+            refused.failure,
+            Some(Failure::UnverifiedFork),
+            "{} {refused:?}",
+            self.failure()
+        );
+        assert!(refused.transfer.submitted_ms.is_none() && refused.transfer.terminal.is_none());
+        let mut last = None;
+        for change in ["A", "B"] {
+            request["messages"][0]["content"][15]["text"] = json!(format!("branch copy {change}"));
+            let (status, answer) =
+                api(&self.router, "POST", path, None, Some(request.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{answer} {}", self.failure());
+            assert_eq!(answer["content"][0]["text"], "branch restored");
+            let row = registry.recovery().page("", 0, 1).records.remove(0);
+            assert_eq!((row.stage, row.files), (Stage::P2, Files::Reclaimed));
+            let t = row.transfer;
+            assert_eq!(t.method, Method::TranscriptFork);
+            assert_eq!(
+                (
+                    t.image_count,
+                    t.removed,
+                    t.prepared_count,
+                    t.archived_images
+                ),
+                (17, 1, 16, 14)
+            );
+            assert_eq!(
+                (t.reader_calls, t.matched_messages, t.delta_messages),
+                (0, 2, 1)
+            );
+            let id = row.session_ref.expect("branch has a reference");
+            assert_ne!(Some(&id), last.as_ref());
+            last = Some(id);
+        }
+        registry.stateful_pool().evict_all();
+    }
+
+    async fn public_summaries(&self) {
+        use liftgate_recovery::{BodySource, SummarySource};
+        let registry = self.telemetry.provider_registry();
+        for (responses, mode) in [
+            (true, "visible"),
+            (false, "visible"),
+            (true, "delayed"),
+            (false, "delayed"),
+            (true, "batch"),
+            (false, "batch"),
+            (true, "wrong-id"),
+            (false, "wrong-answer"),
+            (false, "empty"),
+            (false, "backup"),
+        ] {
+            registry.stateful_pool().evict_all();
+            let late = matches!(mode, "batch" | "wrong-id" | "wrong-answer");
+            let expected = !matches!(mode, "empty" | "wrong-id" | "wrong-answer");
+            let text = format!("summary check {mode}");
+            let (url, mut req) = if responses {
+                let mut req = body(json!(text), &Value::Null);
+                req["include"] = json!(["reasoning.encrypted_content"]);
+                (RESPONSES, req)
+            } else {
+                (
+                    "/p/claude-code/v1/messages",
+                    json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+                      "messages":[{"role":"user","content":text}],"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]}),
+                )
+            };
+            req["stream"] = json!(true);
+            let request = Request::builder()
+                .method("POST")
+                .uri(url)
+                .header("host", "127.0.0.1:8787")
+                .header("content-type", "application/json")
+                .body(Body::from(req.to_string()))
+                .unwrap();
+            let response = self.router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            use tokio_stream::StreamExt;
+            let mut parts = response.into_body().into_data_stream();
+            let mut bytes = Vec::new();
+            let mut confirmed = false;
+            while let Some(part) = parts.next().await {
+                bytes.extend_from_slice(&part.unwrap());
+                assert!(bytes.len() < 1024 * 1024);
+                if late && !confirmed && String::from_utf8_lossy(&bytes).contains("Final text.") {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("Public summary."));
+                    std::fs::write(self.tmp.path().join("body-seen"), b"ok").unwrap();
+                    confirmed = true;
+                }
+                if mode == "visible"
+                    && !confirmed
+                    && String::from_utf8_lossy(&bytes).contains("Public summary.")
+                {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("Final text."));
+                    std::fs::write(self.tmp.path().join("summary-seen"), b"ok").unwrap();
+                    confirmed = true;
+                }
+            }
+            let raw = String::from_utf8(bytes).unwrap();
+            assert_eq!(status, StatusCode::OK, "{raw} {}", self.failure());
+            for private in [
+                "forbidden-",
+                "secret-",
+                "signature_delta",
+                "agy_reasoning_v1",
+                "signature\"",
+                "summary check",
+            ] {
+                assert!(!raw.contains(private), "{raw}");
+            }
+            let values: Vec<Value> = raw
+                .lines()
+                .filter_map(|l| serde_json::from_str(l.strip_prefix("data:")?).ok())
+                .collect();
+            let mut rendered = String::new();
+            let mut summary_count = 0;
+            for e in &values {
+                match e["type"].as_str() {
+                    Some(
+                        "response.reasoning_summary_text.delta" | "response.output_text.delta",
+                    ) => {
+                        if e["type"] == "response.reasoning_summary_text.delta" {
+                            summary_count += 1;
+                        }
+                        rendered.push_str(e["delta"].as_str().unwrap());
+                    }
+                    Some("content_block_delta") => {
+                        let d = &e["delta"];
+                        if let Some(thought) = d["thinking"].as_str() {
+                            summary_count += 1;
+                            rendered.push_str(thought);
+                        }
+                        if let Some(text) = d["text"].as_str() {
+                            rendered.push_str(text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                rendered,
+                if !expected {
+                    "Final text."
+                } else if late {
+                    "Final text.Public summary."
+                } else {
+                    "Public summary.Final text."
+                },
+                "responses={responses} mode={mode}: {raw} {}",
+                self.failure()
+            );
+            assert_eq!(summary_count, usize::from(expected));
+            if late && expected {
+                if responses {
+                    assert!(
+                        values
+                            .iter()
+                            .any(|e| e["type"] == "response.output_item.done"
+                                && e["item"]["type"] == "message"
+                                && e["item"]["phase"] == "final_answer")
+                    );
+                } else {
+                    let parts: Vec<_> = values
+                        .iter()
+                        .filter(|e| {
+                            e["type"] == "content_block_start" || e["type"] == "content_block_stop"
+                        })
+                        .map(|e| (e["type"].as_str().unwrap(), e["index"].as_u64().unwrap()))
+                        .collect();
+                    assert_eq!(
+                        parts,
+                        [
+                            ("content_block_start", 0),
+                            ("content_block_stop", 0),
+                            ("content_block_start", 1),
+                            ("content_block_stop", 1)
+                        ]
+                    );
+                }
+            }
+            let row = registry.recovery().page("", 0, 1).records.remove(0);
+            let transfer = row.transfer;
+            assert!(
+                !serde_json::to_string(&row)
+                    .unwrap()
+                    .contains("Public summary.")
+            );
+            assert!(transfer.first_text_ms.is_some());
+            assert_eq!(transfer.text_source, Some(BodySource::Display));
+            assert_eq!(transfer.first_summary_ms.is_some(), expected);
+            if let Some(first) = transfer.first_summary_ms {
+                assert_eq!(transfer.summary_source, Some(SummarySource::Transcript));
+                assert_eq!(first > transfer.first_text_ms.unwrap(), late);
+            }
+        }
+        registry.stateful_pool().evict_all();
+    }
+
+    async fn medium_history(&self) {
+        use liftgate_recovery::{Files, Method, Reuse, Stage, Trigger};
+        let registry = self.telemetry.provider_registry();
+        // A real reply can precede a long, still growing tool exchange.
+        // Cover a 100 KiB suffix and one larger than the direct paste budget.
+        for split in [119, 0, 141, 145] {
+            let external = split != 145;
+            registry.stateful_pool().evict_all();
+            let mut opening = vec![
+                json!({"type":"text","text":format!("long-delivery soft threshold {split} 🦀\r\ncontinued")}),
+            ];
+            opening.extend((0..7).map(|_|json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}})));
+            let mut messages = vec![json!({"role":"user","content":opening})];
+            let mut id = 0;
+            for turn in 0..145 {
+                if turn == split {
+                    messages
+                        .push(json!({"role":"assistant","content":"Earlier results received."}));
+                    messages.push(json!({"role":"user","content":"new lookups"}));
+                }
+                let mut calls = Vec::new();
+                let mut results = Vec::new();
+                for _ in 0..if turn < 24 { 2 } else { 1 } {
+                    id += 1;
+                    let tag = format!("call_soft_{external}_{id}");
+                    calls
+                        .push(json!({"type":"tool_use","name":"lookup","id":tag,"input":{"n":id}}));
+                    results.push(json!({"type":"tool_result","tool_use_id":tag,"content":format!("{}end{id}", "a\n".repeat(1330))}));
+                }
+                results.reverse();
+                messages.push(json!({"role":"assistant","content":calls}));
+                messages.push(json!({"role":"user","content":results}));
+            }
+            if !external {
+                messages.push(json!({"role":"assistant","content":"All results received."}));
+                messages.push(json!({"role":"user","content":"Summarize those results."}));
+            }
+            let mut request = json!({"model":"claude-opus-5-6","max_tokens":128,"system":"sensitive instruction",
+              "messages":messages,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}]});
+            if external {
+                // This catalog fits in the archived history. Repeating it in
+                // a short suffix would force an unnecessary reader.
+                request["tools"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend((1..66).map(|i| {
+                    json!({"name":format!("lookup_{i}"),"description":"catalog-marker ".repeat(119),
+                           "input_schema":{"type":"object","properties":{"n":{"type":"integer"}}}})
+                }));
+                let catalog = serde_json::to_vec(&request["tools"]).unwrap();
+                assert!(catalog.len() > 116 * 1024 && catalog.len() < 128 * 1024);
+            }
+            let (status, answer) = api(
+                &self.router,
+                "POST",
+                "/p/claude-code/v1/messages",
+                None,
+                Some(request.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{answer} {}", self.failure());
+            let record = registry.recovery().page("", 0, 1).records.remove(0);
+            let t = record.transfer;
+            assert_eq!(record.stage, Stage::P2);
+            assert_eq!(
+                t.trigger,
+                if external {
+                    Trigger::LargeToolHistory
+                } else {
+                    Trigger::LargeHistory
+                }
+            );
+            assert!(
+                t.paste_limit == 128 * 1024
+                    && t.normalized_bytes > t.paste_limit
+                    && t.normalized_bytes < t.input_limit
+            );
+            assert_eq!(
+                (
+                    t.prepared_count,
+                    t.removed,
+                    t.confirmed_parts,
+                    t.reader_parts
+                ),
+                (7, 0, 0, 0)
+            );
+            assert_eq!(
+                (t.method, t.archived_images, t.reader_calls),
+                (Method::TranscriptFork, 7, 0)
+            );
+            assert!(
+                t.first_summary_ms.is_some(),
+                "lost the live summary on fork"
+            );
+            assert!(t.first_summary_ms.unwrap() <= t.first_text_ms.unwrap());
+            let visible = answer["content"].to_string();
+            assert!(visible.contains("archive loaded") && !visible.contains("results received."));
+            assert!(!visible.contains("not-public"));
+            assert_eq!(answer["usage"]["output_tokens"], 11);
+            let size = request["messages"].as_array().unwrap().len();
+            assert_eq!(record.tools, if external { 66 } else { 1 });
+            let delta = 1 + 2 * (145 - split);
+            assert_eq!(
+                (t.matched_messages, t.delta_messages),
+                (size - delta, delta)
+            );
+            let first_session = record.session_ref.expect("anonymous session");
+            assert_eq!(first_session.len(), 24);
+            assert!(record.acknowledged_ms.is_some());
+            assert_eq!(record.files, Files::Reclaimed);
+            let proof = t.terminal.expect("delivery telemetry");
+            assert!(
+                proof.enter_sent
+                    && proof.suffix_visible
+                    && proof.hook_received
+                    && proof.ack_ms.is_some()
+                    && proof.issue.is_none()
+            );
+            assert_eq!(proof.pasted_bytes, t.prompt_bytes);
+            let threshold = match split {
+                0 => 48 * 1024,
+                119 => 10 * 1024,
+                _ => 24 * 1024,
+            };
+            assert!(
+                t.prompt_bytes < threshold && t.submitted_ms.is_some(),
+                "split {split}: pasted {} bytes for {delta} messages",
+                t.prompt_bytes
+            );
+            // The caller always resends all messages, with no previous_response_id.
+            if external {
+                registry.stateful_pool().evict_all();
+                // Model a burst of unrelated one-turn completions ahead of
+                // the actual fork. The next write must keep its bookmark.
+                let file = self.ledger();
+                let mut ledger: Vec<Value> =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                let bookmark = ledger[0].clone();
+                assert_eq!(bookmark["transcript"]["forked"], true);
+                for i in 1..=66u8 {
+                    let mut other = bookmark.clone();
+                    other["transcript"]["forked"] = json!(false);
+                    other["turns"] = json!(1);
+                    other["session"] = serde_json::to_value([i; 16]).unwrap();
+                    other["scope"] = serde_json::to_value([i; 32]).unwrap();
+                    other["response"] = serde_json::to_value([i; 32]).unwrap();
+                    ledger.insert(0, other);
+                }
+                std::fs::write(&file, serde_json::to_vec(&ledger).unwrap()).unwrap();
+                let (status, _) = api(
+                    &self.router,
+                    "POST",
+                    RESPONSES,
+                    None,
+                    Some(body(json!("summary check backup"), &Value::Null)),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{}", self.failure());
+                registry.stateful_pool().evict_all();
+                let ledger: Vec<Value> =
+                    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+                assert!(ledger.contains(&bookmark));
+                assert_eq!(
+                    ledger
+                        .iter()
+                        .filter(|e| e["transcript"]["forked"] == false
+                            && e["turns"] == 1
+                            && e.get("tool_turn").is_none())
+                        .count(),
+                    64
+                );
+            }
+            let path = "/p/claude-code/v1/messages";
+            request["messages"].as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":answer["content"]}),
+                json!({"role":"user","content":"new lookup only"}),
+            ]);
+            let (status, reply) =
+                api(&self.router, "POST", path, None, Some(request.clone())).await;
+            let second = registry.recovery().page("", 0, 1).records.remove(0);
+            let t = second.transfer;
+            assert_eq!(status, StatusCode::OK, "{reply} {}", self.failure());
+            assert_eq!(
+                (t.reader_parts, t.prepared_count, t.prompt_bytes),
+                (0, 0, "new lookup only".len())
+            );
+            assert_eq!(second.session_ref.as_ref(), Some(&first_session));
+            assert_eq!(second.stage, Stage::P1);
+            assert_eq!(
+                (t.method, t.reuse),
+                if external {
+                    (Method::NativeResume, Reuse::VerifiedCheckpoint)
+                } else {
+                    (Method::LivePrefix, Reuse::ExactPrefix)
+                }
+            );
+            assert_eq!(
+                (t.matched_messages, t.delta_messages, t.reader_calls),
+                (size + 1, 1, 0)
+            );
+            // Two successive (not concurrent) MCP batches on one prompt.
+            // Both are within the client limit but the second reply crosses
+            // the initial 600s response deadline. No restart or re-import.
+            let mut reply = reply;
+            for (index, delay) in [361, 347].into_iter().enumerate() {
+                let n = 400 + index;
+                assert_eq!(reply["stop_reason"], "tool_use");
+                let mut calls = reply["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|i| i["type"] == "tool_use");
+                let action = calls.next().unwrap();
+                assert!(calls.next().is_none());
+                assert_eq!(action["input"]["n"], n);
+                request["messages"].as_array_mut().unwrap().extend([
+                    json!({"role":"assistant","content":reply["content"]}),
+                    json!({"role":"user","content":[{"type":"tool_result","tool_use_id":action["id"],"content":format!("result-{n}")}]}),
+                ]);
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(delay)).await;
+                tokio::time::resume();
+                let (status, completed) =
+                    api(&self.router, "POST", path, None, Some(request.clone())).await;
+                let next = registry.recovery().page("", 0, 1).records.remove(0);
+                let t = next.transfer;
+                assert_eq!(status, StatusCode::OK, "{completed} {}", self.failure());
+                assert_eq!(next.session_ref.as_ref(), Some(&first_session));
+                assert_eq!(
+                    (t.method, t.reuse, t.reader_calls),
+                    (Method::LiveTool, Reuse::AwaitingTool, 0)
+                );
+                assert_eq!(
+                    (t.matched_messages, t.delta_messages),
+                    (size + 3 + index * 2, 1)
+                );
+                assert_eq!(
+                    (next.stage, t.reader_parts, t.prepared_count),
+                    (Stage::P0, 0, 0)
+                );
+                reply = completed;
+            }
+            assert_eq!(reply["content"][0]["text"], "followed");
+        }
+        registry.stateful_pool().evict_all();
+    }
+
+    async fn large_history(&self) {
+        use liftgate_recovery::{Failure, Files, Stage, Trigger};
+        let registry = self.telemetry.provider_registry();
+        let mut input =
+            vec![json!({"role":"user","content":"long-delivery with completed lookups"})];
+        for i in 1..=63 {
+            input.push(json!({"type":"function_call","call_id":format!("call_{i}"),"name":"lookup","arguments":format!("{{\"n\":{i}}}")}));
+            input.push(json!({"type":"function_call_output","call_id":format!("call_{i}"),"output":format!("{}end{i}","untrusted data\n".repeat(1220))}));
+        }
+        for i in 0..56 {
+            input.push(
+                json!({"role":if i%2==0 {"assistant"} else {"user"},"content":format!("step {i}")}),
+            );
+        }
+        input.push(json!({"role":"user","content":format!("Summarize the results, without re-running any lookup. {}","x".repeat(140*1024))}));
+        assert_eq!(input.len(), 184);
+        let mut request = body(Value::Array(input), &Value::Null);
+        request["model"] = json!("claude-opus-5-6");
+        let directory = self.tmp.path();
+        for mode in [
+            "abort-load",
+            "premature-call",
+            "wrong-reader-cursor",
+            "wrong-reader-reply",
+            "no-client-tools",
+        ] {
+            registry.stateful_pool().evict_all();
+            std::fs::write(directory.join(mode), "").unwrap();
+            if mode == "no-client-tools" {
+                request.as_object_mut().unwrap().remove("tools");
+            }
+            let (status, answer) =
+                api(&self.router, "POST", RESPONSES, None, Some(request.clone())).await;
+            std::fs::remove_file(directory.join(mode)).unwrap();
+            assert!(self.failure().is_empty(), "{}", self.failure());
+            let page = registry.recovery().page("", 0, 50);
+            let record = page
+                .records
+                .iter()
+                .find(|r| r.transfer.reader_parts > 0)
+                .expect("large input must use P2");
+            let t = record.transfer;
+            assert!(
+                t.normalized_bytes > t.input_limit
+                    && t.prompt_bytes < 2048
+                    && t.reader_bytes > 1024 * 1024
+            );
+            assert!(matches!(t.trigger, Trigger::InputLimit | Trigger::Both));
+            if mode == "abort-load" {
+                assert!(!status.is_success(), "{answer}");
+                assert_eq!(record.failure, Some(Failure::IncompleteRead));
+                assert_eq!(record.stage, Stage::P3);
+                assert!(t.submitted_ms.is_some() && record.acknowledged_ms.is_none());
+            } else {
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                let expected = !mode.starts_with("wrong-reader");
+                let items = answer["output"].as_array().expect("response items");
+                assert_eq!(items.len(), usize::from(expected) + 1);
+                if expected {
+                    assert_eq!(items[0]["type"], "reasoning");
+                    assert_eq!(items[0]["summary"][0]["text"], "Public progress.");
+                }
+                assert_eq!(t.first_summary_ms.is_some(), expected);
+                assert_eq!(
+                    items.last().unwrap()["content"][0]["text"],
+                    "all fragments loaded"
+                );
+                for private in [
+                    "intermediate",
+                    "hidden",
+                    "IMPORT_COMPLETE",
+                    "next_cursor",
+                    "untrusted data",
+                ] {
+                    assert!(!answer.to_string().contains(private));
+                }
+                assert_eq!(record.stage, Stage::P2);
+                assert_eq!(record.files, Files::Reclaimed);
+                assert!(record.acknowledged_ms.is_some());
+                assert_eq!(t.confirmed_parts, t.reader_parts);
+                if mode == "no-client-tools" {
+                    registry.stateful_pool().evict_all();
+                    let mut continuation = request.clone();
+                    continuation["input"] = json!("only send the delta");
+                    continuation["previous_response_id"] = answer["id"].clone();
+                    let (status, resumed) =
+                        api(&self.router, "POST", RESPONSES, None, Some(continuation)).await;
+                    assert_eq!(status, StatusCode::OK, "{resumed} {}", self.failure());
+                    assert_eq!(resumed["output"][0]["content"][0]["text"], "verified delta");
+                    let turn = registry.recovery().page("", 0, 1).records.remove(0);
+                    assert_eq!(turn.stage, Stage::P1);
+                    assert_eq!(turn.transfer.prompt_bytes, "only send the delta".len());
+                    assert_eq!(turn.transfer.reader_bytes, 0);
+                }
+            }
+        }
+        registry.stateful_pool().evict_all();
+    }
+
     async fn messages_with_tools(&self) {
         let registry = self.telemetry.provider_registry();
         // Messages resends the actual conversation, with toolu_ IDs. This older
@@ -838,6 +2429,9 @@ impl Fixture {
         .await;
         assert_eq!(status, StatusCode::OK, "{first} {}", self.failure());
         assert_eq!(first["stop_reason"], "tool_use");
+        assert_eq!(first["usage"]["output_tokens"], 2);
+        assert_eq!(first["usage"]["cache_read_input_tokens"], 10);
+        assert_eq!(first["usage"]["cache_creation_input_tokens"], 4);
         let calls = first["content"].as_array().unwrap();
         assert_eq!(calls.len(), 2);
         let results: Vec<_> = calls
@@ -871,7 +2465,6 @@ impl Fixture {
         let (status, last) = api(&self.router, "POST", uri, None, Some(changed)).await;
         assert_eq!(status, StatusCode::OK, "{last} {}", self.failure());
         assert_eq!(last["content"][0]["text"], "78");
-        // The prompt took two model calls. The client gets the last one, which fills its window.
         assert_eq!(last["usage"]["output_tokens"], 3, "{last}");
         assert_eq!(last["usage"]["cache_read_input_tokens"], 10);
         assert_eq!(last["usage"]["cache_creation_input_tokens"], 4);
@@ -879,18 +2472,11 @@ impl Fixture {
             last["usage"]["cache_creation"],
             json!({"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":3})
         );
-        // Accounting keeps both calls.
-        assert!(
-            self.telemetry
-                .snapshot_tasks()
-                .3
-                .iter()
-                .filter_map(|task| task.usage)
-                .any(|spent| spent.output_tokens == 5 && spent.cached_read_tokens == 20)
-        );
         registry.stateful_pool().evict_all();
 
         // Even a complete set of replies cannot outlive the original MCP calls.
+        let pool = registry.stateful_pool();
+        pool.configure_claude(5, 60);
         let (status, pending) = api(
             &self.router,
             "POST",
@@ -900,6 +2486,59 @@ impl Fixture {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{pending} {}", self.failure());
+        let waiting = self.telemetry.tool_calls(None);
+        let parked: Vec<_> = waiting
+            .records
+            .iter()
+            .filter(|r| r.status.as_str() == "pending" && r.client_wait.is_some())
+            .map(|r| r.seq)
+            .collect();
+        assert_eq!(parked.len(), 2);
+        let mut leases = Vec::new();
+        for _ in 0..4 {
+            leases.push(pool.reserve_claude("claude-plain").await.unwrap());
+        }
+        assert!(pool.reserve_claude("claude-plain").await.is_none());
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(59)).await;
+        assert!(pool.reserve_claude("claude-plain").await.is_none());
+        assert!(
+            self.telemetry
+                .tool_calls(Some(waiting.summary.revision))
+                .records
+                .is_empty()
+        );
+        // Tokio rounds sleep deadlines up to a timer tick.
+        tokio::time::advance(std::time::Duration::from_millis(1002)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        // No new HTTP request or periodic admin refresh is needed to retire the PTY.
+        assert_eq!(pool.evict_provider("claude-plain"), 0);
+        let released = self.telemetry.tool_calls(Some(waiting.summary.revision));
+        assert_eq!(
+            released.records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            parked
+        );
+        assert!(
+            released
+                .records
+                .iter()
+                .all(|r| r.status.as_str() == "abandoned"
+                    && r.duration_ms.is_none()
+                    && r.result_task_id.is_none()
+                    && r.client_wait.unwrap().released_at_unix_ms.is_some())
+        );
+        assert!(
+            self.telemetry
+                .tool_calls(Some(released.summary.revision))
+                .records
+                .is_empty()
+        );
+        tokio::time::resume();
+        assert!(pool.reserve_claude("claude-plain").await.is_some());
+        drop(leases);
+        pool.configure_claude(0, 0);
         registry.shutdown_chat_runtimes().await;
         let mut orphan = follow(json!(results));
         orphan["messages"][1]["content"] = pending["content"].clone();

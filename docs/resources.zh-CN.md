@@ -34,6 +34,8 @@ lg resources reset
 | `queue_timeout_secs` | 8 | 8 | 8 | 最长排队秒数 |
 | `max_inflight_requests` | 2 | 2N | 2N | 解析前的请求名额。自动值为执行数与排队数之和 |
 | `idle_session_secs` | 90 | 300 | 2700 | 会话可回收的空闲秒数 |
+| `claude_slots` | 0 | 0 | 0 | 0 沿用 Claude Code 每实例 2、网关共 4 个运行位。1–16 同时设置实例和网关上限，仍受并发与进程预算约束 |
+| `claude_idle_secs` | 0 | 0 | 0 | 0 沿用原策略，空闲最多 2700 秒、等待工具最多 585 秒。1–2700 可缩短两者，自动回收已归池进程。运行中不计时 |
 | `park_idle_worker` | true | true | false | 无活跃、空闲或挂起会话时释放进程 |
 | `process_per_session` | false | true | true | 向 agy 传递 `--process-per-session` |
 | `lazy_workers` | true | true | false | 首次查询目录或对话时启动 agy |

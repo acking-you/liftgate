@@ -1,5 +1,7 @@
 use super::*;
+use crate::tool_calls::{ClientWaitLease, VerifiedWait};
 use liftgate_types::provider::ProviderRouteSource;
+use liftgate_types::telemetry::ClientToolWait;
 
 impl ActiveTaskGuard {
     pub(crate) fn spill_store(
@@ -302,12 +304,59 @@ impl ActiveTaskGuard {
 
     /// Records a call emitted to the caller; it stays pending until its result arrives.
     pub fn begin_tool_call(&self, start: ToolCallStart) {
+        self.begin_bound_call(start, None);
+    }
+
+    pub(crate) fn begin_bound_call(&self, start: ToolCallStart, wait: Option<&ClientWaitLease>) {
         let (ctx, step) = self.next_tool_context();
         let now_ms = unix_timestamp_ms();
         self.hub
             .lock_inner()
             .tool_calls
-            .begin(&ctx, step, start, now_ms);
+            .begin_with_wait(&ctx, step, start, now_ms, wait);
+        self.hub.notify_change();
+    }
+
+    pub(crate) fn park_client_calls(
+        &self,
+        lease: &ClientWaitLease,
+        ids: &[String],
+        session: &str,
+        turn: u64,
+        ttl: std::time::Duration,
+    ) {
+        let now = unix_timestamp_ms();
+        self.hub.lock_inner().tool_calls.park(
+            lease,
+            ids,
+            session,
+            turn,
+            ClientToolWait {
+                parked_at_unix_ms: now,
+                deadline_unix_ms: now
+                    .saturating_add(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX)),
+                released_at_unix_ms: None,
+            },
+        );
+        self.hub.notify_change();
+    }
+
+    pub(crate) fn receive_client_batch(
+        &self,
+        batch: VerifiedWait<'_>,
+        messages: &[CanonicalMessage],
+    ) {
+        let now = unix_timestamp_ms();
+        let mut guard = self.hub.lock_inner();
+        // Checkout itself may have released an expired PTY and reserved
+        // its one-shot binding, without an intervening dashboard read.
+        guard.tool_calls.sweep_stale(now);
+        guard
+            .tool_calls
+            .complete_batch(&self.task_id, messages, now, Some(batch));
+        let flush = guard.tool_calls.take_pending_failure_flush();
+        drop(guard);
+        self.hub.flush_pending_tool_failures(flush);
         self.hub.notify_change();
     }
 

@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use crate::{Error, Launch, usage::Seal};
 
-const LIMIT: usize = 64;
-const FILE_BYTES: u64 = 256 * 1024;
+const LIMIT_PER_CLASS: usize = 64;
+const FILE_BYTES: u64 = 512 * 1024;
 const TTL: u64 = 24 * 60 * 60;
 type Fingerprint = [u8; 32];
 
@@ -63,6 +63,16 @@ impl ResumeKey {
             prompt,
             ambiguous,
         }
+    }
+
+    /// Bind the durable candidate as strictly as the live PTY selector.
+    /// Unlinked direct callers retain their original scope.
+    #[must_use]
+    pub fn scoped(mut self, owner: Option<&str>) -> Self {
+        if let Some(owner) = owner {
+            self.scope = digest([&self.scope, owner.as_bytes()]);
+        }
+        self
     }
 
     /// Check interrupted turns even when an ambiguous history disallows
@@ -199,7 +209,20 @@ fn update<T>(home: &Path, edit: impl FnOnce(&mut Ledger) -> T) -> Result<T, Stat
     update_json_private_bounded::<Ledger, StateFileError>(&path, FILE_BYTES, |entries| {
         entries.retain(|e| e.live_at(time));
         result = Some(edit(entries));
-        entries.truncate(LIMIT);
+        // Newest first in each class. A burst of unrelated first turns
+        // must not displace a recovered conversation or a replay guard.
+        let (mut ordinary, mut continuing, mut guards) = (0, 0, 0);
+        entries.retain(|entry| {
+            let count = if entry.tool_turn.is_some() {
+                &mut guards
+            } else if entry.transcript.forked || entry.turns > 1 {
+                &mut continuing
+            } else {
+                &mut ordinary
+            };
+            *count += 1;
+            *count <= LIMIT_PER_CLASS
+        });
         Ok(())
     })?;
     Ok(result.expect("update_json_private_bounded ran the edit on success"))
@@ -300,6 +323,17 @@ impl Checkpoint {
 
     pub(crate) fn id(&self) -> Uuid {
         self.lease.id
+    }
+
+    /// A non-routable correlation value. Never expose the CLI UUID or owner.
+    pub fn reference(&self) -> String {
+        use std::fmt::Write as _;
+        let hash = digest([&self.scope, self.id().as_bytes()]);
+        let mut result = String::with_capacity(24);
+        for byte in &hash[..12] {
+            let _ = write!(result, "{byte:02x}");
+        }
+        result
     }
 
     pub fn prior_turns(&self) -> u64 {

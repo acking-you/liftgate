@@ -1,16 +1,70 @@
 use super::*;
 
 impl ActiveTaskGuard {
+    /// Bind a display-only update to this exact attempt, even if it is
+    /// evicted, cancelled or retried before the transcript catches up.
+    pub(crate) fn shared_projection(&self) -> impl FnOnce(AcpUsage) + Send + 'static + use<> {
+        let hub = Arc::downgrade(&self.hub);
+        let identity = self
+            .hub
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .owned_task(&self.task_id, self.owner)
+            .map(|t| {
+                (
+                    t.task_id.clone(),
+                    t.started_at_unix_ms,
+                    t.session_id.clone(),
+                )
+            });
+        move |usage| {
+            let (Some(hub), Some((id, start, session))) = (hub.upgrade(), identity) else {
+                return;
+            };
+            if usage.total_tokens == 0 || session.is_none() {
+                return;
+            }
+            let mut state = hub
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(task) = state.recent_tasks.iter_mut().find(|t| {
+                t.task_id == id
+                    && t.started_at_unix_ms == start
+                    && t.session_id == session
+                    && t.phase == TaskPhase::Completed
+                    && t.usage.is_none()
+                    && t.shared_usage.is_none()
+            }) {
+                task.shared_usage = Some(usage);
+                drop(state);
+                hub.notify_change();
+            }
+        }
+    }
+
     pub fn complete(self, stop_reason: String, usage: AcpUsage) {
         self.complete_with_diagnostics(stop_reason, usage, None);
     }
 
     pub fn complete_with_diagnostics(
-        mut self,
+        self,
         stop_reason: String,
         usage: AcpUsage,
         diagnostics: Option<TurnCompletionDiagnostics<'_>>,
     ) {
+        self.complete_accounted(stop_reason, Some(usage), None, diagnostics);
+    }
+
+    pub(crate) fn complete_accounted(
+        mut self,
+        stop_reason: String,
+        billable: Option<AcpUsage>,
+        shared: Option<AcpUsage>,
+        diagnostics: Option<TurnCompletionDiagnostics<'_>>,
+    ) {
+        let usage = billable.unwrap_or_default();
         self.armed = false;
         let now_ms = unix_timestamp_ms();
         let turn_prompt_tokens = usage.total_prompt_tokens();
@@ -141,7 +195,8 @@ impl ActiveTaskGuard {
                 task.finished_at_unix_ms = Some(now_ms);
                 task.elapsed_ms = elapsed_ms;
                 task.stop_reason = Some(stop_reason);
-                task.usage = Some(usage);
+                task.usage = billable;
+                task.shared_usage = shared.filter(|_| billable.is_none());
                 let credits_milli = self
                     .credits_milli
                     .load(std::sync::atomic::Ordering::Relaxed);

@@ -100,6 +100,7 @@ export type ToolCallStreamStatus = "loading" | "ready" | "unsupported" | "error"
 export interface GatewayState {
   client: GatewayClient;
   snapshot: GatewayTelemetrySnapshot | null;
+  gatewayNow: () => number;
   connectionState: StreamConnectionState;
   lastError: string | null;
   baseUrl: string;
@@ -138,6 +139,10 @@ export function GatewayProvider({
   );
 
   const [snapshot, setSnapshot] = useState<GatewayTelemetrySnapshot | null>(null);
+  // Most idle SSE heartbeats are deduplicated. Keep the clock current even
+  // when React reuses the previous snapshot and a detail opens much later.
+  const clock = useRef<number | null>(null);
+  const gatewayNow = useCallback(() => clock.current == null ? Date.now() : clock.current + performance.now(), []);
   const [connectionState, setConnectionState] = useState<StreamConnectionState>("connecting");
   const [lastError, setLastError] = useState<string | null>(null);
   const [lowCacheRecords, setLowCacheRecords] = useState<LowCacheHitRecord[]>([]);
@@ -233,6 +238,7 @@ export function GatewayProvider({
     try {
       const next = await client.snapshot();
       if (activeClient.current !== client) return;
+      clock.current = next.generated_at_unix_ms - performance.now();
       setSnapshot(next);
       setLastError(null);
     } catch (err) {
@@ -246,6 +252,7 @@ export function GatewayProvider({
     fetchedToolStore.current = null;
     toolSyncQueued.current = false;
     toolFullReload.current = false;
+    clock.current = null;
     setSnapshot(null);
     setLowCacheLoading(false);
     setLowCacheRecords([]);
@@ -254,8 +261,11 @@ export function GatewayProvider({
     setToolCallsError(null);
     setConnectionState("connecting");
     return client.subscribe({
-      onSnapshot: (next, refresh) =>
-        setSnapshot((prev) => (!refresh && prev !== null && isSameSnapshot(prev, next) ? prev : next)),
+      onSnapshot: (next, refresh) => {
+        if (activeClient.current !== client) return;
+        clock.current = next.generated_at_unix_ms - performance.now();
+        setSnapshot((prev) => (!refresh && prev !== null && isSameSnapshot(prev, next) ? prev : next));
+      },
       onState: setConnectionState,
       onError: setLastError,
     });
@@ -312,6 +322,7 @@ export function GatewayProvider({
     () => ({
       client,
       snapshot,
+      gatewayNow,
       connectionState,
       lastError,
       baseUrl: config.baseUrl,
@@ -330,6 +341,7 @@ export function GatewayProvider({
     [
       client,
       snapshot,
+      gatewayNow,
       connectionState,
       lastError,
       config,
@@ -353,4 +365,17 @@ export function useGateway(): GatewayState {
   const ctx = useContext(GatewayContext);
   if (!ctx) throw new Error("useGateway must be used inside <GatewayProvider>");
   return ctx;
+}
+
+/** Tick only the visible, pending detail. No dashboard-wide render or poll. */
+export function useGatewayClock(active: boolean): number {
+  const { gatewayNow } = useGateway();
+  const [now, setNow] = useState(gatewayNow);
+  useEffect(() => {
+    if (!active) return;
+    setNow(gatewayNow());
+    const id = window.setInterval(() => setNow(gatewayNow()), 1000);
+    return () => window.clearInterval(id);
+  }, [active, gatewayNow]);
+  return now;
 }

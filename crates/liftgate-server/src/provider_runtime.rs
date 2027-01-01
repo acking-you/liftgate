@@ -145,10 +145,12 @@ pub struct ProviderRuntimeRegistry {
     probes: Mutex<HashMap<(ProviderId, u64), Weak<ProbeCell>>>,
     responses: ResponseHistory,
     stateful_pool: StatefulSessionPool,
+    recovery: std::sync::OnceLock<liftgate_recovery::Store>,
     grok_bot_pool: GrokBotInstancePool,
     browser: Arc<BrowserBridge>,
     gemini_app: GeminiAppRuntime,
     quota_cache: liftgate_provider_quota::QuotaCache,
+    pub(crate) claude_windows: crate::quota::ClaudeWindows,
     grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
     /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
     /// requests never silently shift previously advertised slots after background catalog refreshes.
@@ -490,7 +492,9 @@ impl ProviderRuntimeRegistry {
             .state_root()
             .map(|dir| ResponseHistory::open(dir.join(liftgate_response_history::FILE)))
             .unwrap_or_default();
+        let claude_windows = crate::quota::ClaudeWindows::open(core.state_root().as_deref());
         Self {
+            claude_windows,
             routing,
             traces,
             routing_events,
@@ -499,7 +503,13 @@ impl ProviderRuntimeRegistry {
             cold_catalogs: Default::default(),
             probes: Mutex::default(),
             responses,
-            stateful_pool: StatefulSessionPool::default(),
+            stateful_pool: {
+                let pool = StatefulSessionPool::default();
+                let budget = liftgate_resource_budget::limits();
+                pool.configure_claude(budget.claude_slots, budget.claude_idle_secs);
+                pool
+            },
+            recovery: Default::default(),
             grok_bot_pool,
             gemini_app: GeminiAppRuntime::new(Arc::clone(&browser)),
             browser,
@@ -623,6 +633,12 @@ impl ProviderRuntimeRegistry {
                     .any(|(profile, _)| profile.id.as_str() == id)
             });
         }
+    }
+
+    #[must_use]
+    pub fn recovery(&self) -> &liftgate_recovery::Store {
+        self.recovery
+            .get_or_init(|| liftgate_recovery::Store::open(self.core.state_root().as_deref()))
     }
 
     #[must_use]
@@ -853,19 +869,20 @@ impl ProviderRuntimeRegistry {
                         home.as_deref(),
                         proxy.as_ref().map(|p| p.as_str()),
                     )?;
-                    cli.setup(profile.native_code_mode(), profile.default_model.as_str())
-                        .await?;
-                    if !cli.signed_in().await? {
-                        return Err(liftgate_claude_tui::Error::Auth);
-                    }
-                    Ok(())
+                    cli.catalog_support().await
                 };
-                check
+                let support = check
                     .await
                     .map_err(|err| ProviderProbeError::SessionFailed {
                         provider_id: id.into(),
                         detail: err.to_string(),
                     })?;
+                let models = liftgate_types::provider::claude_code_models(
+                    support.current_pair,
+                    support.includes_fable,
+                );
+                report.models_discovered = Some(models.len());
+                self.core.publish_catalog(&profile.id, generation, models);
             }
             ProviderDriverKind::CodexAppServer => {
                 let binary = profile
@@ -1104,6 +1121,9 @@ impl ProviderRuntimeRegistry {
             .filter(|p| {
                 p.enabled
                     && (p.driver.family() == ProviderFamily::StatelessHttp
+                        || (p.driver == ProviderDriverKind::ClaudeCode
+                            && p.verified_ms.is_some()
+                            && (cold || !full))
                         || (p.driver == ProviderDriverKind::CodexAppServer
                             && p.auth == ApiKeySource::None
                             && p.verified_ms.is_some())
@@ -1213,6 +1233,7 @@ use http_turn::*;
 mod stateful_turn;
 use stateful_turn::*;
 
+mod claude_input;
 mod stateful_steps;
 
 mod acp;

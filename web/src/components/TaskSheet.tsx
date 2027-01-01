@@ -1,4 +1,4 @@
-import { WriteDuration } from "@/components/TokenBreakdown";
+import { lacksReading, TokenBreakdown, WriteDuration } from "@/components/TokenBreakdown";
 import { TransportBadge } from "@/components/TransportBadge";
 import * as React from "react";
 import {
@@ -15,6 +15,7 @@ import { ProseBlock } from "@/components/CodeBlock";
 import { LiveOutput } from "@/components/LiveOutput";
 import { SegmentedBar } from "@/components/charts";
 import { ToolTrail } from "@/components/ToolTrail";
+import { ClientToolWait } from "@/components/ClientToolWait";
 import { ProviderActivity } from "@/components/ProviderActivity";
 import { useGateway } from "@/hooks/gateway";
 import { Sheet } from "@/components/ui/dialog";
@@ -36,7 +37,7 @@ import {
   formatNumber,
   formatSmartTime,
   protocolPath,
-  taskHitBps,
+  reportedHitBps,
   taskPromptTokens,
 } from "@/lib/format";
 import { type Messages, useI18n } from "@/lib/i18n";
@@ -147,19 +148,28 @@ export function ToolOutcome({ counts }: { counts: ToolOutcomeCounts | undefined 
           {o.failed(counts.failed)}
         </Pill>
       )}
-      {counts.incomplete > 0 && (
+      {counts.incomplete > counts.released && (
         <Pill tone="warn" title={m.tools.status.abandonedHint}>
-          {m.tools.status.abandoned} {counts.incomplete}
+          {m.tools.status.abandoned} {counts.incomplete - counts.released}
         </Pill>
       )}
+      {counts.released > 0 && <Pill tone="warn" title={m.tools.clientWait.missing}>
+        {m.tools.clientWait.released} {counts.released}
+      </Pill>}
+      {counts.late > 0 && <Pill title={m.tools.clientWait.lateHint}>
+        {m.tools.clientWait.late} {counts.late}
+      </Pill>}
       {counts.rejected > 0 && (
         <Pill tone="warn" title={o.rejectedHint}>
           {o.rejected(counts.rejected)}
         </Pill>
       )}
-      {counts.waiting > 0 && (
+      {counts.clientWaiting > 0 && <Pill tone="accent" title={m.tools.clientWait.hint}>
+        {m.tools.clientWait.pending} {counts.clientWaiting}
+      </Pill>}
+      {counts.waiting > counts.clientWaiting && (
         <Pill tone="accent" title={o.waitingHint}>
-          {o.waiting(counts.waiting)}
+          {o.waiting(counts.waiting - counts.clientWaiting)}
         </Pill>
       )}
     </>
@@ -170,6 +180,9 @@ export function ToolOutcome({ counts }: { counts: ToolOutcomeCounts | undefined 
 export function TaskCharge({ task }: { task: TaskSnapshot }): React.JSX.Element {
   const { m } = useI18n();
   const credits = task.credits_milli ?? 0;
+  if (credits === 0 && (task.shared_usage || lacksReading(task))) {
+    return <span className="text-fg-4" title={task.shared_usage ? m.overview.sheet.sharedHint : m.overview.sheet.noReadingHint}>—</span>;
+  }
   return (
     <span className="inline-flex flex-wrap justify-end gap-x-1.5" title={m.overview.col.chargeHint}>
       {(credits === 0 || task.cost_usd != null) && (
@@ -228,8 +241,12 @@ export function TaskSheet({
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.overview.sheet;
-  const usage = task?.usage ?? null;
+  const usage = task && !lacksReading(task) ? task.usage : null;
+  const reported = task?.shared_usage ?? usage;
+  const toolOnly = task?.stop_reason === "tool_use" && task.output_chars === 0 && task.client_tool_calls.length > 0;
   const { callsByTask } = useGateway();
+  // Parallel MCP calls share a single wait and are returned as one batch.
+  const clientBatch = task && callsByTask.get(task.task_id)?.find(call => call.client_wait);
   const live = task !== null && task.finished_at_unix_ms === null;
   const toolCallCount = task ? taskToolCount(task, toolOutcome?.total ?? callsByTask.get(task.task_id)?.length) : 0;
   const spilledCount = task?.spilled_tool_results ?? 0;
@@ -349,13 +366,26 @@ export function TaskSheet({
             <Figure label={t.elapsed} value={<Latency ms={task.elapsed_ms} kind="elapsed" pending={live} />} />
             <Figure label={t.ttft} value={<Latency ms={task.ttft_ms} kind="ttft" />} />
             <Figure
-              label={t.hitRate}
-              value={<HitRate bps={taskHitBps(task)} thresholdBps={thresholdBps} digits={2} />}
+              label={task.shared_usage ? t.groupHitRate : t.hitRate}
+              value={<HitRate bps={reportedHitBps(task)} thresholdBps={thresholdBps} digits={2} />}
             />
-            <Figure label={t.output} value={usage ? formatNumber(usage.outputTokens) : "—"} sub="tokens" />
+            <Figure
+              label={task.shared_usage ? t.groupOutput : t.output}
+              value={reported ? formatNumber(reported.outputTokens) : toolOnly ? t.toolResponse(task.client_tool_calls.length) : "—"}
+              sub={reported ? "tokens" : toolOnly ? t.noReading : undefined}
+            />
             <Figure label={t.cost} value={<TaskCharge task={task} />} />
           </div>
 
+          {clientBatch ? <ClientToolWait record={clientBatch} /> :
+            toolOnly && <p className="lg-hint"><strong className="text-fg">{t.toolResponse(task.client_tool_calls.length)}</strong> · {t.toolResponseHint}</p>}
+          {task.shared_usage ? (
+            <section>
+              <h3 className="lg-section-title">{t.sharedUsage}</h3>
+              <p className="lg-hint">{t.sharedHint}</p>
+              <TokenBreakdown usage={task.shared_usage} horizontal />
+            </section>
+          ) : lacksReading(task) && <p className="lg-hint">{t.noReadingHint}</p>}
           {usage && taskPromptTokens(task) > 0 && (
             <section>
               <h3 className="lg-section-title">{t.inputMix(formatNumber(taskPromptTokens(task)))}</h3>

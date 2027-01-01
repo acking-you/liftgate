@@ -138,6 +138,7 @@ pub async fn local_acp_quota(
             fetched_at_unix_ms: liftgate_server::telemetry::unix_timestamp_ms(),
             cached: false,
             background_refresh: None,
+            last_windows: Vec::new(),
             snapshot,
             error,
         }],

@@ -1,8 +1,7 @@
 //! In-process framing only. Claude itself sees a PTY and official callbacks,
 //! never JSONL. The peer owns the pump and the process admission lease.
 
-use liftgate_claude_tui::{Command, Error, Event, Image, Launch, Session};
-use liftgate_types::acp::AcpUsage;
+use liftgate_claude_tui::{Command, Error, Event, Image, Prepared, Session};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, watch};
@@ -18,7 +17,9 @@ use crate::stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, UpstreamFailu
 #[derive(Serialize, Deserialize)]
 enum Notice {
     Submitted,
-    Text(String),
+    Summary(String),
+    FinalSummary(String),
+    Text(String, liftgate_claude_tui::BodySource),
     Usage(liftgate_claude_tui::PromptUsage),
     Complete,
     Failed(UpstreamFailure, String),
@@ -28,11 +29,10 @@ pub fn classify(error: &Error) -> UpstreamFailure {
     match error {
         Error::Auth => UpstreamFailure::AuthRequired,
         Error::RateLimit => UpstreamFailure::RateLimited,
-        Error::Context => UpstreamFailure::ContextOverflow,
+        Error::Context | Error::InputLimit { .. } => UpstreamFailure::ContextOverflow,
         Error::Model => UpstreamFailure::ModelUnavailable,
         Error::Invalid
         | Error::Input
-        | Error::Overflow
         | Error::Isolation
         | Error::Version
         | Error::Setup
@@ -40,9 +40,12 @@ pub fn classify(error: &Error) -> UpstreamFailure {
         | Error::ToolInterrupted
         | Error::SignInChanged => UpstreamFailure::InvalidRequest,
         Error::Service => UpstreamFailure::Unavailable,
-        Error::Closed
+        Error::BufferLimit { .. }
+        | Error::Closed
         | Error::Resume
         | Error::Delivery
+        | Error::PrepareTimeout
+        | Error::AckTimeout
         | Error::Image
         | Error::Incomplete
         | Error::Timeout
@@ -69,41 +72,35 @@ pub(crate) fn requires_pty() -> StatefulRpcError {
 }
 
 pub async fn open(
-    launch: Launch,
+    prepared: Prepared,
     max_line_bytes: usize,
     lease: impl Send + 'static,
-    mut observe: impl FnMut(liftgate_claude_tui::Observation) + Send + 'static,
 ) -> Result<(StdioRpcPeer, DialectSessionHandle), Error> {
+    let launch = prepared.launch();
     let active_model = launch.model.clone();
     let stop = launch.stop.clone();
-    let mut updates = launch.observation.subscribe();
-    let session = Session::start(launch).await?;
+    let session = Session::start(prepared).await?;
+    let bridge_closed = stop.child_token();
+    let on_exit = bridge_closed.clone().drop_guard();
     let handle = DialectSessionHandle::ClaudeCode {
         session_id: session.id().to_owned(),
         mode: session.mode(),
         version: session.version(),
         active_model,
         stop,
+        bridge_closed,
         queued: FollowUp::default(),
         checkpoint: session.checkpoint(),
+        monitor: session.monitor(),
+        usage_tap: session.usage_tap(),
     };
     let (rpc, bridge) = tokio::io::duplex(64 * 1024);
     let (reader, writer) = tokio::io::split(rpc);
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
+        let _on_exit = on_exit;
         let _lease = lease;
-        let pump = bridge_session(session, bridge);
-        tokio::pin!(pump);
-        loop {
-            tokio::select! {
-                () = &mut pump => return,
-                updated = updates.changed() => {
-                    if updated.is_err() { pump.await; return; }
-                    let observation = *updates.borrow_and_update();
-                    if let Some(sample) = observation { observe(sample); }
-                }
-            }
-        }
+        bridge_session(session, bridge).await;
     });
     let peer = StdioRpcPeer::connect(
         tasks,
@@ -150,7 +147,9 @@ async fn bridge_session(session: Session, stream: DuplexStream) {
             }
             event = events.recv() => match event {
                 Some(Event::Submitted) => Notice::Submitted,
-                Some(Event::Text(s)) => Notice::Text(s),
+                Some(Event::Text(s,source)) => Notice::Text(s,source),
+                Some(Event::Summary(s)) => Notice::Summary(s),
+                Some(Event::FinalSummary(s)) => Notice::FinalSummary(s),
                 Some(Event::Usage(u)) => Notice::Usage(u),
                 Some(Event::Complete) => Notice::Complete,
                 None => return,
@@ -209,10 +208,19 @@ impl std::fmt::Debug for FollowUp {
 impl FollowUp {
     pub fn push_image(&mut self, image: StatefulInputImage) -> Result<(), StatefulRpcError> {
         let bytes: usize = self.images.iter().map(|i| i.data.len()).sum();
-        if self.images.len() >= 16
-            || image.data.len() > (24 * 1024 * 1024usize).saturating_sub(bytes)
-        {
-            return Err(failure(Error::Overflow));
+        if self.images.len() >= liftgate_claude_tui::MAX_IMAGES {
+            return Err(failure(Error::InputLimit {
+                field: "follow-up image count",
+                actual: self.images.len() + 1,
+                limit: liftgate_claude_tui::MAX_IMAGES,
+            }));
+        }
+        if image.data.len() > liftgate_claude_tui::MAX_IMAGE_BYTES.saturating_sub(bytes) {
+            return Err(failure(Error::InputLimit {
+                field: "follow-up image bytes",
+                actual: bytes.saturating_add(image.data.len()),
+                limit: liftgate_claude_tui::MAX_IMAGE_BYTES,
+            }));
         }
         self.images.push(image);
         Ok(())
@@ -222,28 +230,15 @@ impl FollowUp {
         if !self.text.is_empty() {
             self.text.push('\n');
         }
-        if note.len() > (1024 * 1024usize).saturating_sub(self.text.len()) {
-            return Err(failure(Error::Overflow));
+        if note.len() > liftgate_claude_tui::MAX_INPUT.saturating_sub(self.text.len()) {
+            return Err(failure(Error::InputLimit {
+                field: "follow-up prompt bytes",
+                actual: self.text.len().saturating_add(note.len()),
+                limit: liftgate_claude_tui::MAX_INPUT,
+            }));
         }
         self.text.push_str(note);
         Ok(())
-    }
-}
-
-fn acp_usage(usage: liftgate_claude_tui::Usage) -> AcpUsage {
-    let usage = AcpUsage {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cached_read_tokens: usage.cache_read_input_tokens,
-        cached_write_tokens: usage.cache_creation_input_tokens,
-        cache_creation: usage.cache_creation,
-        ..Default::default()
-    };
-    AcpUsage {
-        total_tokens: usage
-            .total_prompt_tokens()
-            .saturating_add(usage.output_tokens),
-        ..usage
     }
 }
 
@@ -274,11 +269,13 @@ pub(crate) async fn pump(
                     refusal: None,
                 });
             }
-            Notice::Submitted => continue,
-            Notice::Text(text) => StatefulStreamEvent::TextDelta(text),
-            Notice::Usage(prompt) => StatefulStreamEvent::Usage {
-                spent: acp_usage(prompt.total),
-                context: Some(acp_usage(prompt.last)),
+            Notice::Submitted => StatefulStreamEvent::ClaudeSubmitted,
+            Notice::Text(text, source) => StatefulStreamEvent::ClaudeText(text, source),
+            Notice::Summary(summary) => StatefulStreamEvent::ReasoningDelta(summary),
+            Notice::FinalSummary(summary) => StatefulStreamEvent::ClaudeFinalSummary(summary),
+            Notice::Usage(u) => StatefulStreamEvent::Usage {
+                spent: u.total,
+                context: Some(u.last),
             },
             Notice::Complete => {
                 if !queued.text.is_empty() || !queued.images.is_empty() {

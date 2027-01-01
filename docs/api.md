@@ -77,6 +77,16 @@ discovery rules as an unfiltered read, even with `refresh=1`. An untouched
 template can return a cached observation without launching a CLI. An explicit
 read for one provider can still start its CLI.
 
+For Claude Code the gateway reads the official CLI's status line during
+turns. `last_windows` holds the last reported `five_hour` and `seven_day`
+meters, each with its own `sampled_at_unix_ms` when known. Missing windows
+do not advance the other timestamp. A reset removes that meter from the
+live `snapshot`. A past reading stays in `last_windows` for display, even
+when both windows have ended and there is no live snapshot. It cannot block
+a turn or contribute another cost sample. A cold read may check the selected
+CLI login before displaying private readings. `cache_only=1` never starts
+a CLI. Neither read sends an inference request.
+
 ## Cache write duration
 
 Claude reports writes in `usage.cache_creation` for Messages and
@@ -130,6 +140,29 @@ XML tasks include `xml_fallback` counters. The gateway totals appear in
 batch was withheld. Use the tool call records to check actual delivery.
 
 A task may include `orchestrator_mode` even when the model made no orchestrator call. In `GET /api/telemetry/tool-calls`, `route: "provider_hosted"` describes work the provider performed itself. Repeated progress, result and completion frames update the same record within the turn. A provider that omits start time or result content can leave the duration or output absent. A pending call left without a final report becomes `abandoned` when the turn ends. The gateway only keeps selected display fields under the normal retention limits.
+
+For a Claude Code MCP round trip, a completed HTTP response with
+`stop_reason` set to `tool_use` hands the client a tool call. The client
+returns the result in a subsequent request. While the gateway holds a
+session for that batch, the record contains `client_wait.parked_at_unix_ms`
+and `client_wait.deadline_unix_ms`. The deadline reflects the configured
+idle limit and the MCP channel lifetime. An earlier disconnect can end
+the wait. Use the record's status and revision to determine the outcome.
+
+- `pending` means the gateway is waiting for a matching client batch.
+- `abandoned` with `client_wait.released_at_unix_ms` means the gateway
+  released the session without a verified result. Execution on the client
+  is unknown. A missing output size or duration gives no evidence of success.
+- `ok` or `error` with `result_task_id` links the request carrying the verified
+  result. If the record also has `released_at_unix_ms` under `client_wait`,
+  the gateway accepted a late batch after an idle timeout. Only an eligible,
+  single-use history handoff can make this transition. A disconnected bridge
+  cannot authorize it.
+
+Poll the incremental tool call endpoint when `tool_call_telemetry.revision`
+changes in the event stream. A release can change the revision even if the
+client sends no further requests. The tool ledger is in memory and restarts
+with the process.
 
 For recognized CodeMode scripts, `nested_tool_sites` maps tool names to static call-site counts. The field is optional. These counts are separate from the calls that reached the gateway.
 

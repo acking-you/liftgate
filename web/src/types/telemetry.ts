@@ -676,6 +676,8 @@ export interface TaskSnapshot {
   stop_reason: string | null;
   error_message: string | null;
   usage: AcpUsage | null;
+  /** Display only. Already billed on another HTTP turn of the same native reply. */
+  shared_usage?: AcpUsage | null;
   cache_hit_rate_bps?: number | null;
   /** Cost in USD at the model's current price; absent while unknown or unpriced. */
   cost_usd?: number | null;
@@ -1149,6 +1151,12 @@ export interface ToolCallRecord {
   output_sanitized?: boolean;
   output_spilled?: boolean;
   started_at_unix_ms: number;
+  /** Owned by a parked MCP session. Kept on verified late results. */
+  client_wait?: {
+    parked_at_unix_ms: number;
+    deadline_unix_ms: number;
+    released_at_unix_ms?: number | null;
+  } | null;
   duration_ms: number | null;
   input_bytes: number;
   output_bytes: number;
@@ -1677,6 +1685,8 @@ export interface ProviderQuota {
   cached: boolean;
   /** Present when the gateway supports cache-only polls; `true` while it refreshes this instance in the background. */
   background_refresh?: boolean;
+  /** CLI readings are dated independently. Past resets are history only. */
+  last_windows?: Array<{ meter: QuotaMeter; sampled_at_unix_ms?: number | null }>;
   /** With `error` too: the newest read failed for a passing reason and this is the last good answer. */
   snapshot?: QuotaSnapshot | null;
   error?: { kind: QuotaFailureKind; message: string } | null;

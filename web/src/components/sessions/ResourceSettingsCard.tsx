@@ -6,7 +6,8 @@ import { ApiError, errorMessage, type ResourceOverrides, type ResourceSettings }
 import { useI18n } from "@/lib/i18n";
 
 const groups = {
-  turns: ["max_active_turns", "max_queued_turns", "queue_timeout_secs", "max_inflight_requests", "turn_timeout_secs"],
+  turns: ["max_active_turns", "max_queued_turns", "queue_timeout_secs", "max_inflight_requests", "turn_timeout_secs",
+    "claude_slots", "claude_idle_secs"],
   memory: ["low_memory", "runtime_threads", "max_workers", "lazy_workers", "process_per_session", "agy_heap_mib", "agy_cpus",
     "allocator_eager_commit", "allocator_purge_ms", "allocator_collect_interval", "allocator_park_ms",
     "min_start_mib", "critical_mib", "pressure_mib", "pressure_samples", "memory_poll_ms"],

@@ -176,6 +176,15 @@ pub struct QuotaFailure {
     pub message: String,
 }
 
+/// Last status-line reading of one subscription window. A past reset is
+/// retained for display only. A legacy refusal may have no known sample time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuotaWindowObservation {
+    pub meter: QuotaMeter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_at_unix_ms: Option<u64>,
+}
+
 /// Quota of one configured provider.
 ///
 /// `snapshot` alone is a current answer and `error` alone a failed read. Both together mean
@@ -198,6 +207,9 @@ pub struct ProviderQuota {
     /// Managed by the wheel (false when paused). Absent for on-demand profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_refresh: Option<bool>,
+    /// Per-window observations, independent of the live routing snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_windows: Vec<QuotaWindowObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<QuotaSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

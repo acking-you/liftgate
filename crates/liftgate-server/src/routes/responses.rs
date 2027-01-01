@@ -361,9 +361,14 @@ pub(super) async fn create_response<B: AcpBackend>(
             return err.into_openai_response();
         }
     };
+    let link = recovery::link(&req_headers);
     let scoped_items = referenced_scope.as_ref().is_some_and(|s| !s.shared());
     if scoped_items && let Some(ResponseInput::Items(items)) = &mut req.input {
-        let resolved = match registry.history_scope(&turn.resolved).await {
+        let resolved = match registry
+            .history_scope(&turn.resolved)
+            .await
+            .map(|scope| liftgate_recovery::scope_account(scope, link.as_ref()))
+        {
             Ok(verified) if Some(&verified) == referenced_scope.as_ref() => history
                 .resolve_for(items, verified)
                 .map_err(GatewayError::from),
@@ -394,6 +399,7 @@ pub(super) async fn create_response<B: AcpBackend>(
         };
         apply_codex(&mut normalized);
     }
+    normalized.recovery = link;
     normalized.referenced_scope = referenced_scope;
     if !codex && scope.harness(None).is_none_or(|name| name == "pi") {
         normalized.pi_replay = pi_marker;
@@ -478,7 +484,9 @@ pub(super) async fn create_response<B: AcpBackend>(
         emit_web_search_items: normalized.caller_web_search(),
         emit_web_fetch_items: normalized.caller_web_fetch(),
         emit_tool_search_items: tools.iter().any(|t| t.tool_type == "tool_search"),
-        include_encrypted_reasoning: normalized.include_encrypted_reasoning,
+        // An interactive CLI can supply public summaries, never opaque API reasoning state.
+        include_encrypted_reasoning: normalized.include_encrypted_reasoning
+            && turn.resolved.profile.driver != ProviderDriverKind::ClaudeCode,
         query_hint: extract_search_query_hint(&normalized.messages),
     };
     let resp_id = format!("resp_{}", generate_short_nonce());

@@ -27,7 +27,7 @@ pub(super) async fn ensure_anthropic_message_started(
                     "input_tokens": 0,
                     "cache_creation_input_tokens": 0,
                     "cache_read_input_tokens": 0,
-                    "output_tokens": 1
+                    "output_tokens": 0
                 }
             }
         }),
@@ -240,10 +240,11 @@ pub(super) async fn close_anthropic_thinking(
     sse_tx: &mpsc::Sender<Result<Bytes, Infallible>>,
     active_thinking_idx: &mut Option<usize>,
     active_thinking_has_sig: &mut bool,
+    placeholder_signature: bool,
 ) {
     if let Some(idx) = active_thinking_idx.take() {
         let had_sig = std::mem::replace(active_thinking_has_sig, false);
-        if !had_sig {
+        if !had_sig && placeholder_signature {
             let _ = send_sse_frame(
                 sse_tx,
                 "content_block_delta",
