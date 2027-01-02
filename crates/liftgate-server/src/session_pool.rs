@@ -29,9 +29,9 @@ use crate::{
 const MAX_IDLE_RETAINED_CAP_BYTES: usize = 192 * 1024 * 1024;
 const MAX_STORED_RESPONSES_CAP_BYTES: usize = 64 * 1024 * 1024;
 
-/// Default maximum idle age (`45 minutes`) before an untouched `--process-per-session` ACP
-/// worker is closed by the background reaper to reclaim resident child memory once upstream
-/// prompt caches have long expired.
+/// Default maximum idle age (`45 minutes`) before an untouched ACP session is closed by the
+/// background reaper, once upstream prompt caches have long expired. That lets a process end that
+/// takes no new sessions.
 pub const DEFAULT_MAX_IDLE_SESSION_AGE_MS: u64 = 45 * 60 * 1_000;
 
 /// Cached metadata for an idle ACP session awaiting a multi-turn continuation.

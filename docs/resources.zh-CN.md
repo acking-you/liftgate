@@ -36,8 +36,8 @@ lg resources reset
 | `idle_session_secs` | 90 | 300 | 2700 | 会话可回收的空闲秒数 |
 | `claude_slots` | 0 | 0 | 0 | 0 沿用 Claude Code 每实例 2、网关共 4 个运行位。1–16 同时设置实例和网关上限，仍受并发与进程预算约束 |
 | `claude_idle_secs` | 0 | 0 | 0 | 0 沿用原策略，空闲最多 2700 秒、等待工具最多 585 秒。1–2700 可缩短两者，自动回收已归池进程。运行中不计时 |
-| `park_idle_worker` | true | true | false | 无活跃、空闲或挂起会话时释放进程 |
-| `process_per_session` | false | true | true | 向 agy 传递 `--process-per-session` |
+| `park_idle_worker` | true | true | false | 一个账号没有活跃、空闲或挂起会话时释放它的进程 |
+| `process_per_session` | false | false | false | 向 agy 传递 `--process-per-session`。开启后每个会话单独占用一个 100 MiB 以上的进程，崩溃只影响这个会话。默认同一账号的会话共用进程，见[架构说明](architecture.md#agy-processes) |
 | `lazy_workers` | true | true | false | 首次查询目录或对话时启动 agy |
 | `quota_warmup` | false | false | true | 后台预热额度缓存 |
 | `quota_guard` | true | true | false | 额度查询资源保护，串行运行 CLI 并共用进程和对话名额 |
@@ -56,7 +56,7 @@ lg resources reset
 | `pressure_mib` | 56 | 96 | 0 | 连续低于此余量时释放 agy，单位 MiB |
 | `pressure_samples` | 2 | 2 | 2 | 触发回收的连续采样次数 |
 | `memory_poll_ms` | 1000 | 1000 | 1000 | 内存采样间隔，单位毫秒 |
-| `agy_heap_mib` | 96 | 160 | 0 | 每个 Go 进程的内存软目标，单位 MiB |
+| `agy_heap_mib` | 96 | 160 | 0 | 每个 Go 进程的内存软目标，单位 MiB。进程达到它的两倍后，新会话改用新进程，设为 0 时按 512 MiB 计算 |
 | `agy_cpus` | 1 | ≤ 2 | 0 | Go 运行时 CPU 并行度 |
 | `host_sample_ms` | 2000 | 1000 | 1000 | 主机指标按需采样的最小间隔，1000 到 60000 毫秒 |
 | `terminal_sessions` | 1 | 1 | 按 CPU 数取 2 到 4 | 交互终端并发数，0 到 8。设为 0 关闭终端，启用时仍需授权 |
@@ -77,7 +77,7 @@ lg resources reset
 ## 使用边界
 
 - `max_workers`、`max_active_turns`、`max_inflight_requests` 的 0 表示取消该项限制。不限并发时队列也应为 0。Go 参数为 0 时沿用运行时设置。布尔值写 `true` 或 `false`，`low_memory=false` 强制标准档。空闲清理由现有的 `session-cleanup` 任务执行，达到阈值后在下一次清理时检查。挂起的工具交互仍保留原进程。
-- 同时设置 `low_memory=true` 和 `max_active_turns=1` 时，Antigravity、Grok Build、CodeBuddy、Codex App Server、Pi 和 Oh My Pi 共用一个执行名额。父会话恢复时可以保留子代理进程以便追问。冷启动或内存紧张时会释放其他空闲进程。等待工具结果的会话仍会保留进程。使用同一个 Codex App Server 或 Grok Build 登录的会话共用一个进程。其他 CLI 即使父子会话使用同一提供商的不同模型，也可能需要同时容纳两个进程。
+- 同时设置 `low_memory=true` 和 `max_active_turns=1` 时，Antigravity、Grok Build、CodeBuddy、Codex App Server、Pi 和 Oh My Pi 共用一个执行名额。父会话恢复时可以保留子代理进程以便追问。冷启动或内存紧张时会释放其他空闲进程。等待工具结果的会话仍会保留进程。使用同一个 Antigravity、Codex App Server 或 Grok Build 登录的会话共用一个进程。其他 CLI 即使父子会话使用同一提供商的不同模型，也可能需要同时容纳两个进程。
 - 三个余量阈值仅在 Linux 生效，设为 0 关闭对应检查。实时余量取主机 `MemAvailable` 和受限 cgroup 余量估计的较小值，后者扣除匿名页、内核、共享内存和待写回的文件页。余量不足会拒绝新进程，持续内存压力可能中止正在进行的生成。下一次请求可重新启动 agy。已发送的请求不会因进程退出而自动重放。
 - 网关过载时返回 `503`。请求正文超限时返回 `413`。先核对 `lg resources`，再检查[反向代理和 systemd](remote.zh-CN.md) 的独立限制。nginx 示例的 `client_max_body_size` 为 64 MiB，systemd 的 `MemoryMax` 限制整个服务及子进程。网关设置不能提高这些外部上限。
 - [systemd 示例](../packaging/remote/liftgate.service) 设置了 `MIMALLOC_ARENA_EAGER_COMMIT=0` 和 `MIMALLOC_EAGER_COMMIT=0`，让读取配置前的首次分配按需提交内存页。初始化后新分配由 `allocator_eager_commit` 控制。mimalloc 预留的虚拟地址空间可能大于常驻内存。

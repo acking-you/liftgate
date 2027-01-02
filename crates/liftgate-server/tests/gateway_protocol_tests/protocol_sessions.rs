@@ -1391,3 +1391,141 @@ for line in sys.stdin:
     client.shutdown().await;
     result.expect("a cancelled create held up the worker or was never closed");
 }
+
+/// The conversations of an account share one `agy`. When another process takes the new ones, each
+/// open conversation stays until it has to move, and then goes on without an error.
+#[cfg(unix)]
+#[tokio::test]
+async fn conversations_share_a_process_and_go_on_without_it() {
+    use crate::mcp_protocol::test_state_with_mcp;
+    use liftgate_server::acp_client::{LiveAcpClient, LiveAcpConfig};
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let dir = TestDir::new().unwrap();
+    let program = dir.0.join("agy");
+    let install = |version: &str| {
+        let source = r#"#!/usr/bin/env python3
+import json, os, socket, sys
+# Open as long as this process runs.
+events = socket.socket(socket.AF_UNIX)
+events.connect("events")
+events.sendall(f"{os.getpid()}\n".encode())
+opened = 0
+prompted = set()
+slow = "slow" in open(__file__).readlines()[-1]
+for line in sys.stdin:
+    call = json.loads(line)
+    result = {}
+    if call["method"] == "initialize":
+        result = {"protocolVersion": 1}
+    elif call["method"] == "session/new":
+        opened += 1
+        models = {"availableModels": [{"modelId": "gemini-4-carbon-high", "name": "Model"}]}
+        result = {"sessionId": f"{os.getpid()}-{opened}", "models": models}
+    elif call["method"] == "session/prompt":
+        session = call["params"]["sessionId"]
+        prompted.add(session)
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": session}}
+        params = {"sessionId": session, "update": update}
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), flush=True)
+        result = {"stopReason": "end_turn"}
+    elif call["method"] == "session/close" and slow and call["params"]["sessionId"] in prompted:
+        # Until the gateway ends this process.
+        sys.stdin.read()
+        sys.exit()
+    if "id" in call:
+        print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": result}), flush=True)
+"#;
+        std::fs::write(&program, format!("{source}# {version}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    install("slow");
+    let listener = tokio::net::UnixListener::bind(dir.0.join("events")).unwrap();
+    let started = async || {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut life = BufReader::new(stream).lines();
+        let pid = life.next_line().await.unwrap().unwrap();
+        (pid, life)
+    };
+    let client = Arc::new(LiveAcpClient::standby(LiveAcpConfig {
+        binary_path: program.clone(),
+        extra_args: vec![],
+        client_workspace: false,
+        session_cwd: dir.0.clone(),
+        spill_dir: None,
+        limits: GatewayLimits::default(),
+        agy_proxy: None,
+        auto_update_enabled: false,
+        home: None,
+        folder: None,
+    }));
+    let state = test_state_with_mcp(Arc::new(Arc::clone(&client)), 30, None).await;
+    let app = build_router(state);
+    // Each conversation is its messages so far. The answer names the session and its process.
+    let say = async |talk: &mut Vec<Value>, text: &str| {
+        talk.push(json!({"role": "user", "content": text}));
+        let body = json!({"model": "gemini-4-carbon-high", "messages": talk});
+        let request = Request::post("/v1/chat/completions")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        let message = answer["choices"][0]["message"].clone();
+        let Some(session) = message["content"].as_str().map(str::to_owned) else {
+            panic!("no answer: {answer}");
+        };
+        talk.push(message);
+        session
+    };
+    let is_in = |session: &str, process: &str| session.split('-').next() == Some(process);
+    let run = async {
+        let (mut red, mut blue, mut green) = (vec![], vec![], vec![]);
+        let in_red = say(&mut red, "red").await;
+        let (first, mut first_life) = started().await;
+        let in_blue = say(&mut blue, "blue").await;
+        assert!(is_in(&in_red, &first) && is_in(&in_blue, &first));
+        assert_ne!(in_red, in_blue);
+
+        // An update takes only the new conversations to another process.
+        install("quick");
+        let in_green = say(&mut green, "green").await;
+        let (second, _second_life) = started().await;
+        assert!(is_in(&in_green, &second));
+        assert_eq!(say(&mut red, "and red").await, in_red);
+
+        // A process that died costs no answer.
+        let killed = std::process::Command::new("kill")
+            .args(["-9", &second])
+            .status();
+        assert!(killed.unwrap().success());
+        while !client.needs_worker() {
+            tokio::task::yield_now().await;
+        }
+        let in_green = say(&mut green, "and green").await;
+        let (third, mut third_life) = started().await;
+        assert!(is_in(&in_green, &third));
+
+        // Nothing goes on with the previous account, and its processes end by themselves.
+        client.sign_in_changed();
+        let in_red = say(&mut red, "red again").await;
+        let (fourth, _fourth_life) = started().await;
+        assert!(is_in(&in_red, &fourth));
+        let in_green = say(&mut green, "green again").await;
+        assert!(is_in(&in_green, &fourth));
+        assert_eq!(third_life.next_line().await.unwrap(), None);
+
+        // The first one is slow to close its sessions. A stop waits until it has gone.
+        client.shutdown().await;
+        let first_runs = std::process::Command::new("kill")
+            .args(["-0", &first])
+            .status();
+        assert!(!first_runs.unwrap().success());
+        assert_eq!(first_life.next_line().await.unwrap(), None);
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30), run).await;
+    client.shutdown().await;
+    result.expect("a conversation or a process did not go on as it should");
+}

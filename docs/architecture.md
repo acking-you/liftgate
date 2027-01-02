@@ -13,7 +13,7 @@ format the client asked for. Contributor rules for this design are in
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/readme/how-it-works-dark.svg">
-  <img src="../assets/readme/how-it-works-light.svg" width="100%" alt="Clients send stateless HTTP to Liftgate, which translates, reuses warm sessions, streams events back, and talks JSON-RPC over stdio to one agy acp process per session; only agy holds the credentials for Google Antigravity.">
+  <img src="../assets/readme/how-it-works-light.svg" width="100%" alt="Clients send stateless HTTP to Liftgate, which translates, reuses warm sessions, streams events back, and talks JSON-RPC over stdio to one agy acp process per account; only agy holds the credentials for Google Antigravity.">
 </picture>
 
 ## Why ACP
@@ -78,7 +78,7 @@ Two provider families then diverge:
 
 - **Stateful sessions** (`agy acp`, `codex app-server`, `grok agent stdio`,
   `codebuddy --acp` and `grok-bot`) keep warm upstream sessions and forward only the new turn
-  (below). Codex app-server and Grok run the sessions of one sign-in in one supervised
+  (below). agy, Codex app-server and Grok run the sessions of one sign-in in one supervised
   child, the other local CLIs run one child per session; `grok-bot`
   runs each session on a hidden bot of its own over Connect RPC, with one
   transcript stream per instance, and serves the harness's tools to the bot as a
@@ -142,9 +142,8 @@ warm `>=300k`-token coding sessions when `vision_offload` is enabled.
 
 ### Inference-only sessions
 
-On standard hosts the gateway starts `agy acp --process-per-session`.
-[Resource limits](resources.md) let a small host run one shared agy process on
-demand with one active turn. The gateway sets `--include-default-customizations=false`
+The gateway runs all sessions of an Antigravity instance in one `agy acp` process
+([below](#agy-processes)). It sets `--include-default-customizations=false`
 and uses an isolated empty directory, `mcpServers: []`, non-interactive
 git/updater environment isolation (`GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`,
 `AGY_FAST_AUTO_UPDATE=off`, `NO_UPDATE_NOTIFIER=1`), and explicit bridge rules
@@ -173,8 +172,8 @@ agents`, asked for the session folder, and to accept the options that `agy acp`
 gets. Otherwise the gateway opens no session, reads no quota and draws nothing
 with it, and the error says to update agy. The gateway still starts, for the
 other providers and for that update. The answer holds until the file of agy
-changes. The gateway looks at it before each session, because agy starts a new
-process for one, and puts back what is missing in the folder. The folder and the
+changes. The gateway looks at it before each session, because an update starts
+another process for it, and puts back what is missing in the folder. The folder and the
 agent come last on the command line, so an instance's own arguments cannot
 replace them.
 
@@ -239,6 +238,30 @@ inside replayed history. On this handshake version only, the stdio encoder
 splits the token between adjacent text blocks. The CLI scans each block for
 commands and concatenates the text without separators. The bytes, canonical
 history, cache keys and logical prompt capture stay unchanged.
+
+### agy processes
+
+One process runs the sessions of an instance, the built-in account up to two: one
+for each of its main agents. A session takes about 10 to 30 MiB there. With a process
+of its own it took more than 100. A process does not take new sessions forever.
+The next one opens in another process when this one
+
+- has run for 30 minutes, so that settings and sign-ins changed outside Liftgate
+  reach new conversations,
+- has grown to 512 MiB, or twice `agy_heap_mib` where that is set, because agy keeps
+  memory of sessions that it has closed,
+- is not the installed agy any more, or was refused as signed out.
+
+Open sessions stay in their process, which ends with the last of them. At most two
+earlier processes keep idle sessions. Those of older ones close, and the next turn
+resumes each in the current process. The same happens to the idle sessions of a
+process that died and, after a new sign-in, to those of the previous account. Where
+`max_workers` leaves no room for a second process, the one that runs goes on until
+nothing uses it and then makes way.
+
+A turn that runs when its process dies fails, and nothing is sent twice. With
+`process_per_session=true` every session has a process of its own again, so a crash
+stops only one.
 
 ### Session reuse
 
@@ -598,6 +621,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-tool-failures` | tool-output failure classification, stable diagnostic categories, and bounded owner-only `tool-failures.jsonl` ledger |
 | `crates/liftgate-usage-ledger` | per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`) |
 | `crates/liftgate-pending-calls` | the calls a JSON-RPC connection waits for, and the replies that come after their caller has gone; no I/O |
+| `crates/liftgate-shared-processes` | CLI processes that run many sessions: when another one takes the new sessions (age, size, updated program, sign-in), and which process each open session is in; starting and ending them is the caller's side; no async runtime |
 | `crates/liftgate-quota-groups` | which models draw on which plan-quota group, and the share left and reset time of one model's group; no async runtime or I/O |
 | `crates/liftgate-quota-ledger` | plan-quota samples per instance meter (`quota-samples.json`) and the USD size of each quota window estimated from them against priced usage |
 | `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
@@ -747,7 +771,9 @@ liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
 liftgate-types             -> liftgate-tool-parser, liftgate-xml-tools,
                               liftgate-prompt-compact, liftgate-codemode-js,
                               liftgate-codex-output, liftgate-request-context
-liftgate-server            -> liftgate-request-context, liftgate-pending-calls
+liftgate-server            -> liftgate-request-context, liftgate-pending-calls,
+                              liftgate-shared-processes
+liftgate-provider-stateful -> liftgate-shared-processes
 ```
 
 Leaf crates compile in parallel; heavy dependencies (`axum`, `clap`,

@@ -349,6 +349,10 @@ pub(super) async fn run_abort_worker(
         let (sid, close) = match cmd {
             AbortCommand::CancelOnly(sid) => (sid, false),
             AbortCommand::CancelAndClose(sid) => (sid, true),
+            AbortCommand::Done(tell) => {
+                let _ = tell.send(());
+                continue;
+            }
         };
         // The stdin queue may also be stalled. Bound enqueueing the cancellation
         // and waiting for the close acknowledgement under the same deadline.

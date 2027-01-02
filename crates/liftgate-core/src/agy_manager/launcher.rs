@@ -267,7 +267,7 @@ fn check_agy_command(argv: &[OsString]) -> Result<(), CliError> {
         && argv
             .first()
             .is_some_and(|arg| arg == "usage" || arg == "models"))
-        || (!policy.process_per_session
+        || (policy.low_memory
             && argv
                 .iter()
                 .any(|arg| arg == "--process-per-session" || arg == "--process-per-session=true"))

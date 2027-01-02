@@ -136,6 +136,10 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
 
+    // Where the number of processes is limited, a worn one leaves before its place is needed.
+    if liftgate_resource_budget::limits().max_workers > 0 && selected.is_worn() {
+        pool.park_worker(Some(&provider_id), selected).await;
+    }
     let mut worker = pool
         .prepare_worker(selected, agy_backends.as_deref(), permit)
         .await;
@@ -156,6 +160,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         models => (Arc::clone(selected), models.unwrap_or_default()),
     };
     task_guard.agy_turn = Some(worker);
+    pool.release_lost_sessions(&provider_id, backend.as_ref());
     let resolved_model = match req.auxiliary_task {
         Some(AuxiliaryTaskKind::SessionTitleOrTopic) => {
             crate::title_model::title_model(cfg.title_model_file.as_deref()).await

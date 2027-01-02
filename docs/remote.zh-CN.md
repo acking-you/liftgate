@@ -104,7 +104,7 @@ lg remote remove lab                # 在 lab 撤销此终端的授权并删除�
 
 切换远端时只读取已缓存的启动信息，不唤醒待机中的进程。未指定 `--provider` 或 `--model` 时，harness 使用远端当前启用的实例和该实例的默认模型。`lg quota --remote sg --cache-only` 只请求一次额度缓存，不启动 provider。
 
-用 `lg models` 获取模型目录，通过「用量与费用 → 套餐额度」或 `lg quota --remote sg` 按需查看套餐和余额。小内存模式复用同一个 ACP 进程查询，默认关闭定时预热和每会话独立进程。
+用 `lg models` 获取模型目录，通过「用量与费用 → 套餐额度」或 `lg quota --remote sg` 按需查看套餐和余额。小内存模式复用同一个 ACP 进程查询，默认关闭定时预热。
 直接运行独立的 `agy` 不受 Liftgate 的限制。启动前设置 `LIFTGATE_LOW_MEMORY=1` 可强制开启，设为 `0` 可关闭。
 [systemd 示例](../packaging/remote/liftgate.service) 将网关和子进程的硬上限设为主机内存的 52%，并关闭自动升级。共享主机可单独设置绝对上限。使用 `lg resources` 查看实际取值，或在「会话池 → 会话池设置 → 资源限制」中按需覆盖。保存后在空闲时执行 `sudo systemctl restart liftgate`。详见[全部参数](resources.zh-CN.md)。
 

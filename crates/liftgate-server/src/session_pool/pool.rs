@@ -813,7 +813,7 @@ impl SessionPool {
             }
         };
         let mut candidates = backends.worker_candidates();
-        candidates.retain(|(_, backend)| !backend.needs_worker());
+        candidates.retain(|(_, backend)| backend.running());
         {
             let mut pool = self
                 .inner
@@ -869,6 +869,56 @@ impl SessionPool {
             || pool.suspended_sessions.iter().any(|entry| {
                 entry.provider_id == id && entry.resumable_config.client_workspace == client
             })
+    }
+
+    /// Whether the worker of this instance has no session at all, not even an idle one.
+    pub(crate) fn is_worker_unused<B: AcpBackend>(&self, id: &str, backend: &B) -> bool {
+        let client = backend.uses_client_workspace();
+        let idle = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .idle_sessions
+            .iter()
+            .any(|e| e.provider_id == id && e.resumable_config.client_workspace == client);
+        !idle && !self.is_worker_in_use(id, backend)
+    }
+
+    /// Lets go of the idle sessions that cannot go on in their process. The next turn of each
+    /// resumes it in another one, from its record or from the client's history.
+    pub(crate) fn release_lost_sessions<B: AcpBackend>(&self, id: &str, backend: &B) {
+        let client = backend.uses_client_workspace();
+        let mut lost = 0usize;
+        {
+            let mut pool = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pool = &mut *pool;
+            // Each leaves its process before anyone can take its record and resume it elsewhere.
+            pool.idle_sessions.retain(|entry| {
+                let keep = entry.provider_id != id
+                    || entry.resumable_config.client_workspace != client
+                    || !backend.release_if_lost(&entry.session_id);
+                if !keep {
+                    pool.retained_idle_bytes = pool
+                        .retained_idle_bytes
+                        .saturating_sub(entry.retained_bytes);
+                    pool.total_sessions_closed_or_evicted += 1;
+                    lost += 1;
+                }
+                keep
+            });
+        }
+        if lost == 0 {
+            return;
+        }
+        tracing::info!(
+            provider_id = id,
+            sessions = lost,
+            "idle sessions go on in another Antigravity process"
+        );
+        self.bump_lifecycle_seq();
     }
 
     /// Whether an idle session of `id` uses a model that `keeps` accepts.

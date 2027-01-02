@@ -1077,6 +1077,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                             if let Some(p) = pool.upgrade() {
                                 p.remove_dead_suspended(&session_id);
                             }
+                            backend.abort_session_nonblocking(&session_id);
                             return;
                         }
                     }

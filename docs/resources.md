@@ -54,8 +54,8 @@ the process.
 | `idle_session_secs` | 90 | 300 | 2700 | Seconds before idle sessions qualify for cleanup |
 | `claude_slots` | 0 | 0 | 0 | Zero keeps the Claude Code defaults of 2 PTYs per instance and 4 per gateway. Values 1–16 set both ceilings, subject to the worker and turn budgets |
 | `claude_idle_secs` | 0 | 0 | 0 | Zero keeps the normal 2700 s idle and 585 s tool wait limits. Values 1–2700 shorten both limits and start a timer when a PTY is parked. Active turns are exempt |
-| `park_idle_worker` | true | true | false | Release a worker once active, idle and suspended sessions have cleared |
-| `process_per_session` | false | true | true | Pass `--process-per-session` to agy |
+| `park_idle_worker` | true | true | false | Release the worker of an account once its active, idle and suspended sessions have cleared |
+| `process_per_session` | false | false | false | Pass `--process-per-session` to agy. Each session then takes a process of over 100 MiB, and a crash stops only that one. See [agy processes](architecture.md#agy-processes) |
 | `lazy_workers` | true | true | false | Start agy on the first catalog query or turn |
 | `quota_warmup` | false | false | true | Background quota cache warmup |
 | `quota_guard` | true | true | false | Serialize CLI quota probes and share the worker and turn limits |
@@ -74,7 +74,7 @@ the process.
 | `pressure_mib` | 56 | 96 | 0 | Release agy after sustained low headroom in MiB |
 | `pressure_samples` | 2 | 2 | 2 | Consecutive low samples before release |
 | `memory_poll_ms` | 1000 | 1000 | 1000 | Time between memory samples in milliseconds |
-| `agy_heap_mib` | 96 | 160 | 0 | Go memory target per process in MiB, a soft limit |
+| `agy_heap_mib` | 96 | 160 | 0 | Go memory target per process in MiB, a soft limit. At twice this size, or 512 MiB when it is zero, another process takes the new sessions |
 | `agy_cpus` | 1 | ≤ 2 | 0 | Go parallelism per process |
 | `host_sample_ms` | 2000 | 1000 | 1000 | Minimum interval between on-demand host samples, 1000–60000 ms |
 | `terminal_sessions` | 1 | 1 | 2–4 by CPU count | Concurrent interactive shells, 0–8. Zero disables them. A grant is always required |
@@ -117,7 +117,7 @@ The conversations that clients continue with `previous_response_id` and the outp
 - With `quota_guard=true`, CLI quota reads run one at a time, sharing the same lock with background CLI catalog refreshes. Grok Build, Codex and Oh My Pi use the worker slots and Linux startup headroom check too. Queue time counts toward the 30-second quota deadline. Cache hits and HTTP-only reads use no worker slot. A busy gateway keeps the last successful reading for that account. The switch is independent of `quota_warmup`.
 - If Grok signs in but a quota read hits the service task limit, check `systemctl show liftgate -p TasksMax -p TasksCurrent`. The limit includes threads. We measured 83 tasks during one refresh. The example uses 128. On an existing systemd service, `sudo systemctl set-property liftgate.service TasksMax=128` applies that limit immediately and persists it. Size it for the host and concurrent workload.
 - If the service has swap available and the `max` counter in its `memory.swap.events` rises during a refresh, check the swap budget too. On a small host with 1 GiB of swap, `sudo systemctl set-property liftgate.service MemorySwapMax=128M` allowed a measured 96 MiB peak without changing `MemoryMax`.
-- With `low_memory=true` and `max_active_turns=1`, Antigravity, Grok Build, CodeBuddy, Codex App Server, Pi and Oh My Pi share one active turn. A suspended parent can reuse its CLI and keep a child warm for follow-up messages. A cold start or memory pressure retires unrelated idle processes. Pending tool calls keep their original processes. Conversations on the same Codex App Server or Grok Build sign-in share one. With the other CLIs even two models from the same provider can require room for two.
+- With `low_memory=true` and `max_active_turns=1`, Antigravity, Grok Build, CodeBuddy, Codex App Server, Pi and Oh My Pi share one active turn. A suspended parent can reuse its CLI and keep a child warm for follow-up messages. A cold start or memory pressure retires unrelated idle processes. Pending tool calls keep their original processes. Conversations on the same Antigravity, Codex App Server or Grok Build sign-in share one. With the other CLIs even two models from the same provider can require room for two.
 - With a worker limit, cold model lists and plan refreshes across accounts run in sequence. A new account can use a free slot immediately. If the pool is full, the gateway releases one idle worker, preferring one without cached sessions and then the least recently used account. On Linux, a worker in another gateway under the same user can fill the last slot. Only a local idle worker can be retired, and reservation is retried once. A memory refusal alone never evicts a worker. Active turns and outstanding tool calls keep their sessions. Concurrent requests for the same cold account share one reservation.
 - `lg agy models` on a small host reads the local gateway’s Antigravity catalog when available. A single account model is valid. The fallback shown in harness menus does not count as a signed-in account.
 - Signing in to an existing instance refreshes its model list and quota on this gateway. Forks sharing the same CLI state refresh together. A login clears those accounts' previous session handles and keeps usage history. `lg agy login` and `lg provider login agy` both honor `AGY_BIN`. Select **Providers** on the dashboard for a remote login.

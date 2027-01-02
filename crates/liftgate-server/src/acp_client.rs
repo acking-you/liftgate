@@ -11,6 +11,7 @@ use std::sync::{
 use bytes::Bytes;
 use liftgate_pending_calls::{PendingCalls, Untaken};
 use liftgate_resource_budget::{WorkerGate, WorkerPermit};
+use liftgate_shared_processes::{Due, OpenSessions, Program, Shift};
 use liftgate_types::{
     acp::{
         ACP_PROTOCOL_VERSION, AcpPromptBlock, AntigravityNewMeta, AvailableModel,
@@ -32,13 +33,14 @@ use serde_json::value::RawValue;
 use tokio::{
     io::AsyncWriteExt,
     process::Command,
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinSet,
 };
 use tokio_stream::StreamExt;
 use tokio_util::{
     codec::{FramedRead, LinesCodec},
-    sync::{CancellationToken, DropGuard},
+    sync::CancellationToken,
+    task::TaskTracker,
 };
 
 use crate::{
@@ -84,10 +86,29 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         false
     }
 
-    /// Whether its process runs.
+    /// Whether a process of it runs.
     fn running(&self) -> bool {
         !self.needs_worker()
     }
+
+    /// Whether its process should give way to a new one.
+    fn is_worn(&self) -> bool {
+        false
+    }
+
+    /// Lets go of an idle session that has to go on in another process, because its own has
+    /// ended, belongs to another account or has to make room. `false` when it can stay. Closes it
+    /// only in the process that it is open in, never one that has taken it over meanwhile.
+    fn release_if_lost(&self, _session_id: &SessionId) -> bool {
+        false
+    }
+
+    /// Someone signed in again. New sessions open in a process that starts after that.
+    fn sign_in_changed(&self) {}
+
+    /// The account was refused. New sessions open in another process, which also gets a sign-in
+    /// that happened outside the gateway.
+    fn sign_in_refused(&self) {}
 
     /// Releases an idle process while keeping the instance and its catalog.
     /// Run `on_park` after detaching it and before the first shutdown await,
@@ -270,6 +291,26 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
 
     fn running(&self) -> bool {
         self.as_ref().is_some_and(AcpBackend::running)
+    }
+
+    fn is_worn(&self) -> bool {
+        self.as_ref().is_some_and(AcpBackend::is_worn)
+    }
+
+    fn release_if_lost(&self, session_id: &SessionId) -> bool {
+        self.as_ref().is_some_and(|b| b.release_if_lost(session_id))
+    }
+
+    fn sign_in_changed(&self) {
+        if let Some(backend) = self {
+            backend.sign_in_changed();
+        }
+    }
+
+    fn sign_in_refused(&self) {
+        if let Some(backend) = self {
+            backend.sign_in_refused();
+        }
     }
 
     async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {
@@ -611,7 +652,8 @@ pub struct LiveAcpClient {
     workspace_peer: Option<Arc<Self>>,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
-    generation: std::sync::RwLock<WorkerState>,
+    workers: Mutex<Workers>,
+    leaving: Leaving,
     worker_gate: WorkerGate,
     catalog_probe: tokio::sync::Mutex<Option<CatalogBackoff>>,
     stopped: std::sync::atomic::AtomicBool,
@@ -625,6 +667,40 @@ struct CatalogBackoff {
     until: tokio::time::Instant,
     class: liftgate_route_graph::ErrorClass,
     reason: Box<str>,
+}
+
+/// The processes of an instance. One takes the new sessions. Earlier ones go on until their last
+/// session has ended.
+struct Workers {
+    state: WorkerState,
+    open: OpenSessions<SessionId, LiveAcpGeneration>,
+}
+
+/// The processes that nothing uses any more, until each has exited.
+#[derive(Clone)]
+struct Leaving {
+    tasks: TaskTracker,
+    /// Changes when someone waits for them: they do not finish closing their sessions then.
+    hurry: Arc<watch::Sender<()>>,
+}
+
+impl Default for Leaving {
+    fn default() -> Self {
+        let tasks = TaskTracker::new();
+        // Only what `wait` needs. A closed tracker still takes tasks.
+        tasks.close();
+        Self {
+            tasks,
+            hurry: Arc::new(watch::channel(()).0),
+        }
+    }
+}
+
+impl Leaving {
+    async fn all_gone(&self) {
+        self.hurry.send_replace(());
+        self.tasks.wait().await;
+    }
 }
 
 #[derive(Clone)]
@@ -643,12 +719,14 @@ impl WorkerState {
     }
 }
 
+/// A process. It ends when nothing holds it any more.
 struct LiveAcpGeneration {
     id: u64,
+    shift: Shift,
     inner: Arc<LiveAcpInner>,
     tasks: Mutex<JoinSet<()>>,
     cancel: CancellationToken,
-    _cancel_guard: DropGuard,
+    leaving: Leaving,
 }
 
 struct LiveAcpInner {
@@ -671,6 +749,8 @@ struct LiveAcpInner {
 enum AbortCommand {
     CancelOnly(SessionId),
     CancelAndClose(SessionId),
+    /// Answers once everything before it is done.
+    Done(oneshot::Sender<()>),
 }
 
 struct StreamSlotGuard {

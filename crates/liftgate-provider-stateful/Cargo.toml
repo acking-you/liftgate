@@ -17,6 +17,7 @@ liftgate-provider-activity = { workspace = true }
 liftgate-pi-catalog = { workspace = true }
 liftgate-omp-catalog = { workspace = true }
 liftgate-process-group.workspace = true
+liftgate-shared-processes = { workspace = true }
 liftgate-types = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }

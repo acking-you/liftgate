@@ -6,6 +6,20 @@ use liftgate_provider_instances::{AgyHome, prepare};
 /// find no Python.
 const NO_WORKFLOWS: (&str, &str) = ("ANTIGRAVITY_PYTHON", "liftgate-runs-no-workflows");
 
+/// How large a process may grow before the next session opens in another one. `agy` keeps memory
+/// of every session that it has closed. It starts at about 105 MiB and needs 10 to 30 more for
+/// each long conversation.
+const FULL_AT_MIB: u64 = 512;
+/// How long a process without sessions may take to close the last ones.
+const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn full_at_mib(policy: &liftgate_resource_budget::Limits) -> u64 {
+    match u64::try_from(policy.agy_heap_mib) {
+        Ok(heap) if heap > 0 => heap.saturating_mul(2),
+        _ => FULL_AT_MIB,
+    }
+}
+
 impl LiveAcpClient {
     pub(super) async fn spawn_and_handshake(
         &self,
@@ -18,11 +32,37 @@ impl LiveAcpClient {
                 path: self.cfg.binary_path.clone(),
                 source,
             })?;
-        LiveAcpGeneration::start(id, &self.cfg, slot).await
+        LiveAcpGeneration::start(id, &self.cfg, slot, self.leaving.clone()).await
     }
 }
 
 impl LiveAcpGeneration {
+    pub(super) fn has_ended(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    /// Calls under way and prompts, like [`LiveAcpClient::active_activity_counts`].
+    pub(super) fn activity(&self) -> (usize, usize) {
+        let prompts = self.inner.session_streams.prompts.lock();
+        let prompts = prompts.unwrap_or_else(std::sync::PoisonError::into_inner);
+        (self.inner.pending.waiting(), prompts.len())
+    }
+
+    /// Whether another process should take the new sessions.
+    pub(super) fn due(&self, cfg: &LiveAcpConfig) -> Option<Due> {
+        let policy = liftgate_resource_budget::limits();
+        if policy.process_per_session {
+            // Its sessions are processes of their own, each of the agy that is installed then.
+            return self.shift.account_due();
+        }
+        self.shift.due(Program::at(&cfg.binary_path), || {
+            self.inner
+                .child_pid
+                .and_then(crate::job::private_mib)
+                .is_some_and(|mib| mib >= full_at_mib(policy))
+        })
+    }
+
     /// `agy` with its environment and the folder of its sessions ready, and `home` too.
     pub(super) async fn prepare(
         cfg: &LiveAcpConfig,
@@ -51,13 +91,15 @@ impl LiveAcpGeneration {
         id: u64,
         cfg: &LiveAcpConfig,
         slot: WorkerPermit,
+        leaving: Leaving,
     ) -> Result<Self, AcpError> {
+        // Before it starts: an update that comes in between is another program.
+        let shift = Shift::of(&cfg.binary_path);
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
         let mut cmd = Command::from(Self::prepare(cfg, cfg.home.clone()).await?);
         cmd.arg("acp");
-        // The front process and its worker each load a Go runtime. In a small
-        // budget, let the official CLI serve the single admitted turn directly.
+        // With it each session is a process of its own, behind one that only passes messages on.
         let policy = liftgate_resource_budget::limits();
         if policy.process_per_session {
             cmd.arg("--process-per-session");
@@ -112,7 +154,6 @@ impl LiveAcpGeneration {
             .ok_or(AcpError::MissingStdioPipe { stream: "stderr" })?;
 
         let cancel = CancellationToken::new();
-        let cancel_guard = cancel.clone().drop_guard();
 
         let cap = cfg.limits.channel_capacity().get();
         let (stdin_tx, stdin_rx) = mpsc::channel::<Bytes>(cap);
@@ -249,10 +290,11 @@ impl LiveAcpGeneration {
 
         let generation = Self {
             id,
+            shift,
             inner,
             tasks: Mutex::new(tasks),
             cancel,
-            _cancel_guard: cancel_guard,
+            leaving,
         };
 
         // Perform ACP `initialize` handshake; on failure, explicitly await `shutdown()` so worker
@@ -383,22 +425,69 @@ impl LiveAcpGeneration {
         Ok(res)
     }
 
+    /// Ends the process now, whoever still uses it.
     pub(super) async fn shutdown(&self) {
-        self.cancel.cancel();
-        let mut join_set = match self.tasks.lock() {
+        let tasks = match self.tasks.lock() {
             Ok(mut g) => std::mem::take(&mut *g),
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
         };
+        self.inner.end(tasks).await;
+    }
+}
+
+impl Drop for LiveAcpGeneration {
+    /// Nothing uses the process any more. It may still have to close its last session.
+    fn drop(&mut self) {
+        let tasks = self
+            .tasks
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tasks = std::mem::take(tasks);
+        if !tasks.is_empty()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let inner = Arc::clone(&self.inner);
+            let mut hurry = self.leaving.hurry.subscribe();
+            let end = async move {
+                if !inner.closed.is_cancelled() {
+                    tokio::select! {
+                        () = inner.finish_closing() => {}
+                        _ = hurry.changed() => {}
+                    }
+                    tracing::info!(pid = ?inner.child_pid, "ending an Antigravity process without sessions");
+                }
+                inner.end(tasks).await;
+            };
+            self.leaving.tasks.spawn_on(end, &runtime);
+        } else {
+            self.cancel.cancel();
+        }
+    }
+}
+
+impl LiveAcpInner {
+    async fn finish_closing(&self) {
+        let (tell, done) = oneshot::channel();
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+            if self.abort_tx.send(AbortCommand::Done(tell)).await.is_ok() {
+                let _ = done.await;
+            }
+        })
+        .await;
+    }
+
+    async fn end(&self, mut tasks: JoinSet<()>) {
+        self.closed.cancel();
         // Closing stdin is normally enough. A wedged CLI can ignore EOF and
         // otherwise keep the child reaper (and the memory slot) alive forever.
         let drained = tokio::time::timeout(
             std::time::Duration::from_secs(liftgate_resource_budget::limits().worker_stop_secs),
-            async { while join_set.join_next().await.is_some() {} },
+            async { while tasks.join_next().await.is_some() {} },
         )
         .await;
-        self.inner._job_guard.terminate_now();
+        self._job_guard.terminate_now();
         if drained.is_err() {
-            join_set.shutdown().await;
+            tasks.shutdown().await;
         }
     }
 }

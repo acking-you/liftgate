@@ -271,6 +271,8 @@ impl<B: AcpBackend> AppState<B> {
                 for worker in std::iter::once(&backend)
                     .chain(self.agy_backends.client_workspace_for(&backend))
                 {
+                    // Turns of the previous account may keep its process for a while.
+                    worker.sign_in_changed();
                     if let Some(_guard) = liftgate_resource_budget::Permit::maintenance() {
                         worker.park_if_idle(|| {}).await;
                     }

@@ -6,6 +6,8 @@ use tokio::process::{Child, Command};
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+mod memory;
+pub use memory::private_mib;
 
 /// Spawn a command prepared by `configure_command_group` or
 /// `configure_command_session`. The registration hook is for this spawn only.

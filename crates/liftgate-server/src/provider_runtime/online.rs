@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use liftgate_online_accounts::{Account, Step, Turn, next_step};
-use liftgate_route_graph::Presence;
+use liftgate_route_graph::{ErrorClass, Presence};
 use liftgate_routing::{OnlineLimit, Pick, Routed};
 use liftgate_types::provider::{ProviderDriverKind, ProviderId};
 use tokio::time::error::Elapsed;
@@ -33,6 +33,9 @@ pub(crate) trait AgyAccounts: Send + Sync {
 
     /// Whether an idle session uses a model that `keeps` accepts.
     fn has_idle_model(&self, id: &ProviderId, keeps: &dyn Fn(&str) -> bool) -> bool;
+
+    /// The next session opens in a process that reads the sign-in again.
+    fn sign_in_refused(&self, id: &ProviderId);
 
     /// Ends the processes that nothing uses.
     fn take_offline<'a>(
@@ -77,6 +80,12 @@ impl<B: AcpBackend> AgyAccounts for AgyHost<B> {
 
     fn has_idle_model(&self, id: &ProviderId, keeps: &dyn Fn(&str) -> bool) -> bool {
         self.pool.has_idle_model(id.as_str(), keeps)
+    }
+
+    fn sign_in_refused(&self, id: &ProviderId) {
+        for backend in self.backends(id) {
+            backend.sign_in_refused();
+        }
     }
 
     fn take_offline<'a>(
@@ -226,10 +235,32 @@ impl ProviderRuntimeRegistry {
         }
     }
 
+    /// What the failure of a turn on `id` means for its processes. `limited`: its pool limits how
+    /// many accounts are online.
+    pub(crate) fn account_failed(
+        self: &Arc<Self>,
+        id: &ProviderId,
+        class: Option<ErrorClass>,
+        limited: bool,
+    ) {
+        let Some(class) = class.filter(|class| class.outlasts_session()) else {
+            return;
+        };
+        if class == ErrorClass::AuthFailed
+            && self.driver(id) == Some(ProviderDriverKind::AgyAcp)
+            && let Some(agy) = self.agy_accounts.get()
+        {
+            agy.sign_in_refused(id);
+        }
+        if limited {
+            self.retire_spent(id);
+        }
+    }
+
     /// Takes `id`, which just ran out of quota or is signed out, offline once its turns end. An
     /// account with idle conversations on models that still have quota stays until its place is
     /// needed.
-    pub(crate) fn retire_spent(self: &Arc<Self>, id: &ProviderId) {
+    fn retire_spent(self: &Arc<Self>, id: &ProviderId) {
         let Some(retirement) = self.online.retire(id) else {
             return;
         };

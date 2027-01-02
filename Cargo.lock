@@ -2847,6 +2847,7 @@ dependencies = [
  "liftgate-pi-catalog",
  "liftgate-process-group",
  "liftgate-provider-activity",
+ "liftgate-shared-processes",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -3124,6 +3125,7 @@ dependencies = [
  "liftgate-route-graph",
  "liftgate-routing",
  "liftgate-scheduler",
+ "liftgate-shared-processes",
  "liftgate-spill",
  "liftgate-state-file",
  "liftgate-task-runner",
@@ -3164,6 +3166,10 @@ dependencies = [
  "serde_json",
  "uuid",
 ]
+
+[[package]]
+name = "liftgate-shared-processes"
+version = "0.3.71"
 
 [[package]]
 name = "liftgate-sidebar-core"

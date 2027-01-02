@@ -201,7 +201,7 @@ impl Limits {
             let by_memory = if mib < 1280 { 2 } else { 4 };
             cpus.min(by_memory)
         } else {
-            // Headroom for a per-session CLI and its buffers. Keep request
+            // Headroom for the CLI and the buffers of its turns. Keep request
             // admission bounded on larger hosts too, including single-vCPU VMs.
             let by_memory = usize::try_from(mib / 384).unwrap_or(usize::MAX);
             cpus.saturating_mul(2).min(by_memory).clamp(1, 64)
@@ -237,7 +237,8 @@ impl Limits {
                 45 * 60
             },
             park_idle_worker: compact,
-            process_per_session: !small,
+            // One process runs all sessions of an account. Each more would take about 100 MiB.
+            process_per_session: false,
             lazy_workers: compact,
             allocator_eager_commit: !compact,
             // A short reuse window avoids repeatedly faulting the same

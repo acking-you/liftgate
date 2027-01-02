@@ -381,15 +381,21 @@ fn note_agy_catalogs<B: AcpBackend>(state: &AppState<B>) {
 }
 
 /// Ends the idle processes of Antigravity instances that no new turn can go to: they were turned
-/// off, maybe only tested, or another process has taken the place of this one.
+/// off, maybe only tested, or another process has taken the place of this one. Also those without
+/// any session, when memory is short or the next session would start another process anyway.
 async fn park_unused_agy<B: AcpBackend>(state: &AppState<B>) {
     let registry = state.telemetry.provider_registry();
+    let park_idle = liftgate_resource_budget::limits().park_idle_worker;
     for (id, worker) in state.agy_backends.worker_candidates() {
         let is_on = id
             .as_deref()
             .and_then(|id| registry.profile(&ProviderId::try_new(id).ok()?))
             .is_some_and(|profile| profile.enabled);
-        if !is_on && !worker.needs_worker() {
+        let unused = || {
+            id.as_deref()
+                .is_some_and(|id| state.pool.is_worker_unused(id, worker.as_ref()))
+        };
+        if worker.running() && (!is_on || (park_idle || worker.is_worn()) && unused()) {
             state.pool.park_worker(id.as_deref(), &worker).await;
         }
     }
@@ -404,33 +410,25 @@ async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
     if ended > 0 {
         tracing::info!(ended_sessions = ended, "ended expired idle CLI sessions");
     }
-    park_unused_agy(state).await;
-    let limits = liftgate_resource_budget::limits();
     // Exclude the gap between a cold checkout and registering its first lease.
-    let Some(_turn) = liftgate_resource_budget::Permit::maintenance() else {
-        return;
-    };
-    let age = limits.idle_session_secs.saturating_mul(1_000);
-    let reaped = state.pool.reap_expired_idle_sessions_with_pool(
-        crate::telemetry::unix_timestamp_ms(),
-        age,
-        &state.agy_backends,
-    );
-    if reaped > 0 {
-        tracing::info!(
-            reaped_sessions = reaped,
-            "reaped expired idle agy acp sessions"
+    if let Some(_turn) = liftgate_resource_budget::Permit::maintenance() {
+        let age = liftgate_resource_budget::limits()
+            .idle_session_secs
+            .saturating_mul(1_000);
+        let reaped = state.pool.reap_expired_idle_sessions_with_pool(
+            crate::telemetry::unix_timestamp_ms(),
+            age,
+            &state.agy_backends,
         );
-        state.telemetry.notify_change();
-    }
-    if limits.park_idle_worker
-        && state.pool.idle_and_active_counts() == (0, 0)
-        && state.pool.suspended_count() == 0
-    {
-        for backend in state.agy_backends.backends() {
-            backend.park_if_idle(|| {}).await;
+        if reaped > 0 {
+            tracing::info!(
+                reaped_sessions = reaped,
+                "reaped expired idle agy acp sessions"
+            );
+            state.telemetry.notify_change();
         }
     }
+    park_unused_agy(state).await;
 }
 
 /// Refreshes one provider's quota through the shared cache. A profile that was
