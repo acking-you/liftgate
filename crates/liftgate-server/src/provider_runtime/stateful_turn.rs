@@ -421,7 +421,7 @@ pub(super) async fn execute_stateful_dialect_turn(
         ));
     }
     if let Some(trace) = &recovery {
-        trace.target(resolved_model.as_str());
+        trace.target(resolved_model.as_str(), req.auxiliary_task);
     }
     let requested_label = req
         .requested_model
@@ -1253,6 +1253,9 @@ pub(super) async fn execute_stateful_dialect_turn(
             let is_orchestrator = spec.is_some_and(is_code_mode_orchestrator_tool);
             task_guard.record_client_tool(name);
             if is_claude && client_wait.is_none() {
+                if let Some(trace) = &recovery {
+                    trace.first_tool();
+                }
                 client_wait = Some(ClientWaitLease::new(
                     req.recovery.as_ref().map(|link| link.usage_id.as_str()),
                 ));

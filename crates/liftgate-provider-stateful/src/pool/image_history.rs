@@ -4,10 +4,11 @@
 use super::{ConversationHashes, PooledDialectSession, StatefulDialect};
 use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest, RecoveryLink,
-    normalize_tool_call_stem,
+    ToolMatchFailure, normalize_tool_call_stem,
 };
 use std::collections::HashSet;
 
+#[derive(Clone)]
 pub(super) struct Pending {
     usage: String,
     scope: String,
@@ -64,57 +65,65 @@ impl Pending {
         request: &NormalizedTurnRequest,
         messages: &[CanonicalMessage],
         hashes: &ConversationHashes,
-        session: &PooledDialectSession,
+        expected: (usize, Option<liftgate_types::session_key::ConversationHash>),
         supplied: &HashSet<&str>,
-    ) -> Option<usize> {
-        let link = request.recovery.as_ref()?;
-        let h = link.image_history.as_ref()?;
+        batch: Option<liftgate_types::session_key::ConversationHash>,
+    ) -> Result<usize, ToolMatchFailure> {
+        use ToolMatchFailure as Why;
+        let link = request.recovery.as_ref().ok_or(Why::ProofMissing)?;
+        let h = link.image_history.as_ref().ok_or(Why::ProofMissing)?;
         if link.source != "liftgate"
             || link.ownership != "verified"
             || link.source_usage_id.as_deref() != Some(self.usage.as_str())
             || link.usage_id == self.usage
             || link.scope != self.scope
-            || h.parent.as_deref() != Some(self.full.as_str())
-            || self.messages.checked_add(2) != Some(h.messages)
-            || h.messages != messages.len()
-            || hashes.end(session.conversation_len).checked_add(1) != Some(messages.len())
+            || request.auxiliary_task.is_some()
+            || request.referenced_scope.is_some()
         {
-            return None;
+            return Err(Why::IssuerMismatch);
         }
-        let [.., assistant, user] = messages else {
-            return None;
+        if h.parent.as_deref() != Some(self.full.as_str()) {
+            return Err(Why::ParentMismatch);
+        }
+        // A moving screenshot window can coincide with appended CC system
+        // notes. Verify the pre-pruning parent and the assistant at the
+        // original boundary. Only the validated tail is delivered as delta.
+        let delta = hashes.end(expected.0);
+        let [.., assistant] = messages.get(..delta).ok_or(Why::HistoryLength)? else {
+            return Err(Why::HistoryLength);
         };
-        if assistant.role != CanonicalRole::Assistant || user.role != CanonicalRole::User {
-            return None;
+        let tail = &messages[delta..];
+        if tail.is_empty() || self.messages.checked_add(1 + tail.len()) != Some(h.messages) {
+            return Err(Why::HistoryLength);
+        }
+        if assistant.role != CanonicalRole::Assistant || batch.is_none() || batch != expected.1 {
+            return Err(Why::BatchChanged);
         }
         let mut calls = HashSet::new();
         for part in &assistant.parts {
             if let CanonicalPart::ToolCall { call_id, .. } = part
                 && !calls.insert(normalize_tool_call_stem(call_id))
             {
-                return None;
+                return Err(Why::BatchChanged);
             }
         }
         if calls != *supplied {
-            return None;
+            return Err(Why::BatchChanged);
         }
-        let mut added = 0;
-        for part in &user.parts {
-            match part {
-                CanonicalPart::ToolResult { .. } => {}
-                CanonicalPart::ImageBase64 {
-                    in_tool_result: true,
-                    ..
-                } => added += 1,
-                // A changed instruction or an unrelated attachment must
-                // never be mistaken for a screenshot from a pending tool.
-                _ => return None,
-            }
+        let added = super::retired::result_images(tail).ok_or(Why::NotResultsOnly)?;
+        if self.input.checked_add(added) != Some(h.input) || added > h.retained {
+            return Err(Why::ImageCount);
         }
-        if added == 0 || self.input.checked_add(added) != Some(h.input) || added > h.retained {
-            return None;
+        // The byte budget can evict more than one old image, even if
+        // only text was added. Never account for a new attachment as old.
+        let removed = self
+            .retained
+            .checked_add(added)
+            .and_then(|available| available.checked_sub(h.retained))
+            .ok_or(Why::ImageCount)?;
+        if removed == 0 {
+            return Err(Why::PrefixChanged);
         }
-        let removed = self.retained.checked_add(added)?.checked_sub(h.retained)?;
-        (removed > 0 && removed <= added).then_some(removed)
+        Ok(removed)
     }
 }

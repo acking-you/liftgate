@@ -648,6 +648,12 @@ impl Session {
                         }
                         Hook::PreToolUse {tool_name, ..} if submitted => {
                             if tool_name.strip_prefix("mcp__lg__") != Some(liftgate_recovery::READ_TOOL) {
+                                // Check once before opening a tool boundary. A short
+                                // tool-only reply can beat the next transcript poll.
+                                // Never wait for a future write to release the tool.
+                                if let Some(summary) = output.next().await && !cancel.is_cancelled() {
+                                    send(&events, Event::Summary(summary))?;
+                                }
                                 output.tool();
                             }
                         }

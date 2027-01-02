@@ -1,3 +1,4 @@
+import { taskPhaseLabel } from "@/lib/taskOutput";
 import * as React from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, Brain, CircleAlert, ScrollText, Wrench } from "lucide-react";
@@ -282,7 +283,7 @@ export function Transcript({ current, turns, turn, onHold }: {
               {turn.output && <Markdown text={turn.output} />}
               {live && (turn.output ? <span className="lg-caret" /> :
                 <div className="flex items-center gap-2 text-xs text-fg-3">
-                  <Dot tone="accent" live />{current.ttft_ms == null ? t.waiting : m.overview.phase[current.phase]}
+                  <Dot tone="accent" live />{current.ttft_ms == null ? t.waiting : taskPhaseLabel(current, m)}
                 </div>)}
               {current.error_message && <Note tone="err" icon={<CircleAlert />}>{current.error_message}</Note>}
               <ToolTrail task={current} includeHosted={false} />

@@ -13,7 +13,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use liftgate_types::canonical::{
-    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest, normalize_tool_call_stem,
+    CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest, ToolMatchFailure,
+    normalize_tool_call_stem,
 };
 use liftgate_types::session_key::{CodexWait, McpWireTool, ResentHistory};
 
@@ -162,6 +163,8 @@ pub enum StatefulCheckout {
         session: Box<PooledDialectSession>,
         mail_reply: Option<CanonicalMessage>,
         delta_start: usize,
+        /// The client replaced old messages with a verified CC summary.
+        compacted: bool,
     },
     /// Reuses an idle warm session at a turn boundary, sending only new messages from `delta_start`.
     WarmIdle {
@@ -169,7 +172,7 @@ pub enum StatefulCheckout {
         delta_start: usize,
     },
     /// A reply for a live Claude tool turn cannot be replayed as a new prompt.
-    Rejected(&'static str),
+    Rejected(ToolMatchFailure),
     /// No matching warm session exists; caller should spawn and initialize a new session.
     ColdNew,
     /// Complete caller-supplied tool history from another provider. Start
@@ -376,6 +379,20 @@ impl StatefulSessionPool {
         let compact = (dialect == StatefulDialect::ClaudeCode)
             .then(|| retired::Compact::inspect(&lookup))
             .flatten();
+        // Hash only the immediate assistant batch and do so outside the
+        // pool mutex. An image proof alone never authorizes a tool call.
+        let batch = if dialect == StatefulDialect::ClaudeCode
+            && request.recovery.as_ref().is_some_and(|l| {
+                l.image_history.is_some() || l.source == "liftgate" && l.ownership == "verified"
+            }) {
+            conv_msgs
+                .iter()
+                .rev()
+                .find(|m| m.role == CanonicalRole::Assistant)
+                .and_then(liftgate_types::session_key::pending_tool_digest)
+        } else {
+            None
+        };
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -410,68 +427,94 @@ impl StatefulSessionPool {
                 })
                 .peekable();
             if results.peek().is_some() {
+                use ToolMatchFailure as Why;
                 let mut supplied = HashSet::new();
                 for id in results {
                     if !supplied.insert(id) {
-                        return StatefulCheckout::Rejected("Duplicate Claude Code tool result");
+                        return StatefulCheckout::Rejected(Why::DuplicateResult);
                     }
                 }
-                let mut candidates = guard
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| {
-                        same_provider(entry)
-                            && entry.is_suspended()
-                            && entry.codex_thread == request.codex_thread
-                            && entry.handle.active_model() == model
-                            && entry.system_fingerprint == system_fingerprint
-                            && entry
-                                .pending_tool_call_ids
-                                .iter()
-                                .any(|id| supplied.contains(normalize_tool_call_stem(id)))
-                    })
-                    .filter_map(|(idx, entry)| {
-                        let delta = conv_hashes.end(entry.conversation_len);
-                        let removed = match previous_response_id {
-                            Some(id) => {
-                                (entry.last_response_id.as_deref() == Some(id)).then_some(0)
+                let mut waiting = false;
+                let mut failure = Why::NoWaiter;
+                let mut candidates = guard.entries.iter().enumerate().filter_map(|(idx, entry)| {
+                    if entry.dialect != StatefulDialect::ClaudeCode
+                        || !entry.is_suspended()
+                        || !entry
+                            .pending_tool_call_ids
+                            .iter()
+                            .any(|id| supplied.contains(normalize_tool_call_stem(id)))
+                    {
+                        return None;
+                    }
+                    // Even an out-of-scope waiter must prevent a replay,
+                    // without revealing its existence or identity.
+                    waiting = true;
+                    if !same_provider(entry) || entry.codex_thread != request.codex_thread {
+                        return None;
+                    }
+                    if entry.handle.active_model() != model {
+                        failure = Why::ModelChanged;
+                        return None;
+                    }
+                    if entry.system_fingerprint != system_fingerprint {
+                        failure = Why::InstructionsChanged;
+                        return None;
+                    }
+                    let delta = conv_hashes.end(entry.conversation_len);
+                    if let Some(id) = previous_response_id {
+                        if entry.last_response_id.as_deref() != Some(id) {
+                            failure = Why::ResponseMismatch;
+                            return None;
+                        }
+                        return Some((idx, 0, delta, false));
+                    }
+                    if conv_hashes
+                        .after(entry.conversation_len, entry.conversation_hash)
+                        .is_some()
+                    {
+                        return Some((idx, 0, delta, false));
+                    }
+                    if let Some(c) = &compact
+                        && conv_hashes.len() < entry.conversation_len
+                    {
+                        if entry.tools_fingerprint != tools_fingerprint {
+                            failure = Why::InstructionsChanged;
+                            return None;
+                        }
+                        return match c.live(entry) {
+                            Ok(start) if completed_batch(conv_msgs, &supplied, true) => {
+                                Some((idx, 0, start, true))
                             }
-                            None if conv_hashes
-                                .after(entry.conversation_len, entry.conversation_hash)
-                                .is_some() =>
-                            {
-                                Some(0)
+                            Ok(_) => {
+                                failure = Why::BatchChanged;
+                                None
                             }
-                            None => {
-                                if let Some(start) =
-                                    compact.as_ref().and_then(|c| c.live(conv_hashes, entry))
-                                    && completed_batch(conv_msgs, &supplied, true)
-                                {
-                                    return Some((idx, 0, start));
-                                }
-                                entry.image_history.as_ref()?.match_batch(
-                                    request,
-                                    conv_msgs,
-                                    conv_hashes,
-                                    entry,
-                                    &supplied,
-                                )
+                            Err(why) => {
+                                failure = why;
+                                None
                             }
                         };
-                        removed.map(|n| (idx, n, delta))
-                    });
-                let Some((idx, removed, delta_start)) = candidates.next() else {
-                    // A mismatched model, instance or conversation must never turn a
-                    // live MCP reply into a new prompt, even across account changes.
-                    let waiting = guard.entries.iter().any(|entry| {
-                        entry.dialect == StatefulDialect::ClaudeCode
-                            && entry.is_suspended()
-                            && entry
-                                .pending_tool_call_ids
-                                .iter()
-                                .any(|id| supplied.contains(normalize_tool_call_stem(id)))
-                    });
+                    }
+                    let Some(history) = entry.image_history.as_ref() else {
+                        failure = Why::PrefixChanged;
+                        return None;
+                    };
+                    match history.match_batch(
+                        request,
+                        conv_msgs,
+                        conv_hashes,
+                        (entry.conversation_len, entry.waiting_batch),
+                        &supplied,
+                        batch,
+                    ) {
+                        Ok(n) => Some((idx, n, delta, false)),
+                        Err(why) => {
+                            failure = why;
+                            None
+                        }
+                    }
+                });
+                let Some((idx, removed, delta_start, compacted)) = candidates.next() else {
                     let eligible = !waiting
                         && previous_response_id.is_none()
                         && request.auxiliary_task.is_none()
@@ -481,37 +524,40 @@ impl StatefulSessionPool {
                         if !native {
                             return StatefulCheckout::ExternalToolHistory;
                         }
-                        if let Some(claim) =
-                            guard
-                                .retired
-                                .claim(&lookup, conv_hashes, &supplied, compact.as_ref())
-                        {
+                        if guard.retired.received(&lookup, batch) {
+                            return StatefulCheckout::Rejected(Why::AlreadyReceived);
+                        }
+                        if let Some(claim) = guard.retired.claim(
+                            &lookup,
+                            conv_hashes,
+                            &supplied,
+                            compact.as_ref(),
+                            batch,
+                        ) {
                             return StatefulCheckout::ExpiredToolHistory(claim);
                         }
                     }
-                    return StatefulCheckout::Rejected(
-                        "Claude Code tool result has no matching live turn. Check the instance, conversation, model and call IDs",
-                    );
+                    return StatefulCheckout::Rejected(failure);
                 };
                 if candidates.next().is_some() {
-                    return StatefulCheckout::Rejected("Ambiguous Claude Code tool continuation");
+                    return StatefulCheckout::Rejected(Why::AmbiguousTurn);
                 }
                 let Some(entry) = guard.entries.get(idx) else {
-                    return StatefulCheckout::Rejected("Claude Code session is no longer active");
+                    return StatefulCheckout::Rejected(Why::NoWaiter);
                 };
                 let missing = entry
                     .pending_tool_call_ids
                     .iter()
                     .any(|id| !supplied.contains(normalize_tool_call_stem(id)));
                 if missing || supplied.len() != entry.pending_tool_call_ids.len() {
-                    return StatefulCheckout::Rejected(
-                        "Send exactly one result for every outstanding Claude Code tool call in this batch. The original turn is still waiting",
-                    );
+                    return StatefulCheckout::Rejected(Why::IncompleteBatch);
                 }
                 if let Some(mut session) = guard.entries.remove(idx) {
+                    guard.retired.record_receipt(&session);
                     session.pruned_prefix_images = removed;
                     return StatefulCheckout::ResumedSuspended {
                         delta_start,
+                        compacted,
                         session,
                         mail_reply: None,
                     };
@@ -536,6 +582,7 @@ impl StatefulSessionPool {
             return StatefulCheckout::ResumedSuspended {
                 session,
                 delta_start,
+                compacted: false,
                 mail_reply: None,
             };
         }
@@ -560,6 +607,7 @@ impl StatefulSessionPool {
                 mail_reply: Some(mail.reply(id)),
                 session,
                 delta_start,
+                compacted: false,
             };
         }
 

@@ -306,7 +306,12 @@ mod tests {
         assert_eq!((defaults.claude_idle_secs, defaults.claude_slots), (0, 0));
         saved.set("claude_slots", Some("5")).unwrap();
         saved.set("claude_idle_secs", Some("60")).unwrap();
+        assert_eq!(defaults.claude_tool_wait_secs, 0);
+        saved.set("claude_tool_wait_secs", Some("586")).unwrap();
+        assert!(resolve(saved).is_err());
+        saved.set("claude_tool_wait_secs", Some("150")).unwrap();
         let running = resolve(saved).unwrap().effective;
+        assert_eq!(running.claude_tool_wait_secs, 150);
         assert_eq!(
             (
                 running.claude_idle_secs,
@@ -321,6 +326,8 @@ mod tests {
         saved.set("claude_slots", Some("17")).unwrap();
         assert!(resolve(saved).is_err());
         saved.set("claude_slots", None).unwrap();
+        assert_eq!(resolve(saved).unwrap().effective.claude_tool_wait_secs, 150);
+        saved.set("claude_tool_wait_secs", None).unwrap();
         assert_eq!(resolve(saved).unwrap().effective, defaults);
     }
 

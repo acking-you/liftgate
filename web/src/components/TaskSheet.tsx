@@ -34,6 +34,7 @@ import {
 } from "@/components/ui";
 import {
   formatCredits,
+  formatDurationMs,
   formatNumber,
   formatSmartTime,
   protocolPath,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/format";
 import { type Messages, useI18n } from "@/lib/i18n";
 import { taskToolCount, type ToolOutcomeCounts } from "@/lib/toolcalls";
+import { firstArrivals, taskPhaseLabel } from "@/lib/taskOutput";
 import type { TaskPhase, TaskSnapshot } from "@/types/telemetry";
 
 const PHASE_TONE: Record<TaskPhase, { tone: Tone; live: boolean }> = {
@@ -56,12 +58,13 @@ const PHASE_TONE: Record<TaskPhase, { tone: Tone; live: boolean }> = {
   cancelled: { tone: "warn", live: false },
 };
 
-export function PhasePill({ phase }: { phase: TaskPhase }): React.JSX.Element {
+export function PhasePill({ task }: { task: TaskSnapshot }): React.JSX.Element {
+  const phase = task.phase;
   const { m } = useI18n();
   const meta = PHASE_TONE[phase];
   return (
     <Pill tone={meta.tone} icon={meta.live ? <LoaderCircle className="lg-spin" /> : undefined}>
-      {m.overview.phase[phase]}
+      {taskPhaseLabel(task, m)}
     </Pill>
   );
 }
@@ -243,6 +246,8 @@ export function TaskSheet({
   const t = m.overview.sheet;
   const usage = task && !lacksReading(task) ? task.usage : null;
   const reported = task?.shared_usage ?? usage;
+  const output = m.overview.publicOutput;
+  const arrivals = task ? firstArrivals(task, m) : [];
   const toolOnly = task?.stop_reason === "tool_use" && task.output_chars === 0 && task.client_tool_calls.length > 0;
   const { callsByTask } = useGateway();
   // Parallel MCP calls share a single wait and are returned as one batch.
@@ -267,7 +272,7 @@ export function TaskSheet({
         task && (
           <>
             <span className="lg-num">{task.task_id}</span>
-            <PhasePill phase={task.phase} />
+            <PhasePill task={task} />
           </>
         )
       }
@@ -376,6 +381,18 @@ export function TaskSheet({
             />
             <Figure label={t.cost} value={<TaskCharge task={task} />} />
           </div>
+
+          {arrivals.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-fg-2" title={output.hint}>
+              <span className="text-fg-3">{output.timing}</span>
+              {arrivals.map(({label, ms}) =>
+                <span key={label}>{label} <strong className="lg-num text-fg">{formatDurationMs(ms)}</strong></span>
+              )}
+              {!task.thought_chars && <span className="text-fg-3">{live ? output.pending : output.missing}</span>}
+            </div>
+          ) : live && task.phase === "thinking" && !task.thought_chars && !task.output_chars && !task.client_tool_calls.length ? (
+            <p className="lg-hint">{output.waitingHint}</p>
+          ) : null}
 
           {clientBatch ? <ClientToolWait record={clientBatch} /> :
             toolOnly && <p className="lg-hint"><strong className="text-fg">{t.toolResponse(task.client_tool_calls.length)}</strong> · {t.toolResponseHint}</p>}

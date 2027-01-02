@@ -11,6 +11,7 @@ pub(super) struct Budget {
     pub per_instance: usize,
     pub global: usize,
     idle: Option<Duration>,
+    wait: Option<Duration>,
 }
 
 impl Default for Budget {
@@ -19,6 +20,7 @@ impl Default for Budget {
             per_instance: 2,
             global: 4,
             idle: None,
+            wait: None,
         }
     }
 }
@@ -73,8 +75,15 @@ impl StatefulSessionPool {
     /// Only explicit resource overrides opt in to different PTY residency.
     /// Worker and turn semaphores still apply independently.
     pub fn configure_claude(&self, slots: usize, idle_secs: u64) {
+        self.configure_claude_timeouts(slots, idle_secs, 0);
+    }
+
+    /// Separate a parked MCP call from an ordinary idle shell. A zero
+    /// wait preserves the idle override used by earlier configurations.
+    pub fn configure_claude_timeouts(&self, slots: usize, idle_secs: u64, wait_secs: u64) {
         let mut budget = Budget {
             idle: (idle_secs > 0).then(|| Duration::from_secs(idle_secs)),
+            wait: (wait_secs > 0).then(|| Duration::from_secs(wait_secs)),
             ..Budget::default()
         };
         if slots > 0 {
@@ -111,7 +120,8 @@ impl Expiry {
 
 impl Budget {
     fn tool_wait(self, idle_ttl: Duration) -> Duration {
-        self.idle
+        self.wait
+            .or(self.idle)
             .unwrap_or(idle_ttl)
             .min(idle_ttl)
             .min(liftgate_claude_tui::CLIENT_TOOL_TTL)
@@ -179,6 +189,9 @@ mod tests {
     async fn only_one_cold_waiter_and_cancellation_releases_its_place() {
         let pool = StatefulSessionPool::default();
         pool.configure_claude(2, 60);
+        assert_eq!(pool.claude_tool_wait(), Duration::from_secs(60));
+        pool.configure_claude_timeouts(2, 60, 150);
+        assert_eq!(pool.claude_tool_wait(), Duration::from_secs(150));
         let running = pool.reserve_claude("cc").await.unwrap();
         let finishing = pool.reserve_claude("cc").await.unwrap();
         {

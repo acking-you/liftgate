@@ -5,6 +5,7 @@ mod import;
 use crate::usage::{Transcript, open_owned};
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, io, path::PathBuf, sync::Arc};
 
 // The interactive CLI batches JSONL writes. A completed MessageDisplay
@@ -64,7 +65,10 @@ struct Cursor {
     prompt: Option<String>,
     current: bool,
     done: bool,
-    seen: HashSet<(String, usize)>,
+    // The CLI can split a single assistant message into several rows.
+    // Positions restart at zero in each row and a later snapshot can
+    // repeat the blocks in a different order. Retain no summary text.
+    seen: HashSet<(String, [u8; 32])>,
     // MessageDisplay uses a UI UUID. The API id in a transcript is a
     // different namespace, so it cannot fence late callbacks.
     displayed: bool,
@@ -199,7 +203,7 @@ impl Cursor {
                 continue;
             }
             let mut complete = String::new();
-            for (index, raw) in message.content.iter().enumerate() {
+            for raw in &message.content {
                 match serde_json::from_str::<Block>(raw.get()) {
                     Ok(Block::Thinking { thinking }) => {
                         self.resolved |= !thinking.trim().is_empty();
@@ -210,7 +214,10 @@ impl Cursor {
                         if (!self.displayed || defer)
                             && !thinking.trim().is_empty()
                             && self.seen.len() < MAX_BLOCKS
-                            && self.seen.insert((message.id.to_owned(), index))
+                            && self.seen.insert((
+                                message.id.to_owned(),
+                                Sha256::digest(thinking.as_bytes()).into(),
+                            ))
                         {
                             self.bytes = self.bytes.checked_add(thinking.len())?;
                             if self.bytes > MAX_SUMMARY {

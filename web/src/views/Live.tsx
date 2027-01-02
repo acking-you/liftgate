@@ -1,3 +1,4 @@
+import { taskPhaseLabel } from "@/lib/taskOutput";
 import { TransportBadge } from "@/components/TransportBadge";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -155,7 +156,7 @@ export function LiveView({ arg, navigate }: ViewProps) {
                 <div className="min-w-0 grow">
                   <div className="flex min-w-0 items-center gap-2">
                     <strong className="truncate text-[15px]">{harnessMeta(current.harness_profile).label}</strong>
-                    <PhasePill phase={current.phase} />
+                    <PhasePill task={current} />
                   </div>
                   <div className="mt-0.5 truncate text-[12px] text-fg-3" title={current.route_graph ?? undefined}>
                     {current.provider_id} · <ModelRoute task={current} />
@@ -187,7 +188,7 @@ export function LiveView({ arg, navigate }: ViewProps) {
               <div className="lg-live-track" aria-label={t.turn}>
                 {turns.slice(Math.max(0, position - 12), Math.max(24, position + 12)).reverse().map((task) =>
                   <button key={task.task_id} aria-label={formatSmartTime(task.started_at_unix_ms)}
-                    title={formatSmartTime(task.started_at_unix_ms) + " · " + m.overview.phase[task.phase]}
+                    title={formatSmartTime(task.started_at_unix_ms) + " · " + taskPhaseLabel(task, m)}
                     aria-current={task.task_id === current.task_id}
                     data-state={task.error_message ? "error" : task.finished_at_unix_ms == null ? "running" : undefined}
                     onClick={() => navigate("live", task.task_id)} />)}

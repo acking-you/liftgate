@@ -236,10 +236,18 @@ if "late client tool" in first:
     replay = post(url,dict(jsonrpc="2.0",id=72,method="tools/call",params=params),mcp["headers"])
     if "before compact" in first:
         check(not restoring and "late-value-72" in json.dumps(replay),"compacted result not delivered to original call")
+        check("compact reminder" not in json.dumps(replay) and "retained project note" not in json.dumps(replay), "follow-up exposed as tool output")
     else:
         check(restoring and replay["result"]["isError"] and "already completed" in replay["result"]["content"][0]["text"],"late tool re-executed")
     display("late",0,"continued",True)
     stop("continued")
+    if "before compact with notes" in first:
+        note = read()
+        check(note.count("compact reminder") == note.count("retained project note") == 1, "compaction notes missing or repeated")
+        check(note.index("compact reminder") < note.index("retained project note"), "compaction notes reordered")
+        check("prior project context" not in note and "late-value-72" not in note and "Summary:" not in note, "history or result replayed")
+        display("after-compact",0,"notes received",True)
+        stop("notes received")
     read()
     sys.exit()
 def harness_follow(text):
@@ -252,12 +260,18 @@ def harness_follow(text):
         check("result-"+str(n) in json.dumps(reply),"follow-up tool result not delivered")
         if first == "rolling screenshot lookup":
             check(sum(part.get("type") == "image" for part in reply["result"]["content"]) == 1, "wrong screenshot delta")
+            check("screen project note" not in json.dumps(reply), "system note included in result")
     with transcript.open("a") as stream:
         print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
         print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="next",usage=dict(output_tokens=2),stop_reason="end_turn"))),file=stream)
     emit("MessageDisplay",turn_id="next",message_id="next",index=0,delta="followed",final=True)
     stop("followed")
-    read()
+    note = read()
+    if first == "rolling screenshot lookup":
+        check(note.count("screen project note")==1 and "result-401" not in note and "[Image" not in note,"image, result or note replay")
+        display("after-screen",0,"received screen note",True)
+        stop("received screen note")
+        read()
     sys.exit()
 if first.startswith("summary check "):
     mode=first.split()[-1]
@@ -311,6 +325,12 @@ if first.startswith("summary check "):
         answer("msg","Public summary.")
         answer("msg","Public summary.")
         if mode=="visible":
+            # A second public block starts at index zero in a separate
+            # record. A later snapshot repeats both at new positions.
+            answer("msg"," More detail.")
+            line(type="assistant",message=dict(id="msg",content=[
+                dict(type="thinking",thinking=" More detail."),
+                dict(type="thinking",thinking="Public summary.")]))
             # A buffered response cannot acknowledge the summary before
             # the CLI is allowed to produce the answer.
             marker=root/"summary-seen"
@@ -570,7 +590,10 @@ if resuming:
         with transcript.open("a") as stream:
             print(json.dumps(dict(type="progress")),file=stream)
         sys.exit()
-    check(transcript.is_file() and first in ("after reclaim","interrupted lookup"),"resume delta")
+    check(transcript.is_file(), "missing resume transcript")
+    if first != "interrupted lookup":
+        check(first.count("additional context after idle") == first.count("after reclaim") == 1, "incomplete resume delta")
+        check(first.index("additional context after idle") < first.index("after reclaim") and "again" not in first, "reordered or replayed delta")
     emit("PreToolUse", tool_name="mcp__lg__"+name, tool_use_id="once")
     params = dict(name=name, arguments={"n":1}, _meta={"claudecode/toolUseId":"once"})
     received = post(url,dict(jsonrpc="2.0",id=2,method="tools/call",params=params),mcp["headers"])

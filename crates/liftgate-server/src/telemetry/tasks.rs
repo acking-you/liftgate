@@ -606,6 +606,10 @@ impl ActiveTaskGuard {
                 let first_ttft = stamp_ttft_if_first(task, now_ms);
                 let phase_changed = task.phase != TaskPhase::Thinking;
                 task.phase = TaskPhase::Thinking;
+                if !delta.is_empty() {
+                    task.first_summary_ms
+                        .get_or_insert(now_ms.saturating_sub(task.started_at_unix_ms));
+                }
                 task.thought_chars = task.thought_chars.saturating_add(delta_chars);
                 guard
                     .live_conversations
@@ -664,6 +668,10 @@ impl ActiveTaskGuard {
                 let first_ttft = stamp_ttft_if_first(task, now_ms);
                 let phase_changed = task.phase != TaskPhase::StreamingText;
                 task.phase = TaskPhase::StreamingText;
+                if !delta.is_empty() {
+                    task.first_text_ms
+                        .get_or_insert(now_ms.saturating_sub(task.started_at_unix_ms));
+                }
                 task.output_chars = task.output_chars.saturating_add(delta.chars().count());
                 append_preview_bounded(&mut task.output_preview, delta, MAX_OUTPUT_PREVIEW_CHARS);
                 append_tail_bounded(
@@ -777,6 +785,8 @@ impl ActiveTaskGuard {
             if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.phase = TaskPhase::CallingClientTool;
+                task.first_tool_ms
+                    .get_or_insert(now_ms.saturating_sub(task.started_at_unix_ms));
                 task.client_tool_calls.push(tool_name.to_owned());
             }
         }
@@ -802,6 +812,8 @@ impl ActiveTaskGuard {
             if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.phase = TaskPhase::CallingClientTool;
+                task.first_tool_ms
+                    .get_or_insert(now_ms.saturating_sub(task.started_at_unix_ms));
                 task.client_tool_calls.push(tool_name.to_owned());
             }
             guard.elastic_io.mcp_forwarded_tool_calls =

@@ -415,7 +415,13 @@ impl Fixture {
                 _ => {}
             }
         }
-        let request = body(json!("after reclaim"), previous);
+        let request = body(
+            json!([
+                {"role":"user","content":"additional context after idle"},
+                {"role":"user","content":"after reclaim"}
+            ]),
+            previous,
+        );
         let result = self.lookup_reply(&request).await;
         let (status, restored) = api(&self.router, "POST", uri, None, Some(result)).await;
         assert_eq!(status, StatusCode::OK, "{restored} {}", self.failure());
@@ -1518,11 +1524,17 @@ impl Fixture {
         // CC can send a compacted conversation while the original MCP
         // call is waiting, or just after its PTY was reaped. A marker
         // without the exact original batch must never consume either.
-        for (base, expired) in [(10, false), (20, true)] {
+        for (base, expired) in [(10, false), (20, true), (30, false)] {
+            pool.configure_claude_timeouts(5, 60, 150);
             let mut old: Vec<_> = (0..12)
                 .map(|i| json!({"role":"user","content":format!("prior context {base} step {i}")}))
                 .collect();
-            old.push(json!({"role":"user","content":"late client tool before compact"}));
+            let before = if base == 30 {
+                "late client tool before compact with notes"
+            } else {
+                "late client tool before compact"
+            };
+            old.push(json!({"role":"user","content":before}));
             body["messages"] = json!(old);
             let start = send(base, "6", &body).await;
             assert!(
@@ -1535,13 +1547,16 @@ impl Fixture {
             let id = native["content"][0]["id"].as_str().unwrap();
             let status = || self.telemetry.tool_call_detail(id).unwrap().record.status;
             assert_eq!(status(), ToolCallStatus::Pending);
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(121)).await;
+            pool.evict_expired();
+            assert_eq!(status(), ToolCallStatus::Pending);
             if expired {
-                tokio::time::pause();
-                tokio::time::advance(std::time::Duration::from_secs(69)).await;
+                tokio::time::advance(std::time::Duration::from_secs(30)).await;
                 pool.evict_expired();
-                tokio::time::resume();
                 assert_eq!(status(), ToolCallStatus::Abandoned);
             }
+            tokio::time::resume();
             body["messages"] = json!([
                 {"role":"user","content":"This session is being continued from a previous conversation that ran out of context.\nSummary: late client tool"},
                 {"role":"assistant","content":native["content"]},
@@ -1568,6 +1583,37 @@ impl Fixture {
                     .await
                     .starts_with("HTTP/1.1 400")
             );
+            if base == 30 {
+                let mut unrelated = body.clone();
+                unrelated["messages"][2]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"text","text":"another task"}));
+                assert!(
+                    send(base + 6, "6", &unrelated)
+                        .await
+                        .starts_with("HTTP/1.1 400")
+                );
+                body["messages"][0]["content"] = json!([
+                    {"type":"text","text":"<system-reminder>prior info</system-reminder>"},
+                    {"type":"text","text":"This session is being continued from a previous conversation that ran out of context.\nSummary: late client tool"}
+                ]);
+                body["messages"][2]["content"].as_array_mut().unwrap().push(json!({"type":"text","text":"<system-reminder>compact reminder</system-reminder>"}));
+                let messages = body["messages"].as_array_mut().unwrap();
+                messages.insert(
+                    1,
+                    json!({"role":"system","content":"prior project context"}),
+                );
+                messages.push(json!({"role":"system","content":[{"type":"text","text":"retained project note","cache_control":{"type":"ephemeral"}}]}));
+                let mut invalid = body.clone();
+                invalid["messages"][2]["content"][0]["input"]["n"] = json!(74);
+                assert!(
+                    send(base + 7, "6", &invalid)
+                        .await
+                        .starts_with("HTTP/1.1 400")
+                );
+                assert_eq!(status(), ToolCallStatus::Pending);
+            }
             let response = send(base + 4, "6", &body).await;
             assert!(
                 response.starts_with("HTTP/1.1 200") && response.contains("continued"),
@@ -1579,8 +1625,20 @@ impl Fixture {
             } else {
                 "\"stage\":\"P0\""
             }));
+            if !expired {
+                assert!(response.contains("\"reuse\":\"compacted_tool\""));
+            }
+            if base == 30 {
+                assert!(response.contains("notes received"));
+            }
             assert_eq!(status(), ToolCallStatus::Ok);
-            assert!(send(base + 5, "6", &body).await.starts_with("HTTP/1.1 400"));
+            let repeat = send(base + 5, "6", &body).await;
+            assert!(
+                repeat.starts_with("HTTP/1.1 400") && repeat.contains("already received"),
+                "{repeat}"
+            );
+            let foreign = send(base + 8, "7", &body).await;
+            assert!(foreign.starts_with("HTTP/1.1 400") && !foreign.contains("already received"));
         }
 
         // An unexpected PTY exit ends the wait even if no more requests or
@@ -1621,6 +1679,7 @@ impl Fixture {
 
     async fn rolling_tool_images(&self, request: impl AsyncFn(&str, &str, &str, &str) -> String) {
         use liftgate_recovery::{Method, Record, Stage};
+        use liftgate_types::canonical::ToolMatchFailure as Why;
         let registry = self.telemetry.provider_registry();
         registry.stateful_pool().evict_all();
         let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}});
@@ -1649,8 +1708,24 @@ impl Fixture {
             let mut link = json!({"usage_id":usage(i),"scope":"5".repeat(64),
                 "ownership":"verified","source":if i==0{"grok"}else{"liftgate"},
                 "source_usage_id":usage(if i==0{37}else{i-1}),"requested_model":"claude-opus-5-6",
-                "image_history":{"full":proof(i+1),"parent":proof(i),"messages":3+i*2,"input":56+i,"retained":10}});
+                "image_history":{"full":proof(i+1),"parent":proof(i),"messages":3+i*2,"input":56+i,"retained":if i==2 {9}else{10}}});
+            if i == 2 {
+                // New screenshot and one newly appended system message,
+                // without compaction of the prior conversation.
+                body["messages"].as_array_mut().unwrap().push(json!({
+                    "role":"system","content":[{"type":"text","text":"screen project note","cache_control":{"type":"ephemeral"}}]
+                }));
+                let no_tail = send(47, &link, &body).await;
+                assert!(no_tail.starts_with("HTTP/1.1 400"));
+                link["image_history"]["messages"] = json!(8);
+            }
             if i == 1 {
+                let reason = |n: usize| {
+                    registry
+                        .recovery()
+                        .detail(&format!("{:032x}", n + 100))
+                        .and_then(|r| r.transfer.tool_match_failure)
+                };
                 for (j, (field, v)) in [
                     ("/scope", json!("4".repeat(64))),
                     ("/source_usage_id", json!(usage(10))),
@@ -1667,7 +1742,37 @@ impl Fixture {
                     *bad.pointer_mut(field).unwrap() = v;
                     let refused = send(20 + j, &bad, &body).await;
                     assert!(!refused.starts_with("HTTP/1.1 200"), "{field}");
+                    let expected = match field {
+                        "/image_history/parent" => Some(Why::ParentMismatch),
+                        "/image_history/input" => Some(Why::ImageCount),
+                        "/image_history" => Some(Why::ProofMissing),
+                        "/source_usage_id" => Some(Why::IssuerMismatch),
+                        _ => None,
+                    };
+                    if expected.is_some() {
+                        assert_eq!(reason(20 + j), expected, "{field}");
+                    }
                 }
+                // The original history digest ends before the assistant.
+                // Even when the stamped prefix and IDs match, recompute the
+                // tool arguments from the actual body and keep the waiter.
+                let mut changed = body.clone();
+                let call = changed["messages"][3]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|part| part["type"] == "tool_use")
+                    .unwrap();
+                call["input"]["n"] = json!(901);
+                assert!(send(42, &link, &changed).await.starts_with("HTTP/1.1 400"));
+                assert_eq!(reason(42), Some(Why::BatchChanged));
+                let mut extra = body.clone();
+                extra["messages"][4]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"text","text":"different task"}));
+                assert!(send(43, &link, &extra).await.starts_with("HTTP/1.1 400"));
+                assert_eq!(reason(43), Some(Why::NotResultsOnly));
                 let mut duplicate = body.clone();
                 let replies = duplicate["messages"][4]["content"].as_array_mut().unwrap();
                 replies.push(replies[0].clone());
@@ -1676,6 +1781,12 @@ impl Fixture {
                         .await
                         .starts_with("HTTP/1.1 200")
                 );
+            }
+            if i > 0 {
+                // Messages clients move their cache breakpoint to the
+                // latest block when appending a screenshot.
+                body["messages"][2 + i * 2]["content"][0]["cache_control"] =
+                    json!({"type":"ephemeral"});
             }
             let response = send(i, &link, &body).await;
             assert!(
@@ -1709,14 +1820,26 @@ impl Fixture {
                         t.reader_calls,
                         t.prepared_count
                     ),
-                    (Stage::P0, Method::LiveTool, 1, 1, 0, 1)
+                    (Stage::P0, Method::LiveTool, i, i, 0, 1)
                 );
             }
             if i == 2 {
-                assert_eq!(answer["content"][0]["text"], "followed");
+                assert!(
+                    answer["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("followed")
+                );
+                assert!(raw.contains("received screen note"));
                 link["usage_id"] = json!(usage(98));
                 assert!(!send(46, &link, &body).await.starts_with("HTTP/1.1 200"));
                 break;
+            }
+            if i > 0 {
+                body["messages"][2 + i * 2]["content"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("cache_control");
             }
             let parts = &answer["content"];
             let call = parts
@@ -1725,10 +1848,14 @@ impl Fixture {
                 .iter()
                 .find(|x| x["type"] == "tool_use")
                 .unwrap();
-            body["messages"][0]["content"]
-                .as_array_mut()
-                .unwrap()
-                .remove(1);
+            // Simulate a byte budget that drops two older images on
+            // the second continuation, even though just one was added.
+            for _ in 0..=i {
+                body["messages"][0]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(1);
+            }
             body["messages"].as_array_mut().unwrap().extend([
                 json!({"role":"assistant","content":parts}),
                 json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call["id"],"content":[{"type":"text","text":format!("result-{}",400+i)},image]}]})
@@ -1832,8 +1959,8 @@ impl Fixture {
         self.recovery_receipts(good).await;
         // The disconnect case and two isolated recap sessions each start
         // an independent PTY. Malformed recaps never launch one.
-        // Two tools with compacted histories, one requiring a new PTY.
-        assert_eq!(launches(), before + 12);
+        // Three compacted histories. Only the expired one needs a second PTY.
+        assert_eq!(launches(), before + 13);
         let registry = self.telemetry.provider_registry();
         let page = registry.recovery().page("P2", 0, 10);
         assert_eq!(page.stats.successful, imported + 8);
@@ -1953,7 +2080,7 @@ impl Fixture {
                 }
                 if mode == "visible"
                     && !confirmed
-                    && String::from_utf8_lossy(&bytes).contains("Public summary.")
+                    && String::from_utf8_lossy(&bytes).contains(" More detail.")
                 {
                     assert!(!String::from_utf8_lossy(&bytes).contains("Final text."));
                     std::fs::write(self.tmp.path().join("summary-seen"), b"ok").unwrap();
@@ -2007,13 +2134,21 @@ impl Fixture {
                     "Final text."
                 } else if late {
                     "Final text.Public summary."
+                } else if mode == "visible" {
+                    "Public summary. More detail.Final text."
                 } else {
                     "Public summary.Final text."
                 },
                 "responses={responses} mode={mode}: {raw} {}",
                 self.failure()
             );
-            assert_eq!(summary_count, usize::from(expected));
+            if mode == "visible" {
+                // One or two frames depending on how the CLI batches writes.
+                assert!((1..=2).contains(&summary_count));
+                assert!(confirmed);
+            } else {
+                assert_eq!(summary_count, usize::from(expected));
+            }
             if late && expected {
                 if responses {
                     assert!(

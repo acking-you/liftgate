@@ -274,6 +274,14 @@ pub struct TaskSnapshot {
     pub elapsed_ms: u64,
     #[serde(default)]
     pub ttft_ms: Option<u64>,
+    /// Elapsed until the first public event of each kind, measured here.
+    /// These are independent of model billing, keepalives and tool results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_summary_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_text_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_tool_ms: Option<u64>,
     pub thought_chars: usize,
     pub output_chars: usize,
     pub client_tool_calls: Vec<String>,
