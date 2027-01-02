@@ -20,7 +20,7 @@ impl LiveAcpClient {
         };
         let client = Self::standby(cfg);
         if let Some(slot) = slot {
-            match LiveAcpGeneration::start(1, &client.cfg, slot).await {
+            match LiveAcpGeneration::start(1, &client.cfg, slot, client.leaving.clone()).await {
                 Ok(worker) => {
                     client.install(Arc::new(worker));
                     let _ = client.probe_catalog().await;
@@ -63,6 +63,7 @@ impl LiveAcpClient {
                 state: WorkerState::Standby,
                 open: OpenSessions::default(),
             }),
+            leaving: Leaving::default(),
             worker_gate: WorkerGate::default(),
             respawn_lock: tokio::sync::Mutex::new(()),
             catalog_probe: tokio::sync::Mutex::new(None),
@@ -114,20 +115,8 @@ impl LiveAcpClient {
     #[must_use]
     pub fn active_activity_counts(&self) -> (usize, usize) {
         let processes: Vec<_> = self.workers().open.processes().collect();
-        processes
-            .iter()
-            .fold((0, 0), |(pending, streams), process| {
-                let prompts = process
-                    .inner
-                    .session_streams
-                    .prompts
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (
-                    pending + process.inner.pending.waiting(),
-                    streams + prompts.len(),
-                )
-            })
+        let counts = processes.iter().map(|process| process.activity());
+        counts.fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1))
     }
 
     pub fn record_auto_update_check(&self, latest_version: Option<String>, note: Option<String>) {
@@ -201,12 +190,6 @@ impl LiveAcpClient {
             return Ok(None);
         }
 
-        // An earlier process without sessions ends by itself. Hold them all, so that none still
-        // has the executable open when it is replaced.
-        let held: Vec<_> = std::iter::once(self)
-            .chain(self.workspace_peer.as_deref())
-            .flat_map(|client| client.workers().open.processes().collect::<Vec<_>>())
-            .collect();
         let idle_entries = pool.take_all_idle_sessions();
         for entry in &idle_entries {
             let owner = self
@@ -226,7 +209,6 @@ impl LiveAcpClient {
             peer.stop_all().await;
         }
         self.stop_all().await;
-        drop(held);
 
         let swap_guard = match swap_binary(&self.cfg.binary_path) {
             Ok(g) => g,
@@ -329,13 +311,13 @@ impl LiveAcpClient {
         std::mem::replace(&mut self.workers().state, next)
     }
 
-    /// New sessions open in `generation` from now on. Returns what took them before.
-    fn install(&self, generation: Arc<LiveAcpGeneration>) -> WorkerState {
+    /// New sessions open in `generation` from now on.
+    fn install(&self, generation: Arc<LiveAcpGeneration>) {
         let mut workers = self.workers();
         workers
             .open
             .started(&generation, LiveAcpGeneration::has_ended);
-        std::mem::replace(&mut workers.state, WorkerState::Running(generation))
+        workers.state = WorkerState::Running(generation);
     }
 
     /// Ends every process with all its sessions. Serialized with startup and binary replacement
@@ -344,6 +326,7 @@ impl LiveAcpClient {
         for process in self.take_all(WorkerState::Offline) {
             process.shutdown().await;
         }
+        self.leaving.all_gone().await;
     }
 
     /// The processes that run, for the caller to end them. `next` is the state from now on.
@@ -434,8 +417,13 @@ impl LiveAcpClient {
         {
             return Ok(current);
         }
-        if liftgate_resource_budget::limits().max_workers > 0 && failed_gen_id.is_some() {
-            self.stop_all().await;
+        // Its place has to be free. Earlier processes go on with their sessions.
+        if let Some(failed) = self.active_gen()
+            && (failed.has_ended()
+                || liftgate_resource_budget::limits().max_workers > 0
+                    && failed.activity() == (0, 0))
+        {
+            failed.shutdown().await;
         }
         let new_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
@@ -447,9 +435,7 @@ impl LiveAcpClient {
         let fresh = match self.spawn_and_handshake(new_id, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
-                let busy = matches!(&err, AcpError::SpawnProcess { source, .. }
-                    if source.kind() == std::io::ErrorKind::WouldBlock);
-                if !busy
+                if !has_no_place(&err)
                     && (liftgate_resource_budget::limits().lazy_workers
                         || self.active_gen().is_none())
                 {
@@ -458,11 +444,7 @@ impl LiveAcpClient {
                 return Err(err);
             }
         };
-        if let WorkerState::Running(old) = self.install(Arc::clone(&fresh))
-            && old.has_ended()
-        {
-            old.shutdown().await;
-        }
+        self.install(Arc::clone(&fresh));
         Ok(fresh)
     }
 
@@ -583,10 +565,17 @@ impl LiveAcpClient {
             .as_ref()
             .is_err_and(should_respawn_on_session_new_error)
         {
-            process = self.respawn_if_still_on(Some(process.id)).await?;
-            opened = process
-                .create_session_once(system_append, mcp_servers, &self.models_tx)
-                .await;
+            match self.respawn_if_still_on(Some(process.id)).await {
+                Ok(other) => {
+                    process = other;
+                    opened = process
+                        .create_session_once(system_append, mcp_servers, &self.models_tx)
+                        .await;
+                }
+                // It goes on for others, and what it said is the reason.
+                Err(err) if has_no_place(&err) && !process.has_ended() => {}
+                Err(err) => return Err(err),
+            }
         }
         let opened = opened?;
         self.workers()
@@ -609,10 +598,21 @@ impl LiveAcpClient {
             .as_ref()
             .is_err_and(should_respawn_on_session_new_error)
         {
-            process = self.respawn_if_still_on(Some(process.id)).await?;
-            opened = process
-                .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
-                .await;
+            match self.respawn_if_still_on(Some(process.id)).await {
+                Ok(other) => {
+                    process = other;
+                    opened = process
+                        .resume_session_once(
+                            session_id,
+                            system_append,
+                            mcp_servers,
+                            &self.models_tx,
+                        )
+                        .await;
+                }
+                Err(err) if has_no_place(&err) && !process.has_ended() => {}
+                Err(err) => return Err(err),
+            }
         }
         let opened = opened?;
         self.workers().open.opened(session_id.clone(), &process);
@@ -625,6 +625,12 @@ impl LiveAcpClient {
             .ok_or(AcpError::TransportClosed)?;
         process.inner.close(session_id).await
     }
+}
+
+/// Whether as many processes run as may run.
+fn has_no_place(err: &AcpError) -> bool {
+    matches!(err, AcpError::SpawnProcess { source, .. }
+        if source.kind() == std::io::ErrorKind::WouldBlock)
 }
 
 fn should_respawn_on_session_new_error(err: &AcpError) -> bool {
@@ -669,7 +675,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
     fn running(&self) -> bool {
         let mut processes = self.workers().open.processes().collect::<Vec<_>>();
         processes.retain(|process| !process.has_ended());
-        !processes.is_empty()
+        !processes.is_empty() || !self.leaving.tasks.is_empty()
     }
 
     fn is_worn(&self) -> bool {
@@ -677,13 +683,25 @@ impl AcpBackend for Arc<LiveAcpClient> {
             .is_some_and(|worker| !worker.has_ended() && worker.due(&self.cfg).is_some())
     }
 
-    fn has_lost(&self, session_id: &SessionId) -> bool {
-        let workers = self.workers();
-        workers.open.process_of(session_id).is_none_or(|process| {
-            process.has_ended()
-                || process.shift.account_due().is_some()
-                || workers.open.is_behind(process, EARLIER_PROCESSES)
-        })
+    fn release_if_lost(&self, session_id: &SessionId) -> bool {
+        let process = {
+            let mut workers = self.workers();
+            let Some(process) = workers.open.process_of(session_id) else {
+                return true;
+            };
+            if !process.has_ended()
+                && process.shift.account_due().is_none()
+                && !workers.open.is_behind(process, EARLIER_PROCESSES)
+            {
+                return false;
+            }
+            workers.open.closed(session_id)
+        };
+        if let Some(process) = process {
+            let close = AbortCommand::CancelAndClose(session_id.clone());
+            let _ = process.inner.abort_tx.try_send(close);
+        }
+        true
     }
 
     fn sign_in_changed(&self) {
@@ -718,6 +736,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
         for process in processes {
             process.shutdown().await;
         }
+        self.leaving.all_gone().await;
         tracing::info!("released idle Antigravity process");
     }
 

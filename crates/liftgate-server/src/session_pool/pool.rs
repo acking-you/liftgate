@@ -888,39 +888,37 @@ impl SessionPool {
     /// resumes it in another one, from its record or from the client's history.
     pub(crate) fn release_lost_sessions<B: AcpBackend>(&self, id: &str, backend: &B) {
         let client = backend.uses_client_workspace();
-        let mut lost = Vec::new();
+        let mut lost = 0usize;
         {
             let mut pool = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let pool = &mut *pool;
+            // Each leaves its process before anyone can take its record and resume it elsewhere.
             pool.idle_sessions.retain(|entry| {
                 let keep = entry.provider_id != id
                     || entry.resumable_config.client_workspace != client
-                    || !backend.has_lost(&entry.session_id);
+                    || !backend.release_if_lost(&entry.session_id);
                 if !keep {
                     pool.retained_idle_bytes = pool
                         .retained_idle_bytes
                         .saturating_sub(entry.retained_bytes);
                     pool.total_sessions_closed_or_evicted += 1;
-                    lost.push(entry.session_id.clone());
+                    lost += 1;
                 }
                 keep
             });
         }
-        if lost.is_empty() {
+        if lost == 0 {
             return;
         }
         tracing::info!(
             provider_id = id,
-            sessions = lost.len(),
+            sessions = lost,
             "idle sessions go on in another Antigravity process"
         );
         self.bump_lifecycle_seq();
-        for session in &lost {
-            backend.abort_session_nonblocking(session);
-        }
     }
 
     /// Whether an idle session of `id` uses a model that `keeps` accepts.

@@ -32,13 +32,20 @@ impl LiveAcpClient {
                 path: self.cfg.binary_path.clone(),
                 source,
             })?;
-        LiveAcpGeneration::start(id, &self.cfg, slot).await
+        LiveAcpGeneration::start(id, &self.cfg, slot, self.leaving.clone()).await
     }
 }
 
 impl LiveAcpGeneration {
     pub(super) fn has_ended(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// Calls under way and prompts, like [`LiveAcpClient::active_activity_counts`].
+    pub(super) fn activity(&self) -> (usize, usize) {
+        let prompts = self.inner.session_streams.prompts.lock();
+        let prompts = prompts.unwrap_or_else(std::sync::PoisonError::into_inner);
+        (self.inner.pending.waiting(), prompts.len())
     }
 
     /// Whether another process should take the new sessions.
@@ -84,6 +91,7 @@ impl LiveAcpGeneration {
         id: u64,
         cfg: &LiveAcpConfig,
         slot: WorkerPermit,
+        leaving: Leaving,
     ) -> Result<Self, AcpError> {
         // Before it starts: an update that comes in between is another program.
         let shift = Shift::of(&cfg.binary_path);
@@ -286,6 +294,7 @@ impl LiveAcpGeneration {
             inner,
             tasks: Mutex::new(tasks),
             cancel,
+            leaving,
         };
 
         // Perform ACP `initialize` handshake; on failure, explicitly await `shutdown()` so worker
@@ -438,13 +447,18 @@ impl Drop for LiveAcpGeneration {
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let inner = Arc::clone(&self.inner);
-            runtime.spawn(async move {
+            let mut hurry = self.leaving.hurry.subscribe();
+            let end = async move {
                 if !inner.closed.is_cancelled() {
-                    inner.finish_closing().await;
+                    tokio::select! {
+                        () = inner.finish_closing() => {}
+                        _ = hurry.changed() => {}
+                    }
                     tracing::info!(pid = ?inner.child_pid, "ending an Antigravity process without sessions");
                 }
                 inner.end(tasks).await;
-            });
+            };
+            self.leaving.tasks.spawn_on(end, &runtime);
         } else {
             self.cancel.cancel();
         }

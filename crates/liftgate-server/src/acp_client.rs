@@ -40,6 +40,7 @@ use tokio_stream::StreamExt;
 use tokio_util::{
     codec::{FramedRead, LinesCodec},
     sync::CancellationToken,
+    task::TaskTracker,
 };
 
 use crate::{
@@ -95,9 +96,10 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         false
     }
 
-    /// Whether an idle session has to go on in another process: its own has ended, belongs to
-    /// another account or has to make room.
-    fn has_lost(&self, _session_id: &SessionId) -> bool {
+    /// Lets go of an idle session that has to go on in another process, because its own has
+    /// ended, belongs to another account or has to make room. `false` when it can stay. Closes it
+    /// only in the process that it is open in, never one that has taken it over meanwhile.
+    fn release_if_lost(&self, _session_id: &SessionId) -> bool {
         false
     }
 
@@ -295,8 +297,8 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         self.as_ref().is_some_and(AcpBackend::is_worn)
     }
 
-    fn has_lost(&self, session_id: &SessionId) -> bool {
-        self.as_ref().is_some_and(|b| b.has_lost(session_id))
+    fn release_if_lost(&self, session_id: &SessionId) -> bool {
+        self.as_ref().is_some_and(|b| b.release_if_lost(session_id))
     }
 
     fn sign_in_changed(&self) {
@@ -651,6 +653,7 @@ pub struct LiveAcpClient {
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     workers: Mutex<Workers>,
+    leaving: Leaving,
     worker_gate: WorkerGate,
     catalog_probe: tokio::sync::Mutex<Option<CatalogBackoff>>,
     stopped: std::sync::atomic::AtomicBool,
@@ -671,6 +674,33 @@ struct CatalogBackoff {
 struct Workers {
     state: WorkerState,
     open: OpenSessions<SessionId, LiveAcpGeneration>,
+}
+
+/// The processes that nothing uses any more, until each has exited.
+#[derive(Clone)]
+struct Leaving {
+    tasks: TaskTracker,
+    /// Changes when someone waits for them: they do not finish closing their sessions then.
+    hurry: Arc<watch::Sender<()>>,
+}
+
+impl Default for Leaving {
+    fn default() -> Self {
+        let tasks = TaskTracker::new();
+        // Only what `wait` needs. A closed tracker still takes tasks.
+        tasks.close();
+        Self {
+            tasks,
+            hurry: Arc::new(watch::channel(()).0),
+        }
+    }
+}
+
+impl Leaving {
+    async fn all_gone(&self) {
+        self.hurry.send_replace(());
+        self.tasks.wait().await;
+    }
 }
 
 #[derive(Clone)]
@@ -696,6 +726,7 @@ struct LiveAcpGeneration {
     inner: Arc<LiveAcpInner>,
     tasks: Mutex<JoinSet<()>>,
     cancel: CancellationToken,
+    leaving: Leaving,
 }
 
 struct LiveAcpInner {

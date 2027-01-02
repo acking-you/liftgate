@@ -1412,6 +1412,8 @@ events = socket.socket(socket.AF_UNIX)
 events.connect("events")
 events.sendall(f"{os.getpid()}\n".encode())
 opened = 0
+prompted = set()
+slow = "slow" in open(__file__).readlines()[-1]
 for line in sys.stdin:
     call = json.loads(line)
     result = {}
@@ -1423,17 +1425,22 @@ for line in sys.stdin:
         result = {"sessionId": f"{os.getpid()}-{opened}", "models": models}
     elif call["method"] == "session/prompt":
         session = call["params"]["sessionId"]
+        prompted.add(session)
         update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": session}}
         params = {"sessionId": session, "update": update}
         print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}), flush=True)
         result = {"stopReason": "end_turn"}
+    elif call["method"] == "session/close" and slow and call["params"]["sessionId"] in prompted:
+        # Until the gateway ends this process.
+        sys.stdin.read()
+        sys.exit()
     if "id" in call:
         print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": result}), flush=True)
 "#;
         std::fs::write(&program, format!("{source}# {version}\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
-    install("1");
+    install("slow");
     let listener = tokio::net::UnixListener::bind(dir.0.join("events")).unwrap();
     let started = async || {
         let (stream, _) = listener.accept().await.unwrap();
@@ -1483,7 +1490,7 @@ for line in sys.stdin:
         assert_ne!(in_red, in_blue);
 
         // An update takes only the new conversations to another process.
-        install("2");
+        install("quick");
         let in_green = say(&mut green, "green").await;
         let (second, _second_life) = started().await;
         assert!(is_in(&in_green, &second));
@@ -1498,14 +1505,24 @@ for line in sys.stdin:
             tokio::task::yield_now().await;
         }
         let in_green = say(&mut green, "and green").await;
-        let (third, _third_life) = started().await;
+        let (third, mut third_life) = started().await;
         assert!(is_in(&in_green, &third));
 
-        // Nothing goes on with the previous account, and its process ends by itself.
+        // Nothing goes on with the previous account, and its processes end by themselves.
         client.sign_in_changed();
         let in_red = say(&mut red, "red again").await;
         let (fourth, _fourth_life) = started().await;
         assert!(is_in(&in_red, &fourth));
+        let in_green = say(&mut green, "green again").await;
+        assert!(is_in(&in_green, &fourth));
+        assert_eq!(third_life.next_line().await.unwrap(), None);
+
+        // The first one is slow to close its sessions. A stop waits until it has gone.
+        client.shutdown().await;
+        let first_runs = std::process::Command::new("kill")
+            .args(["-0", &first])
+            .status();
+        assert!(!first_runs.unwrap().success());
         assert_eq!(first_life.next_line().await.unwrap(), None);
     };
     let result = tokio::time::timeout(std::time::Duration::from_secs(30), run).await;

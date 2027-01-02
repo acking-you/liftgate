@@ -82,7 +82,7 @@ struct PendingSpawn {
     provider_id: String,
     launch_revision: String,
     invalidated: bool,
-    /// Gone once the spawn has ended, either way.
+    /// Gone once this call has ended, either way.
     ending: watch::Sender<()>,
 }
 
@@ -357,18 +357,6 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         let rev = launch_revision(profile, proxy);
         let key = profile.id.as_str();
 
-        // The first requests of an instance often come together. One of them starts it.
-        let other = {
-            let guard = lock_inner(&self.inner);
-            let mut pending = guard.pending.iter();
-            pending
-                .find(|p| p.provider_id == key && p.launch_revision == rev && !p.invalidated)
-                .map(|p| p.ending.subscribe())
-        };
-        if let Some(mut other) = other {
-            let _ = other.changed().await;
-        }
-
         let token = {
             let mut guard = lock_inner(&self.inner);
             if let Some(entry) = guard.instances.get(key)
@@ -389,6 +377,33 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         };
 
         let mut pending_guard = PendingSpawnGuard::new(&self.inner, token);
+        // The first requests of an instance often come together. The one that came first starts
+        // it. The others are registered as well, so an eviction reaches them while they wait.
+        loop {
+            let mut first = {
+                let guard = lock_inner(&self.inner);
+                let own = guard.pending.iter().find(|p| p.token == token);
+                if own.is_none_or(|own| own.invalidated) {
+                    return Err(AgyBackendResolveError::Invalidated {
+                        provider_id: key.to_owned(),
+                    });
+                }
+                if let Some(entry) = guard.instances.get(key)
+                    && entry.launch_revision == rev
+                {
+                    return Ok(Arc::clone(&entry.backend));
+                }
+                let same = guard
+                    .pending
+                    .iter()
+                    .filter(|p| p.provider_id == key && p.launch_revision == rev && !p.invalidated);
+                match same.min_by_key(|p| p.token) {
+                    Some(first) if first.token != token => first.ending.subscribe(),
+                    _ => break,
+                }
+            };
+            let _ = first.changed().await;
+        }
         let spawned = factory(
             profile.clone(),
             data_dir.map(Path::to_path_buf),
@@ -533,5 +548,57 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
             .map(|(_, entry)| entry.backend)
             .chain(self.client_workspace.iter().cloned())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Backend;
+    impl ManagedAgyBackend for Backend {}
+
+    /// Requests that come together start one process, and none of them brings back an instance
+    /// that was changed while it waited.
+    #[tokio::test]
+    async fn waiting_requests_share_a_start_and_its_eviction() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let (release, held) = watch::channel(false);
+        let factory: AgyBackendFactory<Backend, std::convert::Infallible> = {
+            let starts = Arc::clone(&starts);
+            Arc::new(move |_, _, _| {
+                starts.fetch_add(1, Ordering::Relaxed);
+                let mut held = held.clone();
+                Box::pin(async move {
+                    let _ = held.wait_for(|go| *go).await;
+                    Ok(Arc::new(Backend))
+                })
+            })
+        };
+        let pool = AgyBackendPool::with_factory(Arc::new(Backend), factory);
+        let profile = ProviderProfileConfig::builtin(
+            ProviderId::try_new("agy-2").unwrap(),
+            liftgate_types::provider::ProviderDriverKind::AgyAcp,
+        );
+        let request = || pool.resolve(&profile, None, None);
+
+        let (first, second, ()) = tokio::join!(request(), request(), async {
+            tokio::task::yield_now().await;
+            assert!(pool.evict("agy-2").is_none());
+            release.send_replace(true);
+        });
+        for refused in [first, second] {
+            assert!(matches!(
+                refused,
+                Err(AgyBackendResolveError::Invalidated { .. })
+            ));
+        }
+        assert!(pool.cached_backend("agy-2").is_none());
+        assert_eq!(starts.load(Ordering::Relaxed), 1);
+
+        let (first, second) = tokio::join!(request(), request());
+        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+        assert_eq!(starts.load(Ordering::Relaxed), 2);
     }
 }
