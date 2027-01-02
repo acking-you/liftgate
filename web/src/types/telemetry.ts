@@ -661,6 +661,9 @@ export interface TaskSnapshot {
   finished_at_unix_ms: number | null;
   elapsed_ms: number;
   ttft_ms?: number | null;
+  first_summary_ms?: number | null;
+  first_text_ms?: number | null;
+  first_tool_ms?: number | null;
   thought_chars: number;
   output_chars: number;
   client_tool_calls: string[];

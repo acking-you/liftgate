@@ -622,8 +622,27 @@ impl Session {
         &self.id
     }
 
-    pub fn target(&self, model: &str) {
-        self.store.edit(&self.id, |r| r.model = model.to_owned());
+    pub fn target(
+        &self,
+        model: &str,
+        auxiliary: Option<liftgate_types::canonical::AuxiliaryTaskKind>,
+    ) {
+        use liftgate_types::canonical::AuxiliaryTaskKind;
+        self.store.edit(&self.id, |r| {
+            if auxiliary == Some(AuxiliaryTaskKind::AwayRecapOrSuggestion) && r.model != model {
+                r.recap_for_model = Some(std::mem::replace(&mut r.model, model.to_owned()));
+            } else {
+                r.model = model.to_owned();
+            }
+        });
+    }
+
+    pub fn first_tool(&self) {
+        self.store.edit(&self.id, |r| {
+            r.transfer
+                .first_tool_ms
+                .get_or_insert(now().saturating_sub(r.created_ms));
+        });
     }
 
     /// First forwarded event per kind. Never persist a summary or response.

@@ -325,6 +325,12 @@ if first.startswith("summary check "):
         answer("msg","Public summary.")
         answer("msg","Public summary.")
         if mode=="visible":
+            # A second public block starts at index zero in a separate
+            # record. A later snapshot repeats both at new positions.
+            answer("msg"," More detail.")
+            line(type="assistant",message=dict(id="msg",content=[
+                dict(type="thinking",thinking=" More detail."),
+                dict(type="thinking",thinking="Public summary.")]))
             # A buffered response cannot acknowledge the summary before
             # the CLI is allowed to produce the answer.
             marker=root/"summary-seen"

@@ -2080,7 +2080,7 @@ impl Fixture {
                 }
                 if mode == "visible"
                     && !confirmed
-                    && String::from_utf8_lossy(&bytes).contains("Public summary.")
+                    && String::from_utf8_lossy(&bytes).contains(" More detail.")
                 {
                     assert!(!String::from_utf8_lossy(&bytes).contains("Final text."));
                     std::fs::write(self.tmp.path().join("summary-seen"), b"ok").unwrap();
@@ -2134,13 +2134,21 @@ impl Fixture {
                     "Final text."
                 } else if late {
                     "Final text.Public summary."
+                } else if mode == "visible" {
+                    "Public summary. More detail.Final text."
                 } else {
                     "Public summary.Final text."
                 },
                 "responses={responses} mode={mode}: {raw} {}",
                 self.failure()
             );
-            assert_eq!(summary_count, usize::from(expected));
+            if mode == "visible" {
+                // One or two frames depending on how the CLI batches writes.
+                assert!((1..=2).contains(&summary_count));
+                assert!(confirmed);
+            } else {
+                assert_eq!(summary_count, usize::from(expected));
+            }
             if late && expected {
                 if responses {
                     assert!(

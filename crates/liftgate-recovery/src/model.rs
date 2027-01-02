@@ -330,6 +330,8 @@ pub struct Transfer {
     pub first_summary_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_text_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_tool_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_source: Option<SummarySource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -386,6 +388,10 @@ pub struct Record {
     pub requested_model: String,
     pub instance: String,
     pub model: String,
+    /// Exact incoming wire model when a recap uses the instance's fast model.
+    /// Keep it separate from the caller's original model and the resolved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap_for_model: Option<String>,
     pub protocol: String,
     pub stage: Stage,
     pub failed_stage: Option<Stage>,
@@ -484,6 +490,7 @@ impl Turn<'_> {
             requested_model: link.map_or(self.model, |l| &l.requested_model).to_owned(),
             instance: self.instance.to_owned(),
             model: self.model.to_owned(),
+            recap_for_model: None,
             protocol: self.protocol.to_owned(),
             stage: Stage::Fresh,
             failed_stage: None,

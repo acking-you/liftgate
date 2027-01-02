@@ -1,3 +1,4 @@
+import { firstOutputLabel } from "@/lib/taskOutput";
 import { TaskTokens, TokenBreakdown } from "@/components/TokenBreakdown";
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
@@ -126,7 +127,7 @@ function InFlight({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex flex-wrap items-center gap-1.5">
-          <PhasePill phase={task.phase} />
+          <PhasePill task={task} />
           {task.harness_profile && <HarnessBadge id={task.harness_profile} className="text-[12px] text-fg-2" />}
           {probe && <Tag>{m.overview.probeTag}</Tag>}
           <Tag>{protocolPath(task.protocol)}</Tag>
@@ -782,7 +783,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                         <div className="mt-1 flex flex-wrap items-center gap-1 empty:hidden">
                           <TransportBadge transport={task.tool_transport} />
                           {probeTasks.has(task.task_id) && <Tag>{t.probeTag}</Tag>}
-                          {task.phase !== "completed" && <PhasePill phase={task.phase} />}
+                          {task.phase !== "completed" && <PhasePill task={task} />}
                           <ToolOutcome counts={toolOutcome} />
                           <TaskActivity
                             task={task}
@@ -803,6 +804,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                       </td>
                       <td className="num" data-label="TTFT" title={t.sheet.ttft}>
                         <Latency ms={task.ttft_ms} kind="ttft" />
+                        <span className="block text-[11px] font-normal text-fg-3 empty:hidden">{firstOutputLabel(task, m)}</span>
                       </td>
                       <td className="num" data-label={t.col.elapsed}>
                         <Latency ms={task.elapsed_ms} kind="elapsed" />
