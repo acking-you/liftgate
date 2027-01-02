@@ -670,7 +670,7 @@ where
             StatefulCheckout::ExternalToolHistory | StatefulCheckout::ExpiredToolHistory(_) => {
                 session.classify(Stage::P2)
             }
-            StatefulCheckout::Rejected(_) => session.fail(Failure::InvalidBatch),
+            StatefulCheckout::Rejected(why) => session.reject_tool_turn(why),
             _ => {}
         }
     }
@@ -682,7 +682,7 @@ where
         StatefulCheckout::Rejected(reason) => {
             return Err(StatefulRpcError::Upstream {
                 kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure::InvalidRequest,
-                message: reason.to_owned(),
+                message: reason.public_message().to_owned(),
                 refusal: None,
             });
         }

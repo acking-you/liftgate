@@ -1621,6 +1621,7 @@ impl Fixture {
 
     async fn rolling_tool_images(&self, request: impl AsyncFn(&str, &str, &str, &str) -> String) {
         use liftgate_recovery::{Method, Record, Stage};
+        use liftgate_types::canonical::ToolMatchFailure as Why;
         let registry = self.telemetry.provider_registry();
         registry.stateful_pool().evict_all();
         let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}});
@@ -1649,8 +1650,14 @@ impl Fixture {
             let mut link = json!({"usage_id":usage(i),"scope":"5".repeat(64),
                 "ownership":"verified","source":if i==0{"grok"}else{"liftgate"},
                 "source_usage_id":usage(if i==0{37}else{i-1}),"requested_model":"claude-opus-5-6",
-                "image_history":{"full":proof(i+1),"parent":proof(i),"messages":3+i*2,"input":56+i,"retained":10}});
+                "image_history":{"full":proof(i+1),"parent":proof(i),"messages":3+i*2,"input":56+i,"retained":if i==2 {9}else{10}}});
             if i == 1 {
+                let reason = |n: usize| {
+                    registry
+                        .recovery()
+                        .detail(&format!("{:032x}", n + 100))
+                        .and_then(|r| r.transfer.tool_match_failure)
+                };
                 for (j, (field, v)) in [
                     ("/scope", json!("4".repeat(64))),
                     ("/source_usage_id", json!(usage(10))),
@@ -1667,7 +1674,37 @@ impl Fixture {
                     *bad.pointer_mut(field).unwrap() = v;
                     let refused = send(20 + j, &bad, &body).await;
                     assert!(!refused.starts_with("HTTP/1.1 200"), "{field}");
+                    let expected = match field {
+                        "/image_history/parent" => Some(Why::ParentMismatch),
+                        "/image_history/input" => Some(Why::ImageCount),
+                        "/image_history" => Some(Why::ProofMissing),
+                        "/source_usage_id" => Some(Why::IssuerMismatch),
+                        _ => None,
+                    };
+                    if expected.is_some() {
+                        assert_eq!(reason(20 + j), expected, "{field}");
+                    }
                 }
+                // The original history digest ends before the assistant.
+                // Even when the stamped prefix and IDs match, recompute the
+                // tool arguments from the actual body and keep the waiter.
+                let mut changed = body.clone();
+                let call = changed["messages"][3]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|part| part["type"] == "tool_use")
+                    .unwrap();
+                call["input"]["n"] = json!(901);
+                assert!(send(42, &link, &changed).await.starts_with("HTTP/1.1 400"));
+                assert_eq!(reason(42), Some(Why::BatchChanged));
+                let mut extra = body.clone();
+                extra["messages"][4]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"text","text":"different task"}));
+                assert!(send(43, &link, &extra).await.starts_with("HTTP/1.1 400"));
+                assert_eq!(reason(43), Some(Why::NotResultsOnly));
                 let mut duplicate = body.clone();
                 let replies = duplicate["messages"][4]["content"].as_array_mut().unwrap();
                 replies.push(replies[0].clone());
@@ -1676,6 +1713,12 @@ impl Fixture {
                         .await
                         .starts_with("HTTP/1.1 200")
                 );
+            }
+            if i > 0 {
+                // Messages clients move their cache breakpoint to the
+                // latest block when appending a screenshot.
+                body["messages"][2 + i * 2]["content"][0]["cache_control"] =
+                    json!({"type":"ephemeral"});
             }
             let response = send(i, &link, &body).await;
             assert!(
@@ -1709,7 +1752,7 @@ impl Fixture {
                         t.reader_calls,
                         t.prepared_count
                     ),
-                    (Stage::P0, Method::LiveTool, 1, 1, 0, 1)
+                    (Stage::P0, Method::LiveTool, i, 1, 0, 1)
                 );
             }
             if i == 2 {
@@ -1718,6 +1761,12 @@ impl Fixture {
                 assert!(!send(46, &link, &body).await.starts_with("HTTP/1.1 200"));
                 break;
             }
+            if i > 0 {
+                body["messages"][2 + i * 2]["content"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("cache_control");
+            }
             let parts = &answer["content"];
             let call = parts
                 .as_array()
@@ -1725,10 +1774,14 @@ impl Fixture {
                 .iter()
                 .find(|x| x["type"] == "tool_use")
                 .unwrap();
-            body["messages"][0]["content"]
-                .as_array_mut()
-                .unwrap()
-                .remove(1);
+            // Simulate a byte budget that drops two older images on
+            // the second continuation, even though just one was added.
+            for _ in 0..=i {
+                body["messages"][0]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(1);
+            }
             body["messages"].as_array_mut().unwrap().extend([
                 json!({"role":"assistant","content":parts}),
                 json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call["id"],"content":[{"type":"text","text":format!("result-{}",400+i)},image]}]})

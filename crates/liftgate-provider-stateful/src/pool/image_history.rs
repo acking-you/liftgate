@@ -4,7 +4,7 @@
 use super::{ConversationHashes, PooledDialectSession, StatefulDialect};
 use liftgate_types::canonical::{
     CanonicalMessage, CanonicalPart, CanonicalRole, NormalizedTurnRequest, RecoveryLink,
-    normalize_tool_call_stem,
+    ToolMatchFailure, normalize_tool_call_stem,
 };
 use std::collections::HashSet;
 
@@ -66,37 +66,52 @@ impl Pending {
         hashes: &ConversationHashes,
         session: &PooledDialectSession,
         supplied: &HashSet<&str>,
-    ) -> Option<usize> {
-        let link = request.recovery.as_ref()?;
-        let h = link.image_history.as_ref()?;
+        batch: Option<liftgate_types::session_key::ConversationHash>,
+    ) -> Result<usize, ToolMatchFailure> {
+        use ToolMatchFailure as Why;
+        let link = request.recovery.as_ref().ok_or(Why::ProofMissing)?;
+        let h = link.image_history.as_ref().ok_or(Why::ProofMissing)?;
         if link.source != "liftgate"
             || link.ownership != "verified"
             || link.source_usage_id.as_deref() != Some(self.usage.as_str())
             || link.usage_id == self.usage
             || link.scope != self.scope
-            || h.parent.as_deref() != Some(self.full.as_str())
-            || self.messages.checked_add(2) != Some(h.messages)
-            || h.messages != messages.len()
+            || request.auxiliary_task.is_some()
+            || request.referenced_scope.is_some()
+        {
+            return Err(Why::IssuerMismatch);
+        }
+        if h.parent.as_deref() != Some(self.full.as_str()) {
+            return Err(Why::ParentMismatch);
+        }
+        // Count ingress messages against ingress messages. Normalization can
+        // remove a developer-only message. Independently require exactly
+        // one new canonical message after the live assistant's boundary.
+        if self.messages.checked_add(2) != Some(h.messages)
             || hashes.end(session.conversation_len).checked_add(1) != Some(messages.len())
         {
-            return None;
+            return Err(Why::HistoryLength);
         }
         let [.., assistant, user] = messages else {
-            return None;
+            return Err(Why::HistoryLength);
         };
-        if assistant.role != CanonicalRole::Assistant || user.role != CanonicalRole::User {
-            return None;
+        if assistant.role != CanonicalRole::Assistant
+            || user.role != CanonicalRole::User
+            || batch.is_none()
+            || batch != session.waiting_batch
+        {
+            return Err(Why::BatchChanged);
         }
         let mut calls = HashSet::new();
         for part in &assistant.parts {
             if let CanonicalPart::ToolCall { call_id, .. } = part
                 && !calls.insert(normalize_tool_call_stem(call_id))
             {
-                return None;
+                return Err(Why::BatchChanged);
             }
         }
         if calls != *supplied {
-            return None;
+            return Err(Why::BatchChanged);
         }
         let mut added = 0;
         for part in &user.parts {
@@ -108,13 +123,22 @@ impl Pending {
                 } => added += 1,
                 // A changed instruction or an unrelated attachment must
                 // never be mistaken for a screenshot from a pending tool.
-                _ => return None,
+                _ => return Err(Why::NotResultsOnly),
             }
         }
-        if added == 0 || self.input.checked_add(added) != Some(h.input) || added > h.retained {
-            return None;
+        if self.input.checked_add(added) != Some(h.input) || added > h.retained {
+            return Err(Why::ImageCount);
         }
-        let removed = self.retained.checked_add(added)?.checked_sub(h.retained)?;
-        (removed > 0 && removed <= added).then_some(removed)
+        // The byte budget can evict more than one old image, even if
+        // only text was added. Never account for a new attachment as old.
+        let removed = self
+            .retained
+            .checked_add(added)
+            .and_then(|available| available.checked_sub(h.retained))
+            .ok_or(Why::ImageCount)?;
+        if removed == 0 {
+            return Err(Why::PrefixChanged);
+        }
+        Ok(removed)
     }
 }

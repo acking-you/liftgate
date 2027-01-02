@@ -12,6 +12,7 @@ export interface RecoveryPolicy {
 
 export type Stage = "P0" | "P1" | "P2" | "P3" | "fresh";
 export interface RecoveryTransfer {
+  tool_match_failure?: string;
   method?: "direct" | "live_tool" | "live_prefix" | "native_resume" | "transcript_fork" | "inline_history" | "reader";
   reuse?: "first_turn" | "awaiting_tool" | "exact_prefix" | "verified_checkpoint" | "no_checkpoint" | "ambiguous" | "foreign_results" | "no_text_boundary" | "large_delta";
   matched_messages?: number;

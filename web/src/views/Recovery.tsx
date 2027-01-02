@@ -31,6 +31,21 @@ const source = (key: string, l: L) => ({grok: "Grok", kiro: "Kiro", liftgate: "L
 const tone = (r: Recovery): Tone => r.failure ? "err" : r.status === "completed" ? "ok" : r.status === "waiting" ? "warn" : "accent";
 function failure(code: string, l: L) {
   const labels: Record<string, string> = {
+    no_waiter: l("当前会话没有匹配的待回传工具", "No matching tool is waiting in this session"),
+    model_changed: l("目标模型已变化", "Target model changed"),
+    instructions_changed: l("会话指令已变化", "Session instructions changed"),
+    response_mismatch: l("上一条响应未匹配", "Previous response did not match"),
+    prefix_changed: l("会话历史前缀不一致", "Conversation prefix changed"),
+    proof_missing: l("缺少裁剪前的历史校验信息", "Original image history proof missing"),
+    issuer_mismatch: l("未验证原工具调用的来源", "Original tool issuer not verified"),
+    parent_mismatch: l("裁剪前的历史内容已变化", "Original history changed before pruning"),
+    history_length: l("历史轮数或新增消息数不符", "Unexpected history or delta length"),
+    batch_changed: l("工具名称、参数或调用 ID 不符", "Tool names, arguments or IDs changed"),
+    not_results_only: l("工具回传混入了其他内容", "Tool results include unrelated content"),
+    image_count: l("图片数量与裁剪记录不符", "Image count does not match pruning record"),
+    duplicate_result: l("同一个工具结果重复回传", "Duplicate tool result"),
+    incomplete_batch: l("工具结果与待回传批次不完整匹配", "Tool results do not cover the pending batch"),
+    ambiguous_turn: l("多个等待中的会话同时匹配", "Multiple waiting sessions match"),
     instance_busy: l("实例繁忙，未提交请求", "Instance busy, no submission"),
     five_hour_limit: l("5 小时额度已耗尽，未提交请求", "5-hour limit reached, no submission"),
     seven_day_limit: l("7 天额度已耗尽，未提交请求", "7-day limit reached, no submission"),
@@ -181,7 +196,7 @@ function Inspector({ row, busy, onRelease, l }: { row: Recovery; busy: boolean; 
       <strong>{row.stage === "fresh" ? "" : row.stage} {path[row.stage]}</strong>
       <span className="lg-num">{formatDurationMs(row.elapsed_ms)}</span>
     </div>
-    {row.failure && <Note tone="err">{failure(row.failure, l)} · <code>{row.failure}</code></Note>}
+    {row.failure && <Note tone="err">{failure(row.transfer?.tool_match_failure ?? row.failure, l)} · <code>{row.transfer?.tool_match_failure ?? row.failure}</code></Note>}
     <Card title={l("请求关联", "Request links")}>
       <Metadata rows={[
         [l("恢复编号", "Recovery ID"), <Identifier value={row.id} />],
@@ -374,7 +389,7 @@ function Dashboard({ api, arg, navigate, l }: ViewProps & { api: RecoveryApi; l:
             <span className="lg-num lg-rc-when" title={when(r.created_ms)}>{formatSmartTime(r.created_ms)}<small>{r.id.slice(0,10)}</small></span>
             <span className="lg-rc-models" title={r.source_model ?? r.requested_model}><span>{r.source_model ?? source(r.source,l)} <ArrowRight /></span><strong>{r.model}</strong></span>
             <span className="lg-rc-path">{r.failed_stage && r.failed_stage !== "fresh" ? r.failed_stage + " → " : ""}{r.stage === "fresh" ? stagesText.fresh : r.stage}</span>
-            <span className="lg-rc-state"><Pill tone={tone(r)} title={r.failure ? failure(r.failure,l) : undefined}>{state(r,l)}</Pill>{r.failure && <small>{failure(r.failure,l)}</small>}</span>
+            <span className="lg-rc-state"><Pill tone={tone(r)} title={r.failure ? failure(r.transfer?.tool_match_failure ?? r.failure,l) : undefined}>{state(r,l)}</Pill>{r.failure && <small>{failure(r.transfer?.tool_match_failure ?? r.failure,l)}</small>}</span>
             <span className="lg-num lg-rc-count">{r.messages} / {r.calls}</span>
             <span className="lg-num lg-rc-time">{formatDurationMs(r.elapsed_ms)}</span>
             <span className="lg-rc-files">{files(r,l)}{r.file_bytes>0 && <small>{formatBytes(r.file_bytes)}</small>}</span>

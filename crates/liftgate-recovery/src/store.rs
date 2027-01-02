@@ -1,7 +1,7 @@
 use crate::disk::Disk;
 use crate::history::{Delivery, History};
 use crate::model::*;
-use liftgate_types::canonical::{CanonicalPart, normalize_tool_call_stem};
+use liftgate_types::canonical::{CanonicalPart, ToolMatchFailure, normalize_tool_call_stem};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -788,9 +788,23 @@ impl Session {
     }
 
     pub fn fail_with_reset(&self, why: Failure, quota_reset_ms: Option<u64>) {
+        self.fail_with_details(why, quota_reset_ms, None);
+    }
+
+    pub fn reject_tool_turn(&self, why: ToolMatchFailure) {
+        self.fail_with_details(Failure::InvalidBatch, None, Some(why));
+    }
+
+    fn fail_with_details(
+        &self,
+        why: Failure,
+        quota_reset_ms: Option<u64>,
+        tool_match_failure: Option<ToolMatchFailure>,
+    ) {
         self.reader.revoke();
         self.store.edit(&self.id, |r| {
             if r.protected() {
+                r.transfer.tool_match_failure = tool_match_failure;
                 r.transfer.quota_reset_ms = quota_reset_ms;
                 r.failed(why, now());
             }
