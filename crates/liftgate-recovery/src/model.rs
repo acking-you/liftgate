@@ -306,6 +306,7 @@ pub enum Reuse {
     #[default]
     FirstTurn,
     AwaitingTool,
+    CompactedTool,
     ExactPrefix,
     VerifiedCheckpoint,
     NoCheckpoint,

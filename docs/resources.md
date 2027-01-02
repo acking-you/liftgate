@@ -54,6 +54,7 @@ the process.
 | `idle_session_secs` | 90 | 300 | 2700 | Seconds before idle sessions qualify for cleanup |
 | `claude_slots` | 0 | 0 | 0 | Zero keeps the Claude Code defaults of 2 PTYs per instance and 4 per gateway. Values 1–16 set both ceilings, subject to the worker and turn budgets |
 | `claude_idle_secs` | 0 | 0 | 0 | Zero keeps the normal 2700 s idle and 585 s tool wait limits. Values 1–2700 shorten both limits and start a timer when a PTY is parked. Active turns are exempt |
+| `claude_tool_wait_secs` | 0 | 0 | 0 | Zero follows the existing idle policy. Values 1–585 set a separate deadline for pending client tools. For example, use 150 to allow a tool to run longer than a 60-second idle timeout |
 | `park_idle_worker` | true | true | false | Release a worker once active, idle and suspended sessions have cleared |
 | `process_per_session` | false | true | true | Pass `--process-per-session` to agy |
 | `lazy_workers` | true | true | false | Start agy on the first catalog query or turn |

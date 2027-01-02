@@ -8,6 +8,7 @@ use liftgate_types::canonical::{
 };
 use std::collections::HashSet;
 
+#[derive(Clone)]
 pub(super) struct Pending {
     usage: String,
     scope: String,
@@ -64,7 +65,7 @@ impl Pending {
         request: &NormalizedTurnRequest,
         messages: &[CanonicalMessage],
         hashes: &ConversationHashes,
-        session: &PooledDialectSession,
+        expected: (usize, Option<liftgate_types::session_key::ConversationHash>),
         supplied: &HashSet<&str>,
         batch: Option<liftgate_types::session_key::ConversationHash>,
     ) -> Result<usize, ToolMatchFailure> {
@@ -88,7 +89,7 @@ impl Pending {
         // remove a developer-only message. Independently require exactly
         // one new canonical message after the live assistant's boundary.
         if self.messages.checked_add(2) != Some(h.messages)
-            || hashes.end(session.conversation_len).checked_add(1) != Some(messages.len())
+            || hashes.end(expected.0).checked_add(1) != Some(messages.len())
         {
             return Err(Why::HistoryLength);
         }
@@ -98,7 +99,7 @@ impl Pending {
         if assistant.role != CanonicalRole::Assistant
             || user.role != CanonicalRole::User
             || batch.is_none()
-            || batch != session.waiting_batch
+            || batch != expected.1
         {
             return Err(Why::BatchChanged);
         }

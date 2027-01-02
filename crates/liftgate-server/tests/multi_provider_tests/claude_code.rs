@@ -415,7 +415,13 @@ impl Fixture {
                 _ => {}
             }
         }
-        let request = body(json!("after reclaim"), previous);
+        let request = body(
+            json!([
+                {"role":"user","content":"additional context after idle"},
+                {"role":"user","content":"after reclaim"}
+            ]),
+            previous,
+        );
         let result = self.lookup_reply(&request).await;
         let (status, restored) = api(&self.router, "POST", uri, None, Some(result)).await;
         assert_eq!(status, StatusCode::OK, "{restored} {}", self.failure());
@@ -1518,11 +1524,17 @@ impl Fixture {
         // CC can send a compacted conversation while the original MCP
         // call is waiting, or just after its PTY was reaped. A marker
         // without the exact original batch must never consume either.
-        for (base, expired) in [(10, false), (20, true)] {
+        for (base, expired) in [(10, false), (20, true), (30, false)] {
+            pool.configure_claude_timeouts(5, 60, 150);
             let mut old: Vec<_> = (0..12)
                 .map(|i| json!({"role":"user","content":format!("prior context {base} step {i}")}))
                 .collect();
-            old.push(json!({"role":"user","content":"late client tool before compact"}));
+            let before = if base == 30 {
+                "late client tool before compact with notes"
+            } else {
+                "late client tool before compact"
+            };
+            old.push(json!({"role":"user","content":before}));
             body["messages"] = json!(old);
             let start = send(base, "6", &body).await;
             assert!(
@@ -1535,13 +1547,16 @@ impl Fixture {
             let id = native["content"][0]["id"].as_str().unwrap();
             let status = || self.telemetry.tool_call_detail(id).unwrap().record.status;
             assert_eq!(status(), ToolCallStatus::Pending);
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(121)).await;
+            pool.evict_expired();
+            assert_eq!(status(), ToolCallStatus::Pending);
             if expired {
-                tokio::time::pause();
-                tokio::time::advance(std::time::Duration::from_secs(69)).await;
+                tokio::time::advance(std::time::Duration::from_secs(30)).await;
                 pool.evict_expired();
-                tokio::time::resume();
                 assert_eq!(status(), ToolCallStatus::Abandoned);
             }
+            tokio::time::resume();
             body["messages"] = json!([
                 {"role":"user","content":"This session is being continued from a previous conversation that ran out of context.\nSummary: late client tool"},
                 {"role":"assistant","content":native["content"]},
@@ -1568,6 +1583,37 @@ impl Fixture {
                     .await
                     .starts_with("HTTP/1.1 400")
             );
+            if base == 30 {
+                let mut unrelated = body.clone();
+                unrelated["messages"][2]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type":"text","text":"another task"}));
+                assert!(
+                    send(base + 6, "6", &unrelated)
+                        .await
+                        .starts_with("HTTP/1.1 400")
+                );
+                body["messages"][0]["content"] = json!([
+                    {"type":"text","text":"<system-reminder>prior info</system-reminder>"},
+                    {"type":"text","text":"This session is being continued from a previous conversation that ran out of context.\nSummary: late client tool"}
+                ]);
+                body["messages"][2]["content"].as_array_mut().unwrap().push(json!({"type":"text","text":"<system-reminder>compact reminder</system-reminder>"}));
+                let messages = body["messages"].as_array_mut().unwrap();
+                messages.insert(
+                    1,
+                    json!({"role":"system","content":"prior project context"}),
+                );
+                messages.push(json!({"role":"system","content":[{"type":"text","text":"retained project note","cache_control":{"type":"ephemeral"}}]}));
+                let mut invalid = body.clone();
+                invalid["messages"][2]["content"][0]["input"]["n"] = json!(74);
+                assert!(
+                    send(base + 7, "6", &invalid)
+                        .await
+                        .starts_with("HTTP/1.1 400")
+                );
+                assert_eq!(status(), ToolCallStatus::Pending);
+            }
             let response = send(base + 4, "6", &body).await;
             assert!(
                 response.starts_with("HTTP/1.1 200") && response.contains("continued"),
@@ -1579,8 +1625,20 @@ impl Fixture {
             } else {
                 "\"stage\":\"P0\""
             }));
+            if !expired {
+                assert!(response.contains("\"reuse\":\"compacted_tool\""));
+            }
+            if base == 30 {
+                assert!(response.contains("notes received"));
+            }
             assert_eq!(status(), ToolCallStatus::Ok);
-            assert!(send(base + 5, "6", &body).await.starts_with("HTTP/1.1 400"));
+            let repeat = send(base + 5, "6", &body).await;
+            assert!(
+                repeat.starts_with("HTTP/1.1 400") && repeat.contains("already received"),
+                "{repeat}"
+            );
+            let foreign = send(base + 8, "7", &body).await;
+            assert!(foreign.starts_with("HTTP/1.1 400") && !foreign.contains("already received"));
         }
 
         // An unexpected PTY exit ends the wait even if no more requests or
@@ -1885,8 +1943,8 @@ impl Fixture {
         self.recovery_receipts(good).await;
         // The disconnect case and two isolated recap sessions each start
         // an independent PTY. Malformed recaps never launch one.
-        // Two tools with compacted histories, one requiring a new PTY.
-        assert_eq!(launches(), before + 12);
+        // Three compacted histories. Only the expired one needs a second PTY.
+        assert_eq!(launches(), before + 13);
         let registry = self.telemetry.provider_registry();
         let page = registry.recovery().page("P2", 0, 10);
         assert_eq!(page.stats.successful, imported + 8);

@@ -32,13 +32,14 @@ const tone = (r: Recovery): Tone => r.failure ? "err" : r.status === "completed"
 function failure(code: string, l: L) {
   const labels: Record<string, string> = {
     no_waiter: l("当前会话没有匹配的待回传工具", "No matching tool is waiting in this session"),
+    already_received: l("已接收这批工具结果，请从最新的助手回复继续", "Results already received. Continue from the latest assistant reply."),
     model_changed: l("目标模型已变化", "Target model changed"),
     instructions_changed: l("会话指令已变化", "Session instructions changed"),
     response_mismatch: l("上一条响应未匹配", "Previous response did not match"),
     prefix_changed: l("会话历史前缀不一致", "Conversation prefix changed"),
     proof_missing: l("缺少裁剪前的历史校验信息", "Original image history proof missing"),
     issuer_mismatch: l("未验证原工具调用的来源", "Original tool issuer not verified"),
-    parent_mismatch: l("裁剪前的历史内容已变化", "Original history changed before pruning"),
+    parent_mismatch: l("来源请求或裁剪前的历史不一致", "The issuing request or original history changed"),
     history_length: l("历史轮数或新增消息数不符", "Unexpected history or delta length"),
     batch_changed: l("工具名称、参数或调用 ID 不符", "Tool names, arguments or IDs changed"),
     not_results_only: l("工具回传混入了其他内容", "Tool results include unrelated content"),
@@ -124,6 +125,7 @@ function TransferInfo({ row, l }: { row: Recovery; l: L }) {
   const reasonsByKey = {
     first_turn: l("首次请求", "First request"),
     awaiting_tool: l("匹配等待中的工具调用", "Matched pending calls"),
+    compacted_tool: l("客户端压缩后，已核验原会话与工具批次", "Verified session and pending calls after client compaction"),
     exact_prefix: l("历史前缀一致", "Exact history prefix"),
     verified_checkpoint: l("已核验检查点", "Verified checkpoint"),
     no_checkpoint: l("无匹配检查点", "No matching checkpoint"),

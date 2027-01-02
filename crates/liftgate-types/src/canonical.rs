@@ -569,6 +569,7 @@ impl std::fmt::Debug for HistoryScope {
 #[serde(rename_all = "snake_case")]
 pub enum ToolMatchFailure {
     NoWaiter,
+    AlreadyReceived,
     ModelChanged,
     InstructionsChanged,
     ResponseMismatch,
@@ -591,6 +592,9 @@ impl ToolMatchFailure {
     pub const fn public_message(self) -> &'static str {
         match self {
             Self::DuplicateResult => "Duplicate Claude Code tool result",
+            Self::AlreadyReceived => {
+                "Claude Code already received this tool result batch. Continue from the latest assistant reply."
+            }
             Self::IncompleteBatch => {
                 "Send exactly one result for every outstanding Claude Code tool call in this batch. The original turn is still waiting"
             }

@@ -506,7 +506,11 @@ impl ProviderRuntimeRegistry {
             stateful_pool: {
                 let pool = StatefulSessionPool::default();
                 let budget = liftgate_resource_budget::limits();
-                pool.configure_claude(budget.claude_slots, budget.claude_idle_secs);
+                pool.configure_claude_timeouts(
+                    budget.claude_slots,
+                    budget.claude_idle_secs,
+                    budget.claude_tool_wait_secs,
+                );
                 pool
             },
             recovery: Default::default(),

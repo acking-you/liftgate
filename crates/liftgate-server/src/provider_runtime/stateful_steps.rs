@@ -689,6 +689,7 @@ where
         StatefulCheckout::ResumedSuspended {
             mut session,
             delta_start,
+            compacted,
             mail_reply,
         } => {
             let idle_ms =
@@ -700,7 +701,11 @@ where
             let prepared = if let Some(trace) = recovery {
                 let mut transfer = claude_input::plan(delta_slice, Trigger::Live);
                 transfer.method = RecoveryMethod::LiveTool;
-                transfer.reuse = Reuse::AwaitingTool;
+                transfer.reuse = if compacted {
+                    Reuse::CompactedTool
+                } else {
+                    Reuse::AwaitingTool
+                };
                 transfer.pruned_prefix_images = session.pruned_prefix_images();
                 transfer.matched_messages = delta_start;
                 if let liftgate_provider_stateful::adapters::DialectSessionHandle::ClaudeCode {
@@ -1310,6 +1315,7 @@ where
                 })
                 .await
                 .map_err(|e| claude::failure(e.into()))?;
+                let mut resume_start = None;
                 let resume = (req.auxiliary_task.is_none() || auxiliary_history).then(|| {
                     if auxiliary_history {
                         // Allow an isolated transcript fork, with no lookup
@@ -1325,15 +1331,33 @@ where
                         )
                         .scoped(req.recovery.as_ref().map(|r| r.scope.as_str()));
                     }
-                    let prefix = match req.messages.split_last() {
-                        Some((last, prior))
-                            if last.role == CanonicalRole::User
-                                && prior
-                                    .last()
-                                    .is_some_and(|m| m.role == CanonicalRole::Assistant)
-                                && conv_msgs.len() > 1
-                                && conv_msgs.last() == Some(last) =>
-                        {
+                    // A caller can append a reminder, a new user message and
+                    // images before the PTY is reopened. Match the completed
+                    // boundary, then submit the entire verified suffix once.
+                    // Pending tools require their own live or retired proof.
+                    let prefix = req
+                        .messages
+                        .iter()
+                        .rposition(|m| m.role == CanonicalRole::Assistant)
+                        .and_then(|last| {
+                            let (prior, tail) = req.messages.split_at(last + 1);
+                            if tail.is_empty()
+                                || conv_msgs.len() <= tail.len()
+                                || !conv_msgs.ends_with(tail)
+                                || tail.iter().flat_map(|m| &m.parts).any(|part| {
+                                    !matches!(
+                                        part,
+                                        CanonicalPart::Text(_)
+                                            | CanonicalPart::ImageBase64 {
+                                                in_tool_result: false,
+                                                ..
+                                            }
+                                    )
+                                })
+                            {
+                                return None;
+                            }
+                            resume_start = Some(conv_msgs.len() - tail.len());
                             Some(hash_conversation_state(
                                 None,
                                 &req.client_tools,
@@ -1341,9 +1365,7 @@ where
                                 model_id,
                                 prior,
                             ))
-                        }
-                        _ => None,
-                    };
+                        });
                     liftgate_claude_tui::ResumeKey::new(
                         provider_id,
                         req.codex_thread.as_deref(),
@@ -1410,7 +1432,7 @@ where
                         return Err(reject_import(Failure::ScopeConflict));
                     }
                     session.classify(Stage::P1);
-                    start = conv_msgs.len().saturating_sub(1);
+                    start = resume_start.unwrap_or_else(|| conv_msgs.len().saturating_sub(1));
                     cold_attempt.store(false, Ordering::Relaxed);
                 }
                 let active = shared_mcp_handle

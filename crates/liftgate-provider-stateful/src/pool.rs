@@ -163,6 +163,8 @@ pub enum StatefulCheckout {
         session: Box<PooledDialectSession>,
         mail_reply: Option<CanonicalMessage>,
         delta_start: usize,
+        /// The client replaced old messages with a verified CC summary.
+        compacted: bool,
     },
     /// Reuses an idle warm session at a turn boundary, sending only new messages from `delta_start`.
     WarmIdle {
@@ -379,17 +381,17 @@ impl StatefulSessionPool {
             .flatten();
         // Hash only the immediate assistant batch and do so outside the
         // pool mutex. An image proof alone never authorizes a tool call.
-        let batch = match conv_msgs {
-            [.., assistant, _]
-                if dialect == StatefulDialect::ClaudeCode
-                    && request
-                        .recovery
-                        .as_ref()
-                        .is_some_and(|l| l.image_history.is_some()) =>
-            {
-                liftgate_types::session_key::pending_tool_digest(assistant)
-            }
-            _ => None,
+        let batch = if dialect == StatefulDialect::ClaudeCode
+            && request.recovery.as_ref().is_some_and(|l| {
+                l.image_history.is_some() || l.source == "liftgate" && l.ownership == "verified"
+            }) {
+            conv_msgs
+                .iter()
+                .rev()
+                .find(|m| m.role == CanonicalRole::Assistant)
+                .and_then(liftgate_types::session_key::pending_tool_digest)
+        } else {
+            None
         };
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
@@ -464,18 +466,34 @@ impl StatefulSessionPool {
                             failure = Why::ResponseMismatch;
                             return None;
                         }
-                        return Some((idx, 0, delta));
+                        return Some((idx, 0, delta, false));
                     }
                     if conv_hashes
                         .after(entry.conversation_len, entry.conversation_hash)
                         .is_some()
                     {
-                        return Some((idx, 0, delta));
+                        return Some((idx, 0, delta, false));
                     }
-                    if let Some(start) = compact.as_ref().and_then(|c| c.live(conv_hashes, entry))
-                        && completed_batch(conv_msgs, &supplied, true)
+                    if let Some(c) = &compact
+                        && conv_hashes.len() < entry.conversation_len
                     {
-                        return Some((idx, 0, start));
+                        if entry.tools_fingerprint != tools_fingerprint {
+                            failure = Why::InstructionsChanged;
+                            return None;
+                        }
+                        return match c.live(entry) {
+                            Ok(start) if completed_batch(conv_msgs, &supplied, true) => {
+                                Some((idx, 0, start, true))
+                            }
+                            Ok(_) => {
+                                failure = Why::BatchChanged;
+                                None
+                            }
+                            Err(why) => {
+                                failure = why;
+                                None
+                            }
+                        };
                     }
                     let Some(history) = entry.image_history.as_ref() else {
                         failure = Why::PrefixChanged;
@@ -485,18 +503,18 @@ impl StatefulSessionPool {
                         request,
                         conv_msgs,
                         conv_hashes,
-                        entry,
+                        (entry.conversation_len, entry.waiting_batch),
                         &supplied,
                         batch,
                     ) {
-                        Ok(n) => Some((idx, n, delta)),
+                        Ok(n) => Some((idx, n, delta, false)),
                         Err(why) => {
                             failure = why;
                             None
                         }
                     }
                 });
-                let Some((idx, removed, delta_start)) = candidates.next() else {
+                let Some((idx, removed, delta_start, compacted)) = candidates.next() else {
                     let eligible = !waiting
                         && previous_response_id.is_none()
                         && request.auxiliary_task.is_none()
@@ -506,11 +524,16 @@ impl StatefulSessionPool {
                         if !native {
                             return StatefulCheckout::ExternalToolHistory;
                         }
-                        if let Some(claim) =
-                            guard
-                                .retired
-                                .claim(&lookup, conv_hashes, &supplied, compact.as_ref())
-                        {
+                        if guard.retired.received(&lookup, batch) {
+                            return StatefulCheckout::Rejected(Why::AlreadyReceived);
+                        }
+                        if let Some(claim) = guard.retired.claim(
+                            &lookup,
+                            conv_hashes,
+                            &supplied,
+                            compact.as_ref(),
+                            batch,
+                        ) {
                             return StatefulCheckout::ExpiredToolHistory(claim);
                         }
                     }
@@ -530,9 +553,11 @@ impl StatefulSessionPool {
                     return StatefulCheckout::Rejected(Why::IncompleteBatch);
                 }
                 if let Some(mut session) = guard.entries.remove(idx) {
+                    guard.retired.record_receipt(&session);
                     session.pruned_prefix_images = removed;
                     return StatefulCheckout::ResumedSuspended {
                         delta_start,
+                        compacted,
                         session,
                         mail_reply: None,
                     };
@@ -557,6 +582,7 @@ impl StatefulSessionPool {
             return StatefulCheckout::ResumedSuspended {
                 session,
                 delta_start,
+                compacted: false,
                 mail_reply: None,
             };
         }
@@ -581,6 +607,7 @@ impl StatefulSessionPool {
                 mail_reply: Some(mail.reply(id)),
                 session,
                 delta_start,
+                compacted: false,
             };
         }
 
