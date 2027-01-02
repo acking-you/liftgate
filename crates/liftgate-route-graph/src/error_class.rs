@@ -118,6 +118,13 @@ impl ErrorClass {
         }
     }
 
+    /// A failure that lasts for hours, or until someone signs in: a session on the instance
+    /// gains nothing from asking it again.
+    #[must_use]
+    pub const fn outlasts_session(self) -> bool {
+        matches!(self, Self::QuotaExhausted | Self::AuthFailed)
+    }
+
     /// A failure that keeps the instance from serving new sessions for a while even where no
     /// stage takes the request over: new sessions then start elsewhere when they can.
     #[must_use]

@@ -45,7 +45,9 @@ At most 64 nodes, 4 levels of nesting and 8 stages per chain; at most 64 graphs.
 ### Instance leaves
 
 - `models.only` / `models.except`: which of the instance's models the leaf offers.
-- `models.map`: requested model → model served. `"*"` maps every model the instance does not serve itself (`{"*": "gpt-5.4"}` serves any request with `gpt-5.4`).
+- `models.map`: requested model → model served. `"*"` maps every model the instance does not serve itself (`{"*": "gpt-5.4"}` sends requests for those with `gpt-5.4`).
+- **One model for every request**, also when the instance serves the requested one: `{"only": ["gpt-5.4"], "map": {"*": "gpt-5.4"}}`. The leaf then offers `gpt-5.4` alone in menus.
+- An instance can have **several leaves**, in one pool or in different stages, each with its own models. After a failure the request can go to another leaf of the same instance, with the other model. `rate_limited`, `timeout` and `upstream_unavailable` then cool only the model that failed. A used-up quota, a refused sign-in and a lost connection still hold back every model that shares them.
 - `weight` (default 1, 0 takes no new sessions) and `model_weights` (`{"gpt-5.4": 5}`): the leaf's share in its pool.
 
 ### Pools (horizontal)
@@ -56,15 +58,18 @@ A pool offers the union of its members' models; a model several members serve is
 - `stick`: `session` (default: a session keeps the member it got) or `request` (pick for every request; a stateful instance there loses its warm context — validation warns).
 - `failover`: a transition (below) that moves a failed request to **another member of the same pool**.
 - `when_all_cooling`: `soonest` (default: use the member recovering first) or `fail` (take nothing, leaving the request to the next stage).
+- `max_online`: at most this many of the pool's **accounts** have their local CLI running (`agy`, Codex, Grok, Claude Code, CodeBuddy, Pi, Oh My Pi). It counts instances, not processes, and HTTP APIs not at all. An account starts when a request needs it. At the limit an idle one goes offline first: one that is out of quota, else the least recently used. With all of them busy, new sessions join an account that is online, and a session whose own account is offline waits for a place (`queue_timeout_secs`, then `503 accounts_busy`). An account that runs out of quota goes offline when its turns end.
 - `auto_members`: every instance, kept current as instances come and go (`{"exclude": [...], "weights": {"codex": 3}}`). Instances that are disabled, not signed in or not ready take no requests.
 
-A pool picks in this order: the member a session was **pinned** to (a rebind), the member the session **sticks** to, the graph's `preferred` instance for a model nobody serves, then the `select` policy among eligible members, and the soonest-recovering member when all are cooling down.
+To use **several accounts in turn**, add each as an instance of its own, then pool them: `"select": "priority"`, `"failover": {"errors": ["quota_exhausted"]}`, `"max_online": 3`. The accounts must differ: a fork signs in to the same account and shares its quota (validation warns).
+
+A pool picks in this order: the member a session was **pinned** to (a rebind), the member the session **sticks** to (unless its quota is used up or its sign-in refused, `failover` names that class, and another member is free), the graph's `preferred` instance for a model nobody serves, then the `select` policy among eligible members, and the soonest-recovering member when all are cooling down.
 
 ### Chains (vertical)
 
 Every stage but the first has a `when`: the failures it takes over. A request starts at the first stage that serves its model and is not cooling down. A stage cooling down after a failure that a later stage takes over is passed: the request starts at that later stage, where the failure itself would have moved it.
 
-When an attempt fails **before its first byte**, the failure goes up from the failed leaf to the nearest pool `failover` or later chain stage whose condition takes its class; instances already tried are skipped. After the first byte, nothing moves: the error reaches the client. `max_attempts` (default 8) and `max_failover_ms` (default 60000) on the graph's root bound one request; set on a nested chain (or the root of a graph used inside another), they also bound the moves inside that chain.
+When an attempt fails **before its first byte**, the failure goes up from the failed leaf to the nearest pool `failover` or later chain stage whose condition takes its class; an instance already tried is skipped, unless the leaf sends another model and that one is not cooling down. After the first byte, nothing moves: the error reaches the client. `max_attempts` (default 8) and `max_failover_ms` (default 60000) on the graph's root bound one request; set on a nested chain (or the root of a graph used inside another), they also bound the moves inside that chain.
 
 `return`: `stay` (default: a session that moved down stays there, keeping its context and cache) or `when_recovered` (back up at its next user turn once the stage above has a member out of cooldown).
 
@@ -118,7 +123,7 @@ Model groups are always listed, by their name, first. `GET /api/routes/{id}/cata
 | `slow_start` | no first byte within `slow_start_ms` | none |
 | `any` | every class above (`invalid_request` too — validation warns) | — |
 
-`cooldown`: `auto` (the table), `none`, or seconds. `cooldown_scope`: `instance` (default) or `instance_model`. With `instance`, a used-up quota group (Antigravity's Gemini models, or its Claude and GPT models) cools only the models that draw on it. `quota_exhausted` cooldowns survive a gateway restart and end when the instance signs in again. `quota_exhausted`, `rate_limited` and `auth_failed` cool the instance even when nothing takes the request over, so new sessions start elsewhere.
+`cooldown`: `auto` (the table), `none`, or seconds. `cooldown_scope`: `instance` (default) or `instance_model`. With `instance`, a used-up quota group (Antigravity's Gemini models, or its Claude and GPT models) cools only the models that draw on it. `quota_exhausted` cooldowns survive a gateway restart and end when the instance signs in again. `quota_exhausted`, `rate_limited` and `auth_failed` cool the instance even when nothing takes the request over, so new sessions start elsewhere. They cool every instance that signs in to the same account.
 
 There is no silent failover: without a transition naming the class, the error reaches the client (a `429` stays a `429`).
 
@@ -136,4 +141,4 @@ There is no silent failover: without a transition naming the class, the error re
 
 ## Validation
 
-Errors (refuse a commit): missing or duplicate node ids, unknown instances, empty pools or chains, a weighted pool with no positive weight, too deep / too many nodes / too many stages, a later stage without `when` or with an empty one, bindings to unknown graphs or harnesses, a `route` node naming no graph or an unknown one, graphs that use one another in a loop or more than 4 levels deep, a model group with a bad name, no member, too many members, an instance twice or no positive weight. Warnings (allowed): instances not ready, stateful instances in per-request pools, `any` including `invalid_request`, `when` on a first stage, an unknown `preferred`, values this version does not know, a group member whose instance is not in the graph or does not list its model.
+Errors (refuse a commit): missing or duplicate node ids, unknown instances, empty pools or chains, a weighted pool with no positive weight, too deep / too many nodes / too many stages, a later stage without `when` or with an empty one, bindings to unknown graphs or harnesses, a `route` node naming no graph or an unknown one, graphs that use one another in a loop or more than 4 levels deep, a model group with a bad name, no member, too many members, an instance twice or no positive weight. Warnings (allowed): instances not ready, stateful instances in per-request pools, `any` including `invalid_request`, `when` on a first stage, an unknown `preferred`, values this version does not know, a group member whose instance is not in the graph or does not list its model, a leaf whose fixed model the instance does not list, an instance listed again with the same models, two members of one account in a pool that fails over on a used-up quota, and `max_online` in a pool with local CLIs of fewer than two accounts.

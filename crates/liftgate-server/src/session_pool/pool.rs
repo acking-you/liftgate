@@ -857,7 +857,7 @@ impl SessionPool {
     }
 
     /// Whether a live lease or a pending tool result needs the worker of this instance.
-    fn is_worker_in_use<B: AcpBackend>(&self, id: &str, backend: &B) -> bool {
+    pub(crate) fn is_worker_in_use<B: AcpBackend>(&self, id: &str, backend: &B) -> bool {
         let client = backend.uses_client_workspace();
         let pool = self
             .inner
@@ -869,6 +869,16 @@ impl SessionPool {
             || pool.suspended_sessions.iter().any(|entry| {
                 entry.provider_id == id && entry.resumable_config.client_workspace == client
             })
+    }
+
+    /// Whether an idle session of `id` uses a model that `keeps` accepts.
+    pub(crate) fn has_idle_model(&self, id: &str, keeps: &dyn Fn(&str) -> bool) -> bool {
+        let pool = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut own = pool.idle_sessions.iter().filter(|e| e.provider_id == id);
+        own.any(|e| keeps(e.model_id.as_str()))
     }
 
     /// Ends the process of a worker and the cached sessions of its instance, unless something uses

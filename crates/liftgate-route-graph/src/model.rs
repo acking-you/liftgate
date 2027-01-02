@@ -315,6 +315,10 @@ pub struct Node {
     pub failover: Option<When>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when_all_cooling: Option<AllCooling>,
+    /// How many of the instances below may have their local CLI running at once; no limit
+    /// without one. It counts instances, not processes. HTTP APIs run none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_online: Option<u8>,
 
     // Chain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -351,6 +355,7 @@ impl Node {
             stick: None,
             failover: None,
             when_all_cooling: None,
+            max_online: None,
             stages: Vec::new(),
             return_policy: None,
             max_attempts: None,
@@ -439,6 +444,25 @@ pub struct ModelRule {
 }
 
 impl ModelRule {
+    /// Every request goes out with `model`, whatever model it asks for: the leaf offers nothing
+    /// else, and every other name maps to it.
+    #[must_use]
+    pub fn fixed(model: &str) -> Self {
+        Self {
+            only: vec![model.to_owned()],
+            map: BTreeMap::from([("*".to_owned(), model.to_owned())]),
+            ..Self::default()
+        }
+    }
+
+    /// The model every request goes out with, when the rule is a [`Self::fixed`] one.
+    #[must_use]
+    pub fn fixed_model(&self) -> Option<&str> {
+        let model = self.map.get("*").filter(|_| self.map.len() == 1)?;
+        (self.except.is_empty() && matches!(self.only.as_slice(), [only] if only == model))
+            .then_some(model)
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.only.is_empty() && self.except.is_empty() && self.map.is_empty()

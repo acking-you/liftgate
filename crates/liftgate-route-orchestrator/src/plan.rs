@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use liftgate_quota_groups::QuotaScope;
 use liftgate_route_graph::{
     AllCooling, AttemptOutcome, CKind, CNode, CandidateStatus, CompiledGraph, CompiledGroup,
     CooldownScope, CooldownSpec, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, ErrorClass,
-    FailoverVia, InstanceDirectory, NodeId, PoolDecision, ReturnPolicy, Select, SessionRoute,
-    Stick, TraceCandidate, TraceStep, UnknownModel, When, leaf_serves, split_qualified_model,
+    FailoverVia, InstanceDirectory, NodeId, PoolDecision, Presence, ReturnPolicy, Select,
+    SessionRoute, Stick, TraceCandidate, TraceStep, UnknownModel, When, leaf_serves,
+    split_qualified_model,
 };
 use liftgate_types::provider::{OptimizationPolicy, ProviderId};
 use thiserror::Error;
@@ -71,6 +73,56 @@ pub struct Pick {
     pub can_fail_over: bool,
     /// Every pool on the way kept the session's member, or a pin.
     pub sticky: bool,
+    /// The limit of the nearest pool that sets one, when the attempt runs on a local CLI.
+    pub online: Option<OnlineLimit>,
+}
+
+/// At most `max` of `members` (a pool's local CLIs) may run at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnlineLimit {
+    pub max: u8,
+    pub members: Vec<OnlineMember>,
+}
+
+/// A local CLI that an [`OnlineLimit`] counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnlineMember {
+    pub instance: ProviderId,
+    /// Its quota for this request is used up, or it is signed out: once idle, it goes offline
+    /// first. It can still be busy with another model.
+    pub spent: bool,
+}
+
+/// An attempt that failed, and what this request therefore does not try again. It holds
+/// whatever cooldown the graph sets, or none.
+#[derive(Clone, Debug)]
+struct Tried {
+    /// The instance, and the others on its account when the failure is the account's.
+    instances: Vec<ProviderId>,
+    /// The model it was sent.
+    model: Option<String>,
+    refused: Refused,
+}
+
+/// How far a failure reaches beyond the model it was sent.
+#[derive(Clone, Debug)]
+enum Refused {
+    Model,
+    /// Every model that draws on the used-up quota.
+    Group(QuotaScope),
+    Instance,
+}
+
+impl Tried {
+    fn rules_out(&self, instance: &ProviderId, model: Option<&str>) -> bool {
+        self.instances.contains(instance)
+            && (self.model.as_deref() == model
+                || match &self.refused {
+                    Refused::Model => false,
+                    Refused::Group(group) => model.is_some_and(|model| group.takes(model)),
+                    Refused::Instance => true,
+                })
+    }
 }
 
 /// Why a request has nowhere to go.
@@ -117,9 +169,12 @@ pub struct Plan {
     session: SessionRoute,
     bindings: BTreeMap<NodeId, NodeId>,
     stages: BTreeMap<NodeId, u8>,
-    tried: Vec<ProviderId>,
+    tried: Vec<Tried>,
     /// Chains whose own budget is spent: nothing in them is picked again.
     spent: Vec<usize>,
+    /// A pool above has as many accounts online as it may, all busy: below it, only what runs
+    /// already takes the request.
+    online_only: bool,
     attempts: u8,
     max_attempts: u8,
     max_failover_ms: u64,
@@ -184,6 +239,7 @@ impl Plan {
             stages: BTreeMap::new(),
             tried: Vec::new(),
             spent: Vec::new(),
+            online_only: false,
             attempts: 0,
             max_attempts: max_attempts.max(1),
             max_failover_ms,
@@ -230,6 +286,11 @@ impl Plan {
         &self.steps
     }
 
+    /// Records what the gateway did for the current attempt.
+    pub fn note(&mut self, step: TraceStep) {
+        self.steps.push(step);
+    }
+
     pub fn take_steps(&mut self) -> Vec<TraceStep> {
         std::mem::take(&mut self.steps)
     }
@@ -258,7 +319,7 @@ impl Plan {
         let path = self
             .choose(CompiledGraph::ROOT, health, dir, Mode::Normal)
             .ok_or(NoRoute::NoEligibleInstance)?;
-        self.set_current(path, dir)
+        self.set_current(path, health, dir)
             .ok_or(NoRoute::NoEligibleInstance)
     }
 
@@ -290,7 +351,8 @@ impl Plan {
             first_byte_ms: None,
             elapsed_ms,
         });
-        self.tried.push(current.instance.clone());
+        let tried = self.tried_by(&current, failure, dir);
+        self.tried.push(tried);
         self.attempts = self.attempts.saturating_add(1);
         for &idx in &current.path {
             if let Some(node) = self.graph.node(idx) {
@@ -371,7 +433,7 @@ impl Plan {
                             cooldown_until_ms: until,
                         });
                         let path = prefix.iter().copied().chain(sub).collect();
-                        return self.set_current(path, dir);
+                        return self.set_current(path, health, dir);
                     }
                 }
                 CKind::Chain { stages, .. } => {
@@ -383,7 +445,15 @@ impl Plan {
                             continue;
                         };
                         let accepts = stage_node.when.as_ref().is_some_and(|w| w.accepts(class));
-                        if !accepts || self.probe(stage, health, dir).is_none() {
+                        // A stage whose quota is used up as well is passed: the next may have
+                        // some.
+                        let takes = accepts
+                            && self.probe(stage, health, dir).is_some_and(|probe| {
+                                probe
+                                    .cooling
+                                    .is_none_or(|(_, class)| !class.outlasts_session())
+                            });
+                        if !takes {
                             continue;
                         }
                         let until =
@@ -399,7 +469,7 @@ impl Plan {
                             .insert(node.id.clone(), u8::try_from(t).unwrap_or(u8::MAX));
                         let sub = self.choose(stage, health, dir, Mode::Failover)?;
                         let path = prefix.iter().copied().chain([idx]).chain(sub).collect();
-                        return self.set_current(path, dir);
+                        return self.set_current(path, health, dir);
                     }
                 }
                 CKind::Pool { .. } | CKind::Instance { .. } | CKind::Inert => {}
@@ -489,7 +559,7 @@ impl Plan {
             return None;
         }
         let Some(model) = self.model.as_deref() else {
-            return Some(None);
+            return Some(models.fixed_model());
         };
         let served = if let Some(group) = &self.group {
             // A group's request goes to its members only, each with its own model.
@@ -513,10 +583,16 @@ impl Plan {
         let node = self.graph.node(idx)?;
         match &node.kind {
             CKind::Instance { instance, .. } => {
-                if self.tried.contains(instance) || !dir.ready(instance) {
+                let starts = dir.local_cli(instance) && dir.presence(instance) == Presence::Offline;
+                if !dir.ready(instance) || (self.online_only && starts) {
                     return None;
                 }
                 let key = self.served(node, dir)?.or(self.model.as_deref());
+                // An instance that failed this request takes it again only with another model,
+                // and only when its failure says nothing about that one.
+                if self.tried.iter().any(|t| t.rules_out(instance, key)) {
+                    return None;
+                }
                 Some(Probe {
                     cooling: health.reason(instance, key, self.now_ms),
                 })
@@ -570,21 +646,27 @@ impl Plan {
                 members,
                 select,
                 stick,
+                failover,
                 all_cooling,
-                ..
+                max_online,
             } => {
+                let online_only = self.online_only;
                 let chosen = self.choose_member(
                     node,
                     members,
                     *select,
                     *stick,
+                    failover.as_ref(),
                     *all_cooling,
+                    *max_online,
                     health,
                     dir,
                     mode,
-                )?;
+                );
+                let below = chosen.and_then(|m| self.choose(m, health, dir, Mode::Normal));
+                self.online_only = online_only;
                 let mut path = vec![idx];
-                path.extend(self.choose(chosen, health, dir, Mode::Normal)?);
+                path.extend(below?);
                 Some(path)
             }
             CKind::Chain { stages, ret, .. } => {
@@ -607,7 +689,9 @@ impl Plan {
         members: &[usize],
         select: Select,
         stick: Stick,
+        failover: Option<&When>,
         all_cooling: AllCooling,
+        max_online: Option<u8>,
         health: &Health,
         dir: &impl InstanceDirectory,
         mode: Mode,
@@ -626,7 +710,7 @@ impl Plan {
                 }
                 (Some(_), _) => CandidateStatus::Eligible,
                 (None, CKind::Instance { instance, .. }) => {
-                    if self.tried.contains(instance) {
+                    if self.tried.iter().any(|t| t.instances.contains(instance)) {
                         CandidateStatus::Tried
                     } else if !dir.ready(instance) {
                         CandidateStatus::NotReady
@@ -657,7 +741,23 @@ impl Plan {
             .bindings
             .get(&node.id)
             .and_then(|id| graph.index_of(id))
-            .filter(|&m| mode == Mode::Normal && stick == Stick::Session && viable(m));
+            .filter(|&m| mode == Mode::Normal && stick == Stick::Session && viable(m))
+            // Where a failure like the one that holds the member back moves a request on, the
+            // session does not go back first to fail there itself.
+            .filter(|&bound| {
+                let class = probes
+                    .iter()
+                    .find(|(m, _)| *m == bound)
+                    .and_then(|(_, p)| p.as_ref()?.cooling)
+                    .map(|(_, class)| class);
+                let moves = class.is_some_and(|class| {
+                    class.outlasts_session() && failover.is_some_and(|when| when.accepts(class))
+                });
+                !moves
+                    || !candidates
+                        .iter()
+                        .any(|c| c.status == CandidateStatus::Eligible)
+            });
         let preferred = self
             .graph
             .preferred
@@ -683,12 +783,29 @@ impl Plan {
         } else if let Some(m) = preferred {
             (PoolDecision::Preferred, m)
         } else {
-            let eligible: Vec<(usize, u32)> = probes
+            let mut eligible: Vec<(usize, u32)> = probes
                 .iter()
                 .zip(&candidates)
                 .filter(|(_, c)| c.status == CandidateStatus::Eligible)
                 .map(|((m, _), c)| (*m, c.weight))
                 .collect();
+            if let Some(max) = max_online
+                && self.online_full(members, max, health, dir)
+            {
+                // Another account would have to wait for one of those to finish. The same holds
+                // for what is picked below the chosen member.
+                let before = std::mem::replace(&mut self.online_only, true);
+                let mut now = eligible.clone();
+                now.retain(|&(m, _)| {
+                    self.probe(m, health, dir)
+                        .is_some_and(|probe| probe.cooling.is_none())
+                });
+                if now.is_empty() {
+                    self.online_only = before;
+                } else {
+                    eligible = now;
+                }
+            }
             let draining: Vec<usize> = probes
                 .iter()
                 .zip(&candidates)
@@ -704,7 +821,11 @@ impl Plan {
             } else {
                 let soonest = probes
                     .iter()
-                    .filter_map(|(m, p)| p.and_then(|p| p.cooling).map(|(until, _)| (*m, until)))
+                    .filter_map(|(m, p)| p.and_then(|p| p.cooling).map(|c| (*m, c)))
+                    // A request that just failed gains nothing from an account whose quota is
+                    // used up as well: one of them was asked, the one that recovers first.
+                    .filter(|(_, (_, class))| mode == Mode::Normal || !class.outlasts_session())
+                    .map(|(m, (until, _))| (m, until))
                     .min_by_key(|(_, until)| *until)?;
                 (PoolDecision::Soonest, soonest.0)
             }
@@ -732,6 +853,22 @@ impl Plan {
                 .insert(node.id.clone(), chosen_node.id.clone());
         }
         Some(chosen)
+    }
+
+    /// Whether as many of `members`' local CLIs as `max` allows run, every one of them busy.
+    fn online_full(
+        &self,
+        members: &[usize],
+        max: u8,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> bool {
+        let mut online = self.online_members(members, health, dir);
+        online.retain(|m| dir.presence(&m.instance) != Presence::Offline);
+        online.len() >= usize::from(max)
+            && online
+                .iter()
+                .all(|m| dir.presence(&m.instance) == Presence::Busy)
     }
 
     fn by_policy(
@@ -926,7 +1063,12 @@ impl Plan {
         })
     }
 
-    fn set_current(&mut self, path: Vec<usize>, dir: &impl InstanceDirectory) -> Option<Pick> {
+    fn set_current(
+        &mut self,
+        path: Vec<usize>,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Option<Pick> {
         let graph = Arc::clone(&self.graph);
         let &leaf = path.last()?;
         let leaf_node = graph.node(leaf)?;
@@ -996,6 +1138,7 @@ impl Plan {
             slow_start_ms,
             can_fail_over: can_fail_over || slow_start_ms.is_some(),
             sticky: self.all_sticky && self.pools_seen,
+            online: self.online_limit(&path, &instance, health, dir),
         };
         self.current = Some(Current {
             path,
@@ -1005,8 +1148,111 @@ impl Plan {
         Some(pick)
     }
 
-    /// Passes the failed instance over as `when` says (automatically without one); when it
-    /// ends.
+    /// The limit of the pool nearest to the leaf of `path` that sets one.
+    fn online_limit(
+        &self,
+        path: &[usize],
+        instance: &ProviderId,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Option<OnlineLimit> {
+        if !dir.local_cli(instance) {
+            return None;
+        }
+        let (idx, max) =
+            path.iter()
+                .rev()
+                .find_map(|&idx| match self.graph.node(idx).map(|n| &n.kind) {
+                    Some(CKind::Pool { max_online, .. }) => max_online.map(|max| (idx, max)),
+                    _ => None,
+                })?;
+        Some(OnlineLimit {
+            max,
+            members: self.online_members(&[idx], health, dir),
+        })
+    }
+
+    /// The local CLIs at and below `nodes`.
+    fn online_members(
+        &self,
+        nodes: &[usize],
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Vec<OnlineMember> {
+        let mut members: Vec<OnlineMember> = Vec::new();
+        for leaf in nodes.iter().flat_map(|&n| self.graph.leaves_under(n)) {
+            let Some(node) = self.graph.node(leaf) else {
+                continue;
+            };
+            let Some(instance) = node.instance().filter(|i| dir.local_cli(i)) else {
+                continue;
+            };
+            let model = self.served(node, dir).flatten().or(self.model.as_deref());
+            let spent = health
+                .reason(instance, model, self.now_ms)
+                .is_some_and(|(_, class)| class.outlasts_session());
+            // With another model it may still have something left.
+            match members.iter_mut().find(|m| &m.instance == instance) {
+                Some(member) => member.spent &= spent,
+                None => members.push(OnlineMember {
+                    instance: instance.clone(),
+                    spent,
+                }),
+            }
+        }
+        members
+    }
+
+    /// What the failure of `current` rules out for the rest of this request.
+    fn tried_by(&self, current: &Current, failure: Failure, dir: &impl InstanceDirectory) -> Tried {
+        let model = current.served.clone().or_else(|| self.model.clone());
+        let refused = match failure.class {
+            _ if failure.model_only => Refused::Model,
+            ErrorClass::QuotaExhausted => model
+                .as_deref()
+                .and_then(|model| dir.quota_group(&current.instance, model))
+                .map_or(Refused::Instance, Refused::Group),
+            ErrorClass::AuthFailed | ErrorClass::Connection => Refused::Instance,
+            ErrorClass::RateLimited
+            | ErrorClass::ModelUnavailable
+            | ErrorClass::ContextOverflow
+            | ErrorClass::UpstreamUnavailable
+            | ErrorClass::Timeout
+            | ErrorClass::Protocol
+            | ErrorClass::InvalidRequest
+            | ErrorClass::SlowStart
+            | ErrorClass::Any
+            | ErrorClass::Unknown => Refused::Model,
+        };
+        let mut instances = vec![current.instance.clone()];
+        if failure.class.marks_instance() {
+            instances.extend(dir.same_account(&current.instance));
+        }
+        Tried {
+            instances,
+            model,
+            refused,
+        }
+    }
+
+    /// Whether the graph lists `instance` with another model than `served` as well.
+    fn listed_with_other(
+        &self,
+        instance: &ProviderId,
+        served: Option<&str>,
+        dir: &impl InstanceDirectory,
+    ) -> bool {
+        self.graph
+            .leaves_under(CompiledGraph::ROOT)
+            .into_iter()
+            .filter_map(|leaf| self.graph.node(leaf))
+            .filter(|node| node.instance() == Some(instance))
+            .filter_map(|node| self.served(node, dir))
+            .any(|model| model.or(self.model.as_deref()) != served)
+    }
+
+    /// Passes the failed instance over as `when` says (automatically without one), and with it
+    /// the others on its account when the failure is the account's; when it ends.
     fn cool(
         &self,
         when: Option<&When>,
@@ -1023,7 +1269,14 @@ impl Plan {
         let spec = when.map_or(CooldownSpec::Auto, |w| w.cooldown);
         let scope = when.map_or(CooldownScope::Instance, |w| w.cooldown_scope);
         let served = current.served.as_deref().or(self.model.as_deref());
+        // Where the graph lists the instance again with another model, that model is where such a
+        // failure may go. A quota, a sign-in and a connection are the whole instance's.
+        let others_may_work = matches!(
+            class,
+            ErrorClass::RateLimited | ErrorClass::Timeout | ErrorClass::UpstreamUnavailable
+        ) && self.listed_with_other(&current.instance, served, dir);
         let model = (model_only
+            || others_may_work
             || class == ErrorClass::ModelUnavailable
             || scope == CooldownScope::InstanceModel)
             .then(|| served.map(str::to_owned))
@@ -1042,17 +1295,24 @@ impl Plan {
                     .flatten()
             });
         let until = cooldown_until(spec, class, self.now_ms, retry_after_ms, quota_resets_at_ms)?;
-        health.cool_down(
-            Cooldown {
-                instance: current.instance.clone(),
-                model,
-                quota_group,
-                error: class,
-                until_ms: until,
-                trace: self.trace_id.clone(),
-            },
-            self.now_ms,
-        );
+        let shared = if class.marks_instance() {
+            dir.same_account(&current.instance)
+        } else {
+            Vec::new()
+        };
+        for instance in std::iter::once(current.instance.clone()).chain(shared) {
+            health.cool_down(
+                Cooldown {
+                    instance,
+                    model: model.clone(),
+                    quota_group: quota_group.clone(),
+                    error: class,
+                    until_ms: until,
+                    trace: self.trace_id.clone(),
+                },
+                self.now_ms,
+            );
+        }
         Some(until)
     }
 }

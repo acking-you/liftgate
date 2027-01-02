@@ -100,7 +100,7 @@ fn node() -> Value {
             "route": { "type": "string", "description": "(route) The graph this node stands for; it may not refer back to the graph holding it." },
             "models": {
                 "type": "object",
-                "description": "(instance) Which models it offers: `only`, `except`, and `map` (requested → served; `*` maps any model it does not serve itself).",
+                "description": "(instance) Which models it offers: `only`, `except`, and `map` (requested → served; `*` maps any model it does not serve itself). `{\"only\": [\"m\"], \"map\": {\"*\": \"m\"}}` sends every request with `m`.",
                 "properties": {
                     "only": { "type": "array", "items": { "type": "string" } },
                     "except": { "type": "array", "items": { "type": "string" } },
@@ -113,6 +113,7 @@ fn node() -> Value {
             "stick": { "type": "string", "enum": ["session", "request"], "description": "(pool) Keep a session on its member (default) or pick for every request." },
             "failover": { "$ref": "#/$defs/when", "description": "(pool) Move a failed request to another member on these failures." },
             "when_all_cooling": { "type": "string", "enum": ["soonest", "fail"], "description": "(pool) With every member cooling down: use the one recovering first (default), or take nothing." },
+            "max_online": { "type": "integer", "minimum": 1, "maximum": 255, "description": "(pool) At most this many of its local CLI instances run at once (no limit when left out)." },
             "stages": { "type": "array", "items": { "$ref": "#/$defs/node" }, "description": "(chain) Stages, the first one first." },
             "return": { "type": "string", "enum": ["stay", "when_recovered"], "description": "(chain) Whether a session that fell to a later stage goes back up." },
             "max_attempts": { "type": "integer", "minimum": 1, "description": "(chain) Attempts per request (default 8); on a nested chain, also the moves inside it." },

@@ -331,14 +331,18 @@ fn node_line(node: &Node) -> String {
                 .instance
                 .as_ref()
                 .map_or_else(|| "(no instance)".to_owned(), ToString::to_string));
-            if !node.models.only.is_empty() {
-                add(format!("only {}", node.models.only.join(", ")));
-            }
-            if !node.models.except.is_empty() {
-                add(format!("except {}", node.models.except.join(", ")));
-            }
-            for (from, to) in &node.models.map {
-                add(format!("{from} → {to}"));
+            if let Some(model) = node.models.fixed_model() {
+                add(format!("always {model}"));
+            } else {
+                if !node.models.only.is_empty() {
+                    add(format!("only {}", node.models.only.join(", ")));
+                }
+                if !node.models.except.is_empty() {
+                    add(format!("except {}", node.models.except.join(", ")));
+                }
+                for (from, to) in &node.models.map {
+                    add(format!("{from} → {to}"));
+                }
             }
         }
         NodeKind::Pool => {
@@ -364,6 +368,9 @@ fn node_line(node: &Node) -> String {
             }
             if let Some(failover) = &node.failover {
                 add(format!("failover on {}", when_label(failover)));
+            }
+            if let Some(max) = node.max_online {
+                add(format!("at most {max} online"));
             }
         }
         NodeKind::Chain => add("chain".to_owned()),
@@ -1032,6 +1039,21 @@ fn render_trace(t: &RouteTrace) {
                 error.as_str(),
                 via.as_str()
             ),
+            TraceStep::Online {
+                instance,
+                offline,
+                waited_ms,
+            } => {
+                let mut text = format!("{instance} came online");
+                if !offline.is_empty() {
+                    let ended: Vec<&str> = offline.iter().map(|id| id.as_str()).collect();
+                    let _ = write!(text, ", {} went offline", ended.join(", "));
+                }
+                if *waited_ms > 0 {
+                    let _ = write!(text, ", waited {waited_ms} ms");
+                }
+                text
+            }
             TraceStep::Cooldown {
                 instance, error, ..
             } => {

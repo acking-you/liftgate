@@ -487,6 +487,21 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
         }
     }
 
+    /// Gives the attempt's account its place under the pool's limit, and then its backend, which
+    /// can start its process.
+    async fn come_online(
+        &self,
+        registry: &Arc<ProviderRuntimeRegistry>,
+        routed: &mut Routed,
+        pick: &Pick,
+        resolved: &ResolvedRequestProvider,
+        fallback: &Arc<B>,
+    ) -> Result<(Arc<B>, liftgate_online_accounts::Turn), GatewayError> {
+        let account = registry.begin_turn(routed, pick).await?;
+        let backend = self.backend_for(resolved, Arc::clone(fallback)).await?;
+        Ok((backend, account))
+    }
+
     /// The backend an attempt's turn runs on: its own `agy` instance, or `fallback`.
     async fn backend_for(
         &self,
@@ -571,6 +586,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
 /// Reports a turn's first event to routing when the gateway did not wait for it.
 struct RouteObserver {
     registry: Arc<ProviderRuntimeRegistry>,
+    /// The turn's instance, when its pool limits how many are online.
+    limited: Option<ProviderId>,
     telemetry: Arc<TelemetryHub>,
     routed: Routed,
     optimization: OptimizationPolicy,
@@ -601,6 +618,9 @@ impl RouteObserver {
                         model_only: source.model_only(),
                     };
                     let _ = routing.failed(&mut routed, failure, now, &dir);
+                    if let Some(id) = self.limited.filter(|_| class.outlasts_session()) {
+                        self.registry.retire_spent(&id);
+                    }
                 }
                 routing.gave_up(routed, class, now);
                 SessionOutcome {
@@ -832,10 +852,13 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
         // an instance that cannot start fails over like one that answered with an error.
         let failure = match resolved {
             Err(error) => AttemptFailure::from(error),
-            Ok(current) => match attempts.backend_for(&current, Arc::clone(&backend)).await {
+            Ok(current) => match attempts
+                .come_online(&registry, &mut routed, &pick, &current, &backend)
+                .await
+            {
                 Err(error) => AttemptFailure::from(error),
                 // A result belongs to one specific pending MCP request.
-                Ok(instance)
+                Ok((instance, account))
                     if !pick.can_fail_over
                         || (current.profile.driver == ProviderDriverKind::ClaudeCode
                             && returning_tools) =>
@@ -844,8 +867,10 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                     return match attempts.start(None, instance, current, req).await {
                         Ok(mut stream) => {
                             attempts.tag(&routed);
+                            stream.hold(account);
                             let observer = RouteObserver {
                                 registry: Arc::clone(&registry),
+                                limited: pick.online.is_some().then(|| pick.instance.clone()),
                                 telemetry: Arc::clone(telemetry),
                                 routed,
                                 optimization,
@@ -864,6 +889,11 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                         Err(error) => {
                             let failure = AttemptFailure::from(error);
                             let _ = attempts.settle(&registry, &mut routed, &failure);
+                            if pick.online.is_some()
+                                && failure.class.is_some_and(ErrorClass::outlasts_session)
+                            {
+                                registry.retire_spent(&pick.instance);
+                            }
                             registry.routing().gave_up(
                                 routed,
                                 failure.class,
@@ -873,7 +903,7 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                         }
                     };
                 }
-                Ok(instance) => {
+                Ok((instance, account)) => {
                     let optimization = current.optimization.clone();
                     let delivery = (current.profile.driver == ProviderDriverKind::ClaudeCode)
                         .then(Submission::default);
@@ -889,6 +919,7 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                     {
                         Ok((mut stream, first, first_byte_ms)) => {
                             attempts.tag(&routed);
+                            stream.hold(account);
                             let now = crate::telemetry::unix_timestamp_ms();
                             let outcome = registry.routing().succeeded(
                                 routed,
@@ -918,6 +949,9 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
             },
         };
         let next = attempts.settle(&registry, &mut routed, &failure);
+        if pick.online.is_some() && failure.class.is_some_and(ErrorClass::outlasts_session) {
+            registry.retire_spent(&pick.instance);
+        }
         let Some((class, next)) = failure.class.zip(next).filter(|_| can_retry) else {
             registry.routing().gave_up(
                 routed,

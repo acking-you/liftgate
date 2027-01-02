@@ -45,6 +45,8 @@ export function TraceSteps({ trace }: { trace: RouteTrace }): React.JSX.Element 
         return { text: t.spill(step.instance, step.event, step.occurrences), tone: step.event.storage === "failed" ? "err" : "warn" };
       case "cooldown":
         return { text: t.cooldownStep(step.instance, classLabel(m, step.error)), tone: "warn" };
+      case "online":
+        return { text: t.onlineStep(step.instance, (step.offline ?? []).join(", "), step.waited_ms), tone: step.waited_ms > 0 ? "warn" : "neutral" };
       default:
         return { text: "…", tone: "neutral" };
     }

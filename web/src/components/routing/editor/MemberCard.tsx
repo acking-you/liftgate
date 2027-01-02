@@ -4,7 +4,7 @@ import { ArrowDown, ChevronDown, ChevronRight, GitBranch, Replace } from "lucide
 import { ProviderLogo } from "@/components/Brand";
 import { Dot } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { childrenOf, type Member, remaining, statusOf, summarize } from "@/lib/routing";
+import { childrenOf, fixedModel, type Member, nodeLabel, partlyCooling, remaining, statusOf, summarize } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import type { GraphSummary, InstanceView, RouteNode } from "@/types/routing";
 import type { ProviderDriverKind } from "@/types/telemetry";
@@ -92,11 +92,14 @@ export function MemberCard({
   env,
   share,
   order,
+  limited = false,
 }: {
   member: Member;
   env: CardEnv;
   share?: number;
   order?: number;
+  /** Its pool limits how many accounts are online: say whether this one is. */
+  limited?: boolean;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.graph;
@@ -213,7 +216,7 @@ export function MemberCard({
             </span>
             <span className="lg-num truncate text-[11.5px] text-fg-3">
               {children
-                .map((c) => c.instance ?? (c.route ? "route:" + c.route : c.id))
+                .map(nodeLabel)
                 .filter(Boolean)
                 .join(", ")}
             </span>
@@ -226,7 +229,8 @@ export function MemberCard({
 
   const view = env.instances.find((i) => i.id === node.instance);
   const { status, until } = statusOf(node.instance, env.instances, env.now);
-  const tone = status === "ready" ? "ok" : status === "cooling" ? "warn" : "err";
+  const partly = status === "ready" ? partlyCooling(node, env.instances, env.now) : null;
+  const tone = status === "ready" ? (partly ? "warn" : "ok") : status === "cooling" ? "warn" : "err";
   const label =
     status === "ready"
       ? t.ready
@@ -237,6 +241,8 @@ export function MemberCard({
           : t.unavailable;
   const weight = node.weight ?? 1;
   const flight = view?.in_flight ?? 0;
+  const fixed = fixedModel(node.models);
+  const presence = limited && view?.local_cli ? " · " + (view.presence === "offline" ? t.offline : t.online) : "";
   return (
     <div {...drag} className="relative" onClick={click} role="button" tabIndex={-1} aria-pressed={selected}>
       <div className={cardClass(selected, status === "missing", over)}>
@@ -250,13 +256,15 @@ export function MemberCard({
         <span className="flex items-center gap-1.5 text-[11.5px] text-fg-3">
           <Dot tone={tone} live={env.live && flight > 0} />
           {label}
+          {presence}
           {env.live && flight > 0 ? " · " + t.inFlight(flight) : ""}
         </span>
         <span className="lg-num text-[11.5px] text-fg-3">
-          {view ? t.models(view.models) : ""}
+          {fixed ? <span className="[overflow-wrap:anywhere]">{t.always(fixed)}</span> : view ? t.models(view.models) : ""}
           {weight !== 1 ? " · w" + String(weight) : ""}
-          {node.models?.map?.["*"] ? <span className="whitespace-nowrap">{" · * → " + node.models.map["*"]}</span> : ""}
+          {!fixed && node.models?.map?.["*"] ? <span className="whitespace-nowrap">{" · * → " + node.models.map["*"]}</span> : ""}
         </span>
+        {partly && <span className="text-[11.5px] text-warn">{t.partlyCooling(partly.what, remaining(partly.until, env.now))}</span>}
         {status === "missing" && !member.auto && (
           <button
             type="button"

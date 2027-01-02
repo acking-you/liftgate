@@ -129,6 +129,13 @@ impl Processes {
         });
     }
 
+    pub(crate) fn runs(&self, provider_id: &str) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.key.provider_id == provider_id
+                && entry.process.as_ref().is_some_and(|p| !p.peer.is_closed())
+        })
+    }
+
     pub(crate) fn evict_provider(&mut self, provider_id: &str) {
         self.entries
             .retain(|entry| entry.key.provider_id != provider_id);

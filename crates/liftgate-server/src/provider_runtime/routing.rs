@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use liftgate_quota_groups::QuotaScope;
-use liftgate_route_graph::{InstanceDirectory, RouteSource};
+use liftgate_route_graph::{InstanceDirectory, Presence, RouteSource};
 use liftgate_routing::{Pick, RouteRequest, Routed, Target};
 use liftgate_types::harness_prompt::DetectedHarness;
 use liftgate_types::openai::{CreateResponseRequest, extract_openai_body_session_keys};
@@ -324,6 +324,8 @@ pub struct GatewayDirectory<'a> {
     telemetry: Option<&'a TelemetryHub>,
     /// Plan quota as last read: `quota` pools rank by it, quota cooldowns end at its reset.
     quota: Option<&'a liftgate_provider_quota::QuotaCache>,
+    /// What knows which CLIs run.
+    runtime: Option<&'a ProviderRuntimeRegistry>,
     catalogs: RefCell<HashMap<ProviderId, Arc<[String]>>>,
     image_catalog: bool,
     /// Whether no browser is there for the instances that work in one.
@@ -344,6 +346,7 @@ impl<'a> GatewayDirectory<'a> {
             live,
             telemetry,
             quota: None,
+            runtime: None,
             catalogs: RefCell::new(HashMap::new()),
             image_catalog: false,
             browser_away: false,
@@ -356,6 +359,7 @@ impl<'a> GatewayDirectory<'a> {
             image_catalog: true,
             browser_away: self.browser_away,
             quota: self.quota,
+            runtime: self.runtime,
             ..Self::new(self.registry, self.live, self.telemetry)
         }
     }
@@ -414,6 +418,7 @@ impl<'a> GatewayDirectory<'a> {
     ) -> Self {
         Self {
             quota: Some(registry.quota_cache()),
+            runtime: Some(registry),
             browser_away: registry.browser().connected().is_none(),
             ..Self::new(registry, live, Some(telemetry))
         }
@@ -444,6 +449,23 @@ impl InstanceDirectory for GatewayDirectory<'_> {
         self.registry
             .driver(id)
             .is_some_and(|driver| driver.family() != ProviderFamily::StatelessHttp)
+    }
+
+    fn local_cli(&self, id: &ProviderId) -> bool {
+        self.registry
+            .driver(id)
+            .is_some_and(|driver| driver.default_binary_name().is_some())
+    }
+
+    fn presence(&self, id: &ProviderId) -> Presence {
+        self.runtime
+            .map_or(Presence::Offline, |runtime| runtime.presence(id))
+    }
+
+    fn same_account(&self, id: &ProviderId) -> Vec<ProviderId> {
+        let mut shared = self.registry.signed_in_instances(id);
+        shared.retain(|other| other != id);
+        shared
     }
 
     fn models(&self, id: &ProviderId) -> Arc<[String]> {
@@ -536,6 +558,9 @@ impl<D: InstanceDirectory> InstanceDirectory for ForceReady<'_, D> {
     }
     fn stateful(&self, id: &ProviderId) -> bool {
         self.inner.stateful(id)
+    }
+    fn same_account(&self, id: &ProviderId) -> Vec<ProviderId> {
+        self.inner.same_account(id)
     }
     fn models(&self, id: &ProviderId) -> Arc<[String]> {
         self.inner.models(id)

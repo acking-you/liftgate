@@ -728,6 +728,50 @@ impl StatefulSessionPool {
         ended + processes.retire_unused(kept.as_ref())
     }
 
+    /// Whether `provider_id` has a process here, and whether a session of it waits for the result
+    /// of a tool. Sessions checked out for a turn are not counted.
+    #[must_use]
+    pub fn running(&self, provider_id: &str) -> (bool, bool) {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut own = guard
+            .entries
+            .iter()
+            .filter(|e| e.provider_id == provider_id && !e.peer.is_closed());
+        let waiting = own.clone().any(|e| e.is_suspended());
+        let running = own.next().is_some() || guard.processes.runs(provider_id);
+        (running, waiting)
+    }
+
+    /// Whether an idle session of `provider_id` uses a model that `keeps` accepts.
+    #[must_use]
+    pub fn has_idle_model(&self, provider_id: &str, keeps: impl Fn(&str) -> bool) -> bool {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut own = guard
+            .entries
+            .iter()
+            .filter(|e| e.provider_id == provider_id);
+        own.any(|e| keeps(e.handle.active_model()))
+    }
+
+    /// Ends the idle sessions and processes of `provider_id`. Its sign-in stays, and so does a
+    /// session that waits for the result of a tool.
+    pub fn take_offline(&self, provider_id: &str) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .entries
+            .retain(|e| e.provider_id != provider_id || e.is_suspended());
+        guard.processes.evict_provider(provider_id);
+    }
+
     /// Ends the sessions past their idle time, returning the number removed. Every lookup does this
     /// too, but the last sessions of a day may not see another one.
     pub fn evict_expired(&self) -> usize {

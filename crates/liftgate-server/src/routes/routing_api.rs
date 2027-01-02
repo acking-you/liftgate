@@ -7,7 +7,7 @@
     reason = "the helpers' error is the finished HTTP response, returned unchanged"
 )]
 
-use liftgate_route_graph::{Fragment, NodeId, Op, RouteId, TraceStatus};
+use liftgate_route_graph::{Fragment, NodeId, Op, Presence, RouteId, TraceStatus};
 use liftgate_routing::{
     Author, AuthorKind, ChangesetView, CommitOptions, Cooldown, FragmentError, ManageError,
     RoutingSettings, SaveAs, SavedFragment, Scope, SessionFilter, SessionId, SimulateInput,
@@ -884,7 +884,15 @@ struct InstanceView {
     automatic: bool,
     enabled: bool,
     stateful: bool,
+    /// Runs a CLI on the gateway's machine, which a pool's `max_online` counts.
+    local_cli: bool,
+    presence: Presence,
+    /// The instances that sign in to the same account.
+    same_account: Vec<ProviderId>,
     models: usize,
+    /// Their ids, with `?models=true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_ids: Option<Arc<[String]>>,
     in_flight: u32,
     cooldowns: Vec<Cooldown>,
 }
@@ -892,10 +900,12 @@ struct InstanceView {
 pub(super) async fn handle_list_instances<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Result<Response, Response> {
     use liftgate_route_graph::InstanceDirectory as _;
 
     guard(&state, &headers, false)?;
+    let with_models = query_param(&uri, "models") == Some("true");
     let now = unix_timestamp_ms();
     let views: Vec<InstanceView> = state.with_directory(|registry, dir| {
         let cooldowns = registry.routing().cooldowns(now);
@@ -905,6 +915,7 @@ pub(super) async fn handle_list_instances<B: AcpBackend>(
             .into_iter()
             .filter_map(|id| {
                 let profile = registry.profile(&id)?;
+                let models = dir.models(&id);
                 Some(InstanceView {
                     display_name: profile.display_name.clone(),
                     driver: profile.driver,
@@ -912,7 +923,11 @@ pub(super) async fn handle_list_instances<B: AcpBackend>(
                     automatic: automatic.contains(&id),
                     enabled: profile.enabled,
                     stateful: dir.stateful(&id),
-                    models: dir.models(&id).len(),
+                    local_cli: dir.local_cli(&id),
+                    presence: dir.presence(&id),
+                    same_account: dir.same_account(&id),
+                    models: models.len(),
+                    model_ids: with_models.then_some(models),
                     in_flight: dir.in_flight(&id),
                     cooldowns: cooldowns
                         .iter()

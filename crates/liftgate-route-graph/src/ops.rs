@@ -264,6 +264,8 @@ pub struct NodePatch {
     pub failover: Option<When>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when_all_cooling: Option<AllCooling>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_online: Option<u8>,
     #[serde(default, rename = "return", skip_serializing_if = "Option::is_none")]
     pub return_policy: Option<ReturnPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,6 +289,7 @@ pub enum NodeField {
     Stick,
     Failover,
     WhenAllCooling,
+    MaxOnline,
     Return,
     MaxAttempts,
     MaxFailoverMs,
@@ -709,6 +712,7 @@ fn update_node(
         stick,
         failover,
         when_all_cooling,
+        max_online,
         return_policy,
         max_attempts,
         max_failover_ms
@@ -732,6 +736,7 @@ fn update_node(
             NodeField::Stick => node.stick = None,
             NodeField::Failover => node.failover = None,
             NodeField::WhenAllCooling => node.when_all_cooling = None,
+            NodeField::MaxOnline => node.max_online = None,
             NodeField::Return => node.return_policy = None,
             NodeField::MaxAttempts => node.max_attempts = None,
             NodeField::MaxFailoverMs => node.max_failover_ms = None,

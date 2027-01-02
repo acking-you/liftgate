@@ -129,6 +129,7 @@ fn changed_fields(a: &Node, b: &Node) -> Vec<String> {
         stick,
         failover,
         when_all_cooling,
+        max_online,
         stages: _,
         return_policy,
         max_attempts,
@@ -155,6 +156,7 @@ fn changed_fields(a: &Node, b: &Node) -> Vec<String> {
     check("stick", *stick == b.stick);
     check("failover", *failover == b.failover);
     check("when_all_cooling", *when_all_cooling == b.when_all_cooling);
+    check("max_online", *max_online == b.max_online);
     check("return", *return_policy == b.return_policy);
     check("max_attempts", *max_attempts == b.max_attempts);
     check("max_failover_ms", *max_failover_ms == b.max_failover_ms);

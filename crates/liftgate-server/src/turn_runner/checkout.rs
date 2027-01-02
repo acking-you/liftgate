@@ -937,6 +937,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         resolved_model,
         response_id,
         rx: events_rx,
+        account: None,
         _cancel_guard: cancel_guard,
         _worker: worker,
     })

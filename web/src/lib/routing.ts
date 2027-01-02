@@ -9,6 +9,7 @@ import type {
   GroupMember,
   InstanceView,
   ModelGroup,
+  ModelRule,
   Op,
   Overview,
   RevisionDiff,
@@ -150,6 +151,12 @@ export class RoutingApi {
 
   instances(): Promise<InstanceView[]> {
     return this.get("/api/instances");
+  }
+
+  /** Each instance's model ids. */
+  async instanceModels(): Promise<Record<string, string[]>> {
+    const all = await this.get<InstanceView[]>("/api/instances?models=true");
+    return Object.fromEntries(all.map((i) => [i.id, [...(i.model_ids ?? [])].sort()]));
   }
 
   graph(id: string): Promise<RouteGraph> {
@@ -322,6 +329,21 @@ export function statusOf(
   return { status: view.ready ? "ready" : "unavailable" };
 }
 
+/**
+ * The cooldown of only some of `instance`'s models that ends last: of `model` when `node` always
+ * sends one, of any without.
+ */
+export function partlyCooling(node: RouteNode, instances: readonly InstanceView[], now: number): { what: string; until: number } | null {
+  const fixed = fixedModel(node.models)?.toLowerCase();
+  const held = (instances.find((i) => i.id === node.instance)?.cooldowns ?? []).filter((c) => {
+    if (c.until_ms <= now || (!c.model && !c.quota_group)) return false;
+    if (!fixed) return true;
+    return c.model ? c.model.toLowerCase() === fixed : (c.quota_group?.families ?? []).some((family) => fixed.includes(family.toLowerCase()));
+  });
+  const last = held.sort((a, b) => b.until_ms - a.until_ms)[0];
+  return last ? { what: last.quota_group?.label ?? last.model ?? "", until: last.until_ms } : null;
+}
+
 /** A node's children: a pool's members, then a chain's stages. */
 export function childrenOf(node: RouteNode): RouteNode[] {
   return [...(node.members ?? []), ...(node.stages ?? [])];
@@ -361,10 +383,50 @@ export function locate(graph: RouteGraph, id: string): { node: RouteNode; parent
   return walk(graph.root, null);
 }
 
-/** Ops that add `instances` side by side in `stage` (wrapping a lone instance into a pool first). */
-export function addMembersOps(graph: RouteGraph, stage: RouteNode, instances: readonly string[]): Op[] {
+/** An instance to add, and the model every request is sent there with (none: the requested one). */
+export interface NewMember {
+  instance: string;
+  model?: string;
+}
+
+/** The rule that sends every request with `model`, whatever model it asks for. */
+export function fixedRule(model: string): ModelRule {
+  return { only: [model], map: { "*": model } };
+}
+
+/** The model `rule` sends every request with, when it is a {@link fixedRule}. */
+export function fixedModel(rule: ModelRule | undefined): string | null {
+  const model = rule?.map?.["*"];
+  if (!model || Object.keys(rule?.map ?? {}).length !== 1 || (rule?.except ?? []).length > 0) return null;
+  return rule?.only?.length === 1 && rule.only[0] === model ? model : null;
+}
+
+/** The node that adds `member`. */
+export function memberNode({ instance, model }: NewMember): RouteNode {
+  return { kind: "instance", instance, ...(model?.trim() ? { models: fixedRule(model.trim()) } : {}) };
+}
+
+/** A node's name on a column or in a list: its instance, with the model it always uses. */
+export function nodeLabel(node: RouteNode): string {
+  const model = fixedModel(node.models);
+  if (node.instance) return model ? `${node.instance} · ${model}` : node.instance;
+  return node.route ? `route:${node.route}` : (node.id ?? "");
+}
+
+/** One instance for each account with a CLI on the gateway's machine among `ids`. */
+export function accountsOf(ids: readonly string[], instances: readonly InstanceView[]): string[] {
+  const out: InstanceView[] = [];
+  for (const id of new Set(ids)) {
+    const view = instances.find((i) => i.id === id);
+    if (view?.local_cli && !out.some((o) => o.same_account?.includes(id))) out.push(view);
+  }
+  return out.map((i) => i.id);
+}
+
+/** Ops that add `members` side by side in `stage` (wrapping a lone instance into a pool first). */
+export function addMembersOps(graph: RouteGraph, stage: RouteNode, members: readonly NewMember[]): Op[] {
   const route = graph.id;
-  const nodes = instances.map((instance) => ({ kind: "instance" as const, instance }));
+  const nodes = members.map(memberNode);
   if (stage.kind === "pool" && stage.id) {
     return nodes.map((node) => ({ op: "add", route, parent: stage.id as string, node }));
   }

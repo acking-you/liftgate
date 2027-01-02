@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Several accounts can take turns in a route graph. Requests use them in order and move to the next one when a quota runs out. `max_online` (`lg route add … --max-online 3`) limits how many have their CLI running: an account starts when it is needed and goes offline once its quota is used up. The graph editor has a starting point for this, and warns when two instances are the same account.
+- A route graph member can send every request with one fixed model, whichever model the client asks for. The same instance can stand in several places, in one pool or in later stages, each with its own model.
+
+### Changed
+
+- `lg route add --member <instance>:<model>` now always uses that model, as its help says. Before, it did so only for models the instance does not serve itself.
+- A conversation no longer goes back to an account whose quota is used up before it moves on, and a request does not try further accounts that are used up as well. Instances that share a sign-in cool down together.
+
 ## [0.3.71] - 2027-01-02
 
 ### Added
