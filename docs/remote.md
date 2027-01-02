@@ -170,8 +170,7 @@ gateway's active provider and default model unless you pass `--provider` or
 `--model`. Switching gateways checks the authenticated launch defaults without
 waking an idle provider.
 
-The small preset skips standalone usage processes, per-session processes and
-periodic prefetching. Direct invocations of the standalone `agy` binary
+The small preset skips standalone usage processes and periodic prefetching. Direct invocations of the standalone `agy` binary
 are outside Liftgate's controls. Override detection with
 `LIFTGATE_LOW_MEMORY=1` or `0` before startup. The
 [systemd example](../packaging/remote/liftgate.service) sets a hard limit of

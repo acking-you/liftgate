@@ -82,6 +82,8 @@ struct PendingSpawn {
     provider_id: String,
     launch_revision: String,
     invalidated: bool,
+    /// Gone once the spawn has ended, either way.
+    ending: watch::Sender<()>,
 }
 
 type Catalog = Result<Vec<AvailableModel>, ErrorClass>;
@@ -355,6 +357,18 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         let rev = launch_revision(profile, proxy);
         let key = profile.id.as_str();
 
+        // The first requests of an instance often come together. One of them starts it.
+        let other = {
+            let guard = lock_inner(&self.inner);
+            let mut pending = guard.pending.iter();
+            pending
+                .find(|p| p.provider_id == key && p.launch_revision == rev && !p.invalidated)
+                .map(|p| p.ending.subscribe())
+        };
+        if let Some(mut other) = other {
+            let _ = other.changed().await;
+        }
+
         let token = {
             let mut guard = lock_inner(&self.inner);
             if let Some(entry) = guard.instances.get(key)
@@ -369,6 +383,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
                 provider_id: key.to_owned(),
                 launch_revision: rev.clone(),
                 invalidated: false,
+                ending: watch::channel(()).0,
             });
             token
         };
@@ -487,23 +502,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         evicted
     }
 
-    /// Snapshots the default and custom backends without holding a lock over
-    /// asynchronous cleanup. Pending launches and their revision fences stay intact.
-    #[must_use]
-    pub fn backends(&self) -> Vec<Arc<B>> {
-        let inner = lock_inner(&self.inner);
-        std::iter::once(Arc::clone(&self.default_backend))
-            .chain(self.client_workspace.iter().cloned())
-            .chain(
-                inner
-                    .instances
-                    .values()
-                    .map(|instance| Arc::clone(&instance.backend)),
-            )
-            .collect()
-    }
-
-    /// Snapshot ownership only on a cold handoff. An overridden default no
+    /// Snapshot ownership only on a cold handoff or for cleanup. An overridden default no
     /// longer owns the sessions of the replacement with the same provider ID.
     #[must_use]
     pub fn worker_candidates(&self) -> Vec<(Option<String>, Arc<B>)> {

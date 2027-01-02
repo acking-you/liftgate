@@ -11,8 +11,16 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- All conversations of an Antigravity account now share one agy process. Three accounts with four conversations each took 0.5 GB instead of 1.9 GB in a test. Another process takes the new conversations after 30 minutes, when it has grown too large and after an agy update. Open ones stay where they are. To give each conversation a process of its own again, set `lg resources set process_per_session=true`.
+- On small servers an idle account's agy process ends even while another account is busy.
 - `lg route add --member <instance>:<model>` now always uses that model, as its help says. Before, it did so only for models the instance does not serve itself.
 - A conversation no longer goes back to an account whose quota is used up before it moves on, and a request does not try further accounts that are used up as well. Instances that share a sign-in cool down together.
+
+### Fixed
+
+- After an agy process died, the next request of each idle conversation failed once. It now goes on in a new process.
+- After a new Antigravity sign-in, a conversation that was running at that moment could go on with the previous account.
+- The first requests of an Antigravity instance, sent together, each started a process. Now only one does.
 
 ## [0.3.71] - 2027-01-02
 

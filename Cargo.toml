@@ -66,6 +66,7 @@ members = [
     "crates/liftgate-usage-ledger",
     "crates/liftgate-quota-groups",
     "crates/liftgate-pending-calls",
+    "crates/liftgate-shared-processes",
     "crates/liftgate-quota-ledger",
     "crates/liftgate-context-capture",
     "crates/liftgate-resumable-sessions",
@@ -230,6 +231,7 @@ liftgate-usage-ledger = { path = "crates/liftgate-usage-ledger", default-feature
 liftgate-request-context = { path = "crates/liftgate-request-context", default-features = false }
 liftgate-quota-groups = { path = "crates/liftgate-quota-groups", default-features = false }
 liftgate-pending-calls = { path = "crates/liftgate-pending-calls", default-features = false }
+liftgate-shared-processes = { path = "crates/liftgate-shared-processes", default-features = false }
 liftgate-quota-ledger = { path = "crates/liftgate-quota-ledger", default-features = false }
 liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }
 liftgate-resumable-sessions = { path = "crates/liftgate-resumable-sessions", default-features = false }

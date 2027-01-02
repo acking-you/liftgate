@@ -78,9 +78,9 @@
 <rect x="748" y="132" width="196" height="86" rx="10" fill="#1b222c" stroke="#3d444d"/>
 <rect x="740" y="140" width="196" height="86" rx="10" fill="#0d1117" stroke="#3d444d"/>
 <text x="756" y="166" font-size="14.5" font-weight="700" fill="#f0f6fc" text-anchor="start" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">agy acp</text>
-<text x="756" y="187" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="start" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">--process-per-session</text>
+<text x="756" y="187" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="start" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace">--agent=liftgate</text>
 <text x="756" y="208" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">空目录，无 MCP</text>
-<text x="838.0" y="250" font-size="12" font-weight="400" fill="#9198a1" text-anchor="middle">每个会话一个进程</text>
+<text x="838.0" y="250" font-size="12" font-weight="400" fill="#9198a1" text-anchor="middle">每个账号一个进程</text>
 <path d="M838.0 266 V324" stroke="#3fb950" stroke-width="2" fill="none" marker-start="url(#at)" marker-end="url(#at)"/>
 <text x="852.0" y="290" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="start">官方鉴权</text>
 <text x="852.0" y="306" font-size="11.5" font-weight="400" fill="#9198a1" text-anchor="start">与 TLS</text>

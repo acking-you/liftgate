@@ -1,0 +1,13 @@
+[package]
+name = "liftgate-shared-processes"
+description = "CLI processes that run many conversations at once: when another one takes the new sessions, and which process each open session is in"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]

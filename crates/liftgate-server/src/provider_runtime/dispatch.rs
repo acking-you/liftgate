@@ -586,8 +586,9 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
 /// Reports a turn's first event to routing when the gateway did not wait for it.
 struct RouteObserver {
     registry: Arc<ProviderRuntimeRegistry>,
-    /// The turn's instance, when its pool limits how many are online.
-    limited: Option<ProviderId>,
+    instance: ProviderId,
+    /// Its pool limits how many accounts are online.
+    limited: bool,
     telemetry: Arc<TelemetryHub>,
     routed: Routed,
     optimization: OptimizationPolicy,
@@ -618,10 +619,9 @@ impl RouteObserver {
                         model_only: source.model_only(),
                     };
                     let _ = routing.failed(&mut routed, failure, now, &dir);
-                    if let Some(id) = self.limited.filter(|_| class.outlasts_session()) {
-                        self.registry.retire_spent(&id);
-                    }
                 }
+                self.registry
+                    .account_failed(&self.instance, class, self.limited);
                 routing.gave_up(routed, class, now);
                 SessionOutcome {
                     session: None,
@@ -870,7 +870,8 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                             stream.hold(account);
                             let observer = RouteObserver {
                                 registry: Arc::clone(&registry),
-                                limited: pick.online.is_some().then(|| pick.instance.clone()),
+                                instance: pick.instance.clone(),
+                                limited: pick.online.is_some(),
                                 telemetry: Arc::clone(telemetry),
                                 routed,
                                 optimization,
@@ -889,11 +890,11 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                         Err(error) => {
                             let failure = AttemptFailure::from(error);
                             let _ = attempts.settle(&registry, &mut routed, &failure);
-                            if pick.online.is_some()
-                                && failure.class.is_some_and(ErrorClass::outlasts_session)
-                            {
-                                registry.retire_spent(&pick.instance);
-                            }
+                            registry.account_failed(
+                                &pick.instance,
+                                failure.class,
+                                pick.online.is_some(),
+                            );
                             registry.routing().gave_up(
                                 routed,
                                 failure.class,
@@ -949,9 +950,7 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
             },
         };
         let next = attempts.settle(&registry, &mut routed, &failure);
-        if pick.online.is_some() && failure.class.is_some_and(ErrorClass::outlasts_session) {
-            registry.retire_spent(&pick.instance);
-        }
+        registry.account_failed(&pick.instance, failure.class, pick.online.is_some());
         let Some((class, next)) = failure.class.zip(next).filter(|_| can_retry) else {
             registry.routing().gave_up(
                 routed,

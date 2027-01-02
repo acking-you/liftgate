@@ -4,17 +4,15 @@
 //! belongs to one sign-in of one provider instance, and its sessions keep the conversations apart.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
+use liftgate_shared_processes::{Program, TAKES_SESSIONS_FOR};
 use serde_json::Value;
 
 use crate::adapters::{SessionCredentials, StatefulDialect, initialize_process};
 use crate::sessions::SessionKind;
 use crate::stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig};
 
-/// How long a process takes new sessions. A sign-in or setting that changed outside Liftgate
-/// reaches the conversations that start after that.
-const TAKES_SESSIONS_FOR: Duration = Duration::from_secs(30 * 60);
 /// How long a CLI may take to start.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -47,14 +45,6 @@ impl Process {
     fn takes_sessions(&self) -> bool {
         self.peer.takes_sessions() && self.started.elapsed() < TAKES_SESSIONS_FOR
     }
-}
-
-/// Size and time of a program file: an updated CLI is another program.
-type Program = Option<(u64, SystemTime)>;
-
-fn program(launch: &StdioSpawnConfig) -> Program {
-    let file = std::fs::metadata(&launch.program).ok()?;
-    Some((file.len(), file.modified().ok()?))
 }
 
 struct Entry {
@@ -111,7 +101,7 @@ impl Processes {
 
     /// The process that the next session for `key` opens in.
     pub(crate) fn next(&self, key: &ProcessKey) -> Option<Arc<Process>> {
-        let program = program(&key.launch);
+        let program = Program::at(&key.launch.program);
         let mut entries = self.entries.iter();
         let entry = entries.find(|entry| entry.key == *key && entry.program == program)?;
         entry
@@ -183,7 +173,7 @@ impl crate::pool::StatefulSessionPool {
         };
         // Those of a process that turned out to be broken would keep it.
         self.evict_expired();
-        let program = program(&key.launch);
+        let program = Program::at(&key.launch.program);
         loop {
             let Some(process) = self.with_processes(|all| all.get(key, program, kind))? else {
                 return Ok(None);

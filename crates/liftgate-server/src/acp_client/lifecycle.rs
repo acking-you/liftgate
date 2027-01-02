@@ -1,6 +1,9 @@
 use super::*;
 use liftgate_provider_instances::HomeError;
 
+/// How many earlier processes may keep idle sessions beside the one that takes the new ones.
+const EARLIER_PROCESSES: usize = 2;
+
 impl LiveAcpClient {
     /// Starts the supervised CLI and probes its catalog, deferring both on small hosts.
     pub async fn spawn_and_init(cfg: LiveAcpConfig) -> Result<Self, AcpError> {
@@ -56,7 +59,10 @@ impl LiveAcpClient {
             workspace_peer: None,
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
-            generation: std::sync::RwLock::new(WorkerState::Standby),
+            workers: Mutex::new(Workers {
+                state: WorkerState::Standby,
+                open: OpenSessions::default(),
+            }),
             worker_gate: WorkerGate::default(),
             respawn_lock: tokio::sync::Mutex::new(()),
             catalog_probe: tokio::sync::Mutex::new(None),
@@ -103,19 +109,25 @@ impl LiveAcpClient {
         guard.2.clone()
     }
 
-    /// Returns `(rpc_pending_in_flight, active_prompt_streams)` on the active ACP generation. A
+    /// Returns `(rpc_pending_in_flight, active_prompt_streams)` of all its processes. A
     /// request whose caller has gone is not in flight, even if `agy` never answers it.
     #[must_use]
     pub fn active_activity_counts(&self) -> (usize, usize) {
-        let Some(active) = self.active_gen() else {
-            return (0, 0);
-        };
-        let rpc_pending = active.inner.pending.waiting();
-        let streams = match active.inner.session_streams.prompts.lock() {
-            Ok(g) => g.len(),
-            Err(p) => p.into_inner().len(),
-        };
-        (rpc_pending, streams)
+        let processes: Vec<_> = self.workers().open.processes().collect();
+        processes
+            .iter()
+            .fold((0, 0), |(pending, streams), process| {
+                let prompts = process
+                    .inner
+                    .session_streams
+                    .prompts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (
+                    pending + process.inner.pending.waiting(),
+                    streams + prompts.len(),
+                )
+            })
     }
 
     pub fn record_auto_update_check(&self, latest_version: Option<String>, note: Option<String>) {
@@ -189,6 +201,12 @@ impl LiveAcpClient {
             return Ok(None);
         }
 
+        // An earlier process without sessions ends by itself. Hold them all, so that none still
+        // has the executable open when it is replaced.
+        let held: Vec<_> = std::iter::once(self)
+            .chain(self.workspace_peer.as_deref())
+            .flat_map(|client| client.workers().open.processes().collect::<Vec<_>>())
+            .collect();
         let idle_entries = pool.take_all_idle_sessions();
         for entry in &idle_entries {
             let owner = self
@@ -205,9 +223,10 @@ impl LiveAcpClient {
 
         let standby = matches!(self.worker_state(), WorkerState::Standby);
         if let Some(peer) = &self.workspace_peer {
-            peer.stop_generation().await;
+            peer.stop_all().await;
         }
-        self.stop_generation().await;
+        self.stop_all().await;
+        drop(held);
 
         let swap_guard = match swap_binary(&self.cfg.binary_path) {
             Ok(g) => g,
@@ -277,49 +296,128 @@ impl LiveAcpClient {
         }
     }
 
-    fn worker_state(&self) -> WorkerState {
-        self.generation
-            .read()
+    fn workers(&self) -> std::sync::MutexGuard<'_, Workers> {
+        self.workers
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
     }
 
+    fn worker_state(&self) -> WorkerState {
+        self.workers().state.clone()
+    }
+
+    /// The process that takes the new sessions.
     fn active_gen(&self) -> Option<Arc<LiveAcpGeneration>> {
         self.worker_state().active()
     }
 
+    /// The process that a session is open in.
+    fn process_of(&self, session_id: &SessionId) -> Option<Arc<LiveAcpGeneration>> {
+        let workers = self.workers();
+        let own = workers.open.process_of(session_id).cloned();
+        own.or_else(|| workers.state.clone().active())
+    }
+
+    /// Like [`Self::process_of`], for a session that ends now.
+    fn leave_process(&self, session_id: &SessionId) -> Option<Arc<LiveAcpGeneration>> {
+        let mut workers = self.workers();
+        let own = workers.open.closed(session_id);
+        own.or_else(|| workers.state.clone().active())
+    }
+
     fn replace_worker(&self, next: WorkerState) -> WorkerState {
-        let mut state = self
-            .generation
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::replace(&mut *state, next)
+        std::mem::replace(&mut self.workers().state, next)
     }
 
-    fn install(&self, generation: Arc<LiveAcpGeneration>) {
-        self.replace_worker(WorkerState::Running(generation));
+    /// New sessions open in `generation` from now on. Returns what took them before.
+    fn install(&self, generation: Arc<LiveAcpGeneration>) -> WorkerState {
+        let mut workers = self.workers();
+        workers
+            .open
+            .started(&generation, LiveAcpGeneration::has_ended);
+        std::mem::replace(&mut workers.state, WorkerState::Running(generation))
     }
 
-    // Serialized with startup and binary replacement by respawn_lock. Never
-    // hold the synchronous generation lock over child I/O.
-    async fn stop_generation(&self) {
-        if let WorkerState::Running(old) = self.replace_worker(WorkerState::Offline) {
-            old.shutdown().await;
+    /// Ends every process with all its sessions. Serialized with startup and binary replacement
+    /// by respawn_lock. Never hold the synchronous lock over child I/O.
+    async fn stop_all(&self) {
+        for process in self.take_all(WorkerState::Offline) {
+            process.shutdown().await;
         }
+    }
+
+    /// The processes that run, for the caller to end them. `next` is the state from now on.
+    fn take_all(&self, next: WorkerState) -> Vec<Arc<LiveAcpGeneration>> {
+        let mut workers = self.workers();
+        // First, because the state can be all that holds a process.
+        let processes = workers.open.take_all();
+        workers.state = next;
+        processes
     }
 
     pub(super) async fn ensure_generation(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         let failed = match self.active_gen() {
-            Some(active) if !active.cancel.is_cancelled() => {
-                // Each session runs in a process of its own, of the agy that is installed now and
-                // with what is in the folder now.
+            Some(active) if !active.has_ended() => {
+                // Every session runs with what is in the folder now, and a new `agy` has to show
+                // first that it takes the folder's agents.
                 LiveAcpGeneration::prepare(&self.cfg, None).await?;
-                return Ok(active);
+                return match active.due(&self.cfg) {
+                    None => Ok(active),
+                    Some(due) => self.relieve(active, due).await,
+                };
             }
             Some(active) => Some(active.id),
             None => None,
         };
         self.respawn_if_still_on(failed).await
+    }
+
+    /// Lets another process take the new sessions of `current`, which ends with its last one.
+    async fn relieve(
+        &self,
+        current: Arc<LiveAcpGeneration>,
+        due: Due,
+    ) -> Result<Arc<LiveAcpGeneration>, AcpError> {
+        let _guard = match due {
+            Due::Now => self.respawn_lock.lock().await,
+            Due::Soon => match self.respawn_lock.try_lock() {
+                Ok(guard) => guard,
+                // Someone else starts one.
+                Err(_) => return Ok(current),
+            },
+        };
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(AcpError::TransportClosed);
+        }
+        if let Some(other) = self.active_gen()
+            && other.id != current.id
+            && !other.has_ended()
+        {
+            return Ok(other);
+        }
+        let id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
+        match self.spawn_and_handshake(id, None).await {
+            Ok(fresh) => {
+                tracing::info!(
+                    previous_generation = current.id,
+                    new_generation = id,
+                    ?due,
+                    "another Antigravity process takes the new sessions"
+                );
+                let fresh = Arc::new(fresh);
+                self.install(Arc::clone(&fresh));
+                Ok(fresh)
+            }
+            Err(err) if due == Due::Now => Err(err),
+            Err(err) => {
+                tracing::debug!(
+                    error = %format_error_chain(&err),
+                    "no other Antigravity process could start, so this one goes on"
+                );
+                current.shift.keep();
+                Ok(current)
+            }
+        }
     }
 
     async fn respawn_if_still_on(
@@ -332,12 +430,12 @@ impl LiveAcpClient {
         }
         if let Some(current) = self.active_gen()
             && Some(current.id) != failed_gen_id
-            && !current.cancel.is_cancelled()
+            && !current.has_ended()
         {
             return Ok(current);
         }
         if liftgate_resource_budget::limits().max_workers > 0 && failed_gen_id.is_some() {
-            self.stop_generation().await;
+            self.stop_all().await;
         }
         let new_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
@@ -360,8 +458,8 @@ impl LiveAcpClient {
                 return Err(err);
             }
         };
-        if let WorkerState::Running(old) =
-            self.replace_worker(WorkerState::Running(Arc::clone(&fresh)))
+        if let WorkerState::Running(old) = self.install(Arc::clone(&fresh))
+            && old.has_ended()
         {
             old.shutdown().await;
         }
@@ -430,7 +528,12 @@ impl LiveAcpClient {
         });
         if liftgate_resource_budget::limits().lazy_workers {
             let _guard = self.respawn_lock.lock().await;
-            self.stop_generation().await;
+            if self.active_activity_counts() == (0, 0) {
+                self.stop_all().await;
+            } else {
+                // Its turns go on.
+                self.replace_worker(WorkerState::Offline);
+            }
         }
         Err(class)
     }
@@ -458,7 +561,7 @@ impl LiveAcpClient {
     pub async fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         let _guard = self.respawn_lock.lock().await;
-        self.stop_generation().await;
+        self.stop_all().await;
     }
 
     /// Gracefully shuts down background tasks and terminates the ACP process group.
@@ -472,22 +575,24 @@ impl LiveAcpClient {
         system_append: &str,
         mcp_servers: &[McpServerConfig],
     ) -> Result<SessionNewResult, AcpError> {
-        let current = self.generation_for_session().await?;
-        match current
+        let mut process = self.generation_for_session().await?;
+        let mut opened = process
             .create_session_once(system_append, mcp_servers, &self.models_tx)
-            .await
+            .await;
+        if opened
+            .as_ref()
+            .is_err_and(should_respawn_on_session_new_error)
         {
-            Ok(res) => Ok(res),
-            Err(err) if should_respawn_on_session_new_error(&err) => {
-                let failed = current.id;
-                drop(current);
-                let fresh = self.respawn_if_still_on(Some(failed)).await?;
-                fresh
-                    .create_session_once(system_append, mcp_servers, &self.models_tx)
-                    .await
-            }
-            Err(err) => Err(err),
+            process = self.respawn_if_still_on(Some(process.id)).await?;
+            opened = process
+                .create_session_once(system_append, mcp_servers, &self.models_tx)
+                .await;
         }
+        let opened = opened?;
+        self.workers()
+            .open
+            .opened(opened.session_id.clone(), &process);
+        Ok(opened)
     }
 
     async fn resume_session_resilient(
@@ -496,27 +601,29 @@ impl LiveAcpClient {
         system_append: &str,
         mcp_servers: &[McpServerConfig],
     ) -> Result<SessionNewResult, AcpError> {
-        let current = self.generation_for_session().await?;
-        match current
+        let mut process = self.generation_for_session().await?;
+        let mut opened = process
             .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
-            .await
+            .await;
+        if opened
+            .as_ref()
+            .is_err_and(should_respawn_on_session_new_error)
         {
-            Ok(res) => Ok(res),
-            Err(err) if should_respawn_on_session_new_error(&err) => {
-                let failed = current.id;
-                drop(current);
-                let fresh = self.respawn_if_still_on(Some(failed)).await?;
-                fresh
-                    .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
-                    .await
-            }
-            Err(err) => Err(err),
+            process = self.respawn_if_still_on(Some(process.id)).await?;
+            opened = process
+                .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
+                .await;
         }
+        let opened = opened?;
+        self.workers().open.opened(session_id.clone(), &process);
+        Ok(opened)
     }
 
     async fn close_session_inner(&self, session_id: &SessionId) -> Result<(), AcpError> {
-        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
-        active.inner.close(session_id).await
+        let process = self
+            .leave_process(session_id)
+            .ok_or(AcpError::TransportClosed)?;
+        process.inner.close(session_id).await
     }
 }
 
@@ -556,8 +663,40 @@ impl AcpBackend for Arc<LiveAcpClient> {
     }
 
     fn needs_worker(&self) -> bool {
+        self.active_gen().is_none_or(|worker| worker.has_ended())
+    }
+
+    fn running(&self) -> bool {
+        let mut processes = self.workers().open.processes().collect::<Vec<_>>();
+        processes.retain(|process| !process.has_ended());
+        !processes.is_empty()
+    }
+
+    fn is_worn(&self) -> bool {
         self.active_gen()
-            .is_none_or(|worker| worker.cancel.is_cancelled())
+            .is_some_and(|worker| !worker.has_ended() && worker.due(&self.cfg).is_some())
+    }
+
+    fn has_lost(&self, session_id: &SessionId) -> bool {
+        let workers = self.workers();
+        workers.open.process_of(session_id).is_none_or(|process| {
+            process.has_ended()
+                || process.shift.account_due().is_some()
+                || workers.open.is_behind(process, EARLIER_PROCESSES)
+        })
+    }
+
+    fn sign_in_changed(&self) {
+        let processes: Vec<_> = self.workers().open.processes().collect();
+        for process in processes {
+            process.shift.account_changed();
+        }
+    }
+
+    fn sign_in_refused(&self) {
+        if let Some(active) = self.active_gen() {
+            active.shift.sign_in_refused();
+        }
     }
 
     fn worker_gate(&self) -> Option<&WorkerGate> {
@@ -571,16 +710,15 @@ impl AcpBackend for Arc<LiveAcpClient> {
         let Ok(_start) = self.respawn_lock.try_lock() else {
             return;
         };
-        if self.active_activity_counts() == (0, 0)
-            && self
-                .active_gen()
-                .is_some_and(|active| !active.cancel.is_cancelled())
-            && let WorkerState::Running(old) = self.replace_worker(WorkerState::Standby)
-        {
-            on_park();
-            old.shutdown().await;
-            tracing::info!("released idle Antigravity process");
+        if self.active_activity_counts() != (0, 0) || !AcpBackend::running(self) {
+            return;
         }
+        let processes = self.take_all(WorkerState::Standby);
+        on_park();
+        for process in processes {
+            process.shutdown().await;
+        }
+        tracing::info!("released idle Antigravity process");
     }
 
     fn agy_launch(&self) -> Option<AgyLaunch> {
@@ -627,8 +765,10 @@ impl AcpBackend for Arc<LiveAcpClient> {
         session_id: &SessionId,
         model_id: &ModelId,
     ) -> Result<(), AcpError> {
-        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
-        let _: serde::de::IgnoredAny = active
+        let process = self
+            .process_of(session_id)
+            .ok_or(AcpError::TransportClosed)?;
+        let _: serde::de::IgnoredAny = process
             .inner
             .call_rpc(
                 "session/set_model",
@@ -646,8 +786,10 @@ impl AcpBackend for Arc<LiveAcpClient> {
         session_id: &SessionId,
         mode_id: &AcpModeId,
     ) -> Result<(), AcpError> {
-        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
-        let _: serde::de::IgnoredAny = active
+        let process = self
+            .process_of(session_id)
+            .ok_or(AcpError::TransportClosed)?;
+        let _: serde::de::IgnoredAny = process
             .inner
             .call_rpc(
                 "session/set_mode",
@@ -683,40 +825,42 @@ impl AcpBackend for Arc<LiveAcpClient> {
             tools.web.enable_native_web_search = true;
             tools.web.enable_native_web_fetch = true;
         }
-        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
-        active
+        let process = self
+            .process_of(session_id)
+            .ok_or(AcpError::TransportClosed)?;
+        process
             .inner
             .prompt(session_id, prompt, updates_tx, tools)
             .await
     }
 
     fn cancel_prompt_nonblocking(&self, session_id: &SessionId) {
-        let Some(active) = self.active_gen() else {
+        let Some(process) = self.process_of(session_id) else {
             return;
         };
-        let _ = active
+        let _ = process
             .inner
             .abort_tx
             .try_send(AbortCommand::CancelOnly(session_id.clone()));
     }
 
     fn cancel_prompt_for_reuse(&self, session_id: &SessionId) -> bool {
-        let Some(active) = self.active_gen() else {
+        let Some(process) = self.process_of(session_id) else {
             return false;
         };
         // Dropping the parked MCP reply can finish the old prompt immediately.
         // Order its cancellation on the same queue as the next prompt. The
         // abort worker may still be waiting for an unrelated session/close.
-        let inner = &active.inner;
+        let inner = &process.inner;
         !inner.closed.is_cancelled()
             && cancel_frame(session_id).is_some_and(|frame| inner.stdin_tx.try_send(frame).is_ok())
     }
 
     fn abort_session_nonblocking(&self, session_id: &SessionId) {
-        let Some(active) = self.active_gen() else {
+        let Some(process) = self.leave_process(session_id) else {
             return;
         };
-        let _ = active
+        let _ = process
             .inner
             .abort_tx
             .try_send(AbortCommand::CancelAndClose(session_id.clone()));
@@ -727,18 +871,20 @@ impl AcpBackend for Arc<LiveAcpClient> {
     }
 
     fn recent_stderr_since(&self, since_unix_ms: u64) -> Vec<String> {
-        let Some(active) = self.active_gen() else {
-            return Vec::new();
-        };
-        let guard = match active.inner.stderr_log.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard
-            .iter()
-            .filter(|entry| entry.timestamp_unix_ms >= since_unix_ms)
-            .map(|entry| entry.line.clone())
-            .collect()
+        let processes: Vec<_> = self.workers().open.processes().collect();
+        let mut lines = Vec::new();
+        for process in processes {
+            let log = process
+                .inner
+                .stderr_log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let recent = log
+                .iter()
+                .filter(|entry| entry.timestamp_unix_ms >= since_unix_ms);
+            lines.extend(recent.map(|entry| entry.line.clone()));
+        }
+        lines
     }
 
     fn process_telemetry(&self, default_model: &str, acp_mode: &str) -> AcpProcessTelemetry {
@@ -771,11 +917,7 @@ impl LiveAcpClient {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
         };
-        let rpc_pending_in_flight = inner.pending.waiting();
-        let active_prompt_streams = match inner.session_streams.prompts.lock() {
-            Ok(g) => g.len(),
-            Err(p) => p.into_inner().len(),
-        };
+        let (rpc_pending_in_flight, active_prompt_streams) = self.active_activity_counts();
         let recent_stderr = match inner.stderr_log.lock() {
             Ok(g) => g.iter().cloned().collect(),
             Err(p) => p.into_inner().iter().cloned().collect(),
