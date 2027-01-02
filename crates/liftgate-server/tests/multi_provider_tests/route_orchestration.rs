@@ -4,6 +4,8 @@ use super::*;
 enum MockPromptBehavior {
     Succeed(String),
     FailBeforeFirstByte(MockFailureKind),
+    /// A prompt that says `hold` succeeds once released. Any other fails.
+    HoldOrFail(Arc<tokio::sync::Notify>),
     EmitThenFail {
         chunk: String,
         failure: MockFailureKind,
@@ -35,6 +37,8 @@ struct RouteMockBackend {
     prompt_calls: Arc<AtomicUsize>,
     /// Its process: a session starts it, parking ends it.
     online: AtomicBool,
+    /// How long parking takes.
+    ends_after: std::time::Duration,
 }
 
 impl RouteMockBackend {
@@ -45,6 +49,7 @@ impl RouteMockBackend {
             sessions_created: AtomicUsize::new(0),
             prompt_calls,
             online: AtomicBool::new(false),
+            ends_after: std::time::Duration::from_secs(if tag == SLOW_TO_END { 20 } else { 0 }),
         }
     }
 }
@@ -53,10 +58,12 @@ impl liftgate_server::agy_instances::ManagedAgyBackend for RouteMockBackend {}
 
 impl AcpBackend for RouteMockBackend {
     fn available_models(&self) -> Vec<AvailableModel> {
-        vec![AvailableModel {
-            model_id: "gemini-4-carbon-high".to_owned(),
-            name: "Gemini 4 Carbon (High)".to_owned(),
-        }]
+        ["gemini-4-carbon-high", "claude-opus-5-5-high"]
+            .map(|id| AvailableModel {
+                model_id: id.to_owned(),
+                name: id.to_owned(),
+            })
+            .to_vec()
     }
 
     fn running(&self) -> bool {
@@ -64,8 +71,10 @@ impl AcpBackend for RouteMockBackend {
     }
 
     async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {
-        if self.online.swap(false, Ordering::SeqCst) {
+        if self.online.load(Ordering::SeqCst) {
             on_park();
+            tokio::time::sleep(self.ends_after).await;
+            self.online.store(false, Ordering::SeqCst);
         }
     }
 
@@ -102,11 +111,23 @@ impl AcpBackend for RouteMockBackend {
     async fn start_prompt(
         &self,
         _session_id: &SessionId,
-        _prompt: &[AcpPromptBlock],
+        prompt: &[AcpPromptBlock],
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
     ) -> Result<PromptTurnResult, AcpError> {
         self.prompt_calls.fetch_add(1, Ordering::SeqCst);
-        match &self.behavior {
+        let held = MockPromptBehavior::Succeed("held".to_owned());
+        let behavior = match &self.behavior {
+            MockPromptBehavior::HoldOrFail(release) if format!("{prompt:?}").contains("hold") => {
+                release.notified().await;
+                &held
+            }
+            MockPromptBehavior::HoldOrFail(_) => {
+                return Err(MockFailureKind::QuotaExhausted.into_acp_error());
+            }
+            behavior => behavior,
+        };
+        match behavior {
+            MockPromptBehavior::HoldOrFail(_) => unreachable!("settled above"),
             MockPromptBehavior::Succeed(reply) => {
                 let _ = updates_tx
                     .send(SessionUpdatePayload::AgentMessageChunk {
@@ -150,8 +171,24 @@ impl AcpBackend for RouteMockBackend {
     }
 }
 
+/// The backend with this tag takes longer to end than a request may wait.
+const SLOW_TO_END: &str = "slow-to-end";
+
 /// Two agy instances, `agy` and `agy-backup`, each behaving as told; the calls each one got.
 fn build_two_instance_router(
+    primary_behavior: MockPromptBehavior,
+    fallback_behavior: MockPromptBehavior,
+) -> (
+    axum::Router,
+    Arc<TelemetryHub>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+) {
+    build_tagged_router("agy", primary_behavior, fallback_behavior)
+}
+
+fn build_tagged_router(
+    primary_tag: &str,
     primary_behavior: MockPromptBehavior,
     fallback_behavior: MockPromptBehavior,
 ) -> (
@@ -181,7 +218,7 @@ fn build_two_instance_router(
     let primary_calls = Arc::new(AtomicUsize::new(0));
     let fallback_calls = Arc::new(AtomicUsize::new(0));
     let primary_backend = Arc::new(RouteMockBackend::new(
-        "agy",
+        primary_tag,
         primary_behavior,
         Arc::clone(&primary_calls),
     ));
@@ -268,6 +305,17 @@ async fn turn(
     input: &str,
     stream: bool,
 ) -> (StatusCode, String) {
+    turn_with(router, uri, session, "gemini-4-carbon-high", input, stream).await
+}
+
+async fn turn_with(
+    router: &axum::Router,
+    uri: &str,
+    session: Option<&str>,
+    model: &str,
+    input: &str,
+    stream: bool,
+) -> (StatusCode, String) {
     let mut req = Request::builder()
         .method("POST")
         .uri(uri)
@@ -279,8 +327,7 @@ async fn turn(
         .clone()
         .oneshot(
             req.body(Body::from(
-                json!({ "model": "gemini-4-carbon-high", "input": input, "stream": stream })
-                    .to_string(),
+                json!({ "model": model, "input": input, "stream": stream }).to_string(),
             ))
             .unwrap(),
         )
@@ -389,6 +436,85 @@ async fn a_chain_fails_over_before_the_first_byte_and_the_session_stays_below() 
     }
     assert_eq!(primary.load(Ordering::SeqCst), 1);
     assert_eq!(fallback.load(Ordering::SeqCst), 1);
+}
+
+/// `turns`: `first`, then `second` when a quota runs out, one of them online at a time.
+async fn create_turns(router: &axum::Router, first: &str, second: &str) {
+    commit_ops(
+        router,
+        json!([{"op": "create_route", "id": "turns", "root": {
+        "kind": "pool", "id": "root", "select": "priority", "max_online": 1,
+        "failover": {"errors": ["quota_exhausted", "upstream_unavailable"]},
+        "members": [
+            {"kind": "instance", "id": "one", "instance": first},
+            {"kind": "instance", "id": "two", "instance": second}
+        ]}}]),
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_limit_on_accounts_holds_for_every_model_and_within_the_queue_timeout() {
+    let uri = "/p/route:turns/v1/responses";
+    let hello = || MockPromptBehavior::Succeed("hello from backup".to_owned());
+
+    // `agy` has no Gemini quota left, but a Claude turn still runs there.
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (router, _telemetry, _, backup_calls) = build_two_instance_router(
+        MockPromptBehavior::HoldOrFail(Arc::clone(&release)),
+        hello(),
+    );
+    create_turns(&router, "agy", "agy-backup").await;
+    let claude = tokio::spawn({
+        let router = router.clone();
+        async move {
+            turn_with(
+                &router,
+                uri,
+                Some("held"),
+                "claude-opus-5-5-high",
+                "hold",
+                false,
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let (status, body) = turn(&router, uri, Some("gemini"), "hi", false).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("accounts_busy"), "{body}");
+    assert_eq!(backup_calls.load(Ordering::SeqCst), 0);
+    // The backup was never asked, so the wait is not held against it.
+    let (_, instances) = api(&router, "GET", "/api/instances", None, None).await;
+    let all = instances.as_array().unwrap();
+    let backup = all.iter().find(|i| i["id"] == "agy-backup").unwrap();
+    assert_eq!(backup["cooldowns"], json!([]));
+    release.notify_one();
+    let (status, body) = claude.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = turn(&router, uri, Some("gemini"), "hi", false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(backup_calls.load(Ordering::SeqCst), 1);
+
+    // `agy` is idle, but its process takes longer to end than a request may wait.
+    let (router, _telemetry, _, backup_calls) = build_tagged_router(
+        SLOW_TO_END,
+        MockPromptBehavior::Succeed("hi".to_owned()),
+        hello(),
+    );
+    create_turns(&router, "agy-backup", "agy").await;
+    let (status, body) = turn(&router, "/p/agy/v1/responses", None, "hi", false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = tokio::time::Instant::now();
+    let (status, body) = turn(&router, uri, Some("late"), "hi", false).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("accounts_busy"), "{body}");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(backup_calls.load(Ordering::SeqCst), 0);
+    // The process still ends, and then there is room.
+    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+    let (status, body) = turn(&router, uri, Some("late"), "hi", false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test(start_paused = true)]

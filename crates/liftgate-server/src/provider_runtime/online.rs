@@ -11,7 +11,8 @@ use liftgate_online_accounts::{Account, Step, Turn, next_step};
 use liftgate_route_graph::Presence;
 use liftgate_routing::{OnlineLimit, Pick, Routed};
 use liftgate_types::provider::{ProviderDriverKind, ProviderId};
-use tokio::time::Instant;
+use tokio::time::error::Elapsed;
+use tokio::time::{Instant, timeout_at};
 
 use super::ProviderRuntimeRegistry;
 use crate::acp_client::AcpBackend;
@@ -20,9 +21,11 @@ use crate::error::GatewayError;
 use crate::session_pool::SessionPool;
 use crate::telemetry::unix_timestamp_ms;
 
-/// How often a wait looks again on its own. The end of a turn is signalled, the end of a wait
-/// for a tool's result is not.
-const LOOK_AGAIN: Duration = Duration::from_millis(500);
+/// How often a waiting turn looks again on its own. The end of a turn is signalled, the end of a
+/// wait for a tool's result is not, nor is the moment a cancelled turn has left its process.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+/// The same for an account that goes offline once it is free.
+const RETIRE_AGAIN: Duration = Duration::from_millis(500);
 
 /// The `agy` side of the accounts. The registry does not know the type of its backends.
 pub(crate) trait AgyAccounts: Send + Sync {
@@ -126,9 +129,10 @@ impl ProviderRuntimeRegistry {
     }
 
     /// Starts a turn on the instance of `pick`. Under a limit, an account that is not online
-    /// yet first gets a place: an idle one goes offline, or the turn waits for one to finish.
+    /// yet first gets a place: an idle one goes offline, or the turn waits for one to finish. All
+    /// of that has to happen within the queue timeout.
     pub(crate) async fn begin_turn(
-        &self,
+        self: &Arc<Self>,
         routed: &mut Routed,
         pick: &Pick,
     ) -> Result<Turn, GatewayError> {
@@ -142,7 +146,11 @@ impl ProviderRuntimeRegistry {
         let mut ended = Vec::new();
         let mut waited = false;
         loop {
-            if let Some(turn) = self.place(&pick.instance, limit, &mut ended).await {
+            let placed = self
+                .place(&pick.instance, limit, deadline, &mut ended)
+                .await;
+            let turn = placed.map_err(|_| GatewayError::accounts_busy(limit.max))?;
+            if let Some(turn) = turn {
                 let waited_ms = if waited {
                     u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
                 } else {
@@ -166,12 +174,13 @@ impl ProviderRuntimeRegistry {
     /// A place for a turn on `id`, after taking idle accounts offline (added to `ended`) when
     /// that is what it takes. `None` while all are busy.
     async fn place(
-        &self,
+        self: &Arc<Self>,
         id: &ProviderId,
         limit: &OnlineLimit,
+        deadline: Instant,
         ended: &mut Vec<ProviderId>,
-    ) -> Option<Turn> {
-        let _one = self.online.deciding().await;
+    ) -> Result<Option<Turn>, Elapsed> {
+        let mut deciding = timeout_at(deadline, self.online.deciding()).await?;
         // One that does not end (its models are being read, say) is as good as busy.
         let mut kept: HashSet<ProviderId> = HashSet::new();
         loop {
@@ -189,10 +198,23 @@ impl ProviderRuntimeRegistry {
                 })
                 .collect();
             match next_step(id, limit.max, &accounts) {
-                Step::Start => return Some(self.online.begin(id)),
-                Step::Wait => return None,
+                Step::Start => return Ok(Some(self.online.begin(id))),
+                Step::Wait => return Ok(None),
                 Step::TakeOffline(other) => {
-                    self.take_offline(&other).await;
+                    // A task of its own: the process ends, and nobody decides before it has,
+                    // also when this request gives up meanwhile.
+                    let (registry, account) = (Arc::clone(self), other.clone());
+                    let ending = tokio::spawn(async move {
+                        registry.take_offline(&account).await;
+                        deciding
+                    });
+                    deciding = match timeout_at(deadline, ending).await? {
+                        Ok(deciding) => deciding,
+                        Err(error) => {
+                            tracing::warn!(account = %other, %error, "taking an account offline failed");
+                            return Ok(None);
+                        }
+                    };
                     if self.presence(&other) == Presence::Offline {
                         tracing::info!(account = %other, next = %id, "account went offline for another one");
                         ended.push(other);
@@ -234,7 +256,7 @@ impl ProviderRuntimeRegistry {
                 }
                 tokio::select! {
                     _ = changes.changed() => {}
-                    () = tokio::time::sleep(LOOK_AGAIN) => {}
+                    () = tokio::time::sleep(RETIRE_AGAIN) => {}
                 }
             }
         });

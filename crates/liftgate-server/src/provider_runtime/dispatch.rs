@@ -491,7 +491,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
     /// can start its process.
     async fn come_online(
         &self,
-        registry: &ProviderRuntimeRegistry,
+        registry: &Arc<ProviderRuntimeRegistry>,
         routed: &mut Routed,
         pick: &Pick,
         resolved: &ResolvedRequestProvider,

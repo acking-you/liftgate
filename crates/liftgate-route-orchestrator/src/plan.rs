@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use liftgate_quota_groups::QuotaScope;
 use liftgate_route_graph::{
     AllCooling, AttemptOutcome, CKind, CNode, CandidateStatus, CompiledGraph, CompiledGroup,
     CooldownScope, CooldownSpec, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, ErrorClass,
@@ -87,16 +88,41 @@ pub struct OnlineLimit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OnlineMember {
     pub instance: ProviderId,
-    /// Its quota for this request is used up, or it is signed out: it goes offline first.
+    /// Its quota for this request is used up, or it is signed out: once idle, it goes offline
+    /// first. It can still be busy with another model.
     pub spent: bool,
 }
 
-/// An attempt that failed.
+/// An attempt that failed, and what this request therefore does not try again. It holds
+/// whatever cooldown the graph sets, or none.
 #[derive(Clone, Debug)]
 struct Tried {
-    instance: ProviderId,
+    /// The instance, and the others on its account when the failure is the account's.
+    instances: Vec<ProviderId>,
     /// The model it was sent.
     model: Option<String>,
+    refused: Refused,
+}
+
+/// How far a failure reaches beyond the model it was sent.
+#[derive(Clone, Debug)]
+enum Refused {
+    Model,
+    /// Every model that draws on the used-up quota.
+    Group(QuotaScope),
+    Instance,
+}
+
+impl Tried {
+    fn rules_out(&self, instance: &ProviderId, model: Option<&str>) -> bool {
+        self.instances.contains(instance)
+            && (self.model.as_deref() == model
+                || match &self.refused {
+                    Refused::Model => false,
+                    Refused::Group(group) => model.is_some_and(|model| group.takes(model)),
+                    Refused::Instance => true,
+                })
+    }
 }
 
 /// Why a request has nowhere to go.
@@ -146,6 +172,9 @@ pub struct Plan {
     tried: Vec<Tried>,
     /// Chains whose own budget is spent: nothing in them is picked again.
     spent: Vec<usize>,
+    /// A pool above has as many accounts online as it may, all busy: below it, only what runs
+    /// already takes the request.
+    online_only: bool,
     attempts: u8,
     max_attempts: u8,
     max_failover_ms: u64,
@@ -210,6 +239,7 @@ impl Plan {
             stages: BTreeMap::new(),
             tried: Vec::new(),
             spent: Vec::new(),
+            online_only: false,
             attempts: 0,
             max_attempts: max_attempts.max(1),
             max_failover_ms,
@@ -321,10 +351,8 @@ impl Plan {
             first_byte_ms: None,
             elapsed_ms,
         });
-        self.tried.push(Tried {
-            instance: current.instance.clone(),
-            model: current.served.clone().or_else(|| self.model.clone()),
-        });
+        let tried = self.tried_by(&current, failure, dir);
+        self.tried.push(tried);
         self.attempts = self.attempts.saturating_add(1);
         for &idx in &current.path {
             if let Some(node) = self.graph.node(idx) {
@@ -416,22 +444,20 @@ impl Plan {
                         let Some(stage_node) = graph.node(stage) else {
                             continue;
                         };
-                        let Some(when) = stage_node.when.as_ref().filter(|w| w.accepts(class))
-                        else {
-                            continue;
-                        };
-                        // First of all: the stage can hold the same instance with another
-                        // model, which takes the request only if this leaves it free.
-                        let until = self.cool(Some(when), failure, current, health, dir);
-                        // Nor does one whose quota is used up as well: the next may have some.
-                        let takes = self.probe(stage, health, dir).is_some_and(|probe| {
-                            probe
-                                .cooling
-                                .is_none_or(|(_, class)| !class.outlasts_session())
-                        });
+                        let accepts = stage_node.when.as_ref().is_some_and(|w| w.accepts(class));
+                        // A stage whose quota is used up as well is passed: the next may have
+                        // some.
+                        let takes = accepts
+                            && self.probe(stage, health, dir).is_some_and(|probe| {
+                                probe
+                                    .cooling
+                                    .is_none_or(|(_, class)| !class.outlasts_session())
+                            });
                         if !takes {
                             continue;
                         }
+                        let until =
+                            self.cool(stage_node.when.as_ref(), failure, current, health, dir);
                         self.steps.push(TraceStep::Failover {
                             node: node.id.clone(),
                             via: FailoverVia::Chain,
@@ -557,17 +583,19 @@ impl Plan {
         let node = self.graph.node(idx)?;
         match &node.kind {
             CKind::Instance { instance, .. } => {
-                if !dir.ready(instance) {
+                let starts = dir.local_cli(instance) && dir.presence(instance) == Presence::Offline;
+                if !dir.ready(instance) || (self.online_only && starts) {
                     return None;
                 }
                 let key = self.served(node, dir)?.or(self.model.as_deref());
-                let cooling = health.reason(instance, key, self.now_ms);
                 // An instance that failed this request takes it again only with another model,
                 // and only when its failure says nothing about that one.
-                let failed = self.tried.iter().any(|t| {
-                    &t.instance == instance && (cooling.is_some() || t.model.as_deref() == key)
-                });
-                (!failed).then_some(Probe { cooling })
+                if self.tried.iter().any(|t| t.rules_out(instance, key)) {
+                    return None;
+                }
+                Some(Probe {
+                    cooling: health.reason(instance, key, self.now_ms),
+                })
             }
             CKind::Pool {
                 members,
@@ -622,6 +650,7 @@ impl Plan {
                 all_cooling,
                 max_online,
             } => {
+                let online_only = self.online_only;
                 let chosen = self.choose_member(
                     node,
                     members,
@@ -633,9 +662,11 @@ impl Plan {
                     health,
                     dir,
                     mode,
-                )?;
+                );
+                let below = chosen.and_then(|m| self.choose(m, health, dir, Mode::Normal));
+                self.online_only = online_only;
                 let mut path = vec![idx];
-                path.extend(self.choose(chosen, health, dir, Mode::Normal)?);
+                path.extend(below?);
                 Some(path)
             }
             CKind::Chain { stages, ret, .. } => {
@@ -679,7 +710,7 @@ impl Plan {
                 }
                 (Some(_), _) => CandidateStatus::Eligible,
                 (None, CKind::Instance { instance, .. }) => {
-                    if self.tried.iter().any(|t| &t.instance == instance) {
+                    if self.tried.iter().any(|t| t.instances.contains(instance)) {
                         CandidateStatus::Tried
                     } else if !dir.ready(instance) {
                         CandidateStatus::NotReady
@@ -761,15 +792,18 @@ impl Plan {
             if let Some(max) = max_online
                 && self.online_full(members, max, health, dir)
             {
-                // Another account would have to wait for one of those to finish.
-                let now = |m: usize| {
-                    graph
-                        .instances_under(m)
-                        .into_iter()
-                        .any(|i| !dir.local_cli(i) || dir.presence(i) != Presence::Offline)
-                };
-                if eligible.iter().any(|(m, _)| now(*m)) {
-                    eligible.retain(|(m, _)| now(*m));
+                // Another account would have to wait for one of those to finish. The same holds
+                // for what is picked below the chosen member.
+                let before = std::mem::replace(&mut self.online_only, true);
+                let mut now = eligible.clone();
+                now.retain(|&(m, _)| {
+                    self.probe(m, health, dir)
+                        .is_some_and(|probe| probe.cooling.is_none())
+                });
+                if now.is_empty() {
+                    self.online_only = before;
+                } else {
+                    eligible = now;
                 }
             }
             let draining: Vec<usize> = probes
@@ -821,8 +855,7 @@ impl Plan {
         Some(chosen)
     }
 
-    /// Whether as many of `members`' local CLIs as `max` allows run, every one of them busy. An
-    /// account whose quota is used up goes offline as soon as it is free, so it does not count.
+    /// Whether as many of `members`' local CLIs as `max` allows run, every one of them busy.
     fn online_full(
         &self,
         members: &[usize],
@@ -831,7 +864,7 @@ impl Plan {
         dir: &impl InstanceDirectory,
     ) -> bool {
         let mut online = self.online_members(members, health, dir);
-        online.retain(|m| !m.spent && dir.presence(&m.instance) != Presence::Offline);
+        online.retain(|m| dir.presence(&m.instance) != Presence::Offline);
         online.len() >= usize::from(max)
             && online
                 .iter()
@@ -1168,6 +1201,38 @@ impl Plan {
             }
         }
         members
+    }
+
+    /// What the failure of `current` rules out for the rest of this request.
+    fn tried_by(&self, current: &Current, failure: Failure, dir: &impl InstanceDirectory) -> Tried {
+        let model = current.served.clone().or_else(|| self.model.clone());
+        let refused = match failure.class {
+            _ if failure.model_only => Refused::Model,
+            ErrorClass::QuotaExhausted => model
+                .as_deref()
+                .and_then(|model| dir.quota_group(&current.instance, model))
+                .map_or(Refused::Instance, Refused::Group),
+            ErrorClass::AuthFailed | ErrorClass::Connection => Refused::Instance,
+            ErrorClass::RateLimited
+            | ErrorClass::ModelUnavailable
+            | ErrorClass::ContextOverflow
+            | ErrorClass::UpstreamUnavailable
+            | ErrorClass::Timeout
+            | ErrorClass::Protocol
+            | ErrorClass::InvalidRequest
+            | ErrorClass::SlowStart
+            | ErrorClass::Any
+            | ErrorClass::Unknown => Refused::Model,
+        };
+        let mut instances = vec![current.instance.clone()];
+        if failure.class.marks_instance() {
+            instances.extend(dir.same_account(&current.instance));
+        }
+        Tried {
+            instances,
+            model,
+            refused,
+        }
     }
 
     /// Whether the graph lists `instance` with another model than `served` as well.

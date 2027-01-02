@@ -387,6 +387,9 @@ impl From<ProviderRegistryError> for GatewayError {
     }
 }
 
+/// The code of [`GatewayError::accounts_busy`].
+const ACCOUNTS_BUSY: &str = "accounts_busy";
+
 impl GatewayError {
     pub(crate) fn gateway_busy() -> Self {
         Self::UpstreamProviderHttp {
@@ -403,7 +406,7 @@ impl GatewayError {
         Self::UpstreamProviderHttp {
             status: StatusCode::SERVICE_UNAVAILABLE,
             openai_type: "server_error",
-            openai_code: "accounts_busy",
+            openai_code: ACCOUNTS_BUSY,
             anthropic_type: "overloaded_error",
             message: format!(
                 "The route keeps at most {max} of its accounts online, and they are busy. Retry shortly, or raise max_online."
@@ -722,6 +725,8 @@ impl GatewayError {
                 ..
             } => Some(match (*status, *openai_code) {
                 (_, "upstream_transport_error") => ErrorClass::Connection,
+                // The account was never asked: this says nothing about it.
+                (_, ACCOUNTS_BUSY) => return None,
                 (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _) => ErrorClass::AuthFailed,
                 (StatusCode::PAYMENT_REQUIRED, _) => ErrorClass::QuotaExhausted,
                 (StatusCode::TOO_MANY_REQUESTS, _) => ErrorClass::RateLimited,

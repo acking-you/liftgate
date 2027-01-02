@@ -2,8 +2,8 @@
 //!
 //! A pool's `max_online` limits them. Before a turn starts the CLI of another account,
 //! [`next_step`] says whether there is room, which idle account goes offline to make some, or
-//! that the turn has to wait. An account whose quota is used up goes first. One that is still
-//! finishing its last turns does not count, because nothing new starts there.
+//! that the turn has to wait. An account whose quota is used up goes first. It counts until it
+//! is offline: it can still be busy with a model that has quota.
 //!
 //! [`OnlineAccounts`] knows the turns in progress. What runs, and how to end it, is the
 //! gateway's business.
@@ -48,8 +48,7 @@ pub fn next_step(target: &ProviderId, max: u8, accounts: &[Account]) -> Step {
             .iter()
             .filter(|a| &a.id != target && a.presence != Presence::Offline)
     };
-    let counted = others().filter(|a| !(a.spent && a.presence == Presence::Busy));
-    if counted.count() < usize::from(max) {
+    if others().count() < usize::from(max) {
         return Step::Start;
     }
     // Requests that name an account themselves can have brought more online than `max`.
@@ -85,7 +84,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Debug)]
 pub struct OnlineAccounts {
     shared: Arc<Shared>,
-    deciding: tokio::sync::Mutex<()>,
+    deciding: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for OnlineAccounts {
@@ -96,7 +95,7 @@ impl Default for OnlineAccounts {
                 retiring: Mutex::default(),
                 changed: watch::channel(()).0,
             }),
-            deciding: tokio::sync::Mutex::new(()),
+            deciding: Arc::default(),
         }
     }
 }
@@ -157,9 +156,10 @@ impl OnlineAccounts {
         lock(&self.shared.uses).get(id).and_then(|u| u.last)
     }
 
-    /// One decision at a time: an account that just got its room must count for the next turn.
-    pub async fn deciding(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.deciding.lock().await
+    /// One decision at a time: an account that just got its room must count for the next turn,
+    /// and one that is ending until it has ended.
+    pub async fn deciding(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.deciding).lock_owned().await
     }
 
     /// Changes whenever a turn ends.

@@ -365,6 +365,53 @@ fn an_instance_comes_again_with_another_model_and_a_fixed_model_wins_over_the_re
 }
 
 #[test]
+fn a_failure_holds_for_its_request_and_only_the_stage_that_takes_it_sets_a_cooldown() {
+    // `agy` again with another model, and no cooldown that could say why it failed.
+    let g = graph(json!({
+        "id": "again", "root": { "id": "c", "kind": "chain", "stages": [
+            { "id": "a", "kind": "instance", "instance": "agy" },
+            { "id": "a2", "kind": "instance", "instance": "agy",
+              "when": { "errors": ["any"], "cooldown": "none" },
+              "models": { "only": ["gemini-4-hydrogen-low"], "map": { "*": "gemini-4-hydrogen-low" } } }
+        ]}
+    }));
+    for (class, goes_on) in [
+        (ErrorClass::AuthFailed, false),
+        (ErrorClass::Connection, false),
+        (ErrorClass::RateLimited, true),
+    ] {
+        let health = Health::new();
+        let ask = request("gemini-4-carbon-high", SessionRoute::default(), 1);
+        let mut plan = Plan::new(Arc::clone(&g), ask, &dir());
+        plan.first(&health, &dir()).unwrap();
+        let next = plan.failed(Failure::new(class), 1, NOW, &health, &dir());
+        assert_eq!(next.is_some(), goes_on, "{class}");
+    }
+
+    // The second stage cannot take the request, so its long cooldown does not count.
+    let g = graph(json!({
+        "id": "skipped", "root": { "id": "c", "kind": "chain", "stages": [
+            { "id": "a", "kind": "instance", "instance": "agy" },
+            { "id": "b", "kind": "instance", "instance": "agy-2",
+              "when": { "errors": ["any"], "cooldown": 86_400 } },
+            { "id": "z", "kind": "instance", "instance": "anthropic",
+              "when": { "errors": ["any"], "cooldown": "none" },
+              "models": { "map": { "*": "claude-sonnet-4-6" } } }
+        ]}
+    }));
+    let mut dir = dir();
+    dir.entries[1].ready = false;
+    let health = Health::new();
+    let ask = request("gemini-4-carbon-high", SessionRoute::default(), 1);
+    let mut plan = Plan::new(g, ask, &dir);
+    plan.first(&health, &dir).unwrap();
+    let timeout = Failure::new(ErrorClass::Timeout);
+    let next = plan.failed(timeout, 1, NOW, &health, &dir).unwrap();
+    assert_eq!(next.instance, pid("anthropic"));
+    assert!(health.list(NOW).is_empty());
+}
+
+#[test]
 fn a_stage_that_is_used_up_as_well_is_passed() {
     let health = Health::new();
     let quota = json!({ "errors": ["quota_exhausted"] });
@@ -477,6 +524,23 @@ fn accounts_take_turns_as_their_quota_runs_out() {
     let fresh = Health::new();
     for (now, expected) in [(dir(off, busy, off), "agy-2"), (dir(off, idle, off), "agy")] {
         let (_, pick) = start(SessionRoute::default(), &fresh, &now);
+        assert_eq!(pick.instance, pid(expected));
+    }
+
+    // The limit of a pool reaches the pools inside it, which have none of their own.
+    let nested = graph(json!({
+        "id": "nested", "root": { "id": "p", "kind": "pool", "max_online": 1, "members": [
+            { "id": "q", "kind": "pool", "select": "priority", "members": [
+                { "id": "a", "kind": "instance", "instance": "agy" },
+                { "id": "b", "kind": "instance", "instance": "agy-2" }
+            ]}
+        ]}
+    }));
+    for (now, expected) in [(dir(off, busy, off), "agy-2"), (dir(off, idle, off), "agy")] {
+        let ask = request("gemini-4-carbon-high", SessionRoute::default(), 1);
+        let pick = Plan::new(Arc::clone(&nested), ask, &now)
+            .first(&fresh, &now)
+            .unwrap();
         assert_eq!(pick.instance, pid(expected));
     }
 }
