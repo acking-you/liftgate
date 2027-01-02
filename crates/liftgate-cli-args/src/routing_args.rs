@@ -248,7 +248,8 @@ pub struct RouteAddArgs {
     pub id: String,
 
     /// First-stage instance: `<instance>[:<model>][=<weight>]` (repeatable, default weight 1).
-    /// With `:<model>` the instance serves every request with that model.
+    /// With `:<model>` every request goes there with that model, whatever model it asks for.
+    /// An instance can come again with another model, here and as a fallback.
     #[arg(short = 'm', long = "member", required = true)]
     pub members: Vec<String>,
 
@@ -274,6 +275,11 @@ pub struct RouteAddArgs {
     /// picks again for every request.
     #[arg(long, default_value = "session")]
     pub stick: String,
+
+    /// At most this many of the first stage's accounts have their CLI running at once. Another
+    /// account starts when its turn comes, and one that ran out of quota goes offline first.
+    #[arg(long = "max-online", value_parser = clap::value_parser!(u8).range(1..))]
+    pub max_online: Option<u8>,
 
     /// Display name.
     #[arg(long)]

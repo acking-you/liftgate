@@ -61,7 +61,9 @@ person set up. Sessions are recognized from session ids, thread ids,
 graph is a tree of instance leaves: pools put members side by side (a model
 several serve is split by weight, priority, load or quota, and a session sticks
 to its member), chains put stages one below the other, each taking the failure
-classes its condition names before the first byte. `liftgate-routing` plans
+classes its condition names before the first byte. An instance can stand in several
+places with a model of its own in each, and a pool can limit how many of its accounts
+have their CLI running (`max_online`). `liftgate-routing` plans
 each request, keeps sessions, cooldowns and traces, and changes the rules only
 when a changeset is committed. The optimization policy resolves the same way
 (`@<mode>` in the route, the `x-liftgate-optimization` header, the policy the
@@ -615,6 +617,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, instance resolution (with each instance's outbound proxy), which instances automatic pools take in, and thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
 | `crates/liftgate-proxy-registry` | `proxies.json` (`0600`): saved outbound proxies, the default one, IDs made from names, edits that keep stored credentials, and the seed from the earlier single `agy_proxy` setting; no async runtime or HTTP |
 | `crates/liftgate-route-graph` | the route graph model: instance leaves, pools, chains, transitions and error classes; compile, validation, diff, edit operations, fragments and route traces; no async runtime, HTTP or I/O |
+| `crates/liftgate-online-accounts` | how many accounts of a pool have their local CLI running: turns in progress on each, and the step that makes room for another one (start, take an idle one offline, wait); what runs and how it ends is the gateway's side (`provider_runtime/online.rs`) |
 | `crates/liftgate-route-orchestrator` | the per-request plan (pins, sticky bindings, preferred instance, weighted / priority / least-busy / quota picks, chain stages, failover along transitions) and instance cooldowns; no async runtime, HTTP or I/O |
 | `crates/liftgate-routing` | the routing coordinator: graph choice, sessions, traces, cooldowns, and changesets that only a commit applies (conflict check, rebase, revisions); no async runtime or HTTP |
 | `crates/liftgate-routing-store` | `routing/` on disk: graphs, bindings, revisions, commit history and config drafts, written atomically |

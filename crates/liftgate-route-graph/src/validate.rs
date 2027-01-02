@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use liftgate_types::provider::ProviderId;
 use liftgate_types::route::RouteId;
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,10 @@ pub enum IssueCode {
     UnknownValue,
     GroupMemberUnreachable,
     GroupModelNotServed,
+    ServedModelNotListed,
+    RepeatedMember,
+    SharedAccount,
+    OnlineLimitNeedsAccounts,
     #[serde(other)]
     Unknown,
 }
@@ -124,6 +129,18 @@ impl IssueCode {
             }
             Self::GroupModelNotServed => {
                 "a model group's instance does not list the model it would serve"
+            }
+            Self::ServedModelNotListed => {
+                "an instance does not list the model its requests are sent with"
+            }
+            Self::RepeatedMember => {
+                "an instance comes again with the same models: a request it failed skips it there"
+            }
+            Self::SharedAccount => {
+                "two members sign in to the same account, so they run out of quota together"
+            }
+            Self::OnlineLimitNeedsAccounts => {
+                "max_online has no effect: the pool needs local CLIs of at least two accounts"
             }
             Self::Unknown => "unknown issue",
         }
@@ -372,6 +389,7 @@ pub fn validate_graph(graph: &RouteGraph, dir: &impl InstanceDirectory) -> Valid
             Some(format!("{depth} > {MAX_DEPTH}")),
         );
     }
+    check_repeated(graph, &mut report);
     if let Some(preferred) = &graph.preferred
         && !dir.exists(preferred)
     {
@@ -403,6 +421,29 @@ pub fn validate_graph(graph: &RouteGraph, dir: &impl InstanceDirectory) -> Valid
     }
     check_groups(graph, dir, &mut report);
     report
+}
+
+/// Leaves that repeat an earlier one. The same instance is worth listing again only with other
+/// models: a request it failed never goes back to it with the model that failed.
+fn check_repeated(graph: &RouteGraph, report: &mut ValidationReport) {
+    let mut leaves: Vec<&Node> = Vec::new();
+    graph.root.visit(&mut |node, _| {
+        if node.kind != NodeKind::Instance || node.instance.is_none() {
+            return;
+        }
+        let same = |leaf: &&Node| leaf.instance == node.instance && leaf.models == node.models;
+        if leaves.iter().any(same) {
+            report.add(
+                IssueLevel::Warning,
+                IssueCode::RepeatedMember,
+                Some(&graph.id),
+                Some(&node.id),
+                node.instance.as_ref().map(ToString::to_string),
+            );
+        } else {
+            leaves.push(node);
+        }
+    });
 }
 
 /// The graph's model groups: names, members, their instances and models.
@@ -601,7 +642,19 @@ fn check_node(
                 id,
                 Some(instance.as_str().to_owned()),
             ),
-            Some(_) => {}
+            Some(instance) => {
+                if let Some(model) = node.models.map.get("*")
+                    && dir.serves(instance, model) == Some(false)
+                {
+                    report.add(
+                        IssueLevel::Warning,
+                        IssueCode::ServedModelNotListed,
+                        route,
+                        id,
+                        Some(format!("{instance}: {model}")),
+                    );
+                }
+            }
         },
         NodeKind::Route => {
             if node.route.is_none() {
@@ -680,6 +733,7 @@ fn check_pool(
     if let Some(failover) = &node.failover {
         check_when(failover, route_id, &node.id, report);
     }
+    check_accounts(node, route_id, dir, report);
     let unknown_value = matches!(node.select, Some(Select::Unknown))
         || matches!(node.stick, Some(Stick::Unknown))
         || matches!(node.when_all_cooling, Some(AllCooling::Unknown));
@@ -702,6 +756,53 @@ fn check_pool(
                 None,
             );
         }
+    }
+}
+
+/// Moving on when a quota is used up, and limiting how many accounts are online, both need
+/// members of different accounts.
+fn check_accounts(
+    node: &Node,
+    route_id: &RouteId,
+    dir: &impl InstanceDirectory,
+    report: &mut ValidationReport,
+) {
+    let mut members = node.instances();
+    if let Some(auto) = &node.auto_members {
+        let automatic = dir.automatic();
+        members.extend(automatic.into_iter().filter(|i| !auto.exclude.contains(i)));
+    }
+    // One instance for each account.
+    let mut accounts: Vec<&ProviderId> = Vec::new();
+    let mut shared = None;
+    for instance in &members {
+        let others = dir.same_account(instance);
+        match accounts.iter().find(|other| others.contains(other)) {
+            Some(other) => shared = shared.or_else(|| Some(format!("{other}, {instance}"))),
+            None => accounts.push(instance),
+        }
+    }
+    let moves_on = node
+        .failover
+        .as_ref()
+        .is_some_and(|when| when.accepts(ErrorClass::QuotaExhausted));
+    if moves_on && let Some(pair) = shared {
+        report.add(
+            IssueLevel::Warning,
+            IssueCode::SharedAccount,
+            Some(route_id),
+            Some(&node.id),
+            Some(pair),
+        );
+    }
+    if node.max_online.is_some() && accounts.iter().filter(|i| dir.local_cli(i)).count() < 2 {
+        report.add(
+            IssueLevel::Warning,
+            IssueCode::OnlineLimitNeedsAccounts,
+            Some(route_id),
+            Some(&node.id),
+            None,
+        );
     }
 }
 

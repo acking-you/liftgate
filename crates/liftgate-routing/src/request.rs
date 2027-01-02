@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use liftgate_route_graph::{
     CompiledGraph, ErrorClass, InstanceDirectory, RouteGraph, RouteId, RouteSource, RouteTrace,
-    RoutingConfig, SessionRoute, TraceGraphRef, TraceResult, TraceStatus,
+    RoutingConfig, SessionRoute, TraceGraphRef, TraceResult, TraceStatus, TraceStep,
 };
 use liftgate_route_orchestrator::{Failure, NoRoute, Pick, Plan, PlanRequest};
 use liftgate_session_registry::{LastRoute, OVERLAY_ROUTE, Overlay, SessionId, SessionRecord};
@@ -88,6 +88,19 @@ impl Routed {
             if !self.keys.contains(&key) {
                 self.keys.push(key);
             }
+        }
+    }
+
+    /// The attempt's account came online: `offline` went offline for it, and the request waited.
+    pub fn came_online(&mut self, offline: Vec<ProviderId>, waited_ms: u64) {
+        if let Some(instance) = self.instance.clone()
+            && (!offline.is_empty() || waited_ms > 0)
+        {
+            self.plan.note(TraceStep::Online {
+                instance,
+                offline,
+                waited_ms,
+            });
         }
     }
 

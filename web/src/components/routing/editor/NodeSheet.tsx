@@ -4,11 +4,24 @@ import { BookmarkPlus, Trash2 } from "lucide-react";
 import { Sheet } from "@/components/ui/dialog";
 import { Note, Segmented, Select } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { excludeAutoOp, type Member, membersOf, moveOps, type NodeTarget, type RoutingApi, stagesOf } from "@/lib/routing";
+import {
+  accountsOf,
+  excludeAutoOp,
+  fixedModel,
+  fixedRule,
+  type Member,
+  membersOf,
+  moveOps,
+  nodeLabel,
+  type NodeTarget,
+  type RoutingApi,
+  stagesOf,
+} from "@/lib/routing";
 import type {
   AllCooling,
   GraphSummary,
   InstanceView,
+  ModelRule,
   Op,
   ReturnPolicy,
   RouteGraph,
@@ -17,7 +30,9 @@ import type {
   Stick,
 } from "@/types/routing";
 import { Coverage, type CoverageColumn } from "../Coverage";
+import { useInstanceModels } from "../catalog";
 import type { Draft } from "../draft";
+import { ModelChoice } from "./ModelChoice";
 
 const csv = (raw: string): string[] =>
   raw
@@ -63,6 +78,9 @@ export function NodeSheet({
   const t = m.routing.node;
   const node = target?.node;
   const [weight, setWeight] = useState<string>("");
+  // The model requests are sent with: the requested one (`null`) or a fixed one; `custom` shows the full rule.
+  const [model, setModel] = useState<string | null>(null);
+  const [custom, setCustom] = useState(false);
   const [mode, setMode] = useState<"all" | "only" | "except">("all");
   const [list, setList] = useState("");
   const [mapAny, setMapAny] = useState("");
@@ -71,6 +89,7 @@ export function NodeSheet({
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const route = graph.id;
   const stages = stagesOf(graph);
+  const models = useInstanceModels(api, open && node?.kind === "instance" && !target?.auto);
 
   // The form follows the node: another node, or new stored values for the fields it edits (an
   // undo, say), so a save never writes back values the draft has left. Other edits keep what was typed.
@@ -78,6 +97,9 @@ export function NodeSheet({
   if (node && loadedFor !== loadKey) {
     setLoadedFor(loadKey);
     setWeight(node.weight !== undefined ? String(node.weight) : "");
+    const fixed = fixedModel(node.models);
+    setModel(fixed);
+    setCustom(fixed === null && Object.keys(node.models ?? {}).length > 0);
     const only = node.models?.only ?? [];
     const except = node.models?.except ?? [];
     setMode(only.length > 0 ? "only" : except.length > 0 ? "except" : "all");
@@ -111,14 +133,18 @@ export function NodeSheet({
       return;
     }
     const { set, clear } = saveWeight();
-    const models: Record<string, unknown> = {};
-    if (mode === "only" && csv(list).length > 0) models.only = csv(list);
-    if (mode === "except" && csv(list).length > 0) models.except = csv(list);
-    const map = { ...(node.models?.map ?? {}) };
-    if (mapAny.trim()) map["*"] = mapAny.trim();
-    else delete map["*"];
-    if (Object.keys(map).length > 0) models.map = map;
-    if (Object.keys(models).length > 0) set.models = models;
+    let rule: ModelRule = {};
+    if (custom) {
+      if (mode === "only" && csv(list).length > 0) rule.only = csv(list);
+      if (mode === "except" && csv(list).length > 0) rule.except = csv(list);
+      const map = { ...(node.models?.map ?? {}) };
+      if (mapAny.trim()) map["*"] = mapAny.trim();
+      else delete map["*"];
+      if (Object.keys(map).length > 0) rule.map = map;
+    } else if (model !== null) {
+      rule = fixedRule(model.trim());
+    }
+    if (Object.keys(rule).length > 0) set.models = rule;
     else clear.push("models");
     const mw: Record<string, number> = {};
     for (const pair of csv(modelWeights)) {
@@ -186,9 +212,13 @@ export function NodeSheet({
   const members: Member[] = node?.kind === "pool" ? membersOf(node, instances) : [];
   const columns: CoverageColumn[] = members.map((mm) => ({
     id: mm.node.id ?? "",
-    label: mm.node.instance ?? (mm.node.route ? "route:" + mm.node.route : mm.node.id ?? ""),
+    label: nodeLabel(mm.node),
     node: mm.auto || mm.node.kind !== "instance" ? null : mm.node,
   }));
+  const accounts = accountsOf(
+    members.flatMap((mm) => (mm.node.instance ? [mm.node.instance] : [])),
+    instances,
+  );
   const poolCoverage = (
     <Coverage
       api={api}
@@ -216,6 +246,18 @@ export function NodeSheet({
           {!target?.auto && (
             <>
               <div className="flex flex-col gap-1.5">
+                <span className="lg-label">{t.sendWith}</span>
+                <ModelChoice
+                  value={model}
+                  models={models[node.instance ?? ""] ?? []}
+                  onChange={setModel}
+                  custom={custom}
+                  onCustom={setCustom}
+                />
+                {!custom && model !== null && <p className="lg-hint m-0">{t.sendFixedHint}</p>}
+              </div>
+              {custom && (
+              <div className="flex flex-col gap-1.5">
                 <span className="lg-label">{t.models}</span>
                 <Segmented
                   value={mode}
@@ -231,13 +273,16 @@ export function NodeSheet({
                   <input className="lg-input lg-num w-full" value={list} placeholder={t.modelsPlaceholder} onChange={(e) => setList(e.target.value)} />
                 )}
               </div>
-              <label className="flex flex-col gap-1">
-                <span className="lg-label">{t.map}</span>
-                <span className="flex items-center gap-2 text-[12.5px] text-fg-3">
-                  {t.mapAny}
-                  <input className="lg-input lg-num flex-1" value={mapAny} placeholder={t.mapPlaceholder} onChange={(e) => setMapAny(e.target.value)} />
-                </span>
-              </label>
+              )}
+              {custom && (
+                <label className="flex flex-col gap-1">
+                  <span className="lg-label">{t.map}</span>
+                  <span className="flex items-center gap-2 text-[12.5px] text-fg-3">
+                    {t.mapAny}
+                    <input className="lg-input lg-num flex-1" value={mapAny} placeholder={t.mapPlaceholder} onChange={(e) => setMapAny(e.target.value)} />
+                  </span>
+                </label>
+              )}
               <label className="flex flex-col gap-1">
                 <span className="lg-label">{t.modelWeights}</span>
                 <input className="lg-input lg-num w-full" value={modelWeights} placeholder={t.modelWeightsPlaceholder} onChange={(e) => setModelWeights(e.target.value)} />
@@ -266,7 +311,13 @@ export function NodeSheet({
                 {fragmentButton}
               </span>
             )}
-            <button type="button" className="lg-btn" data-variant="primary" onClick={() => void saveInstance()}>
+            <button
+              type="button"
+              className="lg-btn"
+              data-variant="primary"
+              disabled={!custom && model !== null && model.trim() === ""}
+              onClick={() => void saveInstance()}
+            >
               {t.save}
             </button>
           </div>
@@ -349,6 +400,38 @@ export function NodeSheet({
                   options={(["session", "request"] as const).map((v) => ({ value: v, label: m.routing.stick[v] }))}
                 />
                 {node.stick === "request" && <Note tone="warn">{t.stickRequestNote}</Note>}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label className="flex items-center justify-between gap-2">
+                  <span className="lg-label m-0">{t.maxOnline}</span>
+                  <input
+                    key={`${node.id ?? ""}:${node.max_online ?? ""}`}
+                    className="lg-input lg-num w-20"
+                    type="number"
+                    min={1}
+                    max={255}
+                    disabled={accounts.length < 2 && node.max_online === undefined}
+                    defaultValue={node.max_online ?? ""}
+                    placeholder={t.noLimit}
+                    onBlur={(e) => {
+                      const limit = Math.min(255, Math.floor(Number(e.target.value)));
+                      if (e.target.value === "" || limit < 1) {
+                        if (node.id && node.max_online !== undefined) void onEdit([{ op: "update", route, node: node.id, clear: ["max_online"] }]);
+                      } else if (limit !== node.max_online) setPool({ max_online: limit });
+                    }}
+                  />
+                </label>
+                {accounts.length < 2 ? (
+                  <p className="lg-hint m-0">
+                    {t.maxOnlineNeeds}{" "}
+                    <a className="lg-link" href="#/providers">
+                      {t.addAccount}
+                    </a>
+                  </p>
+                ) : (
+                  <p className="lg-hint m-0">{t.maxOnlineHint}</p>
+                )}
+                {node.max_online !== undefined && (node.select ?? "weighted") === "weighted" && <Note tone="warn">{t.maxOnlineWeighted}</Note>}
               </div>
               <label className="flex flex-col gap-1">
                 <span className="lg-label">{t.allCooling}</span>

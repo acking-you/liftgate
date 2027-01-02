@@ -398,6 +398,19 @@ impl GatewayError {
         }
     }
 
+    /// A route pool has as many accounts online as it may, and all of them are busy.
+    pub(crate) fn accounts_busy(max: u8) -> Self {
+        Self::UpstreamProviderHttp {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            openai_type: "server_error",
+            openai_code: "accounts_busy",
+            anthropic_type: "overloaded_error",
+            message: format!(
+                "The route keeps at most {max} of its accounts online, and they are busy. Retry shortly, or raise max_online."
+            ),
+        }
+    }
+
     #[must_use]
     pub fn status_code(&self) -> StatusCode {
         match self {

@@ -122,6 +122,7 @@ pub enum CKind {
         stick: Stick,
         failover: Option<When>,
         all_cooling: AllCooling,
+        max_online: Option<u8>,
     },
     Chain {
         stages: Vec<usize>,
@@ -344,6 +345,7 @@ impl CompiledGraph {
                     stick: node.stick_or_default(),
                     failover: node.failover.clone(),
                     all_cooling: node.when_all_cooling.unwrap_or_default(),
+                    max_online: node.max_online.map(|n| n.max(1)),
                 }
             }
             NodeKind::Chain => CKind::Chain {
@@ -443,6 +445,20 @@ impl CompiledGraph {
         out
     }
 
+    /// The distinct instances of the leaves at and below `idx`, in tree order.
+    #[must_use]
+    pub fn instances_under(&self, idx: usize) -> Vec<&ProviderId> {
+        let mut out: Vec<&ProviderId> = Vec::new();
+        for leaf in self.leaves_under(idx) {
+            if let Some(instance) = self.nodes.get(leaf).and_then(CNode::instance)
+                && !out.contains(&instance)
+            {
+                out.push(instance);
+            }
+        }
+        out
+    }
+
     /// The model group named `model`.
     #[must_use]
     pub fn group(&self, model: &str) -> Option<&CompiledGroup> {
@@ -461,15 +477,10 @@ impl CompiledGraph {
     }
 
     fn collect_instances(&self) -> Vec<ProviderId> {
-        let mut out: Vec<ProviderId> = Vec::new();
-        for leaf in self.leaves_under(Self::ROOT) {
-            if let Some(instance) = self.nodes.get(leaf).and_then(CNode::instance)
-                && !out.contains(instance)
-            {
-                out.push(instance.clone());
-            }
-        }
-        out
+        self.instances_under(Self::ROOT)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     /// The pins and stages that send a session to the first leaf of `instance`: what a rebind

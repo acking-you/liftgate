@@ -60,6 +60,8 @@ export interface RouteNode {
   stick?: Stick;
   failover?: When;
   when_all_cooling?: AllCooling;
+  /** (pool) At most this many of its accounts have their CLI running at once. */
+  max_online?: number;
   stages?: RouteNode[];
   return?: ReturnPolicy;
   max_attempts?: number;
@@ -294,7 +296,15 @@ export interface InstanceView {
   automatic: boolean;
   enabled: boolean;
   stateful: boolean;
+  /** Runs a CLI on the gateway's machine, which a pool's `max_online` counts. */
+  local_cli?: boolean;
+  /** Whether that CLI runs, and whether a turn needs it. */
+  presence?: "offline" | "idle" | "busy";
+  /** The instances that sign in to the same account. */
+  same_account?: string[];
   models: number;
+  /** Its model ids, when asked for. */
+  model_ids?: string[];
   in_flight: number;
   cooldowns: Cooldown[];
 }
@@ -413,6 +423,7 @@ export type TraceStep =
     }
   | { step: "failover"; node: string; via: "pool" | "chain" | "unknown"; error: ErrorClass; to: string; cooldown_until_ms?: number }
   | { step: "cooldown"; instance: string; model?: string; error: ErrorClass; until_ms: number }
+  | { step: "online"; instance: string; offline?: string[]; waited_ms: number }
   | { step: "unknown" };
 
 export type TraceStatus = "running" | "ok" | "failed" | "rejected" | "unknown";

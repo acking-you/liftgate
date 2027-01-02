@@ -2,11 +2,11 @@
 
 An instance is one configured provider: an Antigravity (`agy`) instance with its own sign-in, a Codex or Grok CLI instance, or an OpenAI / Anthropic / Gemini API with a key. Route graphs name instances by id.
 
-`GET /api/instances` shows each instance as routing sees it: `ready` (enabled and signed in), `stateful` (keeps upstream sessions warm), its model count, requests `in_flight` and active `cooldowns`.
+`GET /api/instances` shows each instance as routing sees it: `ready` (enabled and signed in), `stateful` (keeps upstream sessions warm), its model count, requests `in_flight` and active `cooldowns`. `local_cli` instances run a CLI on the gateway's machine: `presence` is `offline`, `idle` or `busy` (a turn runs, or waits for a tool's result). `same_account` names the instances with the same sign-in and quota. `?models=true` adds `model_ids`.
 
 ## Cooldowns
 
-After a failure (topic `routing`, error classes), an instance — or one of its models — is passed over for new sessions until its cooldown ends. Sessions already bound to it are still tried first. `DELETE /api/instances/{id}/cooldowns` (`?model=` for one model) ends them at once; an `auth_failed` cooldown also ends when the instance signs in or passes a test again.
+After a failure (topic `routing`, error classes), an instance — or one of its models — is passed over for new sessions until its cooldown ends. Sessions already bound to it are still tried there first, except after `quota_exhausted` or `auth_failed` in a pool whose `failover` takes that class: they move to another member. `DELETE /api/instances/{id}/cooldowns` (`?model=` for one model) ends them at once; an `auth_failed` cooldown also ends when the instance signs in or passes a test again.
 
 ## Quota
 

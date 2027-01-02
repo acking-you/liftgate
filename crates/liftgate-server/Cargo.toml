@@ -41,6 +41,7 @@ liftgate-executable-path.workspace = true
 liftgate-launcher-history.workspace = true
 liftgate-acp-banners.workspace = true
 liftgate-agy-instances = { workspace = true }
+liftgate-online-accounts = { workspace = true }
 liftgate-desktop-catalog.workspace = true
 liftgate-grounding-redirect.workspace = true
 liftgate-context-capture = { workspace = true }

@@ -115,4 +115,38 @@ fn validation_blocks_broken_graphs_and_warns_about_risky_ones() {
     assert!(warnings.contains(&IssueCode::StatefulPerRequest));
     assert!(warnings.contains(&IssueCode::AnyIncludesInvalidRequest));
     assert!(warnings.contains(&IssueCode::InstanceNotReady));
+
+    // The same instance again with the same models, two members of one account, a model nobody
+    // lists, and a limit on accounts where there is only one.
+    let mut risky = coding();
+    let pool = &mut risky.root.stages[0];
+    pool.failover = Some(When::on(vec![ErrorClass::QuotaExhausted]));
+    pool.max_online = Some(3);
+    pool.members[2].models = ModelRule::fixed("gpt-9");
+    let mut again = Node::instance(nid("n9"), pid("agy"));
+    pool.members.push(again.clone());
+    again.id = nid("n10");
+    again.models = ModelRule::fixed("gemini-4-hydrogen-low");
+    pool.members.push(again);
+    let one_account = dir().with_cli(&pid("agy"), "me", Presence::Idle).with_cli(
+        &pid("agy-2"),
+        "me",
+        Presence::Offline,
+    );
+    let report = validate_graph(&risky, &one_account);
+    assert!(report.is_ok());
+    let warnings: Vec<(IssueCode, &str)> = report
+        .warnings
+        .iter()
+        .map(|i| (i.code, i.node.as_ref().map_or("", NodeId::as_str)))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            (IssueCode::SharedAccount, "n2"),
+            (IssueCode::OnlineLimitNeedsAccounts, "n2"),
+            (IssueCode::ServedModelNotListed, "n5"),
+            (IssueCode::RepeatedMember, "n9"),
+        ]
+    );
 }

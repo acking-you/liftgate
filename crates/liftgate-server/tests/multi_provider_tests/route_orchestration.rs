@@ -33,6 +33,8 @@ struct RouteMockBackend {
     behavior: MockPromptBehavior,
     sessions_created: AtomicUsize,
     prompt_calls: Arc<AtomicUsize>,
+    /// Its process: a session starts it, parking ends it.
+    online: AtomicBool,
 }
 
 impl RouteMockBackend {
@@ -42,6 +44,7 @@ impl RouteMockBackend {
             behavior,
             sessions_created: AtomicUsize::new(0),
             prompt_calls,
+            online: AtomicBool::new(false),
         }
     }
 }
@@ -56,7 +59,18 @@ impl AcpBackend for RouteMockBackend {
         }]
     }
 
+    fn running(&self) -> bool {
+        self.online.load(Ordering::SeqCst)
+    }
+
+    async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {
+        if self.online.swap(false, Ordering::SeqCst) {
+            on_park();
+        }
+    }
+
     async fn create_session(&self, _system_append: &str) -> Result<SessionNewResult, AcpError> {
+        self.online.store(true, Ordering::SeqCst);
         let n = self.sessions_created.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(SessionNewResult {
             tier_name: None,
@@ -148,10 +162,10 @@ fn build_two_instance_router(
 ) {
     let mut cfg = ProviderRegistryConfig::default();
     let backup_id = ProviderId::try_new("agy-backup").unwrap();
-    cfg.upsert(ProviderProfileConfig::builtin(
-        backup_id,
-        ProviderDriverKind::AgyAcp,
-    ));
+    let mut backup = ProviderProfileConfig::builtin(backup_id, ProviderDriverKind::AgyAcp);
+    // Another account: a home of its own.
+    backup.data_dir = Some("/agy-backup".into());
+    cfg.upsert(backup);
     let registry = ProviderRuntimeRegistry::in_memory(cfg, None);
 
     let telemetry = Arc::new(TelemetryHub::with_telemetry_config(TelemetryConfig {
@@ -375,6 +389,56 @@ async fn a_chain_fails_over_before_the_first_byte_and_the_session_stays_below() 
     }
     assert_eq!(primary.load(Ordering::SeqCst), 1);
     assert_eq!(fallback.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_out_of_quota_goes_offline_and_the_next_one_takes_over() {
+    let (router, _telemetry, primary_calls, backup_calls) = build_two_instance_router(
+        MockPromptBehavior::FailBeforeFirstByte(MockFailureKind::QuotaExhausted),
+        MockPromptBehavior::Succeed("hello from backup".to_owned()),
+    );
+    commit_ops(
+        &router,
+        json!([
+            {"op": "create_route", "id": "turns", "root": {
+                "kind": "pool", "id": "root", "select": "priority",
+                "failover": {"errors": ["quota_exhausted"]},
+                "members": [
+                    {"kind": "instance", "id": "one", "instance": "agy"},
+                    {"kind": "instance", "id": "two", "instance": "agy-backup"}
+                ]}},
+            {"op": "update", "route": "turns", "node": "root", "set": {"max_online": 1}}
+        ]),
+    )
+    .await;
+    let uri = "/p/route:turns/v1/responses";
+    let (status, body) = turn(&router, uri, Some("sess-turns-1"), "hi", false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("hello from backup"), "{body}");
+
+    // The first account's process ends once its turn is over.
+    let mut presence = Value::Null;
+    for _ in 0..50 {
+        let (_, instances) = api(&router, "GET", "/api/instances", None, None).await;
+        let of = |id: &str| {
+            let all = instances.as_array().unwrap();
+            all.iter().find(|i| i["id"] == id).unwrap()["presence"].clone()
+        };
+        presence = json!([of("agy"), of("agy-backup")]);
+        if presence == json!(["offline", "idle"]) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(presence, json!(["offline", "idle"]));
+
+    // Neither that session nor a new one asks the first account again.
+    for session in ["sess-turns-1", "sess-turns-2"] {
+        let (status, body) = turn(&router, uri, Some(session), "again", false).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(primary_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backup_calls.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]

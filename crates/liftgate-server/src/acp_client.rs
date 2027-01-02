@@ -84,6 +84,11 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         false
     }
 
+    /// Whether its process runs.
+    fn running(&self) -> bool {
+        !self.needs_worker()
+    }
+
     /// Releases an idle process while keeping the instance and its catalog.
     /// Run `on_park` after detaching it and before the first shutdown await,
     /// so cancellation cannot leave cached session IDs pointing to a dead process.
@@ -261,6 +266,10 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
 
     fn worker_gate(&self) -> Option<&WorkerGate> {
         self.as_ref().and_then(AcpBackend::worker_gate)
+    }
+
+    fn running(&self) -> bool {
+        self.as_ref().is_some_and(AcpBackend::running)
     }
 
     async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {

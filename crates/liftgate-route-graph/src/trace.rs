@@ -139,6 +139,14 @@ pub enum TraceStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrences: Option<u64>,
     },
+    /// The attempt's account came online under its pool's limit, after others went offline or
+    /// after waiting for one of them.
+    Online {
+        instance: ProviderId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        offline: Vec<ProviderId>,
+        waited_ms: u64,
+    },
     /// A failed request moved on.
     Failover {
         /// The pool or chain that took it over.

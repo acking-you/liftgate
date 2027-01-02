@@ -32,9 +32,9 @@ pub use compile::{
 pub use diff::{
     ConfigDiff, GraphChange, GraphDiff, HarnessChange, NodeChange, diff_configs, diff_graphs,
 };
-pub use directory::InstanceDirectory;
 #[cfg(any(test, feature = "test-support"))]
 pub use directory::StaticDirectory;
+pub use directory::{InstanceDirectory, Presence};
 pub use error_class::{AutoCooldown, ErrorClass};
 pub use fragment::{Axis, FRAGMENT_MARKER, Fragment};
 pub use ids::{IdAllocator, MAX_NODE_ID_BYTES, NodeId, NodeIdError};

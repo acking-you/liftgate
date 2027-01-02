@@ -217,6 +217,13 @@ pub fn build_router_with_launchers<B: AcpBackend>(
 /// Anthropic `/v1/messages`, `/v1/models`, `/healthz`, real-time `/api/telemetry/*`,
 /// and optional companion web UI static hosting.
 pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
+    state
+        .telemetry
+        .provider_registry()
+        .watch_agy(crate::provider_runtime::online::AgyHost {
+            backends: Arc::clone(&state.agy_backends),
+            pool: Arc::clone(&state.pool),
+        });
     let _ = state.telemetry.provider_registry().recovery();
     let responses = post(handle_create_response::<B>).get(handle_responses_transport::<B>);
     let chat = post(chat_completions::handle_chat_completions::<B>);

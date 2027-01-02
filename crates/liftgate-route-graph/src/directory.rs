@@ -6,6 +6,19 @@ use liftgate_quota_groups::QuotaScope;
 use liftgate_types::provider::ProviderId;
 #[cfg(any(test, feature = "test-support"))]
 use liftgate_types::quota::QuotaSnapshot;
+use serde::{Deserialize, Serialize};
+
+/// Whether an instance's local CLI runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    #[default]
+    Offline,
+    /// It runs, and nothing needs it: it can go offline.
+    Idle,
+    /// A turn runs on it, or waits there for a tool's result.
+    Busy,
+}
 
 /// The instances a graph orchestrates, as the gateway sees them right now.
 pub trait InstanceDirectory {
@@ -28,6 +41,22 @@ pub trait InstanceDirectory {
     /// Keeps upstream sessions (`agy`, Codex, Grok): moving its sessions costs warm state.
     fn stateful(&self, _id: &ProviderId) -> bool {
         false
+    }
+
+    /// Runs a CLI on this machine, which a pool's `max_online` counts.
+    fn local_cli(&self, _id: &ProviderId) -> bool {
+        false
+    }
+
+    /// Whether the instance's CLI runs now.
+    fn presence(&self, _id: &ProviderId) -> Presence {
+        Presence::Offline
+    }
+
+    /// The other instances that sign in to the same account (forks, say): they share its plan
+    /// quota.
+    fn same_account(&self, _id: &ProviderId) -> Vec<ProviderId> {
+        Vec::new()
     }
 
     /// The instance's model catalog, shared rather than copied; empty when it is not known.
@@ -96,6 +125,10 @@ pub struct StaticInstance {
     pub models: Arc<[String]>,
     pub verified_ms: Option<u64>,
     pub quota: Option<QuotaSnapshot>,
+    /// The account it signs in to, when others may share it.
+    pub account: Option<&'static str>,
+    /// A local CLI, and whether it runs.
+    pub cli: Option<Presence>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -110,7 +143,19 @@ impl StaticDirectory {
             models: models.iter().map(|m| (*m).to_owned()).collect(),
             verified_ms: None,
             quota: None,
+            account: None,
+            cli: None,
         });
+        self
+    }
+
+    /// Makes instance `id` a local CLI signed in to `account`.
+    #[must_use]
+    pub fn with_cli(mut self, id: &ProviderId, account: &'static str, presence: Presence) -> Self {
+        if let Some(entry) = self.entries.iter_mut().find(|e| &e.id == id) {
+            entry.account = Some(account);
+            entry.cli = Some(presence);
+        }
         self
     }
 
@@ -140,6 +185,23 @@ impl InstanceDirectory for StaticDirectory {
 
     fn stateful(&self, id: &ProviderId) -> bool {
         self.entry(id).is_some_and(|e| e.stateful)
+    }
+
+    fn local_cli(&self, id: &ProviderId) -> bool {
+        self.entry(id).is_some_and(|e| e.cli.is_some())
+    }
+
+    fn presence(&self, id: &ProviderId) -> Presence {
+        self.entry(id).and_then(|e| e.cli).unwrap_or_default()
+    }
+
+    fn same_account(&self, id: &ProviderId) -> Vec<ProviderId> {
+        let account = self.entry(id).and_then(|e| e.account);
+        self.entries
+            .iter()
+            .filter(|e| account.is_some() && e.account == account && &e.id != id)
+            .map(|e| e.id.clone())
+            .collect()
     }
 
     fn models(&self, id: &ProviderId) -> Arc<[String]> {

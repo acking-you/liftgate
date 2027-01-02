@@ -146,9 +146,16 @@ pub struct ActiveTurnStream {
     pub rx: mpsc::Receiver<TurnEvent>,
     _cancel_guard: DropGuard,
     _worker: JoinHandle<()>,
+    /// Keeps the turn's account online.
+    account: Option<liftgate_online_accounts::Turn>,
 }
 
 impl ActiveTurnStream {
+    /// The turn ends on its account when this stream does.
+    pub(crate) fn hold(&mut self, account: liftgate_online_accounts::Turn) {
+        self.account = Some(account);
+    }
+
     /// Constructs an [`ActiveTurnStream`] from a custom provider worker task.
     #[must_use]
     pub(crate) fn from_parts(
@@ -165,6 +172,7 @@ impl ActiveTurnStream {
             history_scope: Default::default(),
             _cancel_guard: cancel_guard,
             _worker: worker,
+            account: None,
         }
     }
 }

@@ -602,6 +602,41 @@ own for models the instances call differently. Only its members serve the name, 
 `<group>@<instance>` picks one. Add groups under **Model groups** on a graph in the
 dashboard, or with a `set_model_group` edit.
 
+**A member can use its own model.** A pool takes instances of different providers.
+Under **Model for requests**, choose **Always one** to send every request there with
+that model, whichever one the client asked for. The same instance can come again with
+another model, in the pool or in a later stage:
+
+```bash
+lg route add coding --member agy --member anthropic:claude-sonnet-5-6 \
+  --fallback agy:claude-opus-5-5-high --fallback-on quota_exhausted,rate_limited \
+  --select priority --commit
+```
+
+After a rate limit, a timeout or an overloaded upstream, only the model that failed
+cools down, so the other place of the instance can take the request. A used-up quota
+holds back every model that shares it.
+
+**Accounts can take turns.** Add each account as an instance of its own. A fork is the
+same account and shares its quota. Then start an empty graph with **Accounts in turn**,
+or run:
+
+```bash
+lg route add turns --member agy --member agy-2 --member agy-3 \
+  --select priority --max-online 3 --commit
+lg cx -P route:turns
+```
+
+Requests use the first account until its quota runs out, then the next. A conversation
+that moves takes its history along, but not the upstream cache, and stays where it is.
+`--max-online` limits how many accounts have their CLI running. An account starts when
+it is needed, and goes offline once its quota is used up and its turns have ended. At
+the limit, an idle account makes room. When all are busy, new conversations join an
+account that is online, and a conversation whose own account is offline waits up to
+`queue_timeout_secs`. Requests that name an account (`/p/agy-2`) are not limited.
+Some providers may treat frequent switching to get around a quota as abuse, so check
+their terms first. The default graph never switches accounts.
+
 ```bash
 lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
 lg route bind codex coding --commit      # Codex sessions use it; others keep the default

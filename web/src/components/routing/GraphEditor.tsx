@@ -15,6 +15,7 @@ import {
   Scissors,
   Settings2,
   Split,
+  Users,
   Trash2,
   X,
 } from "lucide-react";
@@ -33,8 +34,10 @@ import {
   gridOf,
   locate,
   type Member,
+  memberNode,
   moveOps,
   neighbor,
+  type NewMember,
   type NodeTarget,
   parseFragment,
   removeOps,
@@ -73,7 +76,7 @@ export { useWhenLabel, WhenModal };
 type InspectorTab = "node" | "settings" | "groups" | "issues";
 
 /** A starting point an empty graph offers. */
-type Template = "single" | "weighted" | "fallback";
+type Template = "single" | "weighted" | "fallback" | "accounts";
 
 const go = (hash: string): void => {
   window.location.hash = hash;
@@ -392,22 +395,26 @@ export function GraphEditor({
   );
   // What an empty graph's starting point sets on the stage, applied with the instances added to it
   // (a starting point offers instances only; graphs and fragments come from the "other" entry).
-  const setupOps = (stage: RouteNode): Op[] => {
+  const setupOps = (stage: RouteNode, maxOnline?: number): Op[] => {
     const template = picker?.template;
     const set: Record<string, unknown> = {};
-    const select = template === "weighted" ? "weighted" : template === "fallback" ? "priority" : null;
+    const select = template === "weighted" ? "weighted" : template === "fallback" || template === "accounts" ? "priority" : null;
     if (select && (stage.select ?? "weighted") !== select) set.select = select;
     if (template === "fallback" && !stage.failover) set.failover = { errors: ["quota_exhausted", "rate_limited"] };
+    if (template === "accounts") {
+      if (!stage.failover) set.failover = { errors: ["quota_exhausted"] };
+      if (maxOnline) set.max_online = maxOnline;
+    }
     return stage.id && Object.keys(set).length > 0 ? [{ op: "update", route, node: stage.id, set }] : [];
   };
-  const pickInstances = (ids: string[]): void => {
+  const pickInstances = (picked: NewMember[], maxOnline?: number): void => {
     if (pickReplace) {
-      const next = ids[0];
-      if (pickReplace.id && next) void edit([{ op: "update", route, node: pickReplace.id, set: { instance: next } }]);
+      const next = picked[0];
+      if (pickReplace.id && next) void edit([{ op: "update", route, node: pickReplace.id, set: { instance: next.instance } }]);
     } else if (pickStage) {
-      void edit([...setupOps(pickStage), ...addMembersOps(graph, pickStage, ids)]);
+      void edit([...setupOps(pickStage, maxOnline), ...addMembersOps(graph, pickStage, picked)]);
     } else {
-      const stage: RouteNode = { kind: "pool", select: "priority", members: ids.map((instance) => ({ kind: "instance", instance })) };
+      const stage: RouteNode = { kind: "pool", select: "priority", members: picked.map(memberNode) };
       void edit(addStageNodeOps(graph, stage, { errors: ["quota_exhausted"] }));
     }
   };
@@ -515,6 +522,7 @@ export function GraphEditor({
                   [w.tplSingle, w.tplSingleHint, () => startWith("single"), Plus],
                   [w.tplWeighted, w.tplWeightedHint, () => startWith("weighted"), Split],
                   [w.tplFallback, w.tplFallbackHint, () => startWith("fallback"), ListOrdered],
+                  [w.tplAccounts, w.tplAccountsHint, () => startWith("accounts"), Users],
                   [w.tplOther, w.tplOtherHint, () => setPicker({ stage: first ?? null, replace: null }), BookmarkPlus],
                 ] as const
               ).map(([label, hint, onClick, Icon]) => (
@@ -603,6 +611,11 @@ export function GraphEditor({
                             <button type="button" className="lg-chip" title={m.routing.node.poolTitle} onClick={() => openNode(pool.id ?? "")}>
                               {m.routing.stick[pool.stick ?? "session"]}
                             </button>
+                            {pool.max_online !== undefined && (
+                              <button type="button" className="lg-chip" title={m.routing.node.maxOnline} onClick={() => openNode(pool.id ?? "")}>
+                                {t.maxOnline(pool.max_online)}
+                              </button>
+                            )}
                             {pool.auto_members && (
                               <button type="button" className="lg-chip" title={m.routing.node.poolTitle} onClick={() => openNode(pool.id ?? "")}>
                                 {t.auto}
@@ -660,6 +673,7 @@ export function GraphEditor({
                           env={env}
                           share={share.get(mem.node.id ?? "")}
                           order={order.get(mem.node.id ?? "")}
+                          limited={pool.max_online !== undefined}
                         />
                       ))}
                       <button
@@ -871,6 +885,7 @@ export function GraphEditor({
         replace={pickReplace !== null}
         single={picker?.template === "single"}
         instancesOnly={picker?.template !== undefined}
+        accounts={picker?.template === "accounts"}
         onPick={pickInstances}
         onGraph={pickGraph}
         onFragment={pickFragment}

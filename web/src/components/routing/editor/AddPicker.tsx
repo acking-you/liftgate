@@ -3,19 +3,23 @@ import { useEffect, useState } from "react";
 import { BookmarkPlus, GitBranch } from "lucide-react";
 import { ProviderLogo } from "@/components/Brand";
 import { Modal } from "@/components/ui/dialog";
-import { Segmented } from "@/components/ui";
+import { Note, Segmented } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { fragmentSummary, type RoutingApi } from "@/lib/routing";
+import { accountsOf, fragmentSummary, type NewMember, type RoutingApi } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import type { GraphSummary, InstanceView, SavedFragment } from "@/types/routing";
 import type { ProviderDriverKind } from "@/types/telemetry";
+import { useInstanceModels } from "../catalog";
+import { ModelChoice } from "./ModelChoice";
 
 type PickTab = "instances" | "graphs" | "fragments";
 
 /**
  * What to add to a stage: instances (unavailable ones too: they take part once signed in),
- * another graph in place, or a saved fragment. In replace mode, one instance; for a starting
- * point (`instancesOnly`), instances alone, and with `single` one of them.
+ * another graph in place, or a saved fragment. An instance can be added again, with another model.
+ * In replace mode, one instance; for a starting point (`instancesOnly`), instances alone, and with
+ * `single` one of them. With `accounts`, local CLIs of at least two accounts, in the order they
+ * are ticked, and how many of them may be online.
  */
 export function AddPicker({
   open,
@@ -28,6 +32,7 @@ export function AddPicker({
   replace,
   single = false,
   instancesOnly = false,
+  accounts = false,
   onPick,
   onGraph,
   onFragment,
@@ -44,14 +49,17 @@ export function AddPicker({
   single?: boolean;
   /** Offer instances only, without the graphs and fragments tabs. */
   instancesOnly?: boolean;
-  onPick: (ids: string[]) => void;
+  /** Pick accounts that take turns. */
+  accounts?: boolean;
+  onPick: (members: NewMember[], maxOnline?: number) => void;
   onGraph: (id: string) => void;
   onFragment: (name: string) => void;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.picker;
   const [tab, setTab] = useState<PickTab>("instances");
-  const [picked, setPicked] = useState<string[]>([]);
+  const [picked, setPicked] = useState<Array<{ instance: string; model: string | null }>>([]);
+  const [online, setOnline] = useState("3");
   // Read when the tab shows and dropped on close, so a fragment saved meanwhile is listed next time.
   const [fragments, setFragments] = useState<SavedFragment[] | null>(null);
   const shown: PickTab = replace || instancesOnly ? "instances" : tab;
@@ -68,17 +76,32 @@ export function AddPicker({
   }, [open, shown, fragments, api]);
   const close = (): void => {
     setPicked([]);
+    setOnline("3");
     setTab("instances");
     setFragments(null);
     onOpenChange(false);
   };
   const others = graphs.filter((g) => g.id !== current);
+  const models = useInstanceModels(api, open && !replace);
+  const one = replace || single;
+  // Accounts that can serve now come first.
+  const offered = accounts ? instances.filter((i) => i.local_cli).sort((a, b) => Number(b.ready) - Number(a.ready)) : instances;
+  const toggle = (id: string): void =>
+    setPicked((p) => {
+      if (one) return [{ instance: id, model: null }];
+      if (p.some((x) => x.instance === id)) return p.filter((x) => x.instance !== id);
+      // The same instance with the same model again would only be skipped.
+      return [...p, { instance: id, model: present.has(id) ? "" : null }];
+    });
+  const setModel = (id: string, model: string | null): void => setPicked((p) => p.map((x) => (x.instance === id ? { ...x, model } : x)));
+  const enough = !accounts || accountsOf(picked.map((x) => x.instance), instances).length >= 2;
+  const complete = picked.length > 0 && enough && picked.every((x) => x.model === null || x.model.trim() !== "");
   return (
     <Modal
       open={open}
       onOpenChange={(next) => (next ? onOpenChange(true) : close())}
-      title={replace ? t.replaceTitle : shown === "graphs" ? t.titleGraph : shown === "fragments" ? t.titleFragment : t.title}
-      description={shown === "instances" ? t.hint : shown === "graphs" ? t.graphsHint : t.fragmentsHint}
+      title={accounts ? t.accountsTitle : replace ? t.replaceTitle : shown === "graphs" ? t.titleGraph : shown === "fragments" ? t.titleFragment : t.title}
+      description={accounts ? t.accountsHint : shown === "instances" ? t.hint : shown === "graphs" ? t.graphsHint : t.fragmentsHint}
       className="max-w-2xl"
     >
       {!replace && !instancesOnly && (
@@ -93,48 +116,74 @@ export function AddPicker({
       )}
       {shown === "instances" && (
         <>
-          <ul className="mt-4 grid max-h-[50vh] list-none grid-cols-1 gap-2 overflow-auto p-0 sm:grid-cols-2">
-            {instances.map((i) => {
-              const already = present.has(i.id);
-              const on = picked.includes(i.id);
+          <ul className="mt-4 grid max-h-[50vh] list-none grid-cols-1 items-start gap-2 overflow-auto p-0 sm:grid-cols-2">
+            {offered.map((i) => {
+              const choice = picked.find((x) => x.instance === i.id);
+              const order = picked.findIndex((x) => x.instance === i.id) + 1;
+              const twin = accounts ? picked.find((x) => i.same_account?.includes(x.instance)) : undefined;
               return (
-                <li key={i.id}>
-                  <label
-                    className={cn(
-                      "flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2",
-                      on && "border-accent ring-1 ring-accent",
-                      already && "cursor-not-allowed opacity-60",
-                    )}
-                  >
-                    <input
-                      type={replace || single ? "radio" : "checkbox"}
-                      name="pick"
-                      disabled={already}
-                      checked={on}
-                      onChange={() =>
-                        setPicked((p) => (replace || single ? [i.id] : p.includes(i.id) ? p.filter((x) => x !== i.id) : [...p, i.id]))
-                      }
-                    />
+                <li key={i.id} className={cn("rounded-xl border border-line bg-surface", choice && "border-accent ring-1 ring-accent")}>
+                  <label className="flex cursor-pointer items-center gap-2 px-3 py-2">
+                    <input type={one ? "radio" : "checkbox"} name="pick" checked={choice !== undefined} onChange={() => toggle(i.id)} />
                     <ProviderLogo provider={{ id: i.id, driver: i.driver as ProviderDriverKind }} size={18} />
                     <span className="min-w-0 flex-1">
                       <span className="lg-num block truncate text-[13px] text-fg">{i.id}</span>
-                      <span className="block truncate text-[11.5px] text-fg-3">
-                        {already ? t.inGraph : i.ready ? i.display_name : t.notReady}
+                      <span className="block text-[11.5px] text-fg-3">
+                        {twin ? t.sameAccount(twin.instance) : present.has(i.id) ? t.inGraph : i.ready ? i.display_name : t.notReady}
                       </span>
                     </span>
+                    {accounts && order > 0 && (
+                      <span className="lg-num flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent">
+                        {order}
+                      </span>
+                    )}
                   </label>
+                  {choice && !replace && (
+                    <div className="border-t border-line px-3 py-2">
+                      <ModelChoice value={choice.model} models={models[i.id] ?? []} onChange={(model) => setModel(i.id, model)} />
+                    </div>
+                  )}
                 </li>
               );
             })}
           </ul>
+          {accounts && (
+            <div className="mt-4 flex flex-col gap-3">
+              <label className="flex flex-wrap items-center justify-between gap-2">
+                <span className="lg-label m-0">{m.routing.node.maxOnline}</span>
+                <input
+                  className="lg-input lg-num w-20"
+                  type="number"
+                  min={1}
+                  max={255}
+                  value={online}
+                  placeholder={m.routing.node.noLimit}
+                  onChange={(e) => setOnline(e.target.value)}
+                />
+              </label>
+              {!enough && (
+                <p className="lg-hint m-0">
+                  {t.accountsNeeded}{" "}
+                  <a className="lg-link" href="#/providers">
+                    {m.routing.node.addAccount}
+                  </a>
+                </p>
+              )}
+              <Note>{t.accountsRisk}</Note>
+            </div>
+          )}
           <div className="mt-4 flex justify-end">
             <button
               type="button"
               className="lg-btn"
               data-variant="primary"
-              disabled={picked.length === 0}
+              disabled={!complete}
               onClick={() => {
-                onPick(picked);
+                const limit = Math.min(255, Math.floor(Number(online)));
+                onPick(
+                  picked.map(({ instance, model }) => (model === null ? { instance } : { instance, model })),
+                  accounts && limit >= 1 ? limit : undefined,
+                );
                 close();
               }}
             >

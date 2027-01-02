@@ -6,7 +6,6 @@
 //! traces and cooldowns exist only in a running gateway. Rule edits are staged in a changeset
 //! and take effect when it is committed.
 
-use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -774,10 +773,7 @@ fn member_node(prefix: &str, spec: MemberSpec, taken: &mut Vec<NodeId>) -> Node 
         node.weight = Some(weight);
     }
     if let Some(model) = model {
-        node.models = ModelRule {
-            map: BTreeMap::from([("*".to_owned(), model.as_str().to_owned())]),
-            ..ModelRule::default()
-        };
+        node.models = ModelRule::fixed(model.as_str());
     }
     node
 }
@@ -810,6 +806,7 @@ fn shortcut_graph(id: &RouteId, args: &RouteAddArgs) -> Result<RouteGraph, Routi
     primary.select = Some(parse_select(&args.select)?);
     primary.stick = Some(parse_stick(&args.stick)?);
     primary.failover = Some(when.clone());
+    primary.max_online = args.max_online;
     let mut graph = RouteGraph::empty(
         id.clone(),
         args.name.clone().unwrap_or_else(|| id.as_str().to_owned()),

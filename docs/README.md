@@ -26,6 +26,7 @@ must keep. Start with the [usage guide](usage.md); contributor rules are in
 | Page | Covers |
 | --- | --- |
 | [Architecture](architecture.md) | why ACP, provider routing, the request path for stateful sessions and HTTP APIs, session reuse, model routing, process supervision, workspace layout |
+| [Accounts that take turns (中文)](multi-account-process-plan.zh-CN.md) | using several accounts in order in a route graph, the limit on how many are online, fixed models and repeated instances, and why one ACP process cannot hold two accounts |
 | [Claude Code provider implementation plan (中文)](claude-code-provider-plan.zh-CN.md) | working directories, terminal sessions, Code Mode, MCP tool delivery, recovery and verification |
 | [MCP tool virtualization](mcp-tool-virtualization.md) | `agy acp` Eager tool budget adaptation, namespace action hubs, 0-RTT gateway-local `search_client_tools`, preflight self-healing |
 | [`agy acp` 1.5.18 verification & elastic I/O plan](agy-acp-optimization-plan.md) | empirical `agy acp 1.5.18` protocol benchmarks, budget recalibration, and Bash-first / orchestrator-first read-write design |

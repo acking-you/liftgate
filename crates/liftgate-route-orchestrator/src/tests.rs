@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use liftgate_route_graph::{
-    CompiledGraph, ErrorClass, FailoverVia, InstanceDirectory, NodeId, RouteGraph, SessionRoute,
-    StaticDirectory, TraceStep,
+    CompiledGraph, ErrorClass, FailoverVia, InstanceDirectory, NodeId, Presence, RouteGraph,
+    SessionRoute, StaticDirectory, TraceStep,
 };
 use liftgate_types::provider::ProviderId;
 use liftgate_types::quota::QuotaSnapshot;
@@ -306,5 +306,177 @@ fn a_used_up_quota_group_holds_back_only_its_own_models() {
         let cooled = health.list(NOW);
         assert_eq!(cooled[0].quota_group, None);
         assert_eq!(cooled[0].until_ms, NOW + cooled_ms);
+    }
+}
+
+#[test]
+fn an_instance_comes_again_with_another_model_and_a_fixed_model_wins_over_the_requested_one() {
+    // pool(agy as asked, openai always gpt-5-mini) → agy always hydrogen → openai always gpt-5.4
+    let fixed = |model: &str| json!({ "only": [model], "map": { "*": model } });
+    let g = graph(json!({
+        "id": "mixed", "root": { "id": "c", "kind": "chain", "stages": [
+            { "id": "p", "kind": "pool", "select": "priority", "failover": { "errors": ["any"] }, "members": [
+                { "id": "a", "kind": "instance", "instance": "agy" },
+                { "id": "o", "kind": "instance", "instance": "openai", "models": fixed("gpt-5-mini") }
+            ]},
+            { "id": "a2", "kind": "instance", "instance": "agy", "when": { "errors": ["any"] },
+              "models": fixed("gemini-4-hydrogen-low") },
+            { "id": "o2", "kind": "instance", "instance": "openai", "when": { "errors": ["any"] },
+              "models": fixed("gpt-5.4") }
+        ]}
+    }));
+    let walk = |model: &str, classes: &[ErrorClass]| {
+        let health = Health::new();
+        let mut plan = Plan::new(
+            Arc::clone(&g),
+            request(model, SessionRoute::default(), 1),
+            &dir(),
+        );
+        let mut went = vec![plan.first(&health, &dir()).unwrap()];
+        for class in classes {
+            went.extend(plan.failed(Failure::new(*class), 1, NOW + 1, &health, &dir()));
+        }
+        went.iter()
+            .map(|p| format!("{}:{}", p.node, p.model.as_deref().unwrap_or(model)))
+            .collect::<Vec<_>>()
+    };
+    // Busy models: each place is tried, the repeated instances with their other model.
+    assert_eq!(
+        walk("gemini-4-carbon-high", &[ErrorClass::RateLimited; 3]),
+        [
+            "a:gemini-4-carbon-high",
+            "o:gpt-5-mini",
+            "a2:gemini-4-hydrogen-low",
+            "o2:gpt-5.4"
+        ]
+    );
+    // `openai` lists gpt-5.4, but its place in the pool is fixed to another model.
+    assert_eq!(walk("gpt-5.4", &[]), ["o:gpt-5-mini"]);
+    // A place that would send what just failed is passed over, and so is an instance that is
+    // signed out, whatever the model.
+    assert_eq!(
+        walk("gemini-4-hydrogen-low", &[ErrorClass::RateLimited; 2]),
+        ["a:gemini-4-hydrogen-low", "o:gpt-5-mini", "o2:gpt-5.4"]
+    );
+    assert_eq!(
+        walk("gemini-4-carbon-high", &[ErrorClass::AuthFailed; 3]),
+        ["a:gemini-4-carbon-high", "o:gpt-5-mini"]
+    );
+}
+
+#[test]
+fn a_stage_that_is_used_up_as_well_is_passed() {
+    let health = Health::new();
+    let quota = json!({ "errors": ["quota_exhausted"] });
+    let g = graph(json!({
+        "id": "three", "root": { "id": "c", "kind": "chain", "stages": [
+            { "id": "a", "kind": "instance", "instance": "agy" },
+            { "id": "p", "kind": "pool", "when": quota, "members": [
+                { "id": "b", "kind": "instance", "instance": "agy-2" } ]},
+            { "id": "z", "kind": "instance", "instance": "anthropic", "when": quota,
+              "models": { "map": { "*": "claude-sonnet-4-6" } } }
+        ]}
+    }));
+    let used_up = Failure::new(ErrorClass::QuotaExhausted);
+    // `agy-2` ran out in some other graph.
+    let alone = Arc::new(CompiledGraph::single(&pid("agy-2")));
+    let ask = || request("gemini-4-carbon-high", SessionRoute::default(), 1);
+    let mut plan = Plan::new(alone, ask(), &dir());
+    plan.first(&health, &dir()).unwrap();
+    plan.failed(used_up, 1, NOW, &health, &dir());
+
+    let mut plan = Plan::new(g, ask(), &dir());
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
+    let next = plan.failed(used_up, 1, NOW, &health, &dir()).unwrap();
+    assert_eq!(next.instance, pid("anthropic"));
+}
+
+#[test]
+fn accounts_take_turns_as_their_quota_runs_out() {
+    let models = ["gemini-4-carbon-high"];
+    // `fork` signs in to the first account.
+    let dir = |one, two, three| {
+        StaticDirectory::default()
+            .with(pid("agy"), &models)
+            .with(pid("fork"), &models)
+            .with(pid("agy-2"), &models)
+            .with(pid("agy-3"), &models)
+            .with_cli(&pid("agy"), "first", one)
+            .with_cli(&pid("fork"), "first", Presence::Offline)
+            .with_cli(&pid("agy-2"), "second", two)
+            .with_cli(&pid("agy-3"), "third", three)
+    };
+    let (off, idle, busy) = (Presence::Offline, Presence::Idle, Presence::Busy);
+    let g = graph(json!({
+        "id": "many", "root": { "id": "p", "kind": "pool", "select": "priority", "max_online": 1,
+            "failover": { "errors": ["quota_exhausted"] }, "members": [
+                { "id": "a", "kind": "instance", "instance": "agy" },
+                { "id": "f", "kind": "instance", "instance": "fork" },
+                { "id": "b", "kind": "instance", "instance": "agy-2" },
+                { "id": "c", "kind": "instance", "instance": "agy-3" }
+            ]}
+    }));
+    let start = |session: SessionRoute, health: &Health, dir: &StaticDirectory| {
+        let mut plan = Plan::new(
+            Arc::clone(&g),
+            request("gemini-4-carbon-high", session, 1),
+            dir,
+        );
+        let pick = plan.first(health, dir).unwrap();
+        (plan, pick)
+    };
+    let health = Health::new();
+    let now = dir(idle, off, off);
+    let (mut plan, pick) = start(SessionRoute::default(), &health, &now);
+    assert_eq!(pick.instance, pid("agy"));
+    plan.succeeded(1, 1);
+    let session = plan.session().clone();
+
+    // Used up: the request moves past the fork, which has the same quota. The limit names the
+    // account that goes offline first.
+    let (mut plan, _) = start(SessionRoute::default(), &health, &now);
+    let used_up = Failure::new(ErrorClass::QuotaExhausted);
+    let next = plan.failed(used_up, 1, NOW, &health, &now).unwrap();
+    assert_eq!(next.instance, pid("agy-2"));
+    let limit = next.online.unwrap();
+    assert_eq!(limit.max, 1);
+    let spent: Vec<&str> = limit
+        .members
+        .iter()
+        .filter(|m| m.spent)
+        .map(|m| m.instance.as_str())
+        .collect();
+    assert_eq!(spent, ["agy", "fork"]);
+
+    // A session of the used-up account goes straight to the next one, unless someone pinned it.
+    assert_eq!(
+        start(session.clone(), &health, &now).1.instance,
+        pid("agy-2")
+    );
+    let mut pinned = session;
+    pinned.pins.insert(nid("p"), nid("a"));
+    assert_eq!(start(pinned, &health, &now).1.instance, pid("agy"));
+
+    // With every account used up, one request asks one of them, the first to recover, and tells
+    // the client what that one said.
+    for (id, hours) in [("agy-2", 2), ("agy-3", 1)] {
+        let (mut plan, pick) = start(SessionRoute::default(), &health, &now);
+        assert_eq!(pick.instance, pid(id));
+        let used_up = Failure {
+            retry_after_ms: Some(hours * 60 * 60 * 1_000),
+            ..used_up
+        };
+        plan.failed(used_up, 1, NOW, &health, &now);
+    }
+    // The first account's reset is unknown, so it is tried again after 300 s: the soonest.
+    let (mut plan, pick) = start(SessionRoute::default(), &health, &now);
+    assert_eq!(pick.instance, pid("agy"));
+    assert!(plan.failed(used_up, 1, NOW, &health, &now).is_none());
+
+    // At the limit, new work joins the busy account instead of waiting for it to finish.
+    let fresh = Health::new();
+    for (now, expected) in [(dir(off, busy, off), "agy-2"), (dir(off, idle, off), "agy")] {
+        let (_, pick) = start(SessionRoute::default(), &fresh, &now);
+        assert_eq!(pick.instance, pid(expected));
     }
 }

@@ -145,6 +145,9 @@ pub struct ProviderRuntimeRegistry {
     probes: Mutex<HashMap<(ProviderId, u64), Weak<ProbeCell>>>,
     responses: ResponseHistory,
     stateful_pool: StatefulSessionPool,
+    /// The turns in progress on each account.
+    online: liftgate_online_accounts::OnlineAccounts,
+    agy_accounts: std::sync::OnceLock<Box<dyn online::AgyAccounts>>,
     recovery: std::sync::OnceLock<liftgate_recovery::Store>,
     grok_bot_pool: GrokBotInstancePool,
     browser: Arc<BrowserBridge>,
@@ -503,6 +506,8 @@ impl ProviderRuntimeRegistry {
             cold_catalogs: Default::default(),
             probes: Mutex::default(),
             responses,
+            online: liftgate_online_accounts::OnlineAccounts::default(),
+            agy_accounts: std::sync::OnceLock::new(),
             stateful_pool: {
                 let pool = StatefulSessionPool::default();
                 let budget = liftgate_resource_budget::limits();
@@ -1219,6 +1224,7 @@ mod tests;
 
 mod dispatch;
 pub(crate) mod images;
+pub(crate) mod online;
 pub use dispatch::*;
 
 mod routing;

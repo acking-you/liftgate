@@ -317,6 +317,26 @@ Harness 的模型菜单会标出每个模型所在的实例（`Claude Opus 5.5 �
 
 **组合模型**把多个实例的模型合成一个名字：比如 `claude-opus-5-5` 由 `anthropic` 和 `kiro` 按 1 : 3 分担，或者给各实例叫法不同的模型起一个统一的名字。只有成员接这个名字的请求，`<组合名>@<实例>` 指定单个成员。在面板里路由图的**组合模型**处添加，或用 `set_model_group` 编辑。
 
+**成员可以固定使用自己的模型。** 并列组里可以放不同提供商的实例。在**请求时使用的模型**里选**固定模型**后，请求到这里都用这个模型，不管客户端要的是哪个。同一个实例可以换个模型再加一次，放在同一组或后面的兜底层都行：
+
+```bash
+lg route add coding --member agy --member anthropic:claude-sonnet-5-6 \
+  --fallback agy:claude-opus-5-5-high --fallback-on quota_exhausted,rate_limited \
+  --select priority --commit
+```
+
+被限流、超时或上游过载时，只冷却出错的模型，同一实例的另一处仍可接手。额度用完时，共用这份额度的模型都会冷却。
+
+**多个账号可以轮换使用。** 先把每个账号添加为一个实例。复制出来的实例是同一个账号，额度也是同一份。然后新建空图并选择**多账号轮换**，或者运行：
+
+```bash
+lg route add turns --member agy --member agy-2 --member agy-3 \
+  --select priority --max-online 3 --commit
+lg cx -P route:turns
+```
+
+请求先用第一个账号，额度用完再用下一个。换账号的会话会带上历史，但用不上原来的上游缓存，之后就留在新账号上。`--max-online` 限制同时运行 CLI 的账号数：用到才启动，额度用完且正在进行的回答结束后就下线。达到上限时，先让空闲的账号下线。全部在忙时，新会话加入已经在线的账号，而自己的账号不在线的老会话最多等待 `queue_timeout_secs`。直接指定账号的请求（`/p/agy-2`）不受限制。有的服务商可能把为绕开额度而频繁换账号视为滥用，请先确认使用条款。默认图不会自动换账号。
+
 ```bash
 lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
 lg route bind codex coding --commit      # Codex 的会话用这张图，其它照旧用默认图

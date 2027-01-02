@@ -1,0 +1,16 @@
+[package]
+name = "liftgate-online-accounts"
+description = "Which accounts of a route pool have their local CLI running: turns in progress, and what makes room for another account"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-route-graph = { workspace = true }
+liftgate-types = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }

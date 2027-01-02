@@ -56,6 +56,7 @@ members = [
     "crates/liftgate-live-conversations",
     "crates/liftgate-route-graph",
     "crates/liftgate-route-orchestrator",
+    "crates/liftgate-online-accounts",
     "crates/liftgate-state-file",
     "crates/liftgate-web-access",
     "crates/liftgate-spill",
@@ -219,6 +220,7 @@ liftgate-wire-turns = { path = "crates/liftgate-wire-turns", default-features = 
 liftgate-live-conversations = { path = "crates/liftgate-live-conversations", default-features = false }
 liftgate-route-graph = { path = "crates/liftgate-route-graph", default-features = false }
 liftgate-route-orchestrator = { path = "crates/liftgate-route-orchestrator", default-features = false }
+liftgate-online-accounts = { path = "crates/liftgate-online-accounts", default-features = false }
 liftgate-spill = { path = "crates/liftgate-spill" }
 liftgate-state-file = { path = "crates/liftgate-state-file", default-features = false }
 liftgate-session-registry = { path = "crates/liftgate-session-registry", default-features = false }

@@ -695,6 +695,22 @@ impl Routing {
         self.health.list(now_ms)
     }
 
+    /// Whether `instance` is out of quota or signed out: for `model`, or for anything.
+    #[must_use]
+    pub fn spent(&self, instance: &ProviderId, model: Option<&str>, now_ms: u64) -> bool {
+        match model {
+            Some(_) => self
+                .health
+                .reason(instance, model, now_ms)
+                .is_some_and(|(_, class)| class.outlasts_session()),
+            None => self
+                .health
+                .list(now_ms)
+                .iter()
+                .any(|c| &c.instance == instance && c.error.outlasts_session()),
+        }
+    }
+
     /// Ends `instance`'s cooldowns (every one, or only `model`'s); whether any was active.
     pub fn clear_cooldowns(&self, instance: &ProviderId, model: Option<&str>, now_ms: u64) -> bool {
         self.health.clear(instance, model, now_ms)

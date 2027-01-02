@@ -1114,14 +1114,21 @@ static OPERATIONS: &[Operation] = &[
         ),
         Body::Fields(schema::provider_proxy_body),
     )),
-    op(
-        "instances_list",
-        Get,
-        "/api/instances",
-        Tag::Instances,
-        Read,
-        "Instances as routing sees them",
-        "Readiness, models, requests in flight and cooldowns of every instance.",
+    with_params(
+        op(
+            "instances_list",
+            Get,
+            "/api/instances",
+            Tag::Instances,
+            Read,
+            "Instances as routing sees them",
+            "Readiness, models, requests in flight and cooldowns of every instance, whether its CLI runs (`presence`), and the instances on the same account.",
+        ),
+        &[query(
+            "models",
+            ParamType::Boolean,
+            "List each instance's model ids as well (`model_ids`).",
+        )],
     ),
     with_params(
         op(

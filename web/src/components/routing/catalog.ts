@@ -36,3 +36,20 @@ export function useGraphCatalog(
 
   return state;
 }
+
+/** Each instance's model ids, read once `wanted`. Reading them starts no CLI. */
+export function useInstanceModels(api: RoutingApi, wanted: boolean): Record<string, string[]> {
+  const [models, setModels] = useState<Record<string, string[]>>({});
+  useEffect(() => {
+    if (!wanted) return;
+    let cancelled = false;
+    api.instanceModels().then(
+      (all) => !cancelled && setModels(all),
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [api, wanted]);
+  return models;
+}

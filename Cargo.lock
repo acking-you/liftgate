@@ -2624,6 +2624,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-online-accounts"
+version = "0.3.71"
+dependencies = [
+ "liftgate-route-graph",
+ "liftgate-types",
+ "tokio",
+]
+
+[[package]]
 name = "liftgate-package-manager"
 version = "0.3.71"
 dependencies = [
@@ -3088,6 +3097,7 @@ dependencies = [
  "liftgate-mcp-gateway",
  "liftgate-media-retention",
  "liftgate-omp-catalog",
+ "liftgate-online-accounts",
  "liftgate-pending-calls",
  "liftgate-pi-catalog",
  "liftgate-pi-replay",
