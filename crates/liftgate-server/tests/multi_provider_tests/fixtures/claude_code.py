@@ -260,12 +260,18 @@ def harness_follow(text):
         check("result-"+str(n) in json.dumps(reply),"follow-up tool result not delivered")
         if first == "rolling screenshot lookup":
             check(sum(part.get("type") == "image" for part in reply["result"]["content"]) == 1, "wrong screenshot delta")
+            check("screen project note" not in json.dumps(reply), "system note included in result")
     with transcript.open("a") as stream:
         print(json.dumps(dict(sessionId=sid,type="user",promptId="second")),file=stream)
         print(json.dumps(dict(sessionId=sid,type="assistant",message=dict(id="next",usage=dict(output_tokens=2),stop_reason="end_turn"))),file=stream)
     emit("MessageDisplay",turn_id="next",message_id="next",index=0,delta="followed",final=True)
     stop("followed")
-    read()
+    note = read()
+    if first == "rolling screenshot lookup":
+        check(note.count("screen project note")==1 and "result-401" not in note and "[Image" not in note,"image, result or note replay")
+        display("after-screen",0,"received screen note",True)
+        stop("received screen note")
+        read()
     sys.exit()
 if first.startswith("summary check "):
     mode=first.split()[-1]

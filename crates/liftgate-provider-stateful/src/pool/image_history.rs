@@ -85,22 +85,18 @@ impl Pending {
         if h.parent.as_deref() != Some(self.full.as_str()) {
             return Err(Why::ParentMismatch);
         }
-        // Count ingress messages against ingress messages. Normalization can
-        // remove a developer-only message. Independently require exactly
-        // one new canonical message after the live assistant's boundary.
-        if self.messages.checked_add(2) != Some(h.messages)
-            || hashes.end(expected.0).checked_add(1) != Some(messages.len())
-        {
-            return Err(Why::HistoryLength);
-        }
-        let [.., assistant, user] = messages else {
+        // A moving screenshot window can coincide with appended CC system
+        // notes. Verify the pre-pruning parent and the assistant at the
+        // original boundary. Only the validated tail is delivered as delta.
+        let delta = hashes.end(expected.0);
+        let [.., assistant] = messages.get(..delta).ok_or(Why::HistoryLength)? else {
             return Err(Why::HistoryLength);
         };
-        if assistant.role != CanonicalRole::Assistant
-            || user.role != CanonicalRole::User
-            || batch.is_none()
-            || batch != expected.1
-        {
+        let tail = &messages[delta..];
+        if tail.is_empty() || self.messages.checked_add(1 + tail.len()) != Some(h.messages) {
+            return Err(Why::HistoryLength);
+        }
+        if assistant.role != CanonicalRole::Assistant || batch.is_none() || batch != expected.1 {
             return Err(Why::BatchChanged);
         }
         let mut calls = HashSet::new();
@@ -114,19 +110,7 @@ impl Pending {
         if calls != *supplied {
             return Err(Why::BatchChanged);
         }
-        let mut added = 0;
-        for part in &user.parts {
-            match part {
-                CanonicalPart::ToolResult { .. } => {}
-                CanonicalPart::ImageBase64 {
-                    in_tool_result: true,
-                    ..
-                } => added += 1,
-                // A changed instruction or an unrelated attachment must
-                // never be mistaken for a screenshot from a pending tool.
-                _ => return Err(Why::NotResultsOnly),
-            }
-        }
+        let added = super::retired::result_images(tail).ok_or(Why::NotResultsOnly)?;
         if self.input.checked_add(added) != Some(h.input) || added > h.retained {
             return Err(Why::ImageCount);
         }

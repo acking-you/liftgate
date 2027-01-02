@@ -1709,6 +1709,16 @@ impl Fixture {
                 "ownership":"verified","source":if i==0{"grok"}else{"liftgate"},
                 "source_usage_id":usage(if i==0{37}else{i-1}),"requested_model":"claude-opus-5-6",
                 "image_history":{"full":proof(i+1),"parent":proof(i),"messages":3+i*2,"input":56+i,"retained":if i==2 {9}else{10}}});
+            if i == 2 {
+                // New screenshot and one newly appended system message,
+                // without compaction of the prior conversation.
+                body["messages"].as_array_mut().unwrap().push(json!({
+                    "role":"system","content":[{"type":"text","text":"screen project note","cache_control":{"type":"ephemeral"}}]
+                }));
+                let no_tail = send(47, &link, &body).await;
+                assert!(no_tail.starts_with("HTTP/1.1 400"));
+                link["image_history"]["messages"] = json!(8);
+            }
             if i == 1 {
                 let reason = |n: usize| {
                     registry
@@ -1810,11 +1820,17 @@ impl Fixture {
                         t.reader_calls,
                         t.prepared_count
                     ),
-                    (Stage::P0, Method::LiveTool, i, 1, 0, 1)
+                    (Stage::P0, Method::LiveTool, i, i, 0, 1)
                 );
             }
             if i == 2 {
-                assert_eq!(answer["content"][0]["text"], "followed");
+                assert!(
+                    answer["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("followed")
+                );
+                assert!(raw.contains("received screen note"));
                 link["usage_id"] = json!(usage(98));
                 assert!(!send(46, &link, &body).await.starts_with("HTTP/1.1 200"));
                 break;

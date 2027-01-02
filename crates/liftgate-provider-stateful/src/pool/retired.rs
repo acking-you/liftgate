@@ -67,12 +67,13 @@ pub(super) struct Compact<'a> {
 // compacting. These go through the normal follow-up queue, never into MCP.
 // A wrapper is only a shape check. The issuer, scope and exact calls must
 // independently match. Do not reorder interleaved notes and results.
-fn live_tail(messages: &[CanonicalMessage]) -> bool {
+pub(super) fn result_images(messages: &[CanonicalMessage]) -> Option<usize> {
+    let mut images = 0;
     let mut result = false;
     let mut notes = 0usize;
     for msg in messages {
         if msg.role != CanonicalRole::User || msg.parts.is_empty() {
-            return false;
+            return None;
         }
         let mut attached = false;
         for part in &msg.parts {
@@ -84,7 +85,7 @@ fn live_tail(messages: &[CanonicalMessage]) -> bool {
                 CanonicalPart::ImageBase64 {
                     in_tool_result: true,
                     ..
-                } if attached => {}
+                } if attached => images += 1,
                 CanonicalPart::Text(t) if result => {
                     attached = false;
                     let text = t.trim();
@@ -93,18 +94,18 @@ fn live_tail(messages: &[CanonicalMessage]) -> bool {
                         || text.starts_with("<developer_instructions>")
                             && text.ends_with("</developer_instructions>"))
                     {
-                        return false;
+                        return None;
                     }
                     notes = notes.saturating_add(text.len()).saturating_add(2);
                     if notes > liftgate_claude_tui::MAX_INPUT {
-                        return false;
+                        return None;
                     }
                 }
-                _ => return false,
+                _ => return None,
             }
         }
     }
-    result
+    result.then_some(images)
 }
 
 impl<'a> Compact<'a> {
@@ -141,7 +142,7 @@ impl<'a> Compact<'a> {
             scope: &link.scope,
             batch: pending_tool_digest(&all[last])?,
             delta,
-            live_tail: live_tail(&all[delta..]),
+            live_tail: result_images(&all[delta..]).is_some(),
         })
     }
 
